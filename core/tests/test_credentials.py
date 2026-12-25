@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 from clients import local_client
+from folders import move_folder
 from loguru import logger
 
 from pebbo import netguard, vault
@@ -95,12 +96,26 @@ def key_material(data_dir: Path) -> list[str]:
         return []
 
 
+def copy_keys(source: Path, target: Path) -> None:
+    """Copy a private key directory to a new place where it is private as well.
+
+    On Windows a plain copy takes over the access rights of the folder it is put in. If that folder
+    lets other users read it, the copied key is exposed and is reported as such.
+    """
+    assert not target.exists()  # The access rights of an existing directory would stay as they are.
+    assert not [path.name for path in (source, *source.iterdir()) if vault.others_have_access(path)]
+    vault.private_directory(target)
+    shutil.copytree(source, target, dirs_exist_ok=True)
+    assert not [path.name for path in (target, *target.iterdir()) if vault.others_have_access(path)]
+
+
 def unreachable(_url: str, _body: dict[str, Any], _token: str) -> dict[str, Any]:
     raise OSError("unreachable")
 
 
 def fill(store: Store) -> None:
     """Store one credential of each kind, and an integration without a token."""
+    store.add_person("Alex", "owner")
     store.add_mcp_server("Home Assistant", SERVER_URL, TOKEN)
     store.add_mcp_server("Offen", "http://127.0.0.1:9/mcp", "")
     book = calendar_book(store)
@@ -116,8 +131,9 @@ def protected_instance(database: Path) -> None:
 
 
 def legacy_instance(database: Path) -> None:
-    """An instance as an earlier version left it: credentials as they were entered, and no key."""
+    """Legacy credentials with no key, paired for private handoffs before secrets migration."""
     store = Store(database)
+    store.add_person("Alex", "owner")
     calendar_book(store)
     Peers(store, "Zuhause", ADDRESS, transport=unreachable)
     store.close()
@@ -139,6 +155,9 @@ def legacy_instance(database: Path) -> None:
             "VALUES ('Büro', 'http://10.0.0.5:8100', ?, ?, 0)",
             (PEER_TOKEN, PEER_HASH),
         )
+        db.execute(
+            "INSERT INTO handoff_people (peer_id, person_id) SELECT peers.id, people.id FROM peers, people"
+        )
 
 
 def stored(database: Path) -> list[str]:
@@ -153,7 +172,7 @@ def sent_token(store: Store) -> tuple[str | None, str]:
 
     def transport(_url: str, _body: dict[str, Any], token: str) -> dict[str, Any]:
         seen.append(token)
-        return {"status": "received"}
+        return {"status": "received", "delivery": _body["delivery"]}
 
     peers = Peers(store, "Zuhause", ADDRESS, transport=transport)
     handoff = peers.prepare("Alex", "synthetic handoff")
@@ -183,6 +202,7 @@ COPIES = "credential_copies"
 KILLED = """
 import os, sqlite3, sys
 from pathlib import Path
+from pebbo import files
 from pebbo.setup import credentials
 
 connect, reseal = sqlite3.connect, credentials._reseal
@@ -209,7 +229,8 @@ if moment == "values":
 elif moment == "cleanup":
     credentials._clean_up = die_while_rewriting
 elif moment == "copy":
-    os.rename = lambda *_: os._exit(9)
+    # The step that gives the copy its name. Which call of the system that is depends on the system.
+    files.give_name = lambda *_: os._exit(9)
 credentials.run(action, Path(data_dir))
 """
 
@@ -558,13 +579,13 @@ def test_without_its_key_an_instance_runs_but_uses_and_stores_no_credential(
     database: Path, data_dir: Path, tmp_path: Path, run: Run
 ) -> None:
     protected_instance(database)
-    (data_dir / "keys").rename(tmp_path / "keys elsewhere")
+    move_folder(data_dir / "keys", tmp_path / "keys elsewhere")
     before = database.read_bytes()
     messages: list[str] = []
     sink = logger.add(messages.append, level="DEBUG")
 
     store = Store(database)
-    assert store.add_person("Alex", "owner").name == "Alex"  # Everything without credentials works.
+    assert store.add_person("Sam", "adult").name == "Sam"  # Everything without credentials works.
     server = next(server for server in store.mcp_servers() if server.name == "Home Assistant")
     assert (server.token, server.locked) == ("", True)
     [source] = calendar_book(store).sources()
@@ -592,7 +613,7 @@ def test_without_its_key_an_instance_runs_but_uses_and_stores_no_credential(
     assert client.post(f"/api/control/calendar/sources/{source.id}/sync").status_code == 502
     code = client.post("/api/control/instances/invite").json()["code"]
     pairing = {"code": code, "name": "Neu", "address": "http://10.0.0.6:8100", "token": PEER_TOKEN}
-    assert client.post("/api/peer/pair", json=pairing).status_code == 403
+    assert client.post("/api/peer/v2/pair", json=pairing).status_code == 403
     connect = {"address": "http://10.0.0.6:8100", "code": "123456"}
     assert client.post("/api/control/instances/connect", json=connect).status_code == 400
     store.close()
@@ -609,7 +630,7 @@ def test_without_its_key_an_instance_runs_but_uses_and_stores_no_credential(
         assert code == 1 and report["items"][0]["status"] == "failed"
     assert not (data_dir / "keys").exists()
 
-    (tmp_path / "keys elsewhere").rename(data_dir / "keys")
+    move_folder(tmp_path / "keys elsewhere", data_dir / "keys")
     assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
 
 
@@ -622,7 +643,7 @@ def test_without_its_key_nothing_is_named_the_homes_home_assistant_by_halves(
     named, plain = store.mcp_servers()
     set_home(store, named, True)
     store.close()
-    (data_dir / "keys").rename(tmp_path / "keys elsewhere")
+    move_folder(data_dir / "keys", tmp_path / "keys elsewhere")
     messages: list[str] = []
     sink = logger.add(messages.append, level="DEBUG")
     store = Store(database)
@@ -664,7 +685,7 @@ def test_without_its_key_nothing_is_named_the_homes_home_assistant_by_halves(
     assert not [secret for secret in SECRETS if secret in shown]
     assert not (data_dir / "keys").exists()
 
-    (tmp_path / "keys elsewhere").rename(data_dir / "keys")
+    move_folder(tmp_path / "keys elsewhere", data_dir / "keys")
     [found, _plain] = home.saved_servers(database)
     assert (found.token, found.locked) == (TOKEN, False)
 
@@ -673,7 +694,7 @@ def test_setup_names_no_home_assistant_whose_token_it_cannot_store(
     database: Path, data_dir: Path, tmp_path: Path, run: Run
 ) -> None:
     protected_instance(database)
-    (data_dir / "keys").rename(tmp_path / "keys elsewhere")
+    move_folder(data_dir / "keys", tmp_path / "keys elsewhere")
     token_file = tmp_path / "token.txt"
     token_file.write_text(OTHER_TOKEN, encoding="utf-8")
     url = SERVER_URL.removesuffix("/api/mcp/assist")
@@ -722,8 +743,8 @@ def test_the_key_of_another_instance_opens_nothing_and_is_not_used(tmp_path: Pat
     protected_instance(home_db)
     protected_instance(office_db)
     own_keys = tmp_path / "office keys"
-    (office_db.parent / "keys").rename(own_keys)
-    shutil.copytree(home_db.parent / "keys", office_db.parent / "keys")
+    move_folder(office_db.parent / "keys", own_keys)
+    copy_keys(home_db.parent / "keys", office_db.parent / "keys")
     before, foreign = stored(office_db), (office_db.parent / "keys" / "keyring.json").read_bytes()
 
     store = Store(office_db)
@@ -742,7 +763,7 @@ def test_the_key_of_another_instance_opens_nothing_and_is_not_used(tmp_path: Pat
 
     # A value copied from the other instance's database is as useless as its key.
     shutil.rmtree(office_db.parent / "keys")
-    own_keys.rename(office_db.parent / "keys")
+    move_folder(own_keys, office_db.parent / "keys")
     with closing(sqlite3.connect(office_db)) as db, db:
         db.execute("UPDATE mcp_servers SET token = ? WHERE name = 'Home Assistant'", (stored(home_db)[0],))
     store = Store(office_db)
@@ -844,7 +865,7 @@ def test_rotation_moves_everything_to_a_new_key_and_keeps_old_backups_readable(
     assert not set(stored(database)) & set(before)
     assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
     assert vault.inspect(database) == vault.Protection("ready", current=3)
-    shutil.copytree(data_dir / "keys", earlier.parent / "keys")
+    copy_keys(data_dir / "keys", earlier.parent / "keys")
     assert usable(earlier) == (TOKEN, FEED, PEER_TOKEN)  # A backup from before the change.
 
     code, _report = run("secrets", "rotate")
@@ -915,11 +936,11 @@ def test_a_database_and_its_keyring_can_be_moved_to_a_clean_directory(database: 
     shutil.copyfile(database, restored)
 
     assert not vault.inspect(restored).usable  # Without its keyring the copy is incomplete.
-    vault.install_keyring(restored.parent / "keys", document)
+    assert vault.install_keyring(restored.parent / "keys", document)
 
     assert vault.inspect(restored) == vault.Protection("ready", current=3)
     assert usable(restored) == (TOKEN, FEED, PEER_TOKEN)
-    vault.install_keyring(restored.parent / "keys", document)  # The same keyring again is fine.
+    assert not vault.install_keyring(restored.parent / "keys", document)  # Already there, not ours.
     other = vault.Keyring.generate().document()
     with pytest.raises(vault.VaultError):
         vault.install_keyring(restored.parent / "keys", other)
@@ -970,6 +991,25 @@ def test_a_readable_key_is_a_warning_with_a_working_fix(database: Path, data_dir
     assert status == "warning"
     subprocess.run(["/bin/sh", "-c", fix], check=True)  # noqa: S603
     assert "key_access" not in check(database) and usable(database) == (TOKEN, FEED, PEER_TOKEN)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access lists")
+@pytest.mark.parametrize("exposed", ["keys", "keyring.json"])
+def test_a_key_that_a_group_can_read_is_a_warning_on_windows(
+    database: Path, monkeypatch: pytest.MonkeyPatch, exposed: str
+) -> None:
+    protected_instance(database)
+    assert not vault.inspect(database).exposed and "key_access" not in check(database)
+
+    def access_list(path: Path) -> str:
+        """As Windows describes it. The real access rights stay as they are."""
+        return "D:(A;ID;FA;;;OW)" + ("(A;ID;0x1200a9;;;BU)" if path.name == exposed else "")
+
+    monkeypatch.setattr(vault, "_access_list", access_list)
+
+    assert vault.inspect(database) == vault.Protection("ready", current=3, exposed=True)
+    status, fix = check(database)["key_access"]
+    assert status == "warning" and "Security" in fix
 
 
 # What stays in the database file ------------------------------------------------
@@ -1400,6 +1440,29 @@ def test_a_copy_that_was_cut_off_is_no_backup_and_is_reported(
     assert {"unfinished_copies", COPIES} <= set(check(database))
 
 
+def test_every_name_is_told_that_a_failed_copy_with_credentials_still_has(
+    database: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy_instance(database)
+    names: list[str] = []
+
+    def both_names(source: Path, target: Path, *_: object) -> None:
+        # As outside Windows, where the copy has two names until the first one is gone.
+        shutil.copyfile(source, target)
+        names.extend((source.name, target.name))
+        # From here on nothing works any more.
+        monkeypatch.setattr(vault, "sync_directory", refuse)
+        monkeypatch.setattr(Path, "unlink", refuse)
+
+    def refuse(*_: object, **__: object) -> None:
+        raise OSError("synthetic")
+
+    monkeypatch.setattr("pebbo.files.give_name", both_names)
+    with pytest.raises(vault.VaultError) as raised:
+        credentials.snapshot(database, "test")
+    assert len(names) == 2 and all(f"{name}," in f"{raised.value}," for name in names)
+
+
 @pytest.mark.parametrize("removable", [True, False])
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), sqlite3.OperationalError("disk full")])
 def test_a_copy_that_fails_or_is_stopped_is_removed_or_named(
@@ -1417,7 +1480,7 @@ def test_a_copy_that_fails_or_is_stopped_is_removed_or_named(
             raise PermissionError
         unlink(self, missing_ok=missing_ok)
 
-    monkeypatch.setattr(os, "rename", fail)
+    monkeypatch.setattr("pebbo.files.give_name", fail)
     if not removable:
         monkeypatch.setattr(Path, "unlink", refuse)
     report = credentials.run("migrate", data_dir)
@@ -1446,7 +1509,7 @@ def test_the_migration_clears_earlier_calendar_errors_only_with_a_copy(
     code, preview = run("secrets", "migrate", "--dry-run")
     assert code == 0 and "calendar_errors" in [item["id"] for item in preview["items"]]
     with monkeypatch.context() as broken:
-        broken.setattr(os, "rename", lambda *_: (_ for _ in ()).throw(OSError()))
+        broken.setattr("pebbo.files.give_name", lambda *_: (_ for _ in ()).throw(OSError()))
         assert run("secrets", "migrate")[0] == 1
     assert errors(database) == [quoted]
 

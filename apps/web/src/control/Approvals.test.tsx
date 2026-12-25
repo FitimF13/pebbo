@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APPROVAL_STATUSES, type Approval } from '@pebbo/contracts';
+import type { AppApproval, ApprovalStatus } from '@pebbo/contracts';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { MESSAGES, setLanguage, translateFromCore, type Language } from '../i18n';
@@ -16,11 +16,22 @@ import { ControlCenter } from './ControlCenter';
 import { SETTLE_MS } from './decisions';
 import type { Section } from '../route';
 
+// Every status of the shared type: leaving one out or adding one does not compile.
+const APPROVAL_STATUSES = Object.keys({
+  pending: true,
+  executing: true,
+  done: true,
+  failed: true,
+  denied: true,
+  revoked: true,
+  expired: true,
+  invalid: true,
+} satisfies Record<ApprovalStatus, true>) as ApprovalStatus[];
 const NOW = new Date(2026, 11, 24, 7, 30).getTime();
 const seconds = NOW / 1000;
 const LOCK = 'zuhause_HassTurnOff';
 
-const door: Approval = {
+const door: AppApproval = {
   id: 9007199254740991,
   tool: LOCK,
   source: 'mcp:zuhause',
@@ -40,9 +51,9 @@ const door: Approval = {
   can_approve: true,
   can_deny: true,
 };
-const script: Approval = { ...door, id: 12, tool: 'zuhause_script_gute_nacht', targets: [], reason: 'unknown tool', expires_at: seconds + 280, created_at: seconds - 20 };
+const script: AppApproval = { ...door, id: 12, tool: 'zuhause_script_gute_nacht', targets: [], reason: 'unknown tool', expires_at: seconds + 280, created_at: seconds - 20 };
 /** As the core answers once a request is closed. */
-const closed = (request: Approval, status: Approval['status'], outcome = ''): Approval => ({
+const closed = (request: AppApproval, status: AppApproval['status'], outcome = ''): AppApproval => ({
   ...request,
   status,
   outcome,
@@ -57,10 +68,10 @@ const wait = (ms = 10) => act(() => vi.advanceTimersByTimeAsync(ms));
 const settle = () => wait(SETTLE_MS + 50);
 
 /** A core with these requests. A decision about one of them is stored and answered like there. */
-function coreWith(...given: Approval[]) {
+function coreWith(...given: AppApproval[]) {
   const state = { requests: given };
   const core = mockCore({ '/people': people, '/approvals': () => state.requests });
-  const store = (next: Approval) => {
+  const store = (next: AppApproval) => {
     state.requests = state.requests.map((request) => (request.id === next.id ? next : request));
     return next;
   };
@@ -78,7 +89,7 @@ async function open(section?: Section, language: Language = 'de') {
   await wait();
   return view;
 }
-const look = (request: Approval = door) => press(new RegExp(`^(Ansehen|View): .*: ${request.tool}$`));
+const look = (request: AppApproval = door) => press(new RegExp(`^(Ansehen|View): .*: ${request.tool}$`));
 const details = () => screen.getByRole('region', { name: /^(Einzelheiten zu|Details of): / });
 const texts = MESSAGES.de.approvals;
 const yes = () => screen.queryByRole('button', { name: /^(Ja, einmal ausführen|Yes, carry out once)$/ });
@@ -122,6 +133,52 @@ describe('the contract with the core', () => {
     expect([...reasons].sort()).toEqual([...Object.keys(texts.reasons), ...neverHeld].sort());
     for (const { approvals } of Object.values(MESSAGES)) expect(Object.keys(approvals.reasons)).toEqual(Object.keys(texts.reasons));
   });
+});
+
+test('has a text for every reason the core gives for a request that became invalid', () => {
+  const core = join(dirname(fileURLToPath(import.meta.url)), '../../../../core/src/pebbo/approvals');
+  const [service, storage] = ['service.py', 'storage.py'].map((file) => readFileSync(join(core, file), 'utf8'));
+  const returned = (from: string, to: string) => {
+    const part = service!.slice(service!.indexOf(from), service!.indexOf(to));
+    return [...part.matchAll(/return "([a-z ]+)"/g)].map(([, code]) => code!);
+  };
+  const codes = new Set([
+    ...returned('def ended(', 'await self._run('),
+    ...returned('def _changed(', 'def _pairing_stands('),
+    ...[...storage!.matchAll(/status = 'invalid', outcome = '(\w+)'/g)].map(([, code]) => code!),
+  ]);
+  expect([...codes].sort()).toEqual(Object.keys(texts.invalid).sort());
+  expect(Object.keys(MESSAGES.en.approvals.invalid)).toEqual(Object.keys(texts.invalid));
+});
+
+test.each(['de', 'en'] as const)('says in %s why a request became invalid, in the list and as the answer to a yes', async (language) => {
+  const { approvals } = MESSAGES[language];
+  const codes = Object.keys(approvals.invalid);
+  // A later core can send others, also ones that every object has.
+  const later = ['', 'not approvable', 'constructor'];
+  const core = coreWith(door, ...[...codes, ...later].map((code, index) => closed({ ...door, id: index + 1 }, 'invalid', code)));
+  await open('approvals', language);
+  const list = within(screen.getByRole('region', { name: approvals.recent }));
+  for (const code of codes) expect(list.getByText(approvals.invalid[code]!)).toBeDefined();
+  expect(list.getAllByText(approvals.results.invalid)).toHaveLength(later.length);
+  expect(list.getAllByText(approvals.states.invalid)).toHaveLength(codes.length + later.length);
+  expect(document.body.textContent).not.toMatch(/approvable|constructor|Jonas|Haustür/);
+
+  core.answers[`POST /approvals/${door.id}`] = () => closed(door, 'invalid', 'routine');
+  look();
+  await settle();
+  fireEvent.click(yes()!);
+  await wait();
+  expect(details().textContent).toContain(approvals.invalid.routine);
+  expect(document.querySelector('.notice')!.textContent).toContain(approvals.invalid.routine);
+});
+
+test('a reason or a kind of device this page does not know shows as the core named it', async () => {
+  coreWith({ ...door, reason: 'constructor', targets: [{ ...door.targets[0]!, domain: 'toString' }] });
+  await open();
+  look();
+  expect(details().textContent).toContain(texts.reasonOther('constructor'));
+  expect(details().textContent).toContain('(toString');
 });
 
 test.each(['de', 'en'] as const)('shows in %s what is asked, by whom, for what and until when, and decides nothing by that', async (language) => {
@@ -229,7 +286,7 @@ test.each([
 
 test('tells every end state apart, and none of them can be decided', async () => {
   const ends = APPROVAL_STATUSES.filter((status) => status !== 'pending' && status !== 'executing');
-  coreWith(...ends.map((status, index) => closed({ ...door, id: index + 1 }, status)), { ...closed(door, 'done'), id: 99, status: 'new' as Approval['status'] });
+  coreWith(...ends.map((status, index) => closed({ ...door, id: index + 1 }, status)), { ...closed(door, 'done'), id: 99, status: 'new' as AppApproval['status'] });
   await open();
   const list = within(screen.getByRole('region', { name: texts.recent }));
   for (const state of [...ends, 'other'] as const) expect(list.getByText(texts.states[state])).toBeDefined();
@@ -465,7 +522,7 @@ describe('without a clear answer', () => {
     await settle();
     press(texts.deny);
     await wait();
-    const name = (request: Approval, number: number) => texts.name(number, createFormat('de').time(request.created_at));
+    const name = (request: AppApproval, number: number) => texts.name(number, createFormat('de').time(request.created_at));
     expect(screen.getByText(`${name(script, 2)}: ${texts.results.denied}`)).toBeDefined();
     expect(alerts()).toEqual([`${name(door, 1)}: ${texts.unclear}`]);
     // Closing the message does not make the request forget it.
@@ -524,7 +581,7 @@ describe('without a clear answer', () => {
     core.store(closed(script, 'failed', 'interrupted'));
     await wait(4100);
     expect(alerts()).toEqual([]);
-    const name = (request: Approval, number: number) => approvals.name(number, createFormat(language).time(request.created_at));
+    const name = (request: AppApproval, number: number) => approvals.name(number, createFormat(language).time(request.created_at));
     expect(said.filter((text) => /: (Freigegeben|Approved)/.test(text))).toEqual([
       `${name(door, 1)}: ${approvals.results.executing}`,
       `${name(door, 1)}: ${approvals.results.done}`,
@@ -787,17 +844,17 @@ test('nothing of a request reaches the storage or the log of the browser', async
 
 describe('a held step of a routine', () => {
   const routine = {
-    id: 4, version: 'v', person_id: 1, name: 'Abend', text: '', description: 'Abends', status: 'active', waiting_for_owner: false,
+    id: 4, version: 'v', person_id: 1, name: 'Abend', text: '', description: 'Abends', trigger: { type: 'time', at: '20:00' }, conditions: [], status: 'active', waiting_for_owner: false,
     needs_owner: true, cooldown_minutes: 15, daily_limit: 6, created_at: seconds - 1000, last_run_at: seconds - 60,
   };
   const run = (outcome: string) => ({
     id: 5, routine_id: 4, started_at: seconds - 60, trigger: 'Abend', conditions: [], actions: [{ text: 'Haustür aufschliessen', ok: false, outcome }],
     result: 'failed', dry_run: false,
   });
-  const step: Approval = { ...door, origin: 'routine:4' };
+  const step: AppApproval = { ...door, origin: 'routine:4' };
   const { routines } = MESSAGES.de;
 
-  async function log(outcome: string, ...requests: Approval[]) {
+  async function log(outcome: string, ...requests: AppApproval[]) {
     const core = coreWith(...requests);
     core.answers['/routines'] = [routine];
     core.answers['/routine-runs'] = [run(outcome)];
@@ -816,7 +873,7 @@ describe('a held step of a routine', () => {
     ['was turned down', [closed(step, 'denied')], routines.heldClosed],
     ['belonged to a deleted routine of that number', [{ ...step, created_at: routine.created_at - 1 }], routines.heldClosed],
     ['belongs to another routine', [{ ...step, origin: 'routine:41' }], routines.heldClosed],
-  ] as [string, Approval[], string][])('says that a request %s, and neither that it is this step nor that nothing happened', async (_, requests, text) => {
+  ] as [string, AppApproval[], string][])('says that a request %s, and neither that it is this step nor that nothing happened', async (_, requests, text) => {
     const core = await log('held', ...requests);
     press(`${routines.log}: Abend`);
     const said = screen.getByText(text, { exact: false }).textContent!;
@@ -846,7 +903,7 @@ describe('a held step of a routine', () => {
     expect(screen.getByText(`${routines.heldOpen} ${routines.heldApproved}`, { exact: false })).toBeDefined();
   });
 
-  test.each(['de', 'en'] as const)('says in %s that the core does not check the routine again', async (language) => {
+  test.each(['de', 'en'] as const)('says in %s that the core checks the routine again', async (language) => {
     coreWith(step, script);
     await open('approvals', language);
     const { approvals } = MESSAGES[language];

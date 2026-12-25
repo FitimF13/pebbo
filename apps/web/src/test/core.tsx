@@ -22,11 +22,14 @@ export const unreachable = () => {
 
 /**
  * A core made of answers, by "METHOD /path" below /api/control or by path for reading.
- * Unknown lists are empty and unknown changes succeed. Everything but the core is blocked. A voice
+ * Unknown lists are empty and unknown changes succeed. The household is in the browser's time zone. Everything but the core is blocked. A voice
  * from `mockVoice` keeps working when it was there before.
  */
 export function mockCore(given: Record<string, Answer> = {}) {
-  const answers = { ...given };
+  const answers: Record<string, Answer> = {
+    '/calendar/zone': { time_zone: new Intl.DateTimeFormat().resolvedOptions().timeZone },
+    ...given,
+  };
   const calls: Call[] = [];
   const voice = vi.isMockFunction(globalThis.fetch) ? globalThis.fetch : undefined;
   vi.stubGlobal(

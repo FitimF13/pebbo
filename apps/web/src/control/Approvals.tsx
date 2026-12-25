@@ -1,8 +1,8 @@
-import type { Approval, ApprovalPerson, ApprovalTarget } from '@pebbo/contracts';
+import type { AppApproval, ApprovalPerson, ApprovalTarget } from '@pebbo/contracts';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { errorMessage, useI18n, type Messages } from '../i18n';
 import { addressOf } from '../route';
-import { exact, isRounded, stateOf, visible, type ShownState } from './approvalState';
+import { exact, isRounded, resultOf, stateOf, textFor, visible, type ShownState } from './approvalState';
 import { isOpen } from './approvalsApi';
 import { useSettling } from './decisions';
 import { isRepeat, useShell } from './shell';
@@ -45,7 +45,7 @@ export function ApprovalNotice({ approvals: { current, resource }, here, silent 
   const { t } = useI18n();
   const now = useNow();
   const waiting = current?.filter((request) => request.can_approve && isOpen(request, now)) ?? [];
-  const newest = waiting.reduce<Approval | undefined>((last, next) => (last && last.created_at >= next.created_at ? last : next), undefined);
+  const newest = waiting.reduce<AppApproval | undefined>((last, next) => (last && last.created_at >= next.created_at ? last : next), undefined);
   const unknown = resource.loadError !== undefined && !silent && !here;
   const text = waiting.length > 0 ? t.approvals.waiting(waiting.length) : unknown ? t.approvals.waitingUnknown : '';
   return (
@@ -97,7 +97,7 @@ export function Approvals({ approvals }: { approvals: ApprovalsState }) {
   );
 }
 
-function Requests({ requests, approvals }: { requests: Approval[]; approvals: ApprovalsState }) {
+function Requests({ requests, approvals }: { requests: AppApproval[]; approvals: ApprovalsState }) {
   const { t, format } = useI18n();
   const { holdFocus } = useShell();
   const [chosen, setChosen] = useState<number>();
@@ -170,7 +170,7 @@ function Requests({ requests, approvals }: { requests: Approval[]; approvals: Ap
                 request={request}
                 name={approvals.nameOf(request.id)}
                 meta={t.approvals.closedAt(format.dateTime(request.decided_at ?? request.created_at))}
-                result={t.approvals.results[stateOf(request)]}
+                result={resultOf(request, t)}
               />
             ))}
           </ul>
@@ -182,7 +182,7 @@ function Requests({ requests, approvals }: { requests: Approval[]; approvals: Ap
 }
 
 interface RowProps {
-  request: Approval;
+  request: AppApproval;
   name: string;
   meta: string;
   result?: string | undefined;
@@ -204,7 +204,7 @@ function Row({ request, name, meta, result, actions }: RowProps) {
 interface DetailsProps {
   id: number;
   /** Missing once the core no longer has it. */
-  request: Approval | undefined;
+  request: AppApproval | undefined;
   approvals: ApprovalsState;
   /** Changes when the list above changes, which may move this. */
   place: string;
@@ -238,11 +238,11 @@ function Details({ id, request, approvals, place, onClose }: DetailsProps) {
   const armed = sending || !problem || problem.renewed;
 
   function say(): string {
-    if (request && request.status !== 'pending') return t.approvals.results[stateOf(request)];
+    if (request && request.status !== 'pending') return resultOf(request, t);
     if (sending) return t.approvals.sending;
     if (!request) {
       const answer = approvals.answers.get(id);
-      if (answer) return t.approvals.results[stateOf(answer)];
+      if (answer) return resultOf(answer, t);
       if (problem?.kind === 'vanished') return t.approvals.vanished;
       return outdated ? t.approvals.outdated : t.approvals.gone;
     }
@@ -318,7 +318,7 @@ function originText(origin: string, t: Messages): string {
   return kind === 'voice' || kind === 'phone' || kind === 'routine' ? t.approvals.origins[kind] : t.approvals.origins.other;
 }
 
-function Facts({ request, now }: { request: Approval; now: number }) {
+function Facts({ request, now }: { request: AppApproval; now: number }) {
   const { t, format } = useI18n();
   const { actor, requester, approver, source, targets } = request;
   const minutes = Math.max(1, Math.ceil((request.expires_at - now) / 60));
@@ -350,7 +350,7 @@ function Facts({ request, now }: { request: Approval; now: number }) {
       <Fact name={t.approvals.arguments}>
         <Arguments request={request} />
       </Fact>
-      <Fact name={t.approvals.reason}>{t.approvals.reasons[request.reason] ?? t.approvals.reasonOther(visible(request.reason))}</Fact>
+      <Fact name={t.approvals.reason}>{textFor(t.approvals.reasons, request.reason) ?? t.approvals.reasonOther(visible(request.reason))}</Fact>
       <Fact name={t.approvals.approver}>{personName(approver, t)}</Fact>
       {isOpen(request, now) && <Fact name={t.approvals.deadline}>{t.approvals.remaining(format.time(request.expires_at), minutes)}</Fact>}
     </dl>
@@ -368,7 +368,7 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
 
 function Target({ target: { name, domain, area, kind } }: { target: ApprovalTarget }) {
   const { t } = useI18n();
-  const type = [t.approvals.domains[domain] ?? visible(domain), ...(kind ? [visible(kind)] : [])].join(', ');
+  const type = [textFor(t.approvals.domains, domain) ?? visible(domain), ...(kind ? [visible(kind)] : [])].join(', ');
   return (
     <>
       <strong>{visible(name)}</strong> ({type}) · {area ? t.approvals.area(visible(area)) : t.approvals.noArea}
@@ -377,7 +377,7 @@ function Target({ target: { name, domain, area, kind } }: { target: ApprovalTarg
 }
 
 /** What the core sends, and no more: withheld is not the same as empty. */
-function Arguments({ request }: { request: Approval }) {
+function Arguments({ request }: { request: AppApproval }) {
   const { t } = useI18n();
   if (request.arguments === null) return t.approvals.hiddenArguments;
   if (request.status !== 'pending' && request.status !== 'executing') return t.approvals.clearedArguments;

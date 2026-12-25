@@ -27,7 +27,8 @@ from test_routine_chat import TEACH, YES, Home, Phone, Script, home, light, mia,
 from pebbo import clock
 from pebbo.app import create_app
 from pebbo.presence import PresenceService
-from pebbo.routines.engine import Firing, RoutineScheduler, StateChange, scheduled_today
+from pebbo.routines.engine import Firing, RoutineScheduler, StateChange
+from pebbo.routines.schedule import next_occurrence
 from pebbo.routines.storage import Routine, RoutineStatus, routine_book
 from pebbo.routines.tools import NOTHING_OPEN
 from pebbo.store import Person, Store
@@ -150,7 +151,7 @@ def test_the_words_that_were_shown_are_part_of_the_version(store: Store, sara: P
     put(store, mia, "draft", needs_owner=True, trigger={"type": "arrive", "who": sara.id})
     [old] = views(client)
     assert "Sara" in old["description"]
-    # The stored routine is the same, but it now reads "Wenn Nora heimkommt".
+    # The stored routine is the same, but it now reads "wenn Nora heimkommt".
     sql(store, "UPDATE people SET name = 'Nora' WHERE id = ?", sara.id)
 
     assert decide(client, old, "approve").status_code == 409
@@ -437,7 +438,9 @@ def test_a_yes_does_not_count_for_words_that_were_not_read_out(
         renamed()
     said = phone.says("Ja", YES)
 
-    assert said.startswith("Zur Sicherheit noch einmal: Wenn Nora") and home.statuses() == ["draft"]
+    assert said.startswith("Zur Sicherheit noch einmal: Jeden Tag, wenn Nora") and home.statuses() == [
+        "draft"
+    ]
     assert phone.says("Ja", YES).startswith("Gespeichert") and home.statuses() == ["active"]
 
 
@@ -636,7 +639,7 @@ def while_speaking(home: Home, happens: Callable[[], Awaitable[None]]) -> None:
     """Let something happen once while a routine says something."""
     waiting = [happens]
 
-    async def slow(text: str) -> int:
+    async def slow(text: str, _allowed: Callable[[], bool]) -> int:
         home.spoken.append(text)
         if waiting:
             await waiting.pop()()
@@ -696,8 +699,10 @@ def test_a_running_routine_does_not_use_the_approval_of_the_one_with_its_number(
     home.at("16:00")
 
     assert home.spoken == ["Offen"] and not home.switched
-    [waiting] = [found for found in home.approvals.visible(None) if found.status == "pending"]
-    assert waiting.origin == f"routine:{old.id}"
+    # Nor does it ask for an approval in the name of the routine that has its number now.
+    assert [found for found in home.approvals.visible(None) if found.status == "pending"] == []
+    last = home.approvals.audit(1)[0]
+    assert (last.event, last.detail) == ("refused", "routine")
     home.at("16:00", day=2)
     assert home.switched == [("Haustür", "unlocked")]
 
@@ -888,7 +893,7 @@ def test_the_sun_starts_only_what_was_active_before(
     monkeypatch.setenv("PEBBO_LATITUDE", "47")
     monkeypatch.setenv("PEBBO_LONGITUDE", "8")
     routine = put(home.store, sara, "paused", trigger={"type": kind, "offset_minutes": 10, "weekdays": []})
-    due = scheduled_today(routine, tomorrow("12:00:00"))
+    due = next_occurrence(routine, tomorrow("12:00:00"), days_ahead=1, backup_at=None)
     assert due is not None
     wall.tick(due - timedelta(seconds=3))
     wall.set(due + timedelta(seconds=seconds))
@@ -1084,7 +1089,7 @@ def test_a_routine_that_fails_does_not_stop_the_others_or_tell_the_log_its_words
     put(home.store, sara, "active", "Geheim", trigger=FOUR)
     put(home.store, sara, "active", "Danach", trigger=FOUR)
 
-    async def speak(text: str) -> int:
+    async def speak(text: str, _allowed: Callable[[], bool]) -> int:
         if text == "Geheim":
             raise RuntimeError(f"could not say {text}")
         home.spoken.append(text)

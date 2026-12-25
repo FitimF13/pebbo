@@ -8,7 +8,7 @@ import { setReducedMotion, useMotion } from '../motion';
 import { addressOf, HOME, SECTION_GROUPS, type Section, type SectionGroup } from '../route';
 import { statusOf } from '../Stage';
 import type { Pebbo } from '../voice/usePebbo';
-import { controlApi, type Person } from './api';
+import { controlApi, type Person, type VoiceClaim } from './api';
 import { ApprovalNotice, ApprovalProblems, Approvals } from './Approvals';
 import { Calendar } from './Calendar';
 import { Compute } from './Compute';
@@ -19,6 +19,7 @@ import { Integrations } from './Integrations';
 import { Memories } from './Memories';
 import { OwnerSetup, People, VoiceClaims } from './People';
 import { Phones } from './Phones';
+import { Providers } from './Providers';
 import { Reminders } from './Reminders';
 import { Routines } from './Routines';
 import { Shell } from './shell';
@@ -84,7 +85,7 @@ function Frame({ section, pebbo }: ControlCenterProps) {
             ) : (
               <>
                 <VoiceClaims claims={claims} people={people} run={household.run} />
-                <SectionContent section={section} people={people} run={household.run} approvals={approvals} />
+                <SectionContent section={section} people={people} claims={claims} run={household.run} approvals={approvals} />
               </>
             )
           }
@@ -97,14 +98,15 @@ function Frame({ section, pebbo }: ControlCenterProps) {
 interface SectionProps {
   section: Section;
   people: Person[];
+  claims: VoiceClaim[];
   run: Run;
   approvals: ApprovalsState;
 }
 
-function SectionContent({ section, people, run, approvals }: SectionProps) {
+function SectionContent({ section, people, claims, run, approvals }: SectionProps) {
   switch (section) {
     case 'people':
-      return <People people={people} run={run} />;
+      return <People people={people} claims={claims} run={run} />;
     case 'memories':
       return <Memories people={people} />;
     case 'reminders':
@@ -125,7 +127,12 @@ function SectionContent({ section, people, run, approvals }: SectionProps) {
     case 'integrations':
       return <Integrations />;
     case 'compute':
-      return <Compute />;
+      return (
+        <>
+          <Compute />
+          <Providers people={people} />
+        </>
+      );
     case 'instances':
       return <Instances />;
   }

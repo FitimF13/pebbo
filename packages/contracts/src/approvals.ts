@@ -1,18 +1,12 @@
 /**
- * Requests that wait for a one-time approval (core/src/pebbo/approvals/api.py), shared by the
- * control centre (`/api/control/approvals`) and the phone app (`/api/app/approvals`).
- *
- * The core decides who may see, approve and turn down what. A client shows what it gets and sends
- * the number of a request with a yes or a no, never a tool or arguments.
+ * Approvals on the phone (`/api/app/approvals`) and in the control centre (`/api/control/approvals`),
+ * see core/src/pebbo/approvals and docs/approvals.md: the calls that wait for a person, and what
+ * became of those closed in the last 24 hours. The core decides who sees, approves and ends a request. core/tests/test_app_contracts.py holds these types
+ * against its real answers.
  */
 
-/**
- * pending: waits for a decision. executing: approved and running, which uses the approval up.
- * done and failed: it ran, see `outcome`. denied: turned down. revoked: the person who asked took
- * it back. expired: nobody decided in time. invalid: something it was bound to changed.
- */
-export const APPROVAL_STATUSES = ['pending', 'executing', 'done', 'failed', 'denied', 'revoked', 'expired', 'invalid'] as const;
-export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
+/** `pending` waits, `executing` was approved and runs. Every other status is an end. */
+export type ApprovalStatus = 'pending' | 'executing' | 'done' | 'failed' | 'denied' | 'revoked' | 'expired' | 'invalid';
 
 export interface ApprovalPerson {
   id: number;
@@ -20,32 +14,29 @@ export interface ApprovalPerson {
   name: string;
 }
 
-/** A device the call reaches, as the device list of the integration names it. */
+/** A device the call reaches, as Home Assistant lists it. */
 export interface ApprovalTarget {
-  /** All names of the device, separated by commas. */
   name: string;
   domain: string;
   area: string;
-  /** The device class, for example `garage`. Often empty. */
+  /** The device class, such as `garage`. Often empty. */
   kind: string;
 }
 
-/** An entry of `GET /approvals`, and the answer to a decision. */
-export interface Approval {
-  /** Random and never given out twice. It says nothing about the order. */
+/**
+ * What both routes send. The phone's `GET /api/app/approvals` lists the waiting requests first and the newest first in each part. Keep
+ * that order: `id` is drawn at random, says nothing about age and holds only for this installation.
+ */
+export interface AppApproval {
   id: number;
   tool: string;
-  /** `pebbo` for Pebbo's own tools, otherwise `mcp:` and the name of the integration. */
   source: string;
-  /**
-   * The exact arguments the call runs with. Empty once the request is closed. `null` when they are
-   * not for this reader, which is not the same as a call without arguments: say so.
-   */
+  /** What the call runs with. `{}` once the request is closed, `null` if it is not this person's to read. */
   arguments: Record<string, unknown> | null;
-  /** Empty when the core cannot tell which devices the call reaches. */
+  /** Filled only for a device action the core could judge by its devices. */
   targets: ApprovalTarget[];
   policy: 'confirm' | 'owner';
-  /** Why it needs an approval, as a code of core/src/pebbo/approvals/policy.py. */
+  /** Why it waits, as a code. Later versions of the core can send others. */
   reason: string;
   /** `voice`, `phone:<id>`, `routine:<id>` or empty. */
   origin: string;
@@ -54,17 +45,21 @@ export interface Approval {
   requester: ApprovalPerson;
   approver: ApprovalPerson;
   status: ApprovalStatus;
-  /** A code. `failed` with `interrupted`: nobody knows whether the call took effect. */
+  /** How it ended, as a code. Later versions of the core can send others, and it can be empty. */
   outcome: string;
   created_at: number;
   expires_at: number;
   decided_at: number | null;
-  /** What the reader may do at the moment of the answer. The core checks it again. */
+  /** What this phone's person, or the owner in the control centre, may do right now. The core checks it again with the decision. */
   can_approve: boolean;
+  /** Turn it down, or withdraw it if they asked for it themselves. */
   can_deny: boolean;
 }
 
-/** `POST /approvals/{id}`. No to one's own request withdraws it. */
+/**
+ * `POST` to one request (`/api/app/approvals/{id}`) answers with the request as it is afterwards. 404: not there, or not
+ * this person's to see. 403: not theirs to approve. 409: no longer waiting.
+ */
 export interface ApprovalDecision {
   approve: boolean;
 }

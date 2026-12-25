@@ -47,8 +47,12 @@ A device through which people see and talk to Pebbo, such as the desk robot or t
 _Avoid_: Client, terminal, satellite
 
 **Compute worker**:
-Optional extra hardware or an external provider that an instance uses for heavier thinking or speech.
+Optional extra hardware that an instance uses for heavier thinking or speech.
 _Avoid_: Node, GPU server
+
+**Outside provider**:
+A language model on the internet that may answer a question, only for a person who consented and only while the owner has it switched on. The person asks for it in the same sentence, or has turned on the second switch, which lets hard questions go by themselves.
+_Avoid_: Cloud, external AI
 
 **Home stack**:
 The Home Assistant and Music Assistant that Pebbo installs and runs itself for an instance, in containers that only the instance's computer reaches and that have no way to the internet. An owner who already runs Home Assistant connects that one instead.
@@ -61,6 +65,10 @@ _Avoid_: Portal, proxy, dashboard
 **Relay**:
 The optional outside helper that lets phones reach a home instance away from home, without seeing household data.
 _Avoid_: Cloud, proxy, tunnel
+
+**Identity**:
+What lets a paired phone recognise its own instance before it sends anything: a certificate that belongs to one instance and that only its owner can change. After a change every phone is paired again. Prepared in the core, not in use yet.
+_Avoid_: Root certificate, certificate authority, server key
 
 ## Behaviour
 
@@ -75,6 +83,10 @@ _Avoid_: Sync, transfer, export
 **Routine**:
 A behaviour a person taught Pebbo in plain language, which Pebbo confirms, saves and then runs on its own.
 _Avoid_: Automation, rule, script
+
+**Timer**:
+A short countdown that anyone who speaks to a body starts there, and whose end that body says once. It belongs to nobody and is never stored.
+_Avoid_: Reminder (which belongs to a person), alarm, Home Assistant timer
 
 **Outbox**:
 The due reminders of one person that wait for their phone until the person acknowledges them, because Pebbo could not say them out loud, or said them and waits for the acknowledgement.

@@ -1,11 +1,32 @@
-import { APPROVAL_STATUSES, type Approval, type ApprovalStatus } from '@pebbo/contracts';
+import type { AppApproval, ApprovalStatus } from '@pebbo/contracts';
+import type { Messages } from '../i18n';
 
 /** What to show for a request. `unknown`: it ran, but nobody knows with what result. */
 export type ShownState = ApprovalStatus | 'unknown' | 'other';
 
-export function stateOf({ status, outcome }: Approval): ShownState {
-  if (!APPROVAL_STATUSES.includes(status)) return 'other';
+const KNOWN: Record<ApprovalStatus, true> = {
+  pending: true,
+  executing: true,
+  done: true,
+  failed: true,
+  denied: true,
+  revoked: true,
+  expired: true,
+  invalid: true,
+};
+
+export function stateOf({ status, outcome }: AppApproval): ShownState {
+  if (!Object.hasOwn(KNOWN, status)) return 'other';
   return status === 'failed' && outcome === 'interrupted' ? 'unknown' : status;
+}
+
+/** The text for a code of the core, if there is one. A later core can send others. */
+export const textFor = (texts: Record<string, string>, code: string): string | undefined => (Object.hasOwn(texts, code) ? texts[code] : undefined);
+
+/** What became of a request, with the reason if it became invalid. */
+export function resultOf(approval: AppApproval, t: Messages): string {
+  const state = stateOf(approval);
+  return (state === 'invalid' && textFor(t.approvals.invalid, approval.outcome)) || t.approvals.results[state];
 }
 
 /** Shows characters that are invisible or turn the direction of a text around, so nothing hides behind them. */

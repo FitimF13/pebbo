@@ -5,7 +5,10 @@ import { request, send } from './api';
 export interface ComputeDevice {
   id: number;
   name: string;
+  /** Empty while `needs_address` is set: the core never gives out an address it no longer accepts. */
   base_url: string;
+  /** An earlier version stored an address Pebbo no longer accepts. Pebbo does not use this computer until its address is entered again. */
+  needs_address?: boolean;
   model: string;
   position: number;
   reachable: boolean | null;
@@ -18,6 +21,7 @@ export const computeApi = {
   add: (name: string, baseUrl: string, model: string) =>
     request<ComputeDevice>('/compute', send('POST', { name, base_url: baseUrl, model })),
   moveUp: (id: number) => request<void>(`/compute/${id}`, send('PATCH', { position: -1 })),
+  setAddress: (id: number, baseUrl: string) => request<ComputeDevice>(`/compute/${id}/address`, send('PUT', { base_url: baseUrl })),
   remove: (id: number) => request<void>(`/compute/${id}`, send('DELETE')),
 };
 

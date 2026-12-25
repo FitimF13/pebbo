@@ -199,9 +199,10 @@ class Household:
         phone = self.store.redeem_phone_pairing(code, name, pairing, max_failed=1)
         if phone is None:
             raise RuntimeError("The simulated phone could not be paired.")
+        self.store.touch_phone(phone.id)  # Like the app, so that the pairing lasts for the whole run.
         return phone.id, person, pairing
 
-    async def _speak(self, text: str) -> int:
+    async def _speak(self, text: str, _allowed: Callable[[], bool]) -> int:
         self.spoken.append(text)
         return 1
 

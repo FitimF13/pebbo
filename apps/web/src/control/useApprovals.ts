@@ -1,7 +1,7 @@
-import type { Approval } from '@pebbo/contracts';
+import type { AppApproval } from '@pebbo/contracts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
-import { stateOf, type ShownState } from './approvalState';
+import { resultOf, stateOf, type ShownState } from './approvalState';
 import { CoreError } from './api';
 import { approvalsApi, DecisionUnclear } from './approvalsApi';
 import { useShell } from './shell';
@@ -28,15 +28,15 @@ export interface Problem {
 }
 
 export interface ApprovalsState {
-  resource: Resource<Approval[]>;
+  resource: Resource<AppApproval[]>;
   /** The requests as the core has them now. Missing while that is not known. */
-  current: Approval[] | undefined;
+  current: AppApproval[] | undefined;
   /** Decisions that are on their way. */
   sending: ReadonlySet<number>;
   /** By request, so what happens to one never hides what happened to another. */
   problems: ReadonlyMap<number, Problem>;
   /** What the core answered to decisions made here. */
-  answers: ReadonlyMap<number, Approval>;
+  answers: ReadonlyMap<number, AppApproval>;
   /** What became of it was already said in a notice. */
   announced: ReadonlySet<number>;
   /** Tells a request apart from the others without its content. */
@@ -118,7 +118,7 @@ export function useApprovals(): ApprovalsState {
           const answer = await approvalsApi.decide(id, approve);
           setAnswers((now) => new Map(now).set(id, answer));
           setAnnounced((now) => new Set(now).add(id));
-          announce(`${nameOf(id)}: ${t.approvals.results[stateOf(answer)]}`);
+          announce(`${nameOf(id)}: ${resultOf(answer, t)}`);
         } catch (error) {
           blocked.current.add(id);
           let kind: Problem['kind'] = error instanceof DecisionUnclear ? 'unclear' : 'refused';
@@ -154,7 +154,7 @@ export function useApprovals(): ApprovalsState {
       }
       const state = stateOf(request);
       if (state === 'pending' || state === problem.said) continue;
-      news.push(`${nameOf(id)}: ${t.approvals.results[state]}`);
+      news.push(`${nameOf(id)}: ${resultOf(request, t)}`);
       // A call that still runs has another result to come. That the core refused stays true.
       const settled = problem.kind === 'unclear' && state !== 'executing';
       next = settled ? without(next, id) : withPart(next, id, { said: state, hidden: problem.hidden || problem.kind === 'unclear' });

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View, type TextInputInstance } from 'react-native';
-import { SafeAreaView } from 'react-native-screens/experimental';
 import * as Haptics from 'expo-haptics';
 import type { Expression } from '@pebbo/contracts';
 import { useReducedMotion } from '../accessibility';
@@ -9,8 +8,9 @@ import { DueReminders } from '../components/DueReminders';
 import { Face } from '../components/Face';
 import { NativeButton } from '../components/NativeButton';
 import { Ring } from '../components/Ring';
+import { Screen } from '../components/Screen';
 import { AppText, Done, Muted, Title } from '../components/ui';
-import { useStrings } from '../i18n';
+import { useLatestStrings, useStrings } from '../i18n';
 import { useKeyboardOpen } from '../keyboard';
 import { useNotifications } from '../notifications';
 import { useReport, useSession } from '../session';
@@ -22,7 +22,8 @@ const EMOTION_MS = 6000;
 export function ChatScreen() {
   const theme = useTheme();
   const strings = useStrings();
-  const { client, credentials, announce } = useSession();
+  const latest = useLatestStrings();
+  const { client, person, demo, announce } = useSession();
   const report = useReport();
   const { reachable } = useNotifications();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -50,7 +51,7 @@ export function ChatScreen() {
       const reply = pebboMessage(await client.chat(message.text));
       setMessages((current) => appendMessages(current, reply.message));
       setExpression(reply.emotion);
-      announce(spoken('Pebbo', reply.message, strings.chat.done));
+      announce(spoken('Pebbo', reply.message, latest.current.chat.done));
     } catch (error) {
       const code = report(error);
       setMessages((current) => markFailed(current, message.id, code));
@@ -71,16 +72,33 @@ export function ChatScreen() {
     void send(myMessage(message.text));
   }
 
+  const suggestions = (
+    <View style={styles.suggestions}>
+      {strings.chat.suggestions.map((suggestion) => (
+        <NativeButton
+          key={suggestion}
+          kind="quiet"
+          wide
+          label={suggestion}
+          onPress={() => {
+            setText(suggestion);
+            input.current?.focus();
+          }}
+        />
+      ))}
+    </View>
+  );
+
   const status = thinking
     ? strings.chat.thinking
     : reachable
-      ? strings.chat.greeting(credentials.person.name)
+      ? strings.chat.greeting(person.name)
       : strings.chat.unreachable;
 
   return (
     <KeyboardAvoidingView behavior="padding" style={[styles.fill, { backgroundColor: theme.background }]}>
       {/* The native tab bar floats over the screen. While the keyboard covers it, its inset would be a gap. */}
-      <SafeAreaView edges={{ top: true, bottom: !keyboardOpen }} style={column}>
+      <Screen top bottom={!keyboardOpen} style={column}>
         <View style={styles.header}>
           {messages.length > 0 && <Face expression={expression} size={64} />}
           <View style={styles.headerText}>
@@ -103,23 +121,12 @@ export function ChatScreen() {
           ListEmptyComponent={
             <View style={styles.empty}>
               <Face expression={expression} size={150} />
-              <Muted centred>{strings.chat.empty}</Muted>
-              <View style={styles.suggestions}>
-                {strings.chat.suggestions.map((suggestion) => (
-                  <NativeButton
-                    key={suggestion}
-                    kind="quiet"
-                    wide
-                    label={suggestion}
-                    onPress={() => {
-                      setText(suggestion);
-                      input.current?.focus();
-                    }}
-                  />
-                ))}
-              </View>
+              <Muted centred>{demo ? strings.demo.chat : strings.chat.empty}</Muted>
+              {suggestions}
             </View>
           }
+          // The demo answers nothing else, so there they stay.
+          {...(demo && messages.length > 0 ? { ListFooterComponent: suggestions } : {})}
           renderItem={({ item }) => <Bubble message={item} onResend={thinking ? undefined : () => resend(item)} />}
         />
 
@@ -142,7 +149,7 @@ export function ChatScreen() {
           />
           <NativeButton icon="send" label={strings.chat.send} disabled={!text.trim() || thinking} onPress={submit} />
         </View>
-      </SafeAreaView>
+      </Screen>
     </KeyboardAvoidingView>
   );
 }

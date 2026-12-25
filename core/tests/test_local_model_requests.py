@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from loguru import logger
+from ports import silent_port
 
 from pebbo import netguard
 from pebbo.__main__ import main
@@ -200,12 +201,6 @@ def config(base_url: str) -> VoiceConfig:
     return VoiceConfig(llm_base_url=base_url, llm_model=MODEL, llm_base_model=BASE)
 
 
-def closed_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
 def test_the_model_is_created_once_and_never_replaced(ollama: Service, tmp_path: Path) -> None:
     settings = config(f"http://127.0.0.1:{ollama.port}/v1")
 
@@ -225,14 +220,14 @@ def test_a_model_on_another_computer_is_not_created_here(ollama: Service, tmp_pa
     worker = f"http://127.0.0.1:{ollama.port}/v1"
     ModelRouter(store, ComputeDevice(0, "Here", "", "", 0)).add("Worker", worker, BASE)
     store.close()
-    message = prepare_language_model(config(f"http://127.0.0.1:{closed_port()}/v1"), database)
+    message = prepare_language_model(config(f"http://127.0.0.1:{silent_port()}/v1"), database)
     assert "Another compute device" in message
     assert ("POST", "/api/create") not in ollama.requests
 
 
 def test_a_missing_ollama_or_base_model_is_explained(ollama: Service, tmp_path: Path) -> None:
     with pytest.raises(SetupError, match="No Ollama answers"):
-        prepare_language_model(config(f"http://127.0.0.1:{closed_port()}/v1"), tmp_path / "none")
+        prepare_language_model(config(f"http://127.0.0.1:{silent_port()}/v1"), tmp_path / "none")
 
     settings = config(f"http://127.0.0.1:{ollama.port}/v1")
     ollama.create_status = 500
@@ -273,7 +268,7 @@ def download(
 def test_the_speaker_model_is_kept_when_ollama_is_missing(
     download: Callable[[str], tuple[int, str]], ollama: Service, tmp_path: Path
 ) -> None:
-    code, output = download(f"http://127.0.0.1:{closed_port()}/v1")
+    code, output = download(f"http://127.0.0.1:{silent_port()}/v1")
 
     assert code == 1 and "No Ollama answers" in output and "Traceback" not in output
     assert [path.read_bytes() for path in (tmp_path / "instance" / "models").iterdir()] == [b"synthetic"]
@@ -327,7 +322,7 @@ def test_no_result_of_download_models_shows_credentials(
     elif result == "elsewhere":
         host = "worker.test"
     elif result == "no_ollama":
-        port = closed_port()
+        port = silent_port()
     elif result == "no_base":
         ollama.models = []
     elif result == "failed":

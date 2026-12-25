@@ -10,12 +10,14 @@ from pydantic import BaseModel, Field
 from pebbo import clock
 from pebbo.calendars.storage import CalendarSource, Occurrence, calendar_book
 from pebbo.calendars.sync import CalendarAddressError, CalendarSync, check_address
+from pebbo.calendars.times import appointment_times
 from pebbo.store import Store
 from pebbo.vault import NOT_STORED, VaultError
 
 
 class OccurrenceOut(BaseModel):
     event_id: int
+    version: str
     person_id: int | None
     source_id: int | None
     title: str
@@ -23,14 +25,20 @@ class OccurrenceOut(BaseModel):
     end: float | None
     all_day: bool
     recurring: bool
+    # Only when the start occurs twice in the household's time zone.
+    start_offset: str | None
+
+
+class ZoneOut(BaseModel):
+    time_zone: str
 
 
 class EventIn(BaseModel):
     person_id: int | None
     title: str = Field(min_length=1, max_length=200)
-    # Local date (JJJJ-MM-TT) for a whole day, or local date and time (JJJJ-MM-TTTHH:MM).
-    start: str = Field(min_length=10, max_length=25)
-    end: str | None = Field(default=None, max_length=25)
+    # Local date (YYYY-MM-DD) for a whole day, or local date and time (YYYY-MM-DDTHH:MM).
+    start: str = Field(min_length=10, max_length=32)
+    end: str | None = Field(default=None, max_length=32)
 
 
 class SourceOut(BaseModel):
@@ -60,8 +68,13 @@ class SyncOut(BaseModel):
 
 
 def _occurrence(occurrence: Occurrence) -> OccurrenceOut:
+    offset = None
+    if not occurrence.all_day and clock.is_repeated_time(occurrence.start):
+        compact = occurrence.start.strftime("%z")
+        offset = f"{compact[:3]}:{compact[3:]}"
     return OccurrenceOut(
         event_id=occurrence.event.id,
+        version=occurrence.event.version if occurrence.event.source_id is None else "",
         person_id=occurrence.event.person_id,
         source_id=occurrence.event.source_id,
         title=occurrence.title,
@@ -69,6 +82,7 @@ def _occurrence(occurrence: Occurrence) -> OccurrenceOut:
         end=occurrence.end.timestamp() if occurrence.end else None,
         all_day=occurrence.all_day,
         recurring=bool(occurrence.event.rrule),
+        start_offset=offset,
     )
 
 
@@ -85,17 +99,6 @@ def _source(source: CalendarSource) -> SourceOut:
     )
 
 
-def _moment(value: str) -> tuple[datetime, bool]:
-    zone = clock.timezone()
-    try:
-        if len(value.strip()) == 10:
-            return datetime.combine(date.fromisoformat(value.strip()), time(), zone), True
-        moment = datetime.fromisoformat(value.strip())
-    except ValueError as error:
-        raise HTTPException(400, "Datum oder Uhrzeit stimmen nicht.") from error
-    return (moment if moment.tzinfo else moment.replace(tzinfo=zone)), False
-
-
 def calendar_router(store: Store, sync: CalendarSync) -> APIRouter:
     router = APIRouter(prefix="/api/control/calendar")
     book = calendar_book(store)
@@ -110,36 +113,44 @@ def calendar_router(store: Store, sync: CalendarSync) -> APIRouter:
             raise HTTPException(404, "Diesen Kalender gibt es nicht mehr.")
         return source
 
+    @router.get("/zone")
+    def zone() -> ZoneOut:
+        """The household's time zone, in which every appointment is entered and shown."""
+        return ZoneOut(time_zone=clock.timezone().key)
+
     @router.get("/events")
-    def events(days: int = 14) -> list[OccurrenceOut]:
-        start = datetime.combine(clock.now().date(), time(), clock.timezone())
-        end = start + timedelta(days=max(1, min(days, 366)))
-        return [_occurrence(o) for o in book.occurrences(start, end)]
+    def events(days: int = 14, day: date | None = None) -> list[OccurrenceOut]:
+        if day in (date.min, date.max):
+            raise HTTPException(400, "Dieses Datum kann ich nicht anzeigen.")
+        try:
+            start = datetime.combine(day or clock.now().date(), time(), clock.timezone())
+            end = start + timedelta(days=1 if day else max(1, min(days, 366)))
+            return [_occurrence(o) for o in book.occurrences(start, end)]
+        except OverflowError as error:
+            # Next to the first and last day there is, times in UTC leave the calendar.
+            raise HTTPException(400, "Dieses Datum kann ich nicht anzeigen.") from error
 
     @router.post("/events", status_code=201)
     def add_event(body: EventIn) -> OccurrenceOut:
         require_person(body.person_id)
-        start, all_day = _moment(body.start)
-        end = _moment(body.end)[0] if body.end else None
-        if all_day:
-            end = start + timedelta(days=1)
-        elif end is None or end <= start:
-            end = start + timedelta(hours=1)
+        try:
+            start, end, all_day = appointment_times(body.start, body.end, clock.timezone())
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
         event = book.add_event(body.person_id, body.title, start, end, all_day=all_day)
-        found = book.occurrences(start, end + timedelta(seconds=1))
-        match = next((o for o in found if o.event.id == event.id), None)
-        if match is None:
-            raise HTTPException(500, "Der Termin konnte nicht gelesen werden.")
-        return _occurrence(match)
+        return _occurrence(Occurrence(event, start, end))
 
     @router.delete("/events/{event_id}", status_code=204)
-    def delete_event(event_id: int) -> None:
+    def delete_event(event_id: int, version: str | None = None, entire_series: bool = False) -> None:
         event = book.event(event_id)
         if event is None:
             raise HTTPException(404, "Diesen Termin gibt es nicht mehr.")
         if event.source_id is not None:
             raise HTTPException(400, "Termine aus einem abonnierten Kalender sind nur lesbar.")
-        book.delete_event(event_id)
+        if event.rrule and (not entire_series or version is None):
+            raise HTTPException(400, "Bitte bestätige das Löschen der ganzen Serie.")
+        if not book.delete_event(event_id, version=event.version if version is None else version):
+            raise HTTPException(409, "Dieser Termin hat sich geändert. Bitte prüfe ihn noch einmal.")
 
     @router.get("/sources")
     def sources() -> list[SourceOut]:

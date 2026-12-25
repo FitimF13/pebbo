@@ -7,6 +7,7 @@ import importlib
 import json
 import sys
 import threading
+import time
 import wave
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +19,7 @@ import pytest
 from aiortc import RTCPeerConnection
 from aiortc.rtcicetransport import RTCIceGatherer
 from clients import local_client as on_this_computer
+from ports import silent_port
 
 from pebbo.app import create_app
 from pebbo.store import Store
@@ -191,7 +193,7 @@ def test_requests_follow_no_redirect(core: tuple[str, list[str]], monkeypatch: p
         asyncio.run(local_client.request_json("http://192.0.2.10:8100", "/api/control/people"))
     # Nothing listening is told apart from a core that answers with an error.
     with pytest.raises(local_client.Unreachable):
-        asyncio.run(local_client.request_json(f"http://127.0.0.1:{own_core.free_port()}", "/health"))
+        asyncio.run(local_client.request_json(f"http://127.0.0.1:{silent_port()}", "/health"))
 
 
 def test_the_end_to_end_tool_checks_the_address_before_it_does_anything(
@@ -542,6 +544,7 @@ class Core(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        self.note()
         if self.path == "/api/control/instances":
             self.answer({"name": name, "address": "", "peers": [], "handoffs": []})
         elif self.path == "/api/control/people":
@@ -550,16 +553,25 @@ class Core(BaseHTTPRequestHandler):
             self.answer([])
 
     def do_POST(self):
-        log.write(self.path + "\\n")
-        log.flush()
+        self.note()
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         self.answer({"id": 1, "name": "Sara", "role": "owner"}, 201)
+
+    def note(self):
+        log.write(self.command + " " + self.path + "\\n")
+        log.flush()
 
     def log_message(self, *arguments):
         return None
 
-HTTPServer(("127.0.0.1", int(os.environ["PEBBO_PORT"])), Core).serve_forever()
+HTTPServer.allow_reuse_address = False  # On Windows it would let others bind the same port.
+server = HTTPServer(("127.0.0.1", 0), Core)
+ports = os.path.join(os.environ["PEBBO_DATA_DIR"], "ports")
+with open(ports, "w") as file:
+    print(server.server_port, os.environ["PEBBO_PORT"], file=file)
+server.serve_forever()
 """
+PROOF = ["GET /api/control/instances", "GET /api/control/people", "GET /api/control/voice-claims"]
 
 
 def stand_in(tmp_path: Path, kind: str = "ours", people: str = "[]") -> list[str]:
@@ -569,9 +581,32 @@ def stand_in(tmp_path: Path, kind: str = "ours", people: str = "[]") -> list[str
     return [sys.executable, str(script), kind, people]
 
 
-def changes(core: Any) -> list[str]:
-    log = core.data_dir / "requests.log"
-    return log.read_text(encoding="utf-8").split() if log.exists() else []
+def at_its_own_port(core: Any) -> Any:
+    """Turn the tool to the port its stand-in holds, before anything is asked there.
+
+    The port ``own_core.start`` chose is free until the child binds it, so another program could
+    get it first. The stand-in lets the system choose one, keeps it until it ends and only then
+    writes it down.
+    """
+    ports = core.data_dir / "ports"
+    deadline = time.monotonic() + 30
+    try:
+        # Wait for the whole line. Windows can refuse to open a file that was just renamed into place.
+        while not (ports.exists() and ports.read_text(encoding="utf-8").endswith("\n")):
+            assert core.process.poll() is None and time.monotonic() < deadline, core.log.read_text("utf-8")
+            time.sleep(0.01)
+        held, given = ports.read_text(encoding="utf-8").split()
+        assert core.url == f"http://127.0.0.1:{given}"  # The child was told the address the tool uses.
+    except BaseException:
+        own_core.stop(core)
+        raise
+    core.url = f"http://127.0.0.1:{held}"
+    return core
+
+
+def requests(core: Any) -> list[str]:
+    """Everything the stand-in of this core was asked. An answer from elsewhere is missing here."""
+    return list((core.data_dir / "requests.log").read_text(encoding="utf-8").splitlines())
 
 
 def test_the_latency_tool_starts_a_fresh_core_of_its_own(tmp_path: Path) -> None:
@@ -579,16 +614,18 @@ def test_the_latency_tool_starts_a_fresh_core_of_its_own(tmp_path: Path) -> None
     model.write_bytes(b"a public model")
     run_dir = own_core.fresh_folder(tmp_path / "run")
     core = own_core.start(run_dir, model, stand_in(tmp_path))
+    # On this computer, never on the port of a normal Pebbo, in a data directory made for it.
+    chosen = core.url
+    at_its_own_port(core)
     try:
         asyncio.run(own_core.ready(core, timeout=30))
 
-        # On this computer, never on the port of a normal Pebbo, in a data directory made for it.
-        assert core.url.startswith("http://127.0.0.1:") and not core.url.endswith(":8100")
+        assert chosen.startswith("http://127.0.0.1:") and not chosen.endswith(":8100")
         assert core.data_dir == run_dir / "data" and core.log == run_dir / "core.log"
         assert (core.data_dir / "models" / "speaker.onnx").read_bytes() == b"a public model"
         assert core.name.startswith("pebbo-test-run-") and len(core.name) > 40
         assert asyncio.run(voice_latency.become_owner(core)) == 1
-        assert changes(core) == ["/api/control/people"]
+        assert requests(core) == [*PROOF, *PROOF, "POST /api/control/people"]
     finally:
         own_core.stop(core)
     assert core.process.poll() is not None  # The tool ends what it started.
@@ -616,15 +653,18 @@ def test_the_latency_tool_changes_nothing_in_a_core_that_is_not_its_fresh_one(
     tmp_path: Path, kind: str, people: str
 ) -> None:
     core = own_core.start(own_core.fresh_folder(tmp_path / "run"), None, stand_in(tmp_path, kind, people))
+    at_its_own_port(core)
+    reason = "is not the core started" if kind == "another" else "already knows people"
     try:
-        with pytest.raises(own_core.NotOurCore):
+        with pytest.raises(own_core.NotOurCore, match=reason):
             asyncio.run(own_core.ready(core, timeout=30))
-        with pytest.raises(own_core.NotOurCore):
+        with pytest.raises(own_core.NotOurCore, match=reason):
             asyncio.run(voice_latency.become_owner(core))
         if kind == "another":
-            with pytest.raises(own_core.NotOurCore):
+            with pytest.raises(own_core.NotOurCore, match=reason):
                 asyncio.run(voice_latency.confirm_voice(core, 1))
-        assert changes(core) == []
+        # Each refusal rests on what this stand-in answered, and nothing was changed.
+        assert requests(core) == (PROOF[:1] * 3 if kind == "another" else PROOF * 2)
     finally:
         own_core.stop(core)
 
@@ -660,7 +700,7 @@ def test_the_run_stops_its_core_also_when_it_fails(tmp_path: Path, monkeypatch: 
     real = voice_latency.start
 
     def start(*arguments: Any) -> Any:
-        started.append(real(*arguments))
+        started.append(at_its_own_port(real(*arguments)))
         return started[-1]
 
     async def measure(*_arguments: Any) -> dict[str, Any]:
@@ -673,6 +713,7 @@ def test_the_run_stops_its_core_also_when_it_fails(tmp_path: Path, monkeypatch: 
     with pytest.raises(RuntimeError, match="synthetic"):
         asyncio.run(voice_latency.run(run_dir, {}, None, 1, False, stand_in(tmp_path)))
     assert len(started) == 1 and started[0].process.poll() is not None
+    assert requests(started[0]) == PROOF
 
 
 def test_only_the_voice_request_the_run_made_itself_is_confirmed(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { MESSAGES } from '../i18n';
 import { button, clickAndConfirm, confirm, mockCore, press, refuse, renderPanel } from '../test/core';
 import type { Person } from './api';
@@ -18,6 +18,8 @@ const routine = {
   waiting_for_owner: false,
   cooldown_minutes: 15,
   daily_limit: 6,
+  trigger: { type: 'time', at: '07:00', weekdays: [] as number[] },
+  conditions: [] as object[],
   created_at: 0,
   last_run_at: null,
 };
@@ -51,7 +53,7 @@ const responses: Record<string, unknown> = {
   ],
   'POST /routines/1/test': { say: 'Wenn «Guten Morgen» jetzt liefe, würde ich «Guten Morgen» sagen.', run: {} },
   '/calendar/events?days=14': [
-    { event_id: 3, person_id: 1, source_id: null, title: 'Zahnarzt', start: 1795500000, end: null, all_day: false, recurring: false },
+    { event_id: 3, version: 'local', person_id: 1, source_id: null, title: 'Zahnarzt', start: 1795500000, end: null, all_day: false, recurring: false },
     { event_id: 4, person_id: null, source_id: 8, title: 'Schulfest', start: 1795500000, end: null, all_day: true, recurring: false },
   ],
   '/calendar/sources': [
@@ -243,6 +245,28 @@ test('marks what Pebbo wrote in German when the interface is English', async () 
   expect(within(runs).getByText('sage ich «Guten Morgen»').lang).toBe('de');
 });
 
+test.each([
+  ['de', 'jeden Tag', 'am Montag und Samstag'],
+  ['en', 'every day', 'on Monday and Saturday'],
+] as const)('says in %s on which days each kind of routine runs', async (language, everyDay, someDays) => {
+  const days = { type: 'weekday', days: [0, 5] };
+  const kinds: [string, object, object[], string | undefined][] = [
+    ['A', { type: 'arrive', who: 1 }, [{ type: 'nobody_home' }], everyDay],
+    ['B', { type: 'leave', who: 1 }, [days], someDays],
+    ['C', { type: 'device', entity: 'sensor.door' }, [], everyDay],
+    ['D', { type: 'time', at: '07:00', weekdays: [0, 5] }, [], someDays],
+    ['E', { type: 'sunset', offset_minutes: 0, weekdays: [0, 2, 5] }, [days], someDays],
+    // The start can fall on the day after the sunset, so the two selections cannot be combined here.
+    ['F', { type: 'sunset', offset_minutes: 240, weekdays: [0] }, [{ type: 'weekday', days: [1] }], undefined],
+  ];
+  const routines = kinds.map(([name, trigger, conditions], id) => ({ ...routine, id, version: name, name, status: 'active', description: name, trigger, conditions }));
+  mockCore({ ...responses, '/routines': routines });
+  const { container } = renderPanel(<Routines people={people} />, language);
+  await waitFor(() => expect(container.querySelectorAll('.entry-meta')).toHaveLength(kinds.length));
+  const shown = [...container.querySelectorAll('.entry-meta')].map((line) => line.textContent?.split(' · ')[1]);
+  expect(shown).toEqual(kinds.map(([, , , text]) => text));
+});
+
 test('explains empty routines and calendars', async () => {
   mockCore();
   renderPanel(
@@ -254,6 +278,220 @@ test('explains empty routines and calendars', async () => {
   expect(await screen.findByText('Noch keine Routinen')).toBeDefined();
   expect(await screen.findByText('Keine Termine in den nächsten zwei Wochen.')).toBeDefined();
   expect(screen.getByText('Noch keine Kalender abonniert.')).toBeDefined();
+});
+
+test('selects a day outside the default agenda and removes only the chosen appointment', async () => {
+  const event = { person_id: 1, source_id: null, title: 'Training', start: 1802509200, end: null, all_day: false, recurring: false };
+  const core = mockCore({
+    ...responses,
+    '/calendar/events?day=2027-02-13': [{ ...event, event_id: 6, version: 'first' }, { ...event, event_id: 7, version: 'second' }],
+  });
+  renderPanel(<Calendar people={people} />);
+  await screen.findByText('Zahnarzt');
+  fireEvent.change(screen.getByLabelText('Tag anzeigen'), { target: { value: '2027-02-13' } });
+  const buttons = await screen.findAllByRole('button', { name: 'Löschen: Training' });
+  expect(buttons).toHaveLength(2);
+  expect(screen.queryByText('Zahnarzt')).toBeNull();
+  fireEvent.click(buttons[1]!);
+  confirm('Löschen');
+  await core.received('DELETE', '/calendar/events/7?version=second');
+  expect(core.calls.filter((call) => call.method === 'DELETE')).toHaveLength(1);
+  fireEvent.change(screen.getByLabelText('Tag anzeigen'), { target: { value: '' } });
+  expect(await screen.findByText('Zahnarzt')).toBeDefined();
+});
+
+test('asks explicitly before removing an entire local series', async () => {
+  const series = { event_id: 9, version: 'weekly', person_id: 1, source_id: null, title: 'Training', start: 1802509200, end: null, all_day: false, recurring: true };
+  const core = mockCore({ '/calendar/events?days=14': [series] });
+  renderPanel(<Calendar people={people} />);
+  await screen.findByText('Training');
+  press('Löschen: Training');
+  expect(screen.getByRole('alertdialog').textContent).toContain('ganze Serie');
+  confirm('Löschen');
+  await core.received('DELETE', '/calendar/events/9?version=weekly&entire_series=true');
+});
+
+test.each([
+  ['de', 'Kalender: Dieser Termin hat sich geändert. Bitte prüfe ihn noch einmal.'],
+  ['en', 'Calendar: This appointment has changed. Please check it again.'],
+] as const)('offers in %s a way to a day beyond the agenda and explains a refused deletion', async (language, said) => {
+  const { calendar, common } = MESSAGES[language];
+  const event = { event_id: 6, version: 'old', person_id: 1, source_id: null, title: 'Training', start: 1802509200, end: null, all_day: false, recurring: false };
+  const core = mockCore({ '/calendar/events?days=14': [], '/calendar/events?day=2027-02-13': [event], '/calendar/events?day=2027-02-14': [] });
+  core.answers['DELETE /calendar/events/6?version=old'] = refuse(409, 'Dieser Termin hat sich geändert. Bitte prüfe ihn noch einmal.');
+  renderPanel(<Calendar people={people} />, language);
+  expect(await screen.findByText(calendar.empty)).toBeDefined();
+  const day = screen.getByLabelText(calendar.showDay);
+  fireEvent.change(day, { target: { value: '2027-02-14' } });
+  expect(await screen.findByText(calendar.emptyDay)).toBeDefined();
+  fireEvent.change(day, { target: { value: '2027-02-13' } });
+  fireEvent.click(await screen.findByRole('button', { name: `${common.delete}: Training` }));
+  expect(screen.getByRole('alertdialog').textContent).toContain(calendar.deleteQuestion('Training'));
+  confirm(common.delete);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toBe(said);
+  // Translated, so nothing is quoted in German.
+  expect(alert.querySelector('[lang]')).toBeNull();
+});
+
+test.each(['de', 'en'] as const)('explains in %s that a whole series needs a confirmation', async (language) => {
+  const { common } = MESSAGES[language];
+  const event = { event_id: 6, version: 'old', person_id: 1, source_id: null, title: 'Training', start: 1802509200, end: null, all_day: false, recurring: false };
+  const core = mockCore({ '/calendar/events?days=14': [event] });
+  // The appointment became a series after this page had shown it.
+  core.answers['DELETE /calendar/events/6?version=old'] = refuse(400, 'Bitte bestätige das Löschen der ganzen Serie.');
+  renderPanel(<Calendar people={people} />, language);
+  fireEvent.click(await screen.findByRole('button', { name: `${common.delete}: Training` }));
+  confirm(common.delete);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toBe(
+    { de: 'Kalender: Bitte bestätige das Löschen der ganzen Serie.', en: 'Calendar: Please confirm that the whole series is to be deleted.' }[language],
+  );
+  expect(alert.querySelector('[lang]')).toBeNull();
+});
+
+test('a day the core refuses shows no appointments of another day', async () => {
+  const core = mockCore(responses);
+  core.answers['/calendar/events?day=0001-01-01'] = refuse(400, 'Dieses Datum kann ich nicht anzeigen.');
+  renderPanel(<Calendar people={people} />);
+  await screen.findByText('Zahnarzt');
+  fireEvent.change(screen.getByLabelText('Tag anzeigen'), { target: { value: '0001-01-01' } });
+  expect(await screen.findByText(new RegExp(MESSAGES.de.common.notRefreshed))).toBeDefined();
+  expect(screen.queryByText('Zahnarzt')).toBeNull();
+  // The way back stays.
+  fireEvent.change(screen.getByLabelText('Tag anzeigen'), { target: { value: '' } });
+  expect(await screen.findByText('Zahnarzt')).toBeDefined();
+});
+
+describe('the agenda in a browser outside the household time zone', () => {
+  const at = (moment: string) => Date.parse(moment) / 1000;
+  let id = 0;
+  const appointment = (title: string, start: string, more: object = {}) => ({
+    event_id: ++id,
+    person_id: 1,
+    source_id: null,
+    title,
+    start: at(start),
+    end: null,
+    all_day: false,
+    recurring: false,
+    start_offset: null,
+    ...more,
+  });
+  const subscribed = { person_id: null, source_id: 8 };
+
+  /** What the agenda shows, day by day: the heading and then each time with its title and details. */
+  const agenda = () =>
+    screen
+      .getAllByRole('region', { name: /^(Termine|Appointments): / })
+      .map((day) => [
+        within(day).getByRole('heading').textContent,
+        ...within(day)
+          .getAllByRole('listitem')
+          .map((entry) => [...entry.querySelectorAll('.when, .entry-title, .entry-meta')].map((part) => part.textContent!.trim()).join(' | ')),
+      ]);
+
+  /** Shows these appointments of a household in one zone to a browser in another one. */
+  async function show(browser: string, household: string, events: { title: string }[], language: 'de' | 'en' = 'de') {
+    vi.stubEnv('TZ', browser);
+    expect(new Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(browser);
+    const core = mockCore({ '/calendar/zone': { time_zone: household }, '/calendar/events?days=14': events });
+    renderPanel(<Calendar people={people} />, language);
+    await screen.findByRole('form', { name: MESSAGES[language].calendar.addTitle });
+    return core;
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  test('own and subscribed appointments share the household time and day', async () => {
+    await show('Pacific/Honolulu', 'Europe/Zurich', [
+      appointment('Ausflug', '2027-11-10T00:00:00+01:00', { all_day: true }),
+      appointment('Ferien', '2027-11-10T00:00:00+01:00', { all_day: true, ...subscribed }),
+      appointment('Zahnarzt', '2027-11-10T10:00:00+01:00'),
+      appointment('Schulfest', '2027-11-10T10:00:00+01:00', subscribed),
+      appointment('Nachtzug', '2027-11-11T00:15:00+01:00', subscribed),
+    ]);
+    expect(agenda()).toEqual([
+      [
+        'Mittwoch, 10. November',
+        'Ganztägig | Ausflug | Alex',
+        'Ganztägig | Ferien | Haushalt · abonniert',
+        '10:00 | Zahnarzt | Alex',
+        '10:00 | Schulfest | Haushalt · abonniert',
+      ],
+      ['Donnerstag, 11. November', '00:15 | Nachtzug | Haushalt · abonniert'],
+    ]);
+  });
+
+  test('a late whole day does not come before earlier appointments', async () => {
+    // The core sends whole days first.
+    await show('UTC', 'Europe/Zurich', [
+      appointment('Ferien', '2027-11-10T00:00:00+01:00', { all_day: true, ...subscribed }),
+      appointment('Ausflug', '2027-11-12T00:00:00+01:00', { all_day: true }),
+      appointment('Zahnarzt', '2027-11-04T09:00:00+01:00'),
+      appointment('Kurs', '2027-11-10T00:30:00+01:00'),
+      appointment('Coiffeur', '2027-11-11T09:00:00+01:00'),
+    ]);
+    expect(agenda()).toEqual([
+      ['Donnerstag, 4. November', '09:00 | Zahnarzt | Alex'],
+      ['Mittwoch, 10. November', 'Ganztägig | Ferien | Haushalt · abonniert', '00:30 | Kurs | Alex'],
+      ['Donnerstag, 11. November', '09:00 | Coiffeur | Alex'],
+      ['Freitag, 12. November', 'Ganztägig | Ausflug | Alex'],
+    ]);
+  });
+
+  test.each([
+    ['Europe/Zurich', '2027-10-31', '02:30', '+02:00', '+01:00', 'Sonntag, 31. Oktober'],
+    ['Australia/Lord_Howe', '2027-04-04', '01:45', '+11:00', '+10:30', 'Sonntag, 4. April'],
+  ])('both occurrences of a repeated time in %s stay apart and in order', async (zone, day, time, first, second, title) => {
+    await show('America/New_York', zone, [
+      appointment('Kurs', `${day}T${time}:00${first}`, { start_offset: first }),
+      appointment('Schulfest', `${day}T${time}:00${second}`, { start_offset: second, ...subscribed }),
+      appointment('Brunch', `${day}T10:00:00${second}`),
+    ]);
+    expect(agenda()).toEqual([
+      [title, `${time} | Kurs | Alex · UTC${first}`, `${time} | Schulfest | Haushalt · UTC${second} · abonniert`, '10:00 | Brunch | Alex'],
+    ]);
+  });
+
+  test.each([
+    ['de', 'Pacific/Kiritimati', '2027-11-03T12:00:00Z', '2027-11-03'],
+    ['en', 'America/New_York', '2027-11-03T23:30:00Z', '2027-11-04'],
+  ] as const)('suggests in %s the household day and names its zone, also without appointments', async (language, browser, now, day) => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(now));
+    const core = await show(browser, 'Europe/Zurich', [], language);
+    const { calendar } = MESSAGES[language];
+    expect((screen.getByLabelText(calendar.date) as HTMLInputElement).value).toBe(day);
+    expect(screen.getByText(calendar.zone('Europe/Zurich'))).toBeDefined();
+    fireEvent.change(screen.getByLabelText(calendar.what), { target: { value: 'Coiffeur' } });
+    fireEvent.click(button(calendar.submit));
+    await core.received('POST', '/calendar/events', { person_id: 1, title: 'Coiffeur', start: day });
+  });
+
+  test('says nothing about the zone when browser and household share it', async () => {
+    await show('Europe/Zurich', 'Europe/Zurich', []);
+    expect(screen.queryByText(MESSAGES.de.calendar.zone('Europe/Zurich'))).toBeNull();
+  });
+
+  test.each([
+    ['de', 'Kalender: Diese Uhrzeit gibt es an diesem Tag zweimal. Bitte wähle eine andere.'],
+    ['en', 'Calendar: This time occurs twice on that day. Please choose another one.'],
+  ] as const)('explains a repeated time in %s with something the form can do', async (language, said) => {
+    const core = await show('UTC', 'Europe/Zurich', [], language);
+    core.answers['POST /calendar/events'] = refuse(
+      400,
+      'Diese Uhrzeit gibt es zweimal. Bitte gib den UTC-Versatz an oder wähle eine andere.',
+    );
+    const { calendar } = MESSAGES[language];
+    fireEvent.change(screen.getByLabelText(calendar.what), { target: { value: 'Coiffeur' } });
+    fireEvent.click(button(calendar.submit));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe(said);
+    // Translated, so nothing is quoted in German.
+    expect(alert.querySelector('[lang]')).toBeNull();
+  });
 });
 
 test('shows appointments and keeps external calendars off until allowed', async () => {
@@ -278,5 +516,5 @@ test('shows appointments and keeps external calendars off until allowed', async 
   await core.received('POST', '/calendar/events', { person_id: 1, title: 'Coiffeur', start: '2026-12-24T09:30' });
 
   clickAndConfirm('Löschen: Zahnarzt');
-  await core.received('DELETE', '/calendar/events/3');
+  await core.received('DELETE', '/calendar/events/3?version=local');
 });

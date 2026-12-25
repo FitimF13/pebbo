@@ -1,23 +1,31 @@
 /**
  * The app's tabs with the platforms' own tab bar and header: UITabBarController and
  * UINavigationBar on iOS, Material's bottom navigation and toolbar on Android (decision 102).
- * A new area of the app, such as approvals, is one more entry in `TABS`.
+ * A new area of the app is one more entry in `TABS`. Both platforms show five at most.
  */
 import type { ComponentType } from 'react';
 import { Platform } from 'react-native';
 import { DarkTheme, DefaultTheme, NavigationContainer, type Theme as NavigationTheme } from '@react-navigation/native';
 import { createNativeBottomTabNavigator, type NativeBottomTabNavigationOptions } from '@react-navigation/bottom-tabs/unstable';
+import { useApprovals } from './approvals';
 import { PLATFORM_ICONS } from './components/platformIcons';
 import { useStrings } from './i18n';
 import type { Strings } from './i18n/de';
 import { useNotifications } from './notifications';
+import { ApprovalsScreen } from './screens/ApprovalsScreen';
 import { ChatScreen } from './screens/ChatScreen';
 import { MemoriesScreen } from './screens/MemoriesScreen';
 import { RemindersScreen } from './screens/RemindersScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { useTheme, type Theme } from './theme';
 
-export type TabParams = { Chat: undefined; Reminders: undefined; Memories: undefined; Settings: undefined };
+export type TabParams = {
+  Chat: undefined;
+  Reminders: undefined;
+  Approvals: undefined;
+  Memories: undefined;
+  Settings: undefined;
+};
 
 interface TabEntry {
   name: keyof TabParams;
@@ -31,6 +39,7 @@ interface TabEntry {
 const TABS: TabEntry[] = [
   { name: 'Chat', title: 'chat', icon: 'chat', component: ChatScreen, header: false },
   { name: 'Reminders', title: 'reminders', icon: 'bell', component: RemindersScreen, header: true },
+  { name: 'Approvals', title: 'approvals', icon: 'approval', component: ApprovalsScreen, header: true },
   { name: 'Memories', title: 'memories', icon: 'memory', component: MemoriesScreen, header: true },
   { name: 'Settings', title: 'settings', icon: 'settings', component: SettingsScreen, header: true },
 ];
@@ -40,7 +49,10 @@ const Tab = createNativeBottomTabNavigator<TabParams>();
 export function Navigation() {
   const theme = useTheme();
   const strings = useStrings();
-  const { pending } = useNotifications();
+  const badges: Partial<Record<keyof TabParams, number>> = {
+    Reminders: useNotifications().pending.length,
+    Approvals: useApprovals().waiting,
+  };
   return (
     <NavigationContainer theme={navigationTheme(theme)}>
       <Tab.Navigator screenOptions={screenOptions(theme)}>
@@ -56,7 +68,7 @@ export function Navigation() {
                 Platform.OS === 'ios'
                   ? { type: 'sfSymbol', name: PLATFORM_ICONS[icon].ios }
                   : { type: 'image', source: PLATFORM_ICONS[icon].android },
-              ...(name === 'Reminders' && pending.length > 0 ? { tabBarBadge: pending.length } : {}),
+              ...(badges[name] ? { tabBarBadge: badges[name] } : {}),
             }}
           />
         ))}
@@ -76,7 +88,7 @@ function screenOptions(theme: Theme): NativeBottomTabNavigationOptions {
       ...shared,
       tabBarInactiveTintColor: theme.muted,
       tabBarActiveIndicatorColor: theme.soft,
-      // With four tabs Material hides the labels of the others. Icons alone are guesswork.
+      // With more than three tabs Material hides the labels of the others. Icons alone are guesswork.
       tabBarLabelVisibilityMode: 'labeled',
       headerStyle: { backgroundColor: theme.background },
     };
