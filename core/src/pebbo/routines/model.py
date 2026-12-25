@@ -366,7 +366,10 @@ def _days_in(text: str) -> set[int]:
 def _names_a_day(value: Any) -> bool:
     """Whether a value names a day of the week anywhere, also inside a list, an object or a sentence."""
     if isinstance(value, dict):
-        return any(_is_day_field(field) or _names_a_day(inner) for field, inner in value.items())
+        return any(
+            (_is_day_field(field) and not _counts_days(field, inner)) or _names_a_day(inner)
+            for field, inner in value.items()
+        )
     if isinstance(value, list):
         return any(_names_a_day(item) for item in value)
     return isinstance(value, str) and bool(_days_in(value))
@@ -377,6 +380,11 @@ def _is_day_field(field: str) -> bool:
         return False  # "max_per_day" is about how often, not when.
     words = split_words(field)
     return bool(_DAY_WORD.search(words)) or _names_a_day(words)
+
+
+def _counts_days(field: str, value: Any) -> bool:
+    """Whether a field only counts the days, as ``days_per_week`` does. The number is compared with them."""
+    return names_days_a_week(field) and str(number_word(value)).strip().isdecimal()
 
 
 def _allows_every_day(value: Any) -> bool:
@@ -412,8 +420,8 @@ def _only_repeats(field: str, value: Any, understood: set[int], *, words: bool) 
         except RoutineError:
             return False
         return bool(days) and days == understood
-    if names_days_a_week(field) and str(number_word(value)).strip().isdecimal():
-        return True  # The number was compared with the days before.
+    if _counts_days(field, value):
+        return True
     if not words or not isinstance(value, str) or _is_day_field(field) or not _JUST_DAYS.fullmatch(value):
         return False
     named = [_NAMED_DAYS.get(word.lower(), set()) for word in re.findall(r"\w+", value)]

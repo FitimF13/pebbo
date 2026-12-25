@@ -6,8 +6,9 @@ still writes it somewhere. :func:`limits_in` recognises it there by the name of 
 The words of the calendar are lists. What makes a limit of them is the form: "nicht an ...", "nur im ...",
 "bis ...". A field that merely mentions one is ordinary text: "Licht für die Feiertage" limits nothing.
 
-The patterns see folded text: small letters, no umlauts, and spaces for underscores and hyphens. Only a
-compound such as "August-Ordner" becomes one word, and the month "May" becomes "mai".
+The patterns see folded text: small letters, no umlauts, and spaces for underscores and hyphens. Only
+"14-täglich" and compounds of the calendar such as "August-Ordner" become one word, the latter not where a
+text can only say when. The month "May" becomes "mai".
 """
 
 from __future__ import annotations
@@ -167,7 +168,7 @@ _LENGTH = re.compile(
 _FREE_DAY = (
     r"(?:\w*(?:ferien|feiertag|urlaub|brueckentag)(?:s|en?|tage?n?|zeit|wochen?)?"
     r"|weihnacht(?:en|stage?n?)|heilig ?abend|silvester|neujahr(?:stage?n?)?|karfreitag"
-    r"|christi himmelfahrt|(?<=\ban )auffahrt|(?:oster|pfingst)(?:n|en|sonntag|montag|tage?n?)"
+    r"|christi himmelfahrt|(?<=\ban )auffahrt|(?:oster|pfingst)(?:n|en| ?(?:sonntag|montag|tage?n?))"
     r"|holidays?|vacations?|christmas|easter|new year)\b"
 )
 _SHORT_MONTH = r"(?:jan|feb|maer|mar|apr|jun|jul|aug|sept?|o[kc]t|nov|de[zc])\b\.?"
@@ -181,11 +182,13 @@ _DAY_NUMBER = r"(?:0?[1-9]|[12][0-9]|3[01])"
 _DAY_ENDING = r"(?:\.|st|nd|rd|th)?"
 _MONTH_NUMBER = r"(?:0?[1-9]|1[0-2])"
 _DATE_MONTH = rf"(?:{_MONTH}|{_SHORT_MONTH})"
-# "May" is the month with a day, after a word for a time or a limit, and alone. Otherwise it is the verb.
+_TO_NEXT = r"(?:(?: bis| to| und| and|,)? |,)"
+# "May" is the month with a day, before another month, after a word for a time or a limit, before a year at
+# the start, and alone. Otherwise it is the verb.
 _MAY = re.compile(
-    r"^may$|(?P<before>\b(?:in|from|until|till|during|between|except|only"
+    r"^may(?=$| [0-9]{4}\b)|(?P<before>\b(?:in|from|until|till|during|between|except|only"
     rf"|{_MONTH} (?:and|to)|(?<![:.]){_DAY_NUMBER}{_DAY_ENDING}(?: of)?) )may\b"
-    rf"|\bmay(?= {_DAY_NUMBER}(?:st|nd|rd|th)?\b)"
+    rf"|\bmay(?= {_DAY_NUMBER}(?:st|nd|rd|th)?\b|{_TO_NEXT}{_DATE_MONTH})"
 )
 _ON_THE = r"(?:(?<=\bam )|(?<=\bdem )|(?<=\bden ))"
 _DATE = (
@@ -240,12 +243,13 @@ _DESCRIBING = re.compile(
     r"|spring|summer|autumn) (?=[a-z])(?!(?:on|at|in|and|or|um|am|is|eve|days?|evenings?|nights?|months?|time"
     r"|break|season|monday|sunday|runs?|schedule|interval|please)\b)"
 )
-_HYPHENATED = re.compile(r"[^\W\d_]+(?:-[A-ZÄÖÜ][^\W\d_]*)+")
-_CALENDAR = re.compile(rf"{_FREE_DAY}|{_MONTH}|{_SEASON}|{_SHORT_MONTH}|{_DAY}|may")
-# Nothing but months, so here a short one is no name.
-_MONTHS = re.compile(
-    rf"(?:(?:{_NOT_OR_ONLY}|{_WITHOUT}) )?{_DATE_MONTH}(?:(?: bis| to| und| and|,)? {_DATE_MONTH}){{0,11}}"
-)
+_HYPHENATED = re.compile(r"[^\W\d_]+(?:-(?:[A-ZÄÖÜ]|ferien|feiertag|urlaub)[^\W\d_]*)+")
+_CALENDAR = re.compile(rf"{_FREE_DAY}|{_MONTH}|{_SEASON}|{_SHORT_MONTH}|may")
+# With these the hyphen joins no compound: "Montag-Abend", "nicht-feiertage".
+_APART = re.compile(rf"{_DAY}|{_NOT_OR_ONLY}|{_WITHOUT}|ohne")
+# Nothing but months, so here a short one is no name and "may" no verb.
+_LISTED = rf"(?:{_DATE_MONTH}|may\b)"
+_MONTHS = re.compile(rf"(?:(?:{_NOT_OR_ONLY}|{_WITHOUT}) )?{_LISTED}(?:{_TO_NEXT}{_LISTED}){{0,11}}")
 
 # Names of fields --------------------------------------------------------------
 
@@ -311,16 +315,28 @@ def names_days_a_week(field: str) -> bool:
     return bool(_DAYS_A_WEEK_NAME.search(fold(field)))
 
 
-def _text(value: str) -> str:
-    """Folded text, in which a compound is one word and the month "May" is "mai"."""
+def _text(value: str, place: Place, says_when: bool) -> str:
+    """Folded text, in which a compound of the calendar is one word and the month "May" is "mai"."""
 
     def whole(match: re.Match[str]) -> str:
         parts = [fold(part) for part in match[0].split("-")]
+        if any(_APART.fullmatch(part) for part in parts):
+            return match[0]
         if all(_CALENDAR.fullmatch(part) for part in parts):
             return " ".join("mai" if part == "may" else part for part in parts)
         return "".join(parts) if any(_CALENDAR.fullmatch(part) for part in parts) else match[0]
 
-    return _MAY.sub(lambda match: f"{match['before'] or ''}mai", fold(_HYPHENATED.sub(whole, value)))
+    text = fold(value if place == "when" else _HYPHENATED.sub(whole, value))
+    if says_when:
+        text = re.sub(r"^may\b", "mai", text)
+    return _MAY.sub(lambda match: f"{match['before'] or ''}mai", text)
+
+
+def _says_when(name: str, place: Place) -> bool:
+    """Whether a field can only say when, or when not. There the mere word is enough."""
+    return place == "when" or any(
+        pattern.search(name) for pattern in (_EXCEPTION_NAME, _NOT_NAME, _WHEN_NAME)
+    )
 
 
 def limits_in(name: str, value: Any, place: Place = "field") -> Iterator[Limit]:
@@ -334,7 +350,7 @@ def limits_in(name: str, value: Any, place: Place = "field") -> Iterator[Limit]:
         number = int(number)
     if not isinstance(number, int) or isinstance(number, bool):
         number = None
-    text = _text(value) if isinstance(value, str) else ""
+    text = _text(value, place, _says_when(name, place)) if isinstance(value, str) else ""
     if place != "when":
         text = _DESCRIBING.sub("", text)
     off = value is False or value == 0 or text in _NOTHING
@@ -355,7 +371,8 @@ def _rhythms(name: str, number: int | None, text: str) -> Iterator[Limit]:
         yield Limit("interval")
     if number is not None:
         if _DAYS_A_WEEK_NAME.search(name):
-            yield Limit("days a week", number, bool(_MOST_NAME.search(name)))
+            # A whole word: in "limits": {"days_per_week": 5} the outer name does not say "at most".
+            yield Limit("days a week", number, bool(re.search(rf"\b{_AT_MOST}\b", name)))
         elif _WEEKLY_NAME.search(name):
             yield Limit("times a week", number)
         elif _COUNTING_NAME.search(name) and re.search(_SHORT, name):
@@ -409,11 +426,10 @@ def _exception(name: str, number: int | None, text: str, off: bool, place: Place
         return None
     if place == "speech":
         return Limit("exception") if _SAID_EXCEPTION.search(text) else None
-    says_when = negated or place == "when" or _WHEN_NAME.search(name)
     if (
         _EXCEPTION.search(text)
         or _EXCEPTION.search(f"{name} {text}")
-        or (says_when and _SOME_OUTSIDE_WEEK.search(text))
+        or (_says_when(name, place) and _SOME_OUTSIDE_WEEK.search(text))
         or (_MONTH_NAME.search(name) and _MONTHS.fullmatch(text))
         or (number is not None and _CALENDAR_NAME.search(name))
     ):

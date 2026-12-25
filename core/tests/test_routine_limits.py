@@ -253,6 +253,7 @@ INTERVALS: list[dict[str, Any]] = [
     {"note": "nur in geraden Wochen"},
     {"description": "Every other week"},
     {"description": "14-täglich"},
+    {"note": "Jeden zweiten Montag-Abend"},
 ]
 EXCEPTIONS: list[dict[str, Any]] = [
     {"except": "Feiertage"},
@@ -309,6 +310,9 @@ EXCEPTIONS: list[dict[str, Any]] = [
     {"note": "ausser wenn Ferien sind"},
     {"note": "wenn kein Feiertag ist"},
     {"note": "nicht in den Oster-Ferien"},
+    {"note": "nicht in den oster-ferien"},
+    {"note": "ausser in den schul-ferien"},
+    {"note": "nicht am Oster-Montag"},
     {"note": "unless it's a holiday"},
     {"note": "if it's not a holiday"},
     {"note": "unless today is a holiday"},
@@ -325,9 +329,19 @@ EXCEPTIONS: list[dict[str, Any]] = [
     {"note": "between May and August"},
     {"note": "from March to May"},
     {"until": "May"},
+    # Also before another month, and at the start of a field that says when.
+    {"until": "May 2027"},
+    {"until": "May next year"},
+    {"months": "May to Aug"},
+    {"months": "May, Jun, Jul"},
+    {"note": "May – September"},
+    {"note": "skip May to August"},
+    # The number in front makes it a date, although it may be the verb.
+    {"note": "Only 2 may stay on"},
     # Short months.
     {"month": "Jan"},
     {"months": ["Jun", "Jul"]},
+    {"months": "Jun,Jul,Aug"},
     {"note": "only in Dec"},
 ]
 
@@ -383,6 +397,11 @@ def test_an_interval_or_exception_is_named_wherever_the_model_puts_it(
         ({"trigger": MONDAY, "not_possible": "nur Juni-August"}, NO_EXCEPTION),
         ({"trigger": MONDAY, "not_possible": "nur Jun-Aug"}, NO_EXCEPTION),
         ({"trigger": MONDAY, "not_possible": "May"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "May to Aug"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "May - Aug"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "Oct-May"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "nur an Sommer-Abenden"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "name": "Jeden zweiten Montag-Abend lüften"}, NO_INTERVAL),
         ({"trigger": MONDAY, "not_possible": "monthly runs"}, NO_INTERVAL),
         (
             {
@@ -478,6 +497,7 @@ def test_a_number_of_days_a_week_is_no_number_of_runs(store: Store, sara: Person
     assert taught(store, sara, trigger=CLOCKS[0], note="ein Tag pro Woche") == WORDS
     assert taught(store, sara, trigger=CLOCKS[0], days_per_week=5) == WORDS
     assert taught(store, sara, trigger=MONDAY, days_per_week=5) == WORDS
+    assert taught(store, sara, trigger=MONDAY, limits={"days_per_week": 5}) == WORDS
     assert taught(store, sara, trigger=MONDAY, days_per_week=["Fr"]) == WORDS
     for fits in (
         five | {"conditions": workdays},
@@ -485,6 +505,7 @@ def test_a_number_of_days_a_week_is_no_number_of_runs(store: Store, sara: Person
         {"trigger": ARRIVE, "conditions": workdays, "days_per_week": 5},
         {"trigger": MONDAY | {"weekdays": ["Mo-Fr"], "days_per_week": "fünf"}},
         {"trigger": MONDAY, "max_days_per_week": 3},
+        {"trigger": MONDAY | {"weekdays": ["Mo-Fr"]}, "limits": {"days_per_week": 5}},
         five | {"note": "sieben Tage die Woche"},
         five | {"trigger": CLOCKS[0], "note": "seven days a week"},
     ):
