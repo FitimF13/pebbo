@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Literal
 
+from pebbo.routines.wording import names_a_date
 from pebbo.store import SIMILAR_NAME
 from pebbo.voice.wake import GREETINGS, is_name, only_a_call
 
@@ -33,6 +34,8 @@ Reason = Literal[
     "name",
     "stored",
     "devices",  # It is not known right now which devices there are at home.
+    "more",  # More than one sentence, and the person asked for one.
+    "form",  # Only in a preview: with the request in front this would not be one.
 ]
 
 # A longer text is rarely one question. It may be a letter someone pasted.
@@ -239,6 +242,7 @@ _CONTACT = (
     re.compile(r"\w{3,}(?:strasse|gasse)\b"),
     # A code, a phone number, a date of birth, a year as well: four digits, however they are grouped.
     re.compile(r"\d(?:[\s./()+-]*\d){3,}"),
+    re.compile(r"\d[,'’‘ʼ′`]\d{3}"),  # "12'500" and "12,500", but not "3,25".
 )
 _NUMBER_WORDS = _set(
     """
@@ -264,9 +268,56 @@ def _visible(text: str) -> str:
     return " ".join("".join(shown).split())
 
 
+# Where a sentence can end. In doubt it does: also before a small letter and without a space after it.
+_STOP = re.compile(r"[.!?…;。！？]+[\"'’»«“”)\]]*")
+# What only looks like the end of one: "z. B.", "Dr.", "3.5" and "im 5. Jahrhundert".
+_NO_STOP = re.compile(
+    r"(?<![\w.])(?:(?:z\.\s?b|d\.\s?h|e\.\s?g|i\.\s?e|dr|prof|nr|bzw|ca|vgl|vs)\."
+    r"|\d{1,2}\.\s+(?:jahrhundert|jahrtausend|weltkrieg))"
+    r"|(?<=\d)\.(?=\d)",
+    re.IGNORECASE,
+)
+_THANKS = _set(
+    """
+    danke dank dankeschoen vielen besten herzlichen schoen sehr vielmals merci bitte dir
+    thanks thank you very much please
+    """
+)
+
+
+def _sentences(text: str) -> list[str]:
+    """The sentences of a text without hidden characters. A new line begins a new one."""
+    found: list[str] = []
+    for line in map(_visible, text.splitlines()):
+        inside = [match.span() for match in _NO_STOP.finditer(line)]
+        start = 0
+        for stop in _STOP.finditer(line):
+            if not any(first <= stop.start() < last for first, last in inside):
+                found.append(line[start : stop.end()])
+                start = stop.end()
+        found.append(line[start:])
+    return [sentence.strip() for sentence in found if re.search(r"\w", sentence)]
+
+
+def _asks_nothing(sentence: str) -> bool:
+    """Whether it is only "Danke", "Bitte" or "Hey Pebbo"."""
+    if only_a_call(sentence):
+        return True
+    return all(word in _THANKS or is_name(word) for word in _words(fold(sentence)))
+
+
+def _more_than_one(text: str) -> bool:
+    """Whether a text says more than one thing. "Frag draussen." before the question counts for nothing."""
+    rest = [sentence for sentence in _sentences(text) if not _asks_nothing(sentence)]
+    return sum(bool(_words(_ASKED.sub("", fold(sentence)))) for sentence in rest) > 1
+
+
 def wording(text: str) -> str:
-    """The question as it would be sent: on one line, without hidden characters and "Hey Pebbo"."""
-    words = _visible(text).split()
+    """The question as it would be sent: on one line, without hidden characters, "Hey Pebbo" and "Danke"."""
+    sentences = _sentences(text) or [_visible(text)]
+    while len(sentences) > 1 and _asks_nothing(sentences[-1]):
+        sentences.pop()
+    words = " ".join(sentences).split()
     for length in (3, 2, 1):
         start = words[:length]
         call = [word for word in start if fold(word).strip(".,!?") not in ("ok", "okay")]
@@ -353,17 +404,21 @@ def _is_stored(words: list[str], entries: Iterable[str]) -> bool:
 
 
 def judge(text: str, names: Iterable[str], entries: Iterable[str]) -> Judgement:
-    """Decide about one question of a recognised person.
+    """Decide about one question of a recognised person, with or without the request to send it.
+
+    Whoever asks for a provider asks for one sentence. With another one everything stays, whether it was
+    said or pasted. Only thanks and "Hey Pebbo" may stand beside it.
 
     ``names`` are the people Pebbo knows by name. ``entries`` is everything Pebbo keeps about anyone and
     anything at home: facts, summaries, reminders, appointments, routines and the names of devices.
     """
-    text = _visible(text)
+    more = _more_than_one(text)
+    text = asked_outside(text) or _visible(text)
     folded = fold(text)
     words = _words(folded)
     if len(text) > MAX_QUESTION:
         return Judgement("private", "length")
-    if any(pattern.search(folded) for pattern in _CONTACT) or _dictates_a_number(words):
+    if any(pattern.search(folded) for pattern in _CONTACT) or _dictates_a_number(words) or names_a_date(text):
         return Judgement("private", "contact")
     impersonal = _words(_POLITE.sub(lambda match: match["ask"] or "", folded))
     if any(word in _PERSONAL or word.startswith(_PERSONAL_STEMS) for word in impersonal):
@@ -379,6 +434,8 @@ def judge(text: str, names: Iterable[str], entries: Iterable[str]) -> Judgement:
     question = wording(text)
     if _looks_like_a_name(question):
         return Judgement("private", "name")
+    if more:
+        return Judgement("private", "more")
     asked = _words(fold(question))
     if not telling_words(asked):
         return Judgement("local", "vague")

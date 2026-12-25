@@ -54,6 +54,16 @@ class Devices:
         return self.names
 
 
+class SlowDevices(Devices):
+    def __init__(self, seconds: float) -> None:
+        super().__init__()
+        self.seconds = seconds
+
+    async def everything_at_home(self) -> list[str] | None:
+        await asyncio.sleep(self.seconds)
+        return self.names
+
+
 class Home:
     """An instance with an owner, another adult and a child, and a provider nobody has turned on."""
 
@@ -220,8 +230,8 @@ def test_what_pebbo_keeps_never_leaves(home: Home, provider: FakeProvider) -> No
         )
         db.execute("INSERT INTO voice_claims VALUES (1, 'Quirin', NULL, x'00', 0)")
         db.execute(
-            "INSERT INTO phones (name, person_id, token_hash, created_at, notified_until) "
-            "VALUES ('Zeppelin', ?, 'x', 0, 0)",
+            "INSERT INTO phones (name, person_id, token_hash, created_at, notified_until, last_seen_at) "
+            "VALUES ('Zeppelin', ?, 'x', 0, 0, 1)",
             (home.alex.id,),
         )
     ModelRouter(home.store, ComputeDevice(0, "", "", "", 0)).add("Marmor", "http://127.0.0.1:1/v1", "test")
@@ -288,11 +298,26 @@ def test_the_preview_shows_both_ways(home: Home) -> None:
         ("Wer hat Hamlet geschrieben?", True, False),
         ("Warum bekommt man Brustkrebs?", False, False),
         ("Warum?", False, False),
+        # With "Frag draussen" in front this is no request, so it would not go either.
+        ("Ist die Erde rund?", False, False),
+        ("Nenne drei Planeten", False, False),
+        ("Kannst du mir erklären, wie ein Regenbogen entsteht?", False, True),
+        ("Warum ist der Himmel blau? Warum scheitert die Fusion im Herbst?", False, False),
     ):
         shown = home.preview(number, question)
         assert (shown["on_request"], shown["by_itself"]) == (on_request, by_itself), question
+    assert home.preview(number, "Ist die Erde rund?")["reason"] == "form"
     # The request itself is not in what would be sent.
     assert "raussen" not in home.preview(number)["content"]
+
+
+def test_a_second_sentence_never_goes_along(home: Home, provider: FakeProvider) -> None:
+    home.turned_on(by_itself=True)
+    more = "Warum scheitert die Fusion im Herbst?"
+    assert home.ask(f"{QUESTION}. {more}") == KEPT and home.ask(f"{QUESTION}\n{more}") == KEPT
+    assert home.ask(f"{UNASKED} {more}") == HOME and untouched(provider)
+    assert home.ask(f"{QUESTION}. Danke, Pebbo!").answer
+    assert provider.requests[0].body["messages"][-1]["content"] == SENT
 
 
 def test_only_someone_who_agreed_hears_that_a_question_stayed(home: Home, provider: FakeProvider) -> None:
@@ -364,6 +389,29 @@ def test_a_slow_provider_is_not_waited_for(tmp_path: Path, provider: FakeProvide
     finally:
         done.set()
         home.store.close()
+
+
+def test_the_wait_for_the_devices_counts_as_well(
+    tmp_path: Path, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = Home(tmp_path / "slow.sqlite3", provider, timeout=2.0)
+    home.turned_on()
+    home.providers.home = devices = SlowDevices(0.5)
+    left: list[float] = []
+    send = wire.Call.send
+
+    def measured(call: wire.Call, resolve: Any, tls: ssl.SSLContext, timeout: float) -> str:
+        left.append(timeout)
+        return send(call, resolve, tls, timeout)
+
+    monkeypatch.setattr(wire.Call, "send", measured)
+    assert home.ask().answer and 0 < left[0] <= 1.5
+    # Nobody waits longer than that for the devices either, and then nothing is sent.
+    devices.seconds = 30.0
+    started = time.monotonic()
+    assert home.ask() == KEPT and time.monotonic() - started < 10
+    assert len(provider.requests) == 1
+    home.store.close()
 
 
 def test_a_certificate_for_nobody_we_trust_ends_the_request(home: Home, provider: FakeProvider) -> None:

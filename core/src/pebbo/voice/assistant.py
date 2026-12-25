@@ -953,8 +953,7 @@ class PersonalContext(FrameProcessor):
                 self._part = (self._speaker.id, self._speaker.voice_epoch)
             self._note_what_pebbo_said()
             self._restore_interrupted_answer(context)
-            # Whoever speaks now: a guest's "Ja" to a provider means nothing either.
-            after_foreign = self._foreign.just_answered(context.get_messages())
+            just_heard = self._foreign.just_answered(context.get_messages())
             self._keep_history_private(context)
             self._file_turn(context)
             if self._turn is not None and not leftovers:
@@ -970,7 +969,11 @@ class PersonalContext(FrameProcessor):
             self._state.routines.aloud = self._gate is not None
             if self._speech is not None:
                 self._speech.allow_claims(False)
-            said = [dict(m) for m in self._foreign.left_out(self._view(context)) if isinstance(m, dict)]
+            view = self._view(context)
+            said = [dict(m) for m in self._foreign.left_out(view) if isinstance(m, dict)]
+            # What the choice of tools sees decides what a "Ja" answers. Whoever has said nothing before, such
+            # as a guest, can only mean what everyone just heard.
+            after_foreign = self._foreign.just_answered(view) or (just_heard and len(view) == 1)
             # Taken here, not when the task starts: whoever speaks from now on cuts this turn off.
             cuts = self._state.routines.cuts
             lost = self._floor.lost if self._floor is not None else None

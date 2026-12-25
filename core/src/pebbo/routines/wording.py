@@ -201,6 +201,7 @@ _DATE = (
     rf"|{_ON_THE}\w+te[nrsm]? {_MONTH}"
     rf"|\b{_DATE_MONTH} {_DAY_NUMBER}(?:st|nd|rd|th)?\b(?![:.]?[0-9]| ?(?:uhr|am|pm)\b))"
 )
+_A_DATE = re.compile(_DATE)
 _OUTSIDE_WEEK = rf"(?:{_FREE_DAY}|{_DATE}|{_MONTH}|{_SEASON})"
 
 _WITHOUT = r"\b(?:ausser|ausgenommen|except|excluding|exclude|skip|unless)"
@@ -307,6 +308,11 @@ def names_a_limit(field: str) -> bool:
     return bool(_DAILY_LIMIT_NAME.search(fold(field)))
 
 
+def names_a_date(text: str) -> bool:
+    """Whether a text holds a day with its month, such as "1. August", "May 3" or "am 3.5."."""
+    return _A_DATE.search(_MAY.sub(_as_mai, fold(text))) is not None
+
+
 def names_a_rhythm(kind: str) -> bool:
     """Whether a kind of trigger or condition is an interval, such as "interval" or "every_n_weeks"."""
     return bool(_RHYTHM_NAME.search(fold(kind)))
@@ -315,6 +321,10 @@ def names_a_rhythm(kind: str) -> bool:
 def names_days_a_week(field: str) -> bool:
     """Whether a field is named after a number of days, such as ``days_per_week``."""
     return bool(_DAYS_A_WEEK_NAME.search(fold(field)))
+
+
+def _as_mai(match: re.Match[str]) -> str:
+    return f"{match['before'] or ''}mai"
 
 
 def _text(value: str, place: Place, says_when: bool) -> str:
@@ -331,7 +341,7 @@ def _text(value: str, place: Place, says_when: bool) -> str:
     text = fold(value if place == "when" else _HYPHENATED.sub(whole, value))
     if says_when:
         text = _MAY_IN_TIME.sub(r"\1mai", text)
-    return _MAY.sub(lambda match: f"{match['before'] or ''}mai", text)
+    return _MAY.sub(_as_mai, text)
 
 
 def _says_when(name: str, place: Place) -> bool:

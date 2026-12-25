@@ -46,7 +46,9 @@ export type StaysHome =
   | 'topic'
   | 'name'
   | 'stored'
-  | 'devices';
+  | 'devices'
+  | 'more'
+  | 'form';
 
 export interface Preview {
   kind: 'local' | 'hard' | 'private';

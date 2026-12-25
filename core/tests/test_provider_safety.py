@@ -51,6 +51,9 @@ class Assistant:
 
     def __init__(self) -> None:
         self.silent = False
+        # Sent as it is instead of the devices.
+        self.raw: str | None = None
+        self.offers = ["GetLiveContext"]
         names = [f"Sensor Nummer {number} mit einem langen Namen" for number in range(60)] + ["Nautilus"]
         self.live = "Live Context:\n" + "".join(
             f"- names: {name}\n  domain: light\n  state: 'on'\n  areas: Observatorium\n" for name in names
@@ -64,10 +67,10 @@ class Assistant:
         yield self
 
     async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
-        return ListToolsResult(tools=[McpTool(name="GetLiveContext", input_schema={"type": "object"})])
+        return ListToolsResult(tools=[McpTool(name=n, input_schema={"type": "object"}) for n in self.offers])
 
     async def call_tool(self, _name: str, _arguments: dict[str, Any]) -> CallToolResult:
-        text = json.dumps({"success": True, "result": self.live})
+        text = json.dumps({"success": True, "result": self.live}) if self.raw is None else self.raw
         return CallToolResult(content=[TextContent(type="text", text=text)])
 
 
@@ -104,7 +107,6 @@ def test_without_a_current_list_of_the_devices_every_question_stays(
     chat: Chat,  # noqa: F811
     provider: FakeProvider,  # noqa: F811
     assistant: Assistant,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     providers = turn_on(chat.store, chat.alex, provider)
     providers.home = connected(chat.store, assistant)
@@ -127,10 +129,45 @@ def test_the_devices_are_known_only_if_every_integration_that_is_on_answers(assi
     assert known() is None
     store.update_mcp_server(other.id, enabled=False)
     assert known() is not None
-    # Something that is no list of devices.
-    assistant.live = "Nothing Pebbo can read\nas a list"
-    asyncio.run(devices.refresh())
-    assert known() is None
+    store.close()
+
+
+HEADING = "Live Context: An overview of the areas and the devices in this smart home:"
+
+
+@pytest.mark.parametrize(
+    ("raw", "names"),
+    [
+        ('{"success": false, "error": "No entities are exposed"}', None),
+        (json.dumps({"success": False, "result": f"{HEADING}\n- names: Nautilus"}), None),
+        ('{"success": true, "result": "Something went wrong"}', None),
+        ("Nothing Pebbo can read", None),
+        ("Nothing Pebbo can read\nas a list", None),
+        ("{}", None),
+        ("", None),
+        # Clearly a list, with nothing in it.
+        (json.dumps({"success": True, "result": f"{HEADING}\n[]\n"}), ["Zuhause"]),
+        (
+            json.dumps({"success": True, "result": f"{HEADING}\n- names: Nautilus"}),
+            ["Zuhause", "Nautilus", ""],
+        ),
+    ],
+)
+def test_an_answer_that_is_no_list_does_not_mean_no_devices(
+    assistant: Assistant, raw: str, names: list[str] | None
+) -> None:
+    store = Store(":memory:")
+    assistant.raw = raw
+    assert asyncio.run(connected(store, assistant).everything_at_home()) == names
+    store.close()
+
+
+@pytest.mark.parametrize(("tool", "known"), [("HassTurnOn", False), ("find_recipe", True)])
+def test_an_integration_that_switches_devices_has_some(assistant: Assistant, tool: str, known: bool) -> None:
+    store = Store(":memory:")
+    assistant.offers = [tool]
+    names = asyncio.run(connected(store, assistant).everything_at_home())
+    assert names == (["Zuhause"] if known else None)
     store.close()
 
 
@@ -204,6 +241,27 @@ def test_a_guests_yes_to_a_provider_does_nothing_either(
     play(scene)
 
 
+def test_a_yes_means_nothing_also_when_an_unclear_voice_spoke_in_between(
+    play: Any,  # noqa: F811
+    provider: FakeProvider,  # noqa: F811
+) -> None:
+    async def scene(stage: Stage) -> None:
+        turn_on(stage.store, stage.sara, provider)
+        await stage.say(stage.sara.id, f"Hey Pebbo, {ASKED}")
+        await stage.silence()
+        # Too short to tell whose voice it is.
+        await stage.say(GUEST, "Pebbo, wie klingt eigentlich ein Kontrabass", seconds=0.5)
+        await stage.silence()
+
+        # For Sara the answer from outside is still the last thing that was said to her.
+        stage.does(LIGHT)
+        await stage.say(stage.sara.id, "Pebbo, ja gern")
+        await stage.silence()
+        assert len(provider.requests) == 1 and stage.lit() == 0
+
+    play(scene)
+
+
 def test_what_a_provider_said_never_reaches_a_decision_or_a_memory(
     chat: Chat,  # noqa: F811
     provider: FakeProvider,  # noqa: F811
@@ -268,7 +326,7 @@ def test_a_provider_cannot_claim_that_it_did_something(
     provider.reply = says(claim)
     assert home.ask(ASKED).answer == ""  # Then the model at home answers.
     provider.reply = says(f"{OUTSIDE} {claim}")
-    assert home.ask(ASKED).answer in (OUTSIDE, "")
+    assert home.ask(ASKED).answer == OUTSIDE
     assert len(provider.requests) == 2
 
 

@@ -150,7 +150,7 @@ def provider_router(providers: Providers) -> APIRouter:
 
     @router.get("/requests")
     def requests() -> list[RequestOut]:
-        """The latest questions that went out: who, when, where to, for how long and how it ended."""
+        """The latest attempts to send a question: who, when, where to, for how long and how it ended."""
         return [shown for request in book.requests() if (shown := _request(request)) is not None]
 
     @router.post("", status_code=201)

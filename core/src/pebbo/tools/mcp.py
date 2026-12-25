@@ -543,6 +543,23 @@ def live_devices(raw: str) -> list[dict[str, str]]:
     return _devices(_live_text(raw))
 
 
+def readable_devices(raw: str) -> list[dict[str, str]] | None:
+    """Like :func:`live_devices`, but ``None`` if the result is not clearly a list, such as an error.
+
+    An empty list has to be there as one ("[]").
+    """
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and payload.get("success") is False:
+        return None
+    text = _live_text(raw)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    empty = lines[-1:] == ["[]"] and len(lines) <= 2  # At most the heading comes before it.
+    return _devices(text) or ([] if empty else None)
+
+
 NO_DEVICES = (
     "Welche Geräte es im Haus gibt, sehe ich gerade nicht. Darum kann ich nicht sagen, was die Routine "
     "schalten würde. Versuch es bitte später noch einmal."
@@ -838,6 +855,8 @@ class McpTools:
         self._status: dict[int, ServerStatus] = {}
         self._sources: dict[int, str] = {}
         self._live: dict[int, _Live] = {}
+        # The servers that offer an intent for devices, whether or not they list any.
+        self._switching: set[int] = set()
         # Each registered tool with its server and its own name there, in lower case.
         self._names: dict[str, tuple[int, str]] = {}
         self._public_hosts: set[str] = set()
@@ -917,6 +936,8 @@ class McpTools:
                 continue
             if key in SKIPPED_TOOLS:
                 continue
+            if key in _DEVICE_INTENTS:
+                self._switching.add(server.id)
             name = tool_name(server.name, tool.name)
             description = " ".join((tool.description or tool.title or tool.name).split())[:MAX_DESCRIPTION]
             only_reads = tool.annotations is not None and tool.annotations.read_only_hint is True
@@ -946,6 +967,7 @@ class McpTools:
         if source is not None:
             self._registry.unregister_source(source)
         self._live.pop(server_id, None)
+        self._switching.discard(server_id)
         self._names = {name: known for name, known in self._names.items() if known[0] != server_id}
 
     def _sync_public_hosts(self) -> None:
@@ -1083,8 +1105,7 @@ class McpTools:
                 text = live_summary(server.name, raw) if raw else ""
                 devices = live_devices(raw) or devices
                 # Only a reading that worked counts as an overview, also when it lists no device.
-                failed = isinstance(result, ToolResult) or result.is_error
-                overview = None if failed else live_devices(raw)
+                overview = readable_devices(raw)
         except Exception as error:
             logger.warning("Device states of MCP server {} unavailable: {}", server_id, type(error).__name__)
         live.text, live.devices, live.overview, live.fetched_at = text, devices, overview, time.monotonic()
@@ -1143,8 +1164,10 @@ class McpTools:
         if self.status(server.id).state != "connected":
             return None
         if live is None:
-            # An integration without devices, such as a list of recipes. The home itself has some.
-            return None if is_home(self._store, server) else [server.name]
+            # An integration without devices, such as a list of recipes. The home itself has some, and so
+            # has whatever switches them.
+            has_some = is_home(self._store, server) or server.id in self._switching
+            return None if has_some else [server.name]
         if live.task is not None and not live.task.done():
             await asyncio.wait({live.task}, timeout=CALL_TIMEOUT + 1)
         if time.monotonic() - live.fetched_at >= LIVE_SECONDS:
@@ -1154,6 +1177,4 @@ class McpTools:
         devices = live.overview
         if devices is None or time.monotonic() - live.fetched_at >= LIVE_SECONDS:
             return None
-        if not devices and live.text:
-            return None  # The server answered with something Pebbo cannot read as a list of devices.
         return [server.name, *(device.get(key, "") for device in devices for key in ("names", "areas"))]

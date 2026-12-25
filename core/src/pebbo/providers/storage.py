@@ -1,4 +1,4 @@
-"""Providers, who agreed to which of them, and a log of every question that went out.
+"""Providers, who agreed to which of them, and a log of every attempt to ask one.
 
 A consent belongs to one person and one provider and holds that person's own key, encrypted like
 every credential (``pebbo.vault``). Its random mark names exactly this consent: a request that began
@@ -113,7 +113,7 @@ class Consent:
 
 @dataclass(frozen=True)
 class Request:
-    """One question that went out, without what was asked."""
+    """One attempt to send a question, also if it was stopped before. Without what was asked."""
 
     id: int
     provider_id: int | None

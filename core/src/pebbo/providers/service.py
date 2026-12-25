@@ -131,6 +131,8 @@ class Providers:
             return AT_HOME
         # Only for someone who agreed: nobody else hears a word about providers.
         stays = AT_HOME
+        # The person waits for all of it, also for the list of the devices.
+        until = time.monotonic() + self._timeout
         try:
             question = asked_outside(text)
             consent = self._consent(person.id, by_itself=question is None)
@@ -138,8 +140,9 @@ class Providers:
                 return AT_HOME
             if question is not None:
                 stays = Outside(note=STAYED)
-            judgement = await self.judge(question or text)
-            if not may_go(judgement, on_request=question is not None):
+            judgement = await asyncio.wait_for(self.judge(text), self._timeout)
+            seconds = until - time.monotonic()
+            if seconds <= 0 or not may_go(judgement, on_request=question is not None):
                 return stays
             asked = self._begin(consent, question or wording(text), question is None, allowed)
         except Exception as error:  # Whatever goes wrong, the question stays at home.
@@ -148,7 +151,7 @@ class Providers:
         if asked is None:
             return stays
         try:
-            return await self._ask(asked)
+            return await self._ask(asked, seconds)
         except Exception as error:
             logger.warning("Asking the provider failed: {}", type(error).__name__)
             return AT_HOME
@@ -170,7 +173,7 @@ class Providers:
     def _judge(self, text: str, devices: Sequence[str]) -> Judgement:
         from pebbo.calendars.storage import calendar_book
         from pebbo.instances.peers import known_by_handoffs
-        from pebbo.models_router import SCHEMA as COMPUTERS
+        from pebbo.models_router import computer_names
         from pebbo.routines.storage import routine_book
 
         store = self.store
@@ -186,9 +189,7 @@ class Providers:
         entries += [device.name for device in store.devices()]
         entries += [phone.name for phone in store.phones()]
         entries += [server.name for server in store.mcp_servers()]
-        db, lock = store.extension(COMPUTERS)
-        with lock:
-            entries += [row["name"] for row in db.execute("SELECT name FROM compute_devices").fetchall()]
+        entries += computer_names(store)
         people, texts = known_by_handoffs(store)
         return judge(text, [*names, *people], [*entries, *texts, *devices])
 
@@ -207,18 +208,18 @@ class Providers:
             if number is None:
                 return None
 
-            def may_go() -> bool:
+            def still_holds() -> bool:
                 return allowed() and self.book.stands(consent.mark, by_itself)
 
             asked = _Asked(
-                consent, number, by_itself, wire.Call(consent.provider, consent.key, question, may_go)
+                consent, number, by_itself, wire.Call(consent.provider, consent.key, question, still_holds)
             )
             self._calls[asked] = None
             self._hosts.add(consent.provider.host)
             netguard.allow((consent.provider.host,))
         return asked
 
-    async def _ask(self, asked: _Asked) -> Outside:
+    async def _ask(self, asked: _Asked, seconds: float) -> Outside:
         call, started = asked.call, time.monotonic()
         loop = asyncio.get_running_loop()
         stopped = loop.create_future()
@@ -232,14 +233,14 @@ class Providers:
         status: int | None = None
         answer = ""
         work = asyncio.ensure_future(
-            asyncio.to_thread(lambda: call.send(self._resolve, self._tls(), self._timeout))
+            asyncio.to_thread(lambda: call.send(self._resolve, self._tls(), seconds))
         )
         # Its result may come when nobody waits any more. An error is not worth a word then.
         work.add_done_callback(lambda done: done.cancelled() or done.exception())
         try:
             if call.stopped:  # Before there was anyone to tell.
                 stop()
-            await asyncio.wait({work, stopped}, timeout=self._timeout, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({work, stopped}, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
             if call.stopped or not call.allowed():
                 outcome = "stopped"
             elif not work.done():
@@ -290,11 +291,15 @@ class Providers:
     async def preview(self, provider: Provider, text: str) -> Preview:
         """What would leave the home for this question. Contacts no provider."""
         question = asked_outside(text) or wording(text)
-        judgement = await self.judge(question)
+        judgement = await self.judge(text)
+        on_request = may_go(judgement, on_request=True)
+        by_itself = may_go(judgement, on_request=False)
+        if on_request and not (asked_outside(text) or asked_outside(f"Frag draussen, {question}")):
+            on_request, judgement = False, Judgement(judgement.kind, "form")
         return Preview(
             judgement=judgement,
-            on_request=may_go(judgement, on_request=True),
-            by_itself=may_go(judgement, on_request=False),
+            on_request=on_request,
+            by_itself=by_itself,
             url=provider.url,
             content=wire.content(provider, question).decode("utf-8"),
             seen=seen(provider),
