@@ -222,8 +222,10 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
     speaks from then on speaks in the next conversation. Of what is said meanwhile, a transcript that
     ``changes_nothing`` (a "danke", an echo) is ignored, and everything else ends the conversation at
     once. What the tools then still do about the sentence before is theirs to decide. A new call
-    begins the next conversation in the same moment, for which ``on_new_call`` ends the one before
-    without waiting.
+    begins the next conversation in the same moment.
+
+    ``on_end`` ends a conversation, however it came to its end. It runs before the next transcript is
+    looked at, so the words of a new call that is already there are not taken away with the old ones.
 
     ``own_voice`` tells whether a transcript is only Pebbo's own voice, whose words count for
     nothing of this. ``overheard`` tells whether a transcript holds something Pebbo said to one
@@ -251,14 +253,14 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         owes: Callable[[], bool] = lambda: False,
         changes_nothing: Callable[[str], bool] = lambda _text: False,
         on_only_work_left: Callable[[], None] = lambda: None,
-        on_new_call: Callable[[], None] = lambda: None,
+        on_end: Callable[[], None] = lambda: None,
     ) -> None:
         super().__init__(phrases=["hey pebbo"], timeout=timeout)
         self._own_voice, self._overheard = own_voice, overheard
         self._on_stop, self._on_stop_again = on_stop, on_stop_again
         self._on_dropped = on_dropped
         self._owes, self._changes_nothing = owes, changes_nothing
-        self._on_only_work_left, self._on_new_call = on_only_work_left, on_new_call
+        self._on_only_work_left, self._on_end = on_only_work_left, on_end
         self._fragment = ""
         self._fragment_at = 0.0
         self._fragment_seconds = fragment_seconds
@@ -325,7 +327,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         """Someone calls Pebbo, which only finished what the goodbye's sentence asked for."""
         logger.debug("A new call after the goodbye")
         self._goodbye, self._fragment = None, ""
-        self._on_new_call()
+        self._on_end()
 
     @property
     def leaving(self) -> bool:
@@ -353,6 +355,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         """Also after a long silence. What was said before is no half of a call after it."""
         self._goodbye, self._fragment = None, ""
         super()._transition_to_idle()
+        self._on_end()
 
     def _check_wake_phrase(self, text: str) -> bool:
         if not self._calls(text):

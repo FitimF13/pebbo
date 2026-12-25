@@ -290,7 +290,10 @@ async def run_conversation(
 
     def end_conversation() -> None:
         """Summarise the finished conversation and start the next one fresh."""
-        personal.end_conversation(context)
+        try:
+            personal.end_conversation(context)
+        except sqlite3.Error as error:  # The core may be stopping.
+            logger.warning("A conversation could not be kept: {}", type(error).__name__)
 
     def own_voice_in_a_stop(text: str) -> bool:
         """Whether a sentence that stopped Pebbo may be, or hold, what Pebbo itself just said."""
@@ -327,7 +330,7 @@ async def run_conversation(
             owes=lambda: floor.owes(),
             changes_nothing=interruptions.changes_nothing,
             on_only_work_left=state.part_early,
-            on_new_call=end_conversation,
+            on_end=end_conversation,
         )
         stt.asleep = lambda: wake.asleep
 
@@ -340,7 +343,6 @@ async def run_conversation(
         async def on_sleep(_strategy: object) -> None:
             logger.info("Conversation ended")
             await send({"type": "wake", "state": "asleep"})
-            end_conversation()
 
         start_strategies.insert(0, wake)
 
@@ -452,10 +454,7 @@ async def run_conversation(
         # What is still being said to one person counts as lost, so it goes to their phone.
         services.scheduler.disconnect(speak)
         unsubscribe()
-        try:
-            end_conversation()
-        except sqlite3.Error as error:  # The core may be stopping.
-            logger.warning("A conversation could not be kept: {}", type(error).__name__)
+        end_conversation()
 
     try:
         await runner.run()
