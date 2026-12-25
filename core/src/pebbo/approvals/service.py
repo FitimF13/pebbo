@@ -30,6 +30,7 @@ everything else an approval is bound to, when a decision arrives and right befor
 
 A request that a voice caused, by asking aloud or by its presence letting a routine run, ends with
 that voice: in the database step that deletes it, or at the last check if it was approved already.
+If any of several voices was enough, it ends with the last of them.
 
 An open request ends when the core stops, so a restored backup never brings one back.
 
@@ -64,7 +65,17 @@ from pebbo.approvals.policy import (
     names,
     tool_default,
 )
-from pebbo.approvals.storage import Approval, ApprovalBook, AuditEntry, Policy, Rule, Status, approval_book
+from pebbo.approvals.storage import (
+    Approval,
+    ApprovalBook,
+    AuditEntry,
+    Policy,
+    Rule,
+    Status,
+    Voices,
+    approval_book,
+    voices_stand,
+)
 from pebbo.routines.model import CLOCK_CONDITIONS, CLOCK_TRIGGERS
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import Person, Store
@@ -191,7 +202,7 @@ class Approvals:
             return ToolResult(GUEST, ok=False, outcome="refused")
         version = context.routine_version if _of_routine(context.origin) else ""
         # Whose voice is behind it: the person's who asked aloud, or those that let a routine run.
-        voices = context.voices if context.voice_epoch is None else {actor.id: context.voice_epoch}
+        voices = context.voices if context.voice_epoch is None else [{actor.id: context.voice_epoch}]
         if not self._routine_stands(context.origin, version):
             # The run belongs to a routine that was paused, changed, deleted or replaced since it
             # started. Nobody could say yes to a request in its name, so none is made.
@@ -447,8 +458,8 @@ class Approvals:
             return "person"
         if not self._pairing_stands(approval, requester):
             return "pairing"
-        if any(self.store.voice_epoch(number) != epoch for number, epoch in approval.voices.items()):
-            # The voice that asked, or that let the routine run, was deleted since.
+        if not voices_stand(approval.voices, self.store.voice_epoch):
+            # The voice that asked, or all that let the routine run, were deleted since.
             return "voice"
         if not self._routine_stands(approval.origin, approval.routine):
             # Asked for by a run of a routine: that routine must still be active as it ran.
@@ -730,7 +741,7 @@ class Approvals:
         origin: str,
         pairing: str,
         routine: str,
-        voices: dict[int, int],
+        voices: Voices,
     ) -> _Binding:
         approver = self._approver(verdict.policy, actor, requester)
         bound: dict[str, Any] = {
@@ -749,7 +760,7 @@ class Approvals:
         if routine:
             bound["routine"] = routine
         if voices:
-            bound["voices"] = sorted(voices.items())
+            bound["voices"] = [sorted(group.items()) for group in voices]
         text = json.dumps(bound, sort_keys=True, ensure_ascii=False, default=str)
         return _Binding(verdict, actor, requester, approver, hashlib.sha256(text.encode()).hexdigest())
 

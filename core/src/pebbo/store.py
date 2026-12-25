@@ -255,7 +255,7 @@ class Store:
         # In memory only, like the conversations that compare them.
         self._voice_epochs: dict[int, int] = {}
         # What else ends with a voice, see ``when_a_voice_ends``.
-        self._voice_ended: list[Callable[[int], None]] = []
+        self._voice_ended: list[Callable[[], None]] = []
         # The voice requests rejected since the core started, with the person each one named.
         self._rejected_claims: dict[int, int | None] = {}
         self._memory_generations: dict[int, int] = {}
@@ -431,10 +431,14 @@ class Store:
     def voice_epoch(self, person_id: int) -> int:
         """The voice epoch of a number (see ``Person``), also if nobody has it right now."""
         with self._lock:
-            return self._voice_epochs.get(person_id, 0)
+            return self.voice_epoch_locked(person_id)
 
-    def when_a_voice_ends(self, end: Callable[[int], None]) -> None:
-        """Have ``end`` called with the number of a person whose voice is deleted.
+    def voice_epoch_locked(self, person_id: int) -> int:
+        """See :meth:`voice_epoch`. Call it with the lock held."""
+        return self._voice_epochs.get(person_id, 0)
+
+    def when_a_voice_ends(self, end: Callable[[], None]) -> None:
+        """Have ``end`` called whenever a voice is deleted, once its epoch is over.
 
         It is called with the lock held, in the transaction that deletes the voice, so what it
         ends in the database ends in the same step.
@@ -462,7 +466,7 @@ class Store:
             number: named for number, named in self._rejected_claims.items() if named != person_id
         }
         for end in self._voice_ended:
-            end(person_id)
+            end()
 
     def add_voice_claim(
         self, claimed_name: str, embedding: np.ndarray, *, revision: int | None = None

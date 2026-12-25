@@ -89,15 +89,15 @@ class Firing:
     # Whether the clock alone started it: a time, sunrise or sunset. An owner's approval of a
     # routine covers only such runs, see ``Approvals._routine_covers``.
     by_clock: bool = False
-    # Whose voice made it start, with the voice epoch it was heard under, see ``ToolContext.voices``.
-    voices: dict[int, int] = field(default_factory=dict)
+    # Whose voice made it start, see ``ToolContext.voices``.
+    voices: list[dict[int, int]] = field(default_factory=list)
 
 
 @dataclass
 class _Outcome:
     conditions: list[dict[str, Any]] = field(default_factory=list)
-    # Whose voice let the routine run: the start's and those its conditions rest on.
-    voices: dict[int, int] = field(default_factory=dict)
+    # The voices that let the routine run: the one that started it, and those of each condition.
+    voices: list[dict[int, int]] = field(default_factory=list)
     actions: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -155,17 +155,19 @@ class RoutineEngine:
             return state is not None and state.lower() == str(condition["state"]).lower()
         return False
 
-    def _heard(self, condition: dict[str, Any]) -> dict[int, int]:
-        """Whose voice a condition about people at home rests on, with their voice epochs.
+    def _heard(self, condition: dict[str, Any]) -> dict[int, int] | None:
+        """The voices that each fulfil a condition about people at home on their own, with their
+        epochs, or ``None`` for any other condition.
 
-        Ask before checking the condition: if the voice is deleted in between, the epoch tells. With
-        several people at home, no single voice decides that someone is there.
+        Ask before checking the condition. Whoever is heard in between is then not among them, and
+        without any voice the condition counts as one whose voices are gone.
         """
-        kind = condition["type"]
-        near = self.presence.near_people() if kind == "someone_home" else set()
-        if kind == "person_home":
-            near = {int(condition["who"])}
-        return {person_id: self.store.voice_epoch(person_id) for person_id in near} if len(near) == 1 else {}
+        if condition["type"] == "someone_home":
+            return self.presence.near_voices()
+        if condition["type"] == "person_home":
+            near, who = self.presence.near_voices(), int(condition["who"])
+            return {who: near[who]} if who in near else {}
+        return None
 
     def runner(self, routine: Routine) -> Person | None:
         """Whose permissions the actions use: the approving owner, otherwise the person who taught it."""
@@ -215,12 +217,12 @@ class RoutineEngine:
         """
         moment = moment or clock.now()
         names = Names(self.store, self.store.person(routine.person_id))
-        outcome = _Outcome(voices=dict(firing.voices))
+        outcome = _Outcome(voices=list(firing.voices))
         met = True
         for condition in routine.conditions:
-            for person_id, epoch in self._heard(condition).items():
-                # The earliest counts: a voice that ended since the start does not start again.
-                outcome.voices.setdefault(person_id, epoch)
+            heard = self._heard(condition)
+            if heard is not None:
+                outcome.voices.append(heard)
             ok = await self.check(condition, moment)
             outcome.conditions.append({"text": describe_condition(condition, names), "ok": ok})
             met = met and ok
@@ -521,7 +523,7 @@ class RoutineScheduler:
         person = self.engine.store.person(event.person_id)
         name = person.name if person else "Jemand"
         text = f"{name} {'kommt' if event.kind == 'arrive' else 'geht'}"
-        return Firing(text, event.person_id, voices={event.person_id: event.epoch})
+        return Firing(text, event.person_id, voices=[{event.person_id: event.epoch}])
 
     async def _run(self) -> None:
         while True:

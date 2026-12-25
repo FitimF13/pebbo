@@ -117,6 +117,12 @@ class PresenceService:
             self._drop_ended()
             return set(self._near)
 
+    def near_voices(self) -> dict[int, int]:
+        """The people who are near, each with the voice epoch they were heard under."""
+        with self._lock:
+            self._drop_ended()
+            return {person_id: self._epochs[person_id] for person_id in self._near}
+
     def last_heard(self, person_id: int) -> float | None:
         with self._lock:
             self._drop_ended()

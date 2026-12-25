@@ -17,6 +17,7 @@ import sqlite3
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -67,8 +68,8 @@ CREATE TABLE IF NOT EXISTS approvals (
     pairing TEXT NOT NULL DEFAULT '',
     -- The version of the routine whose run asked, or ''. See Approval.routine.
     routine TEXT NOT NULL DEFAULT '',
-    -- Whose recognised voices the request rests on. See Approval.voices.
-    voices TEXT NOT NULL DEFAULT '{}',
+    -- The recognised voices the request rests on. See Voices.
+    voices TEXT NOT NULL DEFAULT '[]',
     actor_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     requester_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     approver_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
@@ -110,6 +111,32 @@ CREATE TABLE IF NOT EXISTS approval_audit (
     detail TEXT NOT NULL DEFAULT ''
 );
 """
+
+
+# The recognised voices a request rests on: people by number, with the voice epoch they were heard
+# under (``Person.voice_epoch``). Each group stands for one thing that needed a voice: who asked
+# aloud, whose coming or going started a routine, or a condition about people at home. Any voice of a
+# group was enough for it alone. The store counts epochs from the start of the core, and no open
+# request outlives that either.
+Voices = list[dict[int, int]]
+
+
+def voices_stand(voices: Voices, epoch_of: Callable[[int], int]) -> bool:
+    """Whether every group still has a voice that was not deleted since."""
+    return all(any(epoch_of(number) == epoch for number, epoch in group.items()) for group in voices)
+
+
+def _voices(text: str) -> Voices:
+    """The stored voices. What cannot be read becomes a group without a voice, which never stands."""
+    try:
+        groups = json.loads(text)
+        if isinstance(groups, list) and all(
+            type(epoch) is int for group in groups for epoch in group.values()
+        ):
+            return [{int(number): epoch for number, epoch in group.items()} for group in groups]
+    except (ValueError, AttributeError):
+        pass
+    return [{}]
 
 
 def new_id() -> int:
@@ -164,11 +191,8 @@ class Approval:
     # changed since. Only a run of exactly this version, while it is active, stands behind the
     # request. A request of a routine without it is from before this was stored and is void.
     routine: str
-    # The people whose recognised voice caused the request, by number, with the voice epoch they were
-    # heard under (``Person.voice_epoch``): who asked aloud, or whose presence let a routine run. The
-    # request ends with any of these voices. The store counts epochs from the start of the core, and
-    # no open request outlives that either.
-    voices: dict[int, int]
+    # The recognised voices that caused the request. It ends once a group has none left.
+    voices: Voices
     # Whose permissions the call uses, who asked for it and who is meant to approve it.
     actor_id: int
     requester_id: int
@@ -316,7 +340,7 @@ class ApprovalBook:
         now: float,
         expires_at: float,
         max_open: int,
-        voices: dict[int, int] | None = None,
+        voices: Voices | None = None,
     ) -> tuple[Approval | None, bool]:
         """Open an approval. Returns it and whether it is new.
 
@@ -325,8 +349,8 @@ class ApprovalBook:
         """
         with self._lock, self._db:
             # The control API can reset a voice on another thread. Both writes share this lock.
-            for person_id, epoch in (voices or {}).items():
-                self._store.check_voice_epoch_locked(person_id, epoch)
+            if not voices_stand(voices or [], self._store.voice_epoch_locked):
+                raise LookupError("The voice this was recognised by was deleted.")
             row = self._db.execute(
                 "SELECT * FROM approvals WHERE digest = ? AND status = 'pending' AND expires_at > ?",
                 (digest, now),
@@ -356,7 +380,7 @@ class ApprovalBook:
                     origin,
                     pairing,
                     routine,
-                    json.dumps(voices or {}),
+                    json.dumps(voices or []),
                     actor_id,
                     requester_id,
                     approver_id,
@@ -422,8 +446,8 @@ class ApprovalBook:
             > 0
         )
 
-    def _end_with_voice(self, person_id: int) -> None:
-        """Close and log what waits because of a voice, in the step that deletes the voice.
+    def _end_with_voice(self) -> None:
+        """Close and log what waits without the voices it rests on, in the step that deletes one.
 
         The store calls it with the lock held. A call that was approved but not sent yet is stopped
         by its last check, which compares the voice epochs.
@@ -431,7 +455,7 @@ class ApprovalBook:
         now = time.time()
         rows = self._db.execute("SELECT * FROM approvals WHERE status = 'pending' ORDER BY seq").fetchall()
         for approval in map(_approval, rows):
-            if person_id in approval.voices:
+            if not voices_stand(approval.voices, self._store.voice_epoch_locked):
                 self._close(approval.id, "invalid", now, None, "", "voice")
                 names = "; ".join(target["name"] for target in approval.targets)
                 add_log_in(self._db, (now, "invalid", approval.id, approval.tool, names, None, "", "voice"))
@@ -558,7 +582,7 @@ def add_missing_columns(db: sqlite3.Connection) -> None:
     if "routine" not in columns:
         db.execute("ALTER TABLE approvals ADD COLUMN routine TEXT NOT NULL DEFAULT ''")
     if "voices" not in columns:
-        db.execute("ALTER TABLE approvals ADD COLUMN voices TEXT NOT NULL DEFAULT '{}'")
+        db.execute("ALTER TABLE approvals ADD COLUMN voices TEXT NOT NULL DEFAULT '[]'")
 
 
 def add_log_in(
@@ -640,7 +664,7 @@ def _approval(row: sqlite3.Row) -> Approval:
         origin=row["origin"],
         pairing=row["pairing"],
         routine=row["routine"],
-        voices={int(person_id): epoch for person_id, epoch in json.loads(row["voices"]).items()},
+        voices=_voices(row["voices"]),
         actor_id=row["actor_id"],
         requester_id=row["requester_id"],
         approver_id=row["approver_id"],

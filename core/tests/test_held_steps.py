@@ -813,6 +813,139 @@ def test_a_voice_request_does_not_outlive_the_core_either(
         assert after.decide(number, PHONE).status_code == 409 and after.stand_in.locked == []
 
 
+def held_with(house: House, conditions: list[dict[str, Any]], *near: Person) -> int:
+    """The clock starts the routine while these people are at home, and its step is held."""
+    starts_with(house, {"type": "time", "at": "16:00", "weekdays": []}, conditions)
+    for person in near:
+        presence_for(house.store).heard(person.id, clock.now().timestamp() + 3 * 24 * 3600)
+    return house.held()
+
+
+SOMEONE = {"type": "someone_home"}
+
+
+@pytest.mark.parametrize("moment", ["", "connected"])
+@pytest.mark.parametrize("gone", [0, 1])
+@VOICE_ENDS
+def test_someone_at_home_stays_true_while_one_of_the_voices_heard_then_is_left(
+    house: House, jonas: Person, ends: Ends, gone: int, moment: str
+) -> None:
+    lena = house.store.add_person("Lena", "adult")
+    number = held_with(house, [SOMEONE], jonas, lena)
+    # The highest number is the one a new person gets, see ``profile_removed``.
+    person = [lena, jonas][gone]
+    if ends is profile_removed and person is jonas:
+        ends = voice_reset
+    if moment:
+        house.moments.at(moment, lambda: ends(house, person))
+    else:
+        ends(house, person)
+        assert house.request(number)["status"] == "pending"
+
+    assert house.decide(number, PHONE).json()["status"] == "done"
+    assert house.stand_in.locked == ["Haustür"]
+
+
+@pytest.mark.parametrize("via", CHANNELS)
+def test_someone_at_home_ends_with_the_last_voice_heard_then(house: House, jonas: Person, via: str) -> None:
+    lena = house.store.add_person("Lena", "adult")
+    number = held_with(house, [SOMEONE], jonas, lena)
+    # Whoever comes home later had no part in it.
+    tom = house.store.add_person("Tom", "adult")
+    presence_for(house.store).heard(tom.id)
+
+    voice_reset(house, lena)
+    # A voice that is heard again is a new one.
+    presence_for(house.store).heard(lena.id)
+    voice_reset(house, jonas)
+
+    stored = house.approvals.book.approval(number)
+    assert stored is not None and (stored.status, stored.outcome) == ("invalid", "voice")
+    entry = house.approvals.audit(1)[0]
+    assert (entry.approval_id, entry.detail, entry.person_id) == (number, "voice", None)
+    assert house.decide(number, via).status_code == 409 and house.stand_in.locked == []
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_an_approved_call_is_not_sent_once_everyone_heard_then_is_gone(
+    house: House, jonas: Person, before: bool
+) -> None:
+    lena = house.store.add_person("Lena", "adult")
+    number = held_with(house, [SOMEONE], jonas, lena)
+    if before:
+        voice_reset(house, lena)
+
+    def end() -> None:
+        voice_reset(house, lena)
+        voice_reset(house, jonas)
+
+    house.moments.at("connected", end)
+
+    reply = house.decide(number, PHONE).json()
+
+    assert (reply["status"], reply["outcome"]) == ("invalid", "voice")
+    assert house.log(number)[-2:] == [("approved", ""), ("invalid", "voice")]
+    assert house.stand_in.locked == []
+
+
+@pytest.mark.parametrize("moment", ["", "connected"])
+@pytest.mark.parametrize(("gone", "ends"), [("Jonas", True), ("Lena", False)])
+def test_each_condition_needs_a_voice_of_its_own(
+    house: House, jonas: Person, gone: str, ends: bool, moment: str
+) -> None:
+    lena = house.store.add_person("Lena", "adult")
+    # Lena alone still makes "someone is at home" true, but not that Jonas is.
+    number = held_with(house, [SOMEONE, {"type": "person_home", "who": jonas.id}], jonas, lena)
+    person = {"Jonas": jonas, "Lena": lena}[gone]
+    if moment:
+        house.moments.at(moment, lambda: voice_reset(house, person))
+    else:
+        voice_reset(house, person)
+
+    reply = house.decide(number, PHONE)
+
+    request = house.request(number)
+    assert (request["status"], request["outcome"]) == (("invalid", "voice") if ends else ("done", "done"))
+    assert reply.status_code == (409 if ends and not moment else 200)
+    assert house.stand_in.locked == ([] if ends else ["Haustür"])
+
+
+def test_a_request_of_several_voices_does_not_outlive_the_core(
+    house: House, jonas: Person, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lena = house.store.add_person("Lena", "adult")
+    number = held_with(house, [SOMEONE], jonas, lena)
+    voice_reset(house, lena)
+
+    for after in restarted(house, tmp_path, monkeypatch):
+        assert (after.request(number)["status"], after.request(number)["outcome"]) == ("invalid", "restart")
+        voice_reset(after, jonas)
+        assert after.log(number) == [("requested", "guarded device"), ("invalid", "restart")]
+        assert after.decide(number, PHONE).status_code == 409 and after.stand_in.locked == []
+
+
+@pytest.mark.parametrize(
+    "voices", ["", "?", "{}", "3", "[3]", "[{}]", '[{"x": 0}]', '[{"3": "0"}]', "[null]"]
+)
+def test_voices_nobody_can_read_count_as_gone(house: House, jonas: Person, voices: str) -> None:
+    number = held_with(house, [SOMEONE], jonas)
+    sql(house.store, "UPDATE approvals SET voices = ? WHERE id = ?", voices, number)
+
+    reply = house.decide(number, PHONE).json()
+
+    assert (reply["status"], reply["outcome"]) == ("invalid", "voice") and house.stand_in.locked == []
+
+
+@pytest.mark.parametrize("voices", ["[]", '[{"1": 0}]'])
+def test_a_request_is_bound_to_the_voices_it_was_made_with(house: House, jonas: Person, voices: str) -> None:
+    number = held_with(house, [SOMEONE], jonas)
+    sql(house.store, "UPDATE approvals SET voices = ? WHERE id = ?", voices, number)
+
+    reply = house.decide(number, PHONE).json()
+
+    assert (reply["status"], reply["outcome"]) == ("invalid", "changed") and house.stand_in.locked == []
+
+
 def test_a_voice_that_ends_while_its_routine_runs_leaves_no_request(
     house: House, jonas: Person, monkeypatch: pytest.MonkeyPatch
 ) -> None:
