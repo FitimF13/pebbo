@@ -884,6 +884,34 @@ def test_a_decision_corrects_what_it_stored_only_by_its_text(store: Store) -> No
     assert texts(store, alex.id) == [evening]
 
 
+@pytest.mark.parametrize("names", ["the first fact", "nothing"])
+@pytest.mark.parametrize("decisions", [1, 2])
+def test_a_fact_that_someone_deletes_and_stores_again_stops_only_the_next_decision(
+    store: Store, decisions: int, names: str
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    noon, morning, evening = TIMES
+    store.add_memory(alex.id, "fact", noon)
+    begun = [Decision(runner) for _ in range(decisions)]
+    assert begun[0].remember(morning, replaces=noon).say == changed(morning)
+    [own] = store.facts(alex.id)
+    assert store.delete_memory(own.id)
+    again = store.add_memory(alex.id, "fact", morning)
+    assert again.id == own.id
+
+    result = begun[-1].remember(evening, replaces=noon if names == "the first fact" else "")
+
+    if decisions == 1:
+        # Said together, the first was never to be replaced, whoever stored it last.
+        assert (result.outcome, result.say) == ("stored", stored(evening))
+        assert texts(store, alex.id) == sorted([morning, evening])
+    else:
+        assert (result.ok, result.outcome, result.say) == (False, "changed", "")
+        assert texts(store, alex.id) == [morning]
+    assert again in store.facts(alex.id)
+
+
 def test_the_next_decision_corrects_the_number_of_the_one_before(store: Store) -> None:
     runner = Runner(store)
     alex = runner.state.person = store.add_person("Alex", "owner")
@@ -923,7 +951,7 @@ THREE_TIMES = [
 @pytest.mark.parametrize("prepared", [True, False])
 @pytest.mark.parametrize("reference_of_one", REFERENCES)
 @pytest.mark.parametrize("reference_of_two", REFERENCES)
-def test_the_facts_of_one_decision_stay_whatever_they_name_and_in_any_order(
+def test_a_fact_of_one_decision_goes_only_when_another_call_gives_its_text(
     old: str,
     one: str,
     two: str,
@@ -1685,7 +1713,7 @@ class FakeModel:
         self.actions: list[list[tuple[str, dict[str, Any]]]] = []
         self.prompts: list[str] = []
 
-        def complete(_base_url: str, _model: str, messages: list[dict[str, Any]]) -> str:
+        def complete(_base_url: str, _model: str, messages: list[dict[str, Any]], **_options: Any) -> str:
             self.prompts.append("\n".join(str(message["content"]) for message in messages))
             return "[neutral] Gut."
 

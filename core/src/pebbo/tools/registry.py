@@ -179,7 +179,8 @@ class ToolContext:
     facts_at_decision: list[Memory] | None = field(init=False, default=None, repr=False)
     last_created: Memory | None = field(init=False, default=None, repr=False)
     # The texts of the facts this decision remembers. Whoever runs all its calls sets them before the
-    # first one, so the order of the calls makes no difference. ``remember`` adds its own.
+    # first one, so no call replaces what a later one remembers, unless it names it. ``remember``
+    # adds its own.
     remembers: list[str] = field(init=False, default_factory=list, repr=False)
     spoken_turn: SpokenTurn | None = field(init=False, default=None, repr=False)
     utterance: str = field(init=False, repr=False)
