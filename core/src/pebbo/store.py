@@ -41,6 +41,8 @@ ROLES: tuple[Role, ...] = ("owner", "adult", "child", "colleague")
 EARLIER_CLAIMS = 2**32
 # What became of a confirmation of a voice request (see ``Store.confirm_voice_claim``).
 ClaimAnswer = Literal["linked", "no_person", "gone", "other_person", "outdated", "voice_off"]
+# What a conversation can still learn about a request it made. "gone": confirmed or withdrawn.
+ClaimState = Literal["open", "rejected", "gone"]
 # Adds one voice sample to a fingerprint and its sample count (``pebbo.people.speaker.merged``).
 Merge = Callable[[np.ndarray | None, int, np.ndarray], tuple[np.ndarray, int]]
 
@@ -149,6 +151,11 @@ class VoiceClaim:
     person_id: int | None
     created_at: float
 
+    @property
+    def outdated(self) -> bool:
+        """Whether an earlier version made it, so it can only be rejected."""
+        return self.id < EARLIER_CLAIMS
+
 
 @dataclass(frozen=True)
 class Device:
@@ -231,6 +238,8 @@ class Store:
         self._lock = threading.Lock()
         # In memory only, like the conversations that compare them.
         self._voice_epochs: dict[int, int] = {}
+        # The voice requests rejected since the core started, with the person each one named.
+        self._rejected_claims: dict[int, int | None] = {}
         self._memory_generations: dict[int, int] = {}
         # Before an introduction is transcribed we cannot know which name it will mention.
         self._people_revision = 0
@@ -403,11 +412,15 @@ class Store:
         so they are deleted: those in this person's name, and those that name nobody, because
         they could be assigned to this person too. So a request that is still there was made
         after the last withdrawal of everyone it can be confirmed for (decision 129).
+        A rejection was about the voice that is gone now, so it ends too.
         """
         self._people_revision += 1
         self._voice_epochs[person_id] = self._voice_epochs.get(person_id, 0) + 1
         self._db.execute("DELETE FROM voiceprints WHERE person_id = ?", (person_id,))
         self._db.execute("DELETE FROM voice_claims WHERE person_id = ? OR person_id IS NULL", (person_id,))
+        self._rejected_claims = {
+            number: named for number, named in self._rejected_claims.items() if named != person_id
+        }
 
     def add_voice_claim(
         self, claimed_name: str, embedding: np.ndarray, *, revision: int | None = None
@@ -443,19 +456,23 @@ class Store:
             VoiceClaim(row["id"], row["claimed_name"], row["person_id"], row["created_at"]) for row in rows
         ]
 
-    def take_voice_claim(self, claim_id: int) -> tuple[VoiceClaim, np.ndarray] | None:
-        """Remove a claim and return it with its embedding."""
+    def reject_voice_claim(self, claim_id: int) -> bool:
+        """Remove a request and its voice for good. ``False`` if it is no longer open."""
         with self._lock, self._db:
-            row = self._db.execute("SELECT * FROM voice_claims WHERE id = ?", (claim_id,)).fetchone()
-            if not row:
-                return None
+            row = self._db.execute("SELECT person_id FROM voice_claims WHERE id = ?", (claim_id,)).fetchone()
+            if row is None:
+                return False
             self._db.execute("DELETE FROM voice_claims WHERE id = ?", (claim_id,))
-        claim = VoiceClaim(row["id"], row["claimed_name"], row["person_id"], row["created_at"])
-        return claim, _vector(row["embedding"]).copy()
+            self._rejected_claims[claim_id] = row["person_id"]
+        return True
 
-    def has_voice_claim(self, claimed_name: str) -> bool:
-        """Whether a request under exactly this name is still open."""
-        return any(claim.claimed_name == claimed_name for claim in self.voice_claims())
+    def voice_claim_state(self, claim_id: int) -> ClaimState:
+        """What became of a request made since the core started."""
+        with self._lock:
+            if claim_id in self._rejected_claims:
+                return "rejected"
+            row = self._db.execute("SELECT 1 FROM voice_claims WHERE id = ?", (claim_id,)).fetchone()
+        return "open" if row else "gone"
 
     def confirm_voice_claim(self, claim_id: int, person_id: int, merge: Merge) -> ClaimAnswer:
         """Link the voice of a request to a person, or change nothing and say why.

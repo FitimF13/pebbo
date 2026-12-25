@@ -72,6 +72,8 @@ class VoiceClaimOut(BaseModel):
     claimed_name: str
     person_id: int | None
     created_at: float
+    # From an earlier version: it links nobody and can only be rejected.
+    outdated: bool
 
 
 class ConfirmClaim(BaseModel):
@@ -129,7 +131,11 @@ def _reminder(reminder: Reminder) -> ReminderOut:
 
 def _claim(claim: VoiceClaim) -> VoiceClaimOut:
     return VoiceClaimOut(
-        id=claim.id, claimed_name=claim.claimed_name, person_id=claim.person_id, created_at=claim.created_at
+        id=claim.id,
+        claimed_name=claim.claimed_name,
+        person_id=claim.person_id,
+        created_at=claim.created_at,
+        outdated=claim.outdated,
     )
 
 
@@ -234,7 +240,7 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
 
     @router.delete("/voice-claims/{claim_id}", status_code=204)
     def reject_claim(claim_id: int) -> None:
-        if store.take_voice_claim(claim_id) is None:
+        if not store.reject_voice_claim(claim_id):
             raise HTTPException(404, "Diese Anfrage gibt es nicht mehr.")
 
     @router.get("/memories")

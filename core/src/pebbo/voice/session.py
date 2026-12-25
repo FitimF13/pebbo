@@ -24,7 +24,7 @@ from pebbo.people.speaker import (
 )
 from pebbo.presence import presence_for
 from pebbo.routines.talk import RoutineTalk
-from pebbo.store import Memory, Person, Store
+from pebbo.store import Memory, Person, Store, VoiceClaim
 from pebbo.timers import LocalTimers
 from pebbo.voice.wake import only_a_call, words_of
 
@@ -235,7 +235,8 @@ class ConversationState:
     # What the memory tools stored and removed in this conversation, oldest first.
     memory_changes: list[MemoryChange] = field(default_factory=list)
     people_in_conversation: set[int] = field(default_factory=set)
-    claimed_names: set[str] = field(default_factory=set)
+    # The latest voice request made in this conversation for each name.
+    claims: dict[str, VoiceClaim] = field(default_factory=dict)
     # What the speaker said last, so tools can check what was really said.
     last_utterance: str = ""
     # The recognised person whose turns are in the language model's context. When someone else
@@ -350,10 +351,13 @@ class ConversationState:
             self.person, self.score = None, 0.0
         if self.history_owner in ended:
             self.history_owner = None
-        # Numbers of deleted facts come back as well, and a deleted voice may be introduced again.
+        # Numbers of deleted facts come back as well.
         self.created_memories = [m for m in self.created_memories if m.person_id not in ended]
         self.memory_changes = [c for c in self.memory_changes if c.person_id not in ended]
-        self.claimed_names.clear()
+
+    def awaits_confirmation(self) -> bool:
+        """Whether a voice request made in this conversation is still open."""
+        return any(self.store.voice_claim_state(claim.id) == "open" for claim in self.claims.values())
 
     def surely(self, person_id: int) -> bool:
         """Whether the last message is certainly from this person, not just carried over to them."""
@@ -675,7 +679,7 @@ class ConversationState:
         self._epochs = {person_id: epoch for person_id, epoch in self._epochs.items() if person_id in since}
         self.created_memories.clear()
         self.memory_changes.clear()
-        self.claimed_names.clear()
+        self.claims.clear()
         self.last_utterance = ""
         self.history_owner = None
         self.history_guest = False

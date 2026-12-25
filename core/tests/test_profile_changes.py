@@ -46,6 +46,7 @@ from test_turn_speakers import (
     decisions,
     scene,
 )
+from withdrawals import WAYS, end
 
 from pebbo import local_http
 from pebbo.app import create_app
@@ -63,22 +64,6 @@ from pebbo.voice.summary import keep_summary
 __all__ = ["decisions", "play"]  # Fixtures.
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
-
-WAYS = ["replaced", "removed", "voice reset", "voice off"]
-
-
-def end(store: Store, person: Person, how: str) -> Person | None:
-    """Remove a person or their voice. Returns who has the number afterwards."""
-    if how == "voice reset":
-        store.reset_voice(person.id)
-    elif how == "voice off":
-        store.update_person(person.id, voice_enabled=False)
-    else:
-        store.remove_person(person.id)
-        if how == "replaced":
-            mia = store.add_person("Mia", "adult")
-            assert mia.id == person.id, "the database gives the number away again"
-    return store.person(person.id)
 
 
 def everything(room: Room) -> str:
@@ -1490,7 +1475,7 @@ def test_a_deleted_voice_can_be_introduced_again_in_the_same_conversation(decisi
         introduce = [("introduce", {"name": "Alex"})]
         await room.ask(9, "Ich bin Alex und wohne auch hier", introduce, seconds=4.0)
         [claim] = room.store.voice_claims()
-        room.store.take_voice_claim(claim.id)
+        assert room.store.reject_voice_claim(claim.id)
         await room.ask(room.alex.id, TENNIS, [])
         room.store.reset_voice(room.alex.id)
         await room.ask(9, "Ich bin Alex und wohne auch hier", introduce, seconds=4.0)
@@ -1553,9 +1538,13 @@ TOM = [("introduce", {"name": "Tom"})]
 
 def claims(room: Room) -> dict[str, int]:
     """The names voices were stored under, with whose voice it is."""
-    taken = [room.store.take_voice_claim(claim.id) for claim in room.store.voice_claims()]
-    assert all(np.count_nonzero(entry[1]) == 1 for entry in taken if entry), "never a mix of two voices"
-    return {entry[0].claimed_name: int(np.argmax(entry[1])) for entry in taken if entry}
+    database, lock = room.store.extension("")
+    with lock, database:
+        rows = database.execute("SELECT claimed_name, embedding FROM voice_claims").fetchall()
+        database.execute("DELETE FROM voice_claims")
+    stored = {row["claimed_name"]: np.frombuffer(row["embedding"], dtype=np.float32) for row in rows}
+    assert all(np.count_nonzero(vector) == 1 for vector in stored.values()), "never a mix of two voices"
+    return {name: int(np.argmax(vector)) for name, vector in stored.items()}
 
 
 def test_a_name_is_stored_with_the_voice_that_said_it(decisions: Decisions) -> None:
@@ -1595,7 +1584,7 @@ def test_an_introduction_needs_the_same_person_from_speech_start(decisions: Deci
         room.write("Ich bin Alex und wohne auch hier")
         await room.handle()
         said = await room.acted()
-        assert decisions.seen and not room.store.voice_claims() and not room.state.claimed_names
+        assert decisions.seen and not room.store.voice_claims() and not room.state.claims
         assert len(said) == 1 and "noch einmal in einem ganzen Satz" in said[0]
 
     scene(talk, decisions)
@@ -1633,7 +1622,7 @@ def test_an_unclear_stretch_needs_a_clear_introduction(decisions: Decisions, sec
     async def talk(room: Room) -> None:
         room.voices.unclear.add(9)
         said = await room.ask(9, INTRODUCED, TOM, seconds=seconds)
-        assert not room.store.voice_claims() and not room.state.claimed_names
+        assert not room.store.voice_claims() and not room.state.claims
         assert len(said) == 1 and "noch einmal in einem ganzen Satz" in said[0]
         room.voices.unclear.clear()
         await room.ask(9, INTRODUCED, TOM, seconds=4.0)
@@ -1654,7 +1643,7 @@ def test_two_unknown_voices_that_both_match_the_last_do_not_share_a_name(decisio
         room.write(INTRODUCED)
         await room.handle()
         said = await room.acted()
-        assert decisions.seen and not room.store.voice_claims() and not room.state.claimed_names
+        assert decisions.seen and not room.store.voice_claims() and not room.state.claims
         assert len(said) == 1 and "noch einmal in einem ganzen Satz" in said[0]
 
     scene(talk, decisions)
@@ -1697,7 +1686,7 @@ def test_an_introduction_overtaken_by_someone_else_is_stored_for_nobody(
         await room.handle()
         deciding.set()
         await room.personal.wait_for_decisions()
-        assert claims(room) == {} and room.state.claimed_names == set()
+        assert claims(room) == {} and not room.state.claims
 
     scene(talk, decisions)
 
@@ -1727,7 +1716,7 @@ def test_an_introduction_can_expire_even_before_the_next_turn(decisions: Decisio
             room.store.reset_voice(room.alex.id)
         deciding.set()
         await room.personal.wait_for_decisions()
-        assert claims(room) == {} and room.state.claimed_names == set()
+        assert claims(room) == {} and not room.state.claims
 
     scene(talk, decisions)
 

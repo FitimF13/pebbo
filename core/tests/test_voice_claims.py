@@ -15,19 +15,20 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import withdrawals
 from clients import local_client
 from fastapi.testclient import TestClient
+from withdrawals import end
 
 from pebbo.app import create_app
 from pebbo.people.speaker import merged, normalise
 from pebbo.store import EARLIER_CLAIMS, Person, Store
 from pebbo.tools import builtin_tools
-from pebbo.tools.registry import ToolContext, ToolResult
+from pebbo.tools.registry import GUEST_UNCONFIRMED, GUEST_UNKNOWN, ToolContext, ToolResult
 from pebbo.voice.session import ConversationState, SpokenTurn, Voice
 
-# How a person's consent to their stored voice can end. "replaced" removes the profile and gives
-# its number to someone new, "off and on" switches voice recognition back on right away.
-WAYS = ["voice reset", "voice off", "off and on", "removed", "replaced"]
+# Switching voice recognition off and right back on ends the consent as well.
+WAYS = [*withdrawals.WAYS, "off and on"]
 CLAIMS = "/api/control/voice-claims"
 PEOPLE = "/api/control/people"
 
@@ -70,22 +71,6 @@ def store() -> Store:
 def voice(seed: int) -> np.ndarray:
     """A made-up voice: random numbers, the same for the same seed."""
     return normalise(np.random.default_rng(seed).standard_normal(8).astype(np.float32))
-
-
-def end(store: Store, person: Person, how: str) -> Person | None:
-    """End the consent to a person's voice. Returns who has their number afterwards."""
-    if how == "voice reset":
-        store.reset_voice(person.id)
-    elif how in ("voice off", "off and on"):
-        store.update_person(person.id, voice_enabled=False)
-        if how == "off and on":
-            store.update_person(person.id, voice_enabled=True)
-    else:
-        store.remove_person(person.id)
-        if how == "replaced":
-            mia = store.add_person("Mia", "adult")
-            assert mia.id == person.id, "the database gives the number away again"
-    return store.person(person.id)
 
 
 def confirm(store: Store, claim_id: int, person_id: int) -> str:
@@ -184,25 +169,31 @@ def test_a_request_in_a_persons_name_is_only_theirs(store: Store) -> None:
     assert confirm(store, hers.id, sara.id) == "linked"
 
 
-def test_what_was_meant_to_work_still_works(store: Store) -> None:
-    alex = store.add_person("Alex", "owner")
-    # Someone introduces themselves before the owner has added them, and is added afterwards.
+def test_a_request_made_before_the_profile_is_assigned_to_it(store: Store) -> None:
+    store.add_person("Alex", "owner")
     early = store.add_voice_claim("Kim", voice(3))
     kim = store.add_person("Kim", "adult")
+
     assert confirm(store, early.id, kim.id) == "linked" and samples(store, kim.id) == 1
 
-    # Someone whose voice recognition is off introduces themselves and switches it on to confirm.
-    sara = store.add_person("Sara", "adult")
+
+def test_a_request_made_while_recognition_is_off_waits_for_it(store: Store) -> None:
+    sara = store.add_person("Sara", "owner")
     store.update_person(sara.id, voice_enabled=False)
     while_off = store.add_voice_claim("Sara", voice(1))
     assert confirm(store, while_off.id, sara.id) == "voice_off"
     assert samples(store, sara.id) == 0 and open_names(store) == ["Sara"]
+
     store.update_person(sara.id, voice_enabled=True)
+
     assert confirm(store, while_off.id, sara.id) == "linked" and samples(store, sara.id) == 1
 
-    # A second introduction strengthens the voice that is already there.
+
+def test_a_second_introduction_strengthens_the_voice(store: Store) -> None:
+    alex = store.add_person("Alex", "owner")
     again = store.add_voice_claim("Alex", voice(2))
     store.save_voiceprint(alex.id, voice(2), 3)
+
     assert confirm(store, again.id, alex.id) == "linked" and samples(store, alex.id) == 4
 
 
@@ -223,7 +214,7 @@ def test_a_decided_number_never_names_another_request(store: Store) -> None:
         assert EARLIER_CLAIMS <= claim.id < 2**53, "JavaScript reads it exactly"
         numbers.add(claim.id)
         # Decided: the highest number is free again, which the database would hand out next.
-        assert store.take_voice_claim(claim.id) is not None
+        assert store.reject_voice_claim(claim.id)
     assert len(numbers) == 20
     for number in numbers:
         assert confirm(store, number, alex.id) == "gone"
@@ -282,7 +273,7 @@ def test_a_withdrawal_at_the_same_moment_always_wins(store: Store, how: str) -> 
             lambda sara=sara: end(store, sara, how),
         ]
 
-        # Half of the rounds start the withdrawal first, so both orders are tried.
+        # The threads start in both orders. Which one gets the lock first is up to the system.
         answers = at_once(*(decisions if round_ % 2 else reversed(decisions)))
 
         # Before or after, never in between: either way no voice is left, and no request.
@@ -295,13 +286,20 @@ def test_a_withdrawal_at_the_same_moment_always_wins(store: Store, how: str) -> 
 def test_a_withdrawal_waits_for_a_confirmation_that_has_begun(store: Store) -> None:
     sara = store.add_person("Sara", "owner")
     claim = store.add_voice_claim("Sara", voice(1))
-    reset = threading.Thread(target=store.reset_voice, args=(sara.id,))
+    begun = threading.Event()
     waited: list[bool] = []
+
+    def withdraw() -> None:
+        begun.set()
+        store.reset_voice(sara.id)
+
+    reset = threading.Thread(target=withdraw)
 
     def slow(*parts: object) -> tuple[np.ndarray, int]:
         # The consent was read and counted. A reset that comes now must not slip in before
         # the voice is stored, or the voice would be stored after it.
         reset.start()
+        assert begun.wait(10), "otherwise it would only be a thread that has not started yet"
         reset.join(0.3)
         waited.append(reset.is_alive())
         return merged(*parts)  # type: ignore[arg-type]
@@ -431,7 +429,7 @@ def test_requests_of_an_earlier_version_are_kept_but_link_nobody(tmp_path: Path)
 
         # They can be rejected, they end with a withdrawal like any other, and a new introduction
         # works.
-        assert store.take_voice_claim(1) is not None
+        assert store.reject_voice_claim(1)
         store.reset_voice(2)
         assert [c.id for c in store.voice_claims()] == [3]
         fresh = store.add_voice_claim("Sara", voice(4))
@@ -518,6 +516,11 @@ def test_the_api_refuses_a_request_of_an_earlier_version(tmp_path: Path) -> None
     store = Store(path)
     try:
         client = local_client(create_app(store=store))
+        store.add_voice_claim("Alex", voice(2))
+        # The page is told, so it does not offer what the store would refuse.
+        listed = {claim["id"]: claim["outdated"] for claim in client.get(CLAIMS).json()}
+        assert [listed.pop(number) for number in (1, 2, 3)] == [True] * 3
+        assert list(listed.values()) == [False]
         answer = client.post(f"{CLAIMS}/1/confirm", json={"person_id": 2})
         assert answer.status_code == 409
         assert answer.json()["detail"] == (
@@ -577,25 +580,105 @@ def test_a_restarted_core_refuses_what_was_withdrawn_before(tmp_path: Path) -> N
 # In a conversation ------------------------------------------------------------------
 
 
-def introduce(store: Store, state: ConversationState, name: str) -> ToolResult:
+def conversation(store: Store) -> ConversationState:
+    return ConversationState(store, recognizer=None)
+
+
+def introduce(state: ConversationState, name: str, seed: int = 1) -> ToolResult:
     """A voice nobody knows says its name in a whole sentence."""
-    revision, _epochs = store.voice_snapshot()
-    heard = Voice(1, fresh=True, done=True, unknown_print=voice(1), people_revision=revision)
+    revision, _epochs = state.store.voice_snapshot()
+    heard = Voice(1, fresh=True, done=True, unknown_print=voice(seed), people_revision=revision)
     state.turns = [SpokenTurn({"role": "user"}, [heard])]
     state.last_utterance = f"Hey Pebbo, ich bin {name}."
-    return asyncio.run(builtin_tools().call("introduce", {"name": name}, ToolContext(store, None, state)))
+    context = ToolContext(state.store, None, state)
+    return asyncio.run(builtin_tools().call("introduce", {"name": name}, context))
 
 
-def test_the_same_conversation_can_introduce_the_person_again(store: Store) -> None:
-    sara = store.add_person("Sara", "owner")
-    state = ConversationState(store, recognizer=None)
+def refused_as_guest(state: ConversationState) -> str:
+    """What Pebbo says when the voice asks for something only people it knows can have."""
+    context = ToolContext(state.store, None, state)
+    asked = {"text": "Mag Quitten", "explicit": True}
+    return asyncio.run(builtin_tools().call("remember", asked, context)).say
 
-    assert introduce(store, state, "Sara").outcome == "claimed"
-    assert introduce(store, state, "Sara").outcome == "pending", "one request is enough"
-    (first,) = store.voice_claims()
 
-    store.reset_voice(sara.id)
-    # The request is gone with the reset. Saying the name again must not be swallowed as pending.
-    assert introduce(store, state, "Sara").outcome == "claimed"
+def newest(store: Store) -> int:
+    return store.voice_claims()[-1].id
+
+
+def reject(store: Store, number: int) -> None:
+    client = local_client(create_app(store=store))
+    assert client.delete(f"{CLAIMS}/{number}").status_code == 204
+
+
+@pytest.mark.parametrize("how", WAYS)
+def test_after_a_withdrawal_the_same_conversation_can_introduce_again(store: Store, how: str) -> None:
+    store.add_person("Alex", "owner")
+    sara = store.add_person("Sara", "adult")
+    state = conversation(store)
+    assert introduce(state, "Sara").outcome == "claimed"
+    assert introduce(state, "Sara").outcome == "pending", "one request is enough"
+    assert refused_as_guest(state) == GUEST_UNCONFIRMED
+    first = newest(store)
+
+    end(store, sara, how)
+
+    # Nothing waits for a confirmation any more, so Pebbo does not say so.
+    assert refused_as_guest(state) == GUEST_UNKNOWN
+    assert introduce(state, "Sara").outcome == "claimed"
     (second,) = store.voice_claims()
-    assert second.id != first.id and confirm(store, second.id, sara.id) == "linked"
+    assert second.id != first and refused_as_guest(state) == GUEST_UNCONFIRMED
+
+
+def test_two_people_of_one_name_have_a_request_each(store: Store) -> None:
+    store.add_person("Alex", "owner")
+    here, there = conversation(store), conversation(store)
+    assert introduce(here, "Kim", 1).outcome == "claimed"
+    first = newest(store)
+    assert introduce(there, "Kim", 3).outcome == "claimed"
+    second = next(claim.id for claim in store.voice_claims() if claim.id != first)
+
+    # The first request is decided. The other Kim's, which is still open, says nothing about it.
+    kim = store.add_person("Kim", "adult")
+    assert confirm(store, first, kim.id) == "linked"
+    assert refused_as_guest(here) == GUEST_UNKNOWN and refused_as_guest(there) == GUEST_UNCONFIRMED
+    assert introduce(here, "Kim", 1).outcome == "claimed"
+    assert introduce(there, "Kim", 3).outcome == "pending"
+
+    # Neither does a rejection of the other one's request.
+    reject(store, second)
+    assert introduce(here, "Kim", 1).outcome == "pending"
+    assert introduce(there, "Kim", 3).outcome == "refused"
+
+
+@pytest.mark.parametrize("name", ["Sara", "Kim"])
+def test_a_rejected_request_does_not_come_back_in_the_same_conversation(store: Store, name: str) -> None:
+    store.add_person("Alex", "owner")
+    store.add_person("Sara", "adult")
+    state = conversation(store)
+    assert introduce(state, name).outcome == "claimed"
+
+    reject(store, newest(store))
+
+    for _ in range(2):
+        again = introduce(state, name)
+        assert again.outcome == "refused" and "abgelehnt" in again.say
+    assert store.voice_claims() == [] and refused_as_guest(state) == GUEST_UNKNOWN
+    # The next conversation starts afresh, and so does another one that runs meanwhile.
+    assert introduce(conversation(store), name).outcome == "claimed"
+    state.reset()
+    assert introduce(state, name).outcome == "claimed"
+
+
+@pytest.mark.parametrize("how", WAYS)
+def test_a_withdrawal_ends_the_rejection_of_the_same_person_only(store: Store, how: str) -> None:
+    store.add_person("Alex", "owner")
+    sara = store.add_person("Sara", "adult")
+    state = conversation(store)
+    for name in ("Sara", "Kim"):
+        introduce(state, name)
+        reject(store, newest(store))
+
+    end(store, sara, how)
+
+    assert introduce(state, "Sara").outcome == "claimed"
+    assert introduce(state, "Kim").outcome == "refused"
