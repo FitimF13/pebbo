@@ -1,9 +1,13 @@
 """Storage, voice matching, time handling and the reminder scheduler."""
 
 import asyncio
+import gc
 import time
+import weakref
 from collections.abc import Callable
 from datetime import datetime
+from types import SimpleNamespace
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -12,7 +16,10 @@ import pytest
 from pebbo import clock
 from pebbo.delivery import Said, delivery_for
 from pebbo.people.speaker import MATCH_THRESHOLD, Identification, best_match, merged, normalise
+from pebbo.presence import presence_for
+from pebbo.providers.service import providers_for
 from pebbo.reminders import ReminderScheduler, reminder_text
+from pebbo.routines.engine import state_sources
 from pebbo.store import LEGACY_SUMMARY, QUOTED_SUMMARY, Person, Store
 from pebbo.voice.session import ConversationState
 
@@ -247,3 +254,26 @@ def test_young_voiceprints_learn_from_every_matching_turn(store: Store) -> None:
     store.save_voiceprint(alex.id, embedding, 20)
     asyncio.run(say_something(state))
     assert recorder.learned == [alex.id]
+
+
+def _knows_the_home(store: Store, integrations: Any) -> None:
+    providers_for(store).home = integrations
+
+
+HOLDERS: list[Callable[[Store, Any], None]] = [
+    _knows_the_home,
+    lambda store, integrations: state_sources(store).append(integrations),
+    lambda store, scheduler: presence_for(store).subscribe(lambda _event: scheduler.queue()),
+]
+
+
+@pytest.mark.parametrize("hold", HOLDERS, ids=["providers", "state sources", "presence"])
+def test_an_instance_that_nobody_uses_any_more_is_let_go(hold: Callable[[Store, Any], None]) -> None:
+    """Its services know who uses them, and those know the database. Were it kept for that, every
+    instance of a test run would stay, until clearing the memory takes longer than a model may."""
+    store = Store(":memory:")
+    hold(store, SimpleNamespace(store=store))
+    left = weakref.ref(store)
+    del store
+    gc.collect()
+    assert left() is None
