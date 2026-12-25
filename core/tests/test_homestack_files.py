@@ -365,6 +365,7 @@ def test_a_file_in_use_is_never_missing_while_it_is_replaced(
             raise PermissionError("synthetic")
         real(source, target)
 
+    monkeypatch.setattr("pebbo.files.WAITS", False)  # A refusal that lasts.
     monkeypatch.setattr(os, "replace", replace)
     with pytest.raises(PermissionError):
         layout.write(directory, Settings(), "20270101T000001Z")
