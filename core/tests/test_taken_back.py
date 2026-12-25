@@ -14,9 +14,10 @@ from typing import Any
 
 import pytest
 from fake_ollama import Call
+from test_floor import Play
 from test_overlapping_turns import Slow, begin, say
 from test_turn_speakers import GUEST, Room, scene
-from test_turns_on_stage import Play, play
+from test_turns_on_stage import play
 from voice_stage import Stage
 
 from pebbo.store import Store

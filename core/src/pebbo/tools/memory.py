@@ -509,7 +509,7 @@ def _ask_to_forget(context: ToolContext, fact: Memory, why: str = "") -> ToolRes
     """Name the fact and ask. Only a yes to this question deletes it, see :func:`_answered`."""
     talk = talk_of(context)
     if talk.ended:
-        return ToolResult(ok=False, outcome=CUT_OFF)
+        return ToolResult(ok=False, outcome=CUT_OFF, data={"ended": True})
     talk.ask(question_to_forget(fact, speaker(context).id))
     ask = f"Soll ich «{fact.text}» vergessen?"
     return ToolResult(f"{why} {ask}".strip(), ok=False, outcome="asked", data={"fact": fact.id})
@@ -558,7 +558,7 @@ async def _answered(
         return _ask_to_forget(context, fact, READ_AGAIN)
     consent = await agreed(context, f"den Eintrag «{fact.text}» für immer vergessen")
     if consent == "cut off":
-        return ToolResult(ok=False, outcome=CUT_OFF)
+        return ToolResult(ok=False, outcome=CUT_OFF, data={"ended": talk.ended})
     if consent == "not heard":
         return ToolResult(NOT_HEARD, ok=False, outcome="not heard")
     if talk.question is not question or consent == "question":
