@@ -13,12 +13,11 @@ import contextlib
 import sqlite3
 import threading
 import time
-import weakref
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from loguru import logger
 
@@ -59,7 +58,7 @@ class StateSource(Protocol):
     def subscribe(self, listener: Callable[[StateChange], None]) -> None: ...
 
 
-_sources: weakref.WeakKeyDictionary[Store, list[StateSource]] = weakref.WeakKeyDictionary()
+_SERVICE = "state sources"
 _sources_lock = threading.Lock()
 
 
@@ -69,7 +68,7 @@ def state_sources(store: Store) -> list[StateSource]:
     Shared by the scheduler and the teaching tools, so a dry run sees the same states.
     """
     with _sources_lock:
-        return _sources.setdefault(store, [])
+        return cast(list[StateSource], store.services.setdefault(_SERVICE, []))
 
 
 def approved(store: Store, routine: Routine) -> bool:
