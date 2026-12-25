@@ -37,7 +37,6 @@ from pebbo.tools.registry import (
 )
 from pebbo.voice.forgetting import (
     Request,
-    asks_to_cancel,
     content_words,
     means_everything,
     names_an_entry,
@@ -528,9 +527,9 @@ async def _answered(
     if fact is None or context.store.memory_by_id(fact.id) != fact:
         talk.question = None
         return ToolResult(FACT_CHANGED, ok=False, outcome="changed")
-    # "Okay, sag die Erinnerung an Tee ab" is about the reminder and no yes, whatever else it shares.
-    cancels = asks_to_cancel(context.utterance)
-    other = None if cancels else _rather(context.utterance, fact, facts)
+    # "Okay, sag den Zahnarzt ab" asks for something else and is no yes, whatever else it shares.
+    request = read_request(context.utterance)
+    other = None if request.everyday else _rather(context.utterance, fact, facts)
     if other is not None and not same_fact(what, fact.text):
         return _ask_to_forget(context, other)
     if any(same_fact(m.text, what) for m in facts if m != fact):
@@ -554,10 +553,8 @@ async def _answered(
     if other is not None:
         # Even if the agent names the entry that was asked about, and the second look takes this for a yes.
         return _ask_to_forget(context, other)
-    means_other = read_request(context.utterance).asks or (
-        names_an_entry(context.utterance) and not names_an_entry(fact.text)
-    )
-    if consent != "given" or cancels or (means_other and not _agrees(context.utterance)):
+    means_other = request.asks or (names_an_entry(context.utterance) and not names_an_entry(fact.text))
+    if consent != "given" or request.everyday or (means_other and not _agrees(context.utterance)):
         return _ask_to_forget(context, fact, ANSWER_NOT_CHECKED if consent == "failed" else NOT_CLEAR)
     talk.question = None
     return _forget_now(context, person, fact)

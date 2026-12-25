@@ -362,7 +362,14 @@ def test_a_spoken_yes_to_a_routine_cancels_nothing(play: Callable[[Scene], None]
     play(scene)
 
 
-NO_YES_TO_FORGET = [*(text for text, _call in SHORT_CANCELLATIONS), "Ja, lösch die Erinnerung"]
+# Each of these asks for something else, also without the word reminder or appointment.
+NO_YES_TO_FORGET = [
+    *(text for text, _call in SHORT_CANCELLATIONS),
+    "Ja, lösch die Erinnerung",
+    "Okay, sag den Zahnarzt ab",
+    "Okay, cancel the dentist",
+    "Ja, mach das Licht aus",
+]
 
 
 @pytest.mark.parametrize("text", NO_YES_TO_FORGET)
@@ -382,6 +389,13 @@ def test_a_short_spoken_cancellation_forgets_nothing(play: Callable[[Scene], Non
         assert await room.says(room.sara.id, YES, forget()) == GONE
 
     play(scene)
+
+
+@pytest.mark.parametrize("text", ["Ja, vergiss den Termin", "Yes, forget the appointment"])
+def test_forgetting_an_appointment_is_no_yes(home: Home, sara: Person, phone: Phone, text: str) -> None:
+    """It names something else to forget, so it is a new request and not the answer."""
+    assert NOTHING_FORGOTTEN in phone.says(text, forget())
+    assert known(home.store, sara) == {TEA, BOTH}
 
 
 def test_a_cancellation_dropped_next_to_a_yes_is_noted(home: Home, sara: Person, phone: Phone) -> None:
