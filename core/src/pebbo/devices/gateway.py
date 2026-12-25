@@ -51,7 +51,7 @@ from pipecat.transports.websocket.fastapi import (
 
 from pebbo import clock
 from pebbo.devices.opus import OpusDecoder, OpusEncoder
-from pebbo.devices.sessions import FAILED, NORMAL, NOT_ALLOWED, NOT_PAIRED, BodySession, sessions_for
+from pebbo.devices.sessions import BUSY, FAILED, NORMAL, NOT_ALLOWED, NOT_PAIRED, BodySession, sessions_for
 from pebbo.store import Device, Store, hash_of_token
 
 if TYPE_CHECKING:
@@ -137,8 +137,8 @@ def _new_code() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
 
-def device_router(store: Store) -> APIRouter:
-    """The boot-time endpoints of the firmware: where to connect, and pairing."""
+def device_router(store: Store, voice: VoiceServices | None = None) -> APIRouter:
+    """The endpoints of the firmware: where to connect, pairing, and the conversation."""
     router = APIRouter(prefix="/xiaozhi")
 
     def identity(request: Request) -> tuple[str, str]:
@@ -188,6 +188,10 @@ def device_router(store: Store) -> APIRouter:
         if device is not None and device.status == "paired":
             return JSONResponse({"status": "paired"})
         return JSONResponse({"status": "pending"}, status_code=202)
+
+    @router.websocket("/v1/")
+    async def body(websocket: WebSocket) -> None:
+        await serve_body(websocket, store, voice)
 
     return router
 
@@ -409,13 +413,21 @@ def _paired_body(websocket: WebSocket, store: Store) -> Device | None:
     return device if websocket.headers.get("client-id", device.client_id) == device.client_id else None
 
 
-async def serve_body(websocket: WebSocket, voice: VoiceServices) -> None:
-    """Accept a paired body and run Pebbo's conversation pipeline on it."""
-    store = voice.store
+async def serve_body(websocket: WebSocket, store: Store, voice: VoiceServices | None) -> None:
+    """Accept a paired body and run Pebbo's conversation pipeline on it.
+
+    Only a body without a valid pairing is refused before its WebSocket is accepted. Any other
+    reason comes as a close code, so that a body never takes it for a missing pairing.
+    """
     device = _paired_body(websocket, store)
     if device is None:
         logger.info("A body without a valid pairing tried to connect")
         await websocket.close(code=NOT_PAIRED)
+        return
+    if voice is None:
+        logger.info("Pebbo body {} has to wait: this core runs without voice", device.id)
+        await websocket.accept()
+        await websocket.close(code=BUSY)
         return
     sessions = sessions_for(store)
     session = sessions.open(websocket, store, device)
@@ -433,6 +445,10 @@ async def serve_body(websocket: WebSocket, voice: VoiceServices) -> None:
         logger.info("Pebbo body {} connected", device.id)
         await _talk(session, voice)
         logger.info("Pebbo body {} disconnected", device.id)
+    except Exception:
+        # The body must not take a failure of the core for an ordinary end.
+        session.end(FAILED)
+        raise
     finally:
         session.end()
         sessions.release(session)

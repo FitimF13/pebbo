@@ -72,6 +72,10 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
       ...texts(t.errors, name).map(([key, text]): [string, string] => [`error.${label}.${key}`, `${label}: ${text}`]),
     ]),
     ['calendar.synced', syncedCount(7)],
+    // The field that gets the focus, with the address that is in it. A host can be called anything.
+    ['integrations.address', `${integrations.newAddress}, http://${name}.local:8123/api/mcp/assist`],
+    // The field for a new token gets the focus too. It is empty then.
+    ['integrations.token', integrations.newToken],
     // The focus goes back to such a button after "no".
     ...[common.remove, common.delete, phones.unpair, instances.disconnect].map((action): [string, string] => [
       `button.${action}`,
@@ -103,7 +107,7 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
           stillNotConnected: integrations.stillNotConnected,
           question: integrations.removeQuestion,
         },
-        compute: { added: compute.added, movedUp: compute.movedUp, question: compute.removeQuestion },
+        compute: { added: compute.added, movedUp: compute.movedUp, addressSaved: compute.addressSaved, question: compute.removeQuestion },
         instances: { ...instances, empty: '', list: '' },
       },
       name,
@@ -192,6 +196,22 @@ describe('dates and times', () => {
     expect(english.dateTime(at(23, 7, 5))).toContain('23/12/2026');
   });
 
+  test('follow a given time zone instead of the one of the browser', () => {
+    const lordHowe = createFormat('de', 'de-CH', 'Australia/Lord_Howe');
+    const honolulu = createFormat('en', 'en-GB', 'Pacific/Honolulu');
+    // The clocks go back by half an hour, so this reading comes twice.
+    for (const offset of ['+11:00', '+10:30']) {
+      const moment = Date.parse(`2027-04-04T01:45:00${offset}`) / 1000;
+      expect(lordHowe.date(moment)).toBe('2027-04-04');
+      expect(lordHowe.day(moment)).toBe('Sonntag, 4. April');
+      expect(lordHowe.time(moment)).toBe('01:45');
+      expect(honolulu.date(moment)).toBe('2027-04-03');
+    }
+    const now = Date.parse('2027-04-03T12:50:00Z') / 1000;
+    expect(lordHowe.moment(now + 1200, now)).toBe('morgen um 00:10');
+    expect(honolulu.moment(now + 1200, now)).toBe('today at 03:10');
+  });
+
   test('name close moments the way people do', () => {
     const now = at(23, 23, 50);
     expect(german.moment(at(24, 0, 10), now)).toBe('morgen um 00:10');
@@ -211,6 +231,41 @@ describe('errors of the core', () => {
     expect(errorMessage('en', en, error).text).toBe('There is already someone called Sara.');
     expect(errorMessage('de', de, error).text).toBe('Es gibt schon jemanden namens Sara.');
     expect(errorMessage('de', de, new CoreError(422, 'A person needs a name.')).text).toBe('Gib einen Namen ein.');
+  });
+
+  test.each([
+    ['Die andere Instanz ist nicht erreichbar. Prüfe die Adresse.', 'The other instance cannot be reached. Check the address.'],
+    ['Prüfe den Namen der anderen Instanz.', 'Check the name of the other instance.'],
+    // An earlier core that still runs beside the updated page.
+    ['Die andere Instanz ist nicht mehr verbunden.', 'The other instance is no longer connected.'],
+  ])('about another instance are translated: %s', (german, english) => {
+    const error = new CoreError(400, german);
+    expect(errorMessage('en', en, error)).toEqual({ kind: 'generic', text: english });
+    expect(errorMessage('de', de, error)).toEqual({ kind: 'generic', text: german });
+  });
+
+  // Every reason of the core to refuse a local appointment time.
+  test.each([
+    'Bitte gib Datum und Uhrzeit als JJJJ-MM-TTTHH:MM an.',
+    'Datum oder Uhrzeit stimmen nicht.',
+    'Diese Uhrzeit gibt es an diesem Tag nicht. Bitte wähle eine andere.',
+    'Diese Uhrzeit gibt es zweimal. Bitte gib den UTC-Versatz an oder wähle eine andere.',
+    'Das Datum stimmt nicht.',
+    'Für einen ganzen Tag ist das Ende der Beginn des nächsten Tages.',
+    'Diesen Tag gibt es in dieser Zeitzone nicht.',
+    'Das Ende muss nach dem Beginn liegen.',
+    'Datum oder Uhrzeit liegen ausserhalb des gültigen Bereichs.',
+  ])('about appointment times are translated and do not wake Pebbo: %s', (message) => {
+    for (const [language, texts] of [['de', de], ['en', en]] as const) {
+      const said = errorMessage(language, texts, new CoreError(400, message));
+      expect(said.original).toBeUndefined();
+      const alert = `${texts.control.sections.calendar.label}: ${said.text}`;
+      expect(alert).not.toMatch(/pebbo/i);
+      expect(wakesPebbo(alert), alert).toBe(false);
+      // The form has no field for an offset.
+      expect(alert).not.toContain('UTC');
+      if (language === 'en') expect(said.text).not.toBe(message);
+    }
   });
 
   test('say who did not confirm a handoff', () => {

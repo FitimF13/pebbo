@@ -62,6 +62,10 @@ _Avoid_: Portal, proxy, dashboard
 The optional outside helper that lets phones reach a home instance away from home, without seeing household data.
 _Avoid_: Cloud, proxy, tunnel
 
+**Identity**:
+What lets a paired phone recognise its own instance before it sends anything: a certificate that belongs to one instance and that only its owner can change. After a change every phone is paired again. Prepared in the core, not in use yet.
+_Avoid_: Root certificate, certificate authority, server key
+
 ## Behaviour
 
 **Approval**:
@@ -75,6 +79,10 @@ _Avoid_: Sync, transfer, export
 **Routine**:
 A behaviour a person taught Pebbo in plain language, which Pebbo confirms, saves and then runs on its own.
 _Avoid_: Automation, rule, script
+
+**Timer**:
+A short countdown that anyone who speaks to a body starts there, and whose end that body says once. It belongs to nobody and is never stored.
+_Avoid_: Reminder (which belongs to a person), alarm, Home Assistant timer
 
 **Outbox**:
 The due reminders of one person that wait for their phone until the person acknowledges them, because Pebbo could not say them out loud, or said them and waits for the acknowledgement.

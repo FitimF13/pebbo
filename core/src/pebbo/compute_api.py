@@ -21,6 +21,10 @@ class Move(BaseModel):
     position: int
 
 
+class Address(BaseModel):
+    base_url: str = Field(min_length=8, max_length=200)
+
+
 def compute_router(router: ModelRouter) -> APIRouter:
     api = APIRouter(prefix="/api/control/compute")
 
@@ -28,7 +32,9 @@ def compute_router(router: ModelRouter) -> APIRouter:
         return {
             "id": device.id,
             "name": device.name,
+            # Empty while a stored address waits to be entered again: it is never given out.
             "base_url": device.base_url,
+            "needs_address": device.needs_address,
             "model": device.model,
             "position": device.position,
             "reachable": router.reachable(device),
@@ -57,6 +63,20 @@ def compute_router(router: ModelRouter) -> APIRouter:
     @api.patch("/{device_id}", status_code=204)
     def move(device_id: int, body: Move) -> None:
         router.move(device_id, body.position)
+
+    @api.put("/{device_id}/address")
+    async def set_address(device_id: int, body: Address) -> dict[str, Any]:
+        """Enter a device's address again. This computer's own address is a setting, not an entry."""
+        try:
+            device = router.set_address(device_id, body.base_url) if device_id != 0 else None
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+        if device is None:
+            raise HTTPException(
+                404, "Diesen Rechner gibt es nicht oder seine Adresse steht in den Einstellungen."
+            )
+        await asyncio.to_thread(router.refresh)
+        return out(device)
 
     @api.delete("/{device_id}", status_code=204)
     def remove(device_id: int) -> None:

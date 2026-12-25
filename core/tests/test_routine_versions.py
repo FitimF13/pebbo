@@ -27,7 +27,8 @@ from test_routine_chat import TEACH, YES, Home, Phone, Script, home, light, mia,
 from pebbo import clock
 from pebbo.app import create_app
 from pebbo.presence import PresenceService
-from pebbo.routines.engine import Firing, RoutineScheduler, StateChange, scheduled_today
+from pebbo.routines.engine import Firing, RoutineScheduler, StateChange
+from pebbo.routines.schedule import next_occurrence
 from pebbo.routines.storage import Routine, RoutineStatus, routine_book
 from pebbo.routines.tools import NOTHING_OPEN
 from pebbo.store import Person, Store
@@ -636,7 +637,7 @@ def while_speaking(home: Home, happens: Callable[[], Awaitable[None]]) -> None:
     """Let something happen once while a routine says something."""
     waiting = [happens]
 
-    async def slow(text: str) -> int:
+    async def slow(text: str, _allowed: Callable[[], bool]) -> int:
         home.spoken.append(text)
         if waiting:
             await waiting.pop()()
@@ -888,7 +889,7 @@ def test_the_sun_starts_only_what_was_active_before(
     monkeypatch.setenv("PEBBO_LATITUDE", "47")
     monkeypatch.setenv("PEBBO_LONGITUDE", "8")
     routine = put(home.store, sara, "paused", trigger={"type": kind, "offset_minutes": 10, "weekdays": []})
-    due = scheduled_today(routine, tomorrow("12:00:00"))
+    due = next_occurrence(routine, tomorrow("12:00:00"), days_ahead=1, backup_at=None)
     assert due is not None
     wall.tick(due - timedelta(seconds=3))
     wall.set(due + timedelta(seconds=seconds))
@@ -1084,7 +1085,7 @@ def test_a_routine_that_fails_does_not_stop_the_others_or_tell_the_log_its_words
     put(home.store, sara, "active", "Geheim", trigger=FOUR)
     put(home.store, sara, "active", "Danach", trigger=FOUR)
 
-    async def speak(text: str) -> int:
+    async def speak(text: str, _allowed: Callable[[], bool]) -> int:
         if text == "Geheim":
             raise RuntimeError(f"could not say {text}")
         home.spoken.append(text)

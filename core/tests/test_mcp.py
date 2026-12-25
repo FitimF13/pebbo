@@ -5,8 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-import threading
-import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -17,6 +15,8 @@ import uvicorn
 from clients import local_client
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from mcp_server import mcp_url
+from ports import silent_port
 from starlette.types import ASGIApp, Receive, Scope, Send
 from test_approvals import set_role
 
@@ -132,27 +132,31 @@ class RequireToken:
         await self._app(scope, receive, send)
 
 
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
 @pytest.fixture(scope="module")
 def server_url() -> Iterator[str]:
-    port = free_port()
     mcp_server = fake_home_assistant()
     app = RequireToken(mcp_server.streamable_http_app(stateless_http=True, json_response=True))
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 10
-    while not server.started and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert server.started
-    yield f"http://127.0.0.1:{port}/mcp"
-    server.should_exit = True
-    thread.join(5)
+    with mcp_url(app) as url:
+        yield url
+
+
+def test_a_failed_start_releases_the_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Stalled:
+        should_exit = False
+        listener: socket.socket
+
+        def run(self, sockets: list[socket.socket]) -> None:
+            self.listener = sockets[0]
+
+        @property
+        def started(self) -> bool:
+            raise TimeoutError
+
+    server = Stalled()
+    monkeypatch.setattr(uvicorn, "Server", lambda config: server)
+    with pytest.raises(TimeoutError), mcp_url(RequireToken(fake_home_assistant().streamable_http_app())):
+        pytest.fail("the server never started")
+    assert server.should_exit and server.listener.fileno() == -1
 
 
 @pytest.fixture
@@ -389,7 +393,7 @@ def test_device_states_go_into_the_context_of_household_members(store: Store, se
 def test_a_dead_or_refusing_server_never_raises(store: Store, server_url: str) -> None:
     registry = ToolRegistry()
     integrations = McpTools(store, registry)
-    dead = store.add_mcp_server("Tot", f"http://127.0.0.1:{free_port()}/mcp", "")
+    dead = store.add_mcp_server("Tot", f"http://127.0.0.1:{silent_port()}/mcp", "")
     wrong = store.add_mcp_server("Falsch", server_url, "wrong-token")
 
     assert asyncio.run(integrations.refresh_server(dead.id)).message == UNREACHABLE
@@ -400,7 +404,7 @@ def test_a_dead_or_refusing_server_never_raises(store: Store, server_url: str) -
     # A server that goes away after listing answers with a short sentence.
     good = store.add_mcp_server("Home Assistant", server_url, TOKEN)
     asyncio.run(integrations.refresh_server(good.id))
-    store.update_mcp_server(good.id, url=f"http://127.0.0.1:{free_port()}/mcp")
+    store.update_mcp_server(good.id, url=f"http://127.0.0.1:{silent_port()}/mcp")
     result = asyncio.run(registry.call("home_assistant_Greeting", {}, context(store, "owner")))
     assert (result.say, result.ok) == (FAILED, False)
 
@@ -614,9 +618,10 @@ def test_only_the_owners_word_makes_a_server_the_homes_home_assistant(store: Sto
     assert client.patch(path, json={"home_assistant": True}).json()["home_assistant"]
     # Other changes leave the owner's word alone, a new address does not inherit it.
     assert client.patch(path, json={"permission": "owner"}).json()["home_assistant"]
-    moved = client.patch(path, json={"url": server_url.replace("/mcp", "/other")}).json()
-    assert not moved["home_assistant"]
-    assert client.patch(path, json={"url": server_url, "home_assistant": True}).json()["home_assistant"]
+    other = {"url": server_url.replace("/mcp", "/other"), "token": TOKEN}
+    assert not client.patch(path, json=other).json()["home_assistant"]
+    back = {"url": server_url, "token": TOKEN, "home_assistant": True}
+    assert client.patch(path, json=back).json()["home_assistant"]
     assert not client.patch(path, json={"home_assistant": False}).json()["home_assistant"]
 
     # A removed entry leaves no word behind for one that gets its number later.

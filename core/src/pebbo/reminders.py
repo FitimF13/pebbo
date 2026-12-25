@@ -66,15 +66,19 @@ class ReminderScheduler:
     async def stop(self) -> None:
         await self._delivery.router.stop()
 
-    async def announce(self, text: str) -> int:
+    async def announce(self, text: str, allowed: Callable[[], bool] = lambda: True) -> int:
         """Say something in every connected conversation, for example for a routine.
 
-        Returns in how many conversations it was said, 0 when no PC app or body is connected.
+        One conversation follows the other, and ``allowed`` is asked before each. Returns in how
+        many it was said, 0 when no PC app or body is connected.
         """
-        speakers = list(self._speakers)
-        for speak in speakers:
+        said = 0
+        for speak in list(self._speakers):
+            if not allowed():
+                break
             await speak(text)
-        return len(speakers)
+            said += 1
+        return said
 
     async def deliver_due(self, now: float | None = None) -> None:
         """Route every due reminder now, without waiting for the next round."""

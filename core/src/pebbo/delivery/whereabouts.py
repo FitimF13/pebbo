@@ -17,6 +17,12 @@ to tell, speech that was cut or dropped, and an identification that failed or ne
 all count the same. A later clean sentence of the person does not undo that, because the
 other voice may still be in the room.
 
+What a voice said belongs to the stored voice it matched, not to the person's number: the
+database gives the number of a removed person to the next one. So it carries the voice epoch
+(see ``pebbo.store.Person``), and once that voice was deleted it makes nobody near or home. For
+the near window it counts as another voice for everyone, also for whoever has the number now,
+because whoever spoke may still be there. Only the time is kept for that, not whose voice it was.
+
 Only the newest signal of each kind is kept, in memory. Nothing is written to the database
 or the log, so there is no record of where someone was. After a restart everyone is
 "unknown" until a new signal arrives.
@@ -81,9 +87,17 @@ class Signal:
 
 
 @dataclass(frozen=True)
+class _Matched:
+    at: float
+    # The voice epoch of the person at that time.
+    epoch: int
+
+
+@dataclass(frozen=True)
 class _Confirmed:
     at: float
     source: object
+    epoch: int
 
 
 @dataclass
@@ -119,7 +133,7 @@ class Whereabouts:
         # When speech was last heard that was not surely one person's own.
         self._other_at: float | None = None
         # When a voice last matched a person at all, and when it last surely was theirs.
-        self._matched: dict[int, float] = {}
+        self._matched: dict[int, _Matched] = {}
         self._confirmed: dict[int, _Confirmed] = {}
         # Speech up to this ticket says nothing about the person any more: they were removed
         # or their voice was reset while it was still being identified.
@@ -174,11 +188,12 @@ class Whereabouts:
             if speech is not None and speech.ended_at is None:
                 speech.ended_at = now
 
-    def voice_recognised(self, ticket: int, person_id: int, *, clean: bool = True) -> None:
+    def voice_recognised(self, ticket: int, person_id: int, *, clean: bool = True, epoch: int = 0) -> None:
         """The stretch of speech matched a person.
 
         ``clean`` is false if it proves nothing about who else spoke: the audio was cut, or
-        it holds more than this one stretch.
+        it holds more than this one stretch. ``epoch`` is the person's voice epoch when the
+        speech was compared with their stored voice.
         """
         with self._lock:
             at = self._now()
@@ -193,11 +208,18 @@ class Whereabouts:
                 return
             # The person was heard when they spoke, not when the answer arrived.
             heard_at = at if speech.ended_at is None else min(at, speech.ended_at)
-            self._matched[person_id] = max(heard_at, self._matched.get(person_id, heard_at))
+            before = self._matched.get(person_id)
+            if before is not None and before.epoch != epoch:
+                # The same number, but not the same voice.
+                self._other(before.at)
+                before = None
+            if before is None or before.at <= heard_at:
+                self._matched[person_id] = _Matched(heard_at, epoch)
+            confirmed = self._confirmed.get(person_id)
             if not clean:
                 self._other(at)
-            elif person_id not in self._confirmed or self._confirmed[person_id].at <= heard_at:
-                self._confirmed[person_id] = _Confirmed(heard_at, speech.source)
+            elif confirmed is None or confirmed.epoch != epoch or confirmed.at <= heard_at:
+                self._confirmed[person_id] = _Confirmed(heard_at, speech.source, epoch)
 
     def voice_unclear(self, ticket: int) -> None:
         """Nobody knows for sure whose speech it was.
@@ -227,8 +249,16 @@ class Whereabouts:
         if self._other_at is not None and now - self._other_at <= self.near_after:
             return False
         return not any(
-            other != person_id and now - at <= self.near_after for other, at in self._matched.items()
+            other != person_id and now - matched.at <= self.near_after
+            for other, matched in self._matched.items()
         )
+
+    def _heard(self, person_id: int, epoch: int, now: float) -> float | None:
+        """When the voice the person has now was last heard, unless that is long ago."""
+        matched = self._matched.get(person_id)
+        if matched is None or matched.epoch != epoch or now - matched.at > self.home_after:
+            return None
+        return matched.at
 
     # Phone app ------------------------------------------------------------
 
@@ -255,6 +285,7 @@ class Whereabouts:
         person_id: int,
         *,
         voice: bool = True,
+        epoch: int = 0,
         phones: Collection[Hashable] | None = None,
         away: bool = False,
         now: float | None = None,
@@ -265,6 +296,8 @@ class Whereabouts:
             person_id: Whose signals to read.
             voice: False if the person's voice must not be used, for example because they
                 switched voice recognition off.
+            epoch: The person's voice epoch right now. What an earlier voice of the same
+                number said does not count for them.
             phones: The pairings of the person's phones that stand right now. Requests of
                 any other pairing are ignored. ``None`` trusts every phone that was seen.
             away: Whether the person's away switch is on. It beats every other signal.
@@ -277,8 +310,10 @@ class Whereabouts:
             self._expire(now)
             reaches = self._reaches(person_id, phones, now)
             confirmed = self._confirmed.get(person_id) if voice else None
-            fresh = confirmed is not None and now - confirmed.at <= self.near_after
-            heard = voice and person_id in self._matched and now - self._matched[person_id] <= self.home_after
+            fresh = (
+                confirmed is not None and confirmed.epoch == epoch and now - confirmed.at <= self.near_after
+            )
+            heard = voice and self._heard(person_id, epoch, now) is not None
             if "remote" in reaches and (fresh or "home" in reaches):
                 # The phone is away, yet something says home. Pebbo does not guess.
                 return Assessment("unknown")
@@ -297,6 +332,7 @@ class Whereabouts:
         person_id: int,
         *,
         voice: bool = True,
+        epoch: int = 0,
         phones: Collection[Hashable] | None = None,
         now: float | None = None,
     ) -> list[Signal]:
@@ -304,8 +340,8 @@ class Whereabouts:
         now = self._now() if now is None else now
         found: list[Signal] = []
         with self._lock:
-            heard = self._matched.get(person_id) if voice else None
-            if heard is not None and now - heard <= self.home_after:
+            heard = self._heard(person_id, epoch, now) if voice else None
+            if heard is not None:
                 found.append(Signal("voice", max(0.0, now - heard)))
             for reach, at in self._reaches(person_id, phones, now).items():
                 found.append(Signal("app_home" if reach == "home" else "app_remote", max(0.0, now - at)))
@@ -317,7 +353,10 @@ class Whereabouts:
         Speech that is still being identified can no longer count for them either.
         """
         with self._lock:
-            self._matched.pop(person_id, None)
+            matched = self._matched.pop(person_id, None)
+            if matched is not None:
+                # Whoever it was may still be in the room.
+                self._other(matched.at)
             self._confirmed.pop(person_id, None)
             self._void[person_id] = self._tickets
 

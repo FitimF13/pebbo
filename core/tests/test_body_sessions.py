@@ -15,7 +15,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 import numpy as np
@@ -23,7 +23,7 @@ import pytest
 import uvicorn
 import websockets
 from clients import LOCAL_ADDRESS, LOCAL_URL, local_client
-from fastapi import FastAPI, WebSocket
+from fastapi import WebSocket
 from loguru import logger
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer
 from pipecat.frames.frames import (
@@ -33,6 +33,7 @@ from pipecat.frames.frames import (
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMMessagesAppendFrame,
+    LLMTextFrame,
     OutputAudioRawFrame,
     TTSAudioRawFrame,
 )
@@ -46,13 +47,17 @@ from pipecat.workers.runner import WorkerRunner
 from pebbo.access import SERVER_OPTIONS
 from pebbo.app import create_app
 from pebbo.config import VoiceConfig
-from pebbo.delivery import Assessment, delivery_for
+from pebbo.delivery import Allowed, Announcer, Assessment, Said, delivery_for
 from pebbo.devices import gateway, sessions
 from pebbo.devices.opus import OpusDecoder, OpusEncoder
 from pebbo.reminders import ReminderScheduler
 from pebbo.store import Device, Store, hash_of_token
+from pebbo.timers import LocalTimers
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult
-from pebbo.voice import assistant, pipeline
+from pebbo.tools.timers import register_timer_tools
+from pebbo.voice import assistant, pipeline, timer_stop
+from pebbo.voice.floor import Floor
+from pebbo.voice.timer_stop import TimerStop
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
@@ -214,7 +219,7 @@ class Line:
             "headers": [(name.encode(), value.encode()) for name, value in headers.items()],
         }
         websocket = WebSocket(scope, self._inbox.get, self._send)
-        self.served = asyncio.create_task(gateway.serve_body(websocket, _voice(core)))
+        self.served = asyncio.create_task(gateway.serve_body(websocket, core.store, _voice(core)))
 
     async def _send(self, message: Any) -> None:
         await self.taking.wait()
@@ -250,6 +255,8 @@ class Line:
     async def end(self) -> int | None:
         """Wait until the core is done with this connection. Returns its close code."""
         await asyncio.wait_for(asyncio.shield(self.served), 10)
+        # Refused before the handshake, which a body takes for a missing pairing.
+        assert self.accepted or self.code in (None, sessions.NOT_PAIRED)
         return self.code
 
 
@@ -644,6 +651,22 @@ def test_an_older_attempt_that_speaks_up_late_does_not_replace_a_newer_one(
     scene(play)
 
 
+def test_a_connection_that_is_replaced_before_it_was_accepted_learns_why(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        device = core.pair()
+        early = core.line(device)
+        early.taking.clear()  # The answer to its handshake waits.
+        await until(lambda: device.id in core.sessions._greeting)
+        assert not early.accepted
+        line, _ = await core.talk(device)
+        early.taking.set()
+        assert await early.end() == sessions.REPLACED
+        assert early.accepted and not early.sent
+        assert not line.served.done()
+
+    scene(play)
+
+
 def test_many_connections_at_once_leave_one(scene: Callable[..., None]) -> None:
     async def play(core: Core) -> None:
         device = core.pair()
@@ -716,7 +739,7 @@ def test_only_so_many_conversations_run_at_once(
         refused = core.line(two)
         refused.say(HELLO)
         assert await refused.end() == sessions.BUSY
-        assert not refused.sent
+        assert refused.accepted and not refused.sent
         await other.talk(other.pair())  # Another instance has its own limit.
 
         line.hang_up()
@@ -848,6 +871,29 @@ def test_a_conversation_that_fails_frees_its_place(
     scene(play)
 
 
+def test_a_core_that_cannot_note_the_connection_says_that_it_failed(
+    scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def play(core: Core) -> None:
+        device = core.pair()
+
+        def broken(_device: Device) -> None:
+            raise sqlite3.OperationalError("synthetic")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(core.store, "touch_device", broken)
+            line = core.line(device)
+            line.say(HELLO)
+            with pytest.raises(sqlite3.OperationalError):
+                await line.end()
+        assert line.code == sessions.FAILED and not core.conversations
+        assert not core.sessions._busy and not core.sessions._talking
+        core.lines.clear()
+        await core.talk(device)
+
+    scene(play)
+
+
 def test_a_connection_the_server_cancels_is_released(scene: Callable[..., None]) -> None:
     async def play(core: Core) -> None:
         line, talk = await core.talk(core.pair())
@@ -941,12 +987,20 @@ class Listening(Passing):
 
 
 class Answering(Passing):
-    """Stands in for the language model, which has nothing to add."""
+    """Stands in for the language model. It notes what it was given and says ``home.reply``."""
+
+    def __init__(self, home: "Home") -> None:
+        super().__init__()
+        self._home = home
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         if isinstance(frame, LLMContextFrame):
             await FrameProcessor.process_frame(self, frame, direction)
+            self._home.asked.append(str(frame.context.get_messages()))
+            await self._home.pause("answer")
             await self.push_frame(LLMFullResponseStartFrame())
+            if self._home.reply:
+                await self.push_frame(LLMTextFrame(self._home.reply))
             await self.push_frame(LLMFullResponseEndFrame())
             return
         await super().process_frame(frame, direction)
@@ -972,13 +1026,19 @@ class Home(Core):
     which the instance waits until the test sets ``go``.
     """
 
-    made = 0
+    # Those of the running test.
+    made: ClassVar[list["Home"]] = []
 
     def __init__(self, wait_at: str = "", tool: str = "switch_light") -> None:
         super().__init__()
-        Home.made += 1
-        self.model = f"synthetic-{Home.made}"
+        Home.made.append(self)
+        self.model = f"synthetic-{len(Home.made)}"
         self.wait_at, self.tool = wait_at, tool
+        self.arguments: dict[str, Any] = {}
+        # What reached the models: the sentences to decide about, and the contexts to answer.
+        self.decided = 0
+        self.asked: list[str] = []
+        self.reply = ""
         # The decision and the second look run in threads.
         self.reached, self.go = threading.Event(), threading.Event()
         self.switched = 0
@@ -986,9 +1046,11 @@ class Home(Core):
         self.ears: list[Listening] = []
         self.registry = Registry()
         self.registry.guard = self
-        self.registry.register(
-            Tool(tool, "Switches the light.", {"type": "object"}, self.switch, "everyone", consent=True)
-        )
+        register_timer_tools(self.registry)
+        if tool and self.registry.get(tool) is None:
+            self.registry.register(
+                Tool(tool, "Switches the light.", {"type": "object"}, self.switch, "everyone", consent=True)
+            )
         self.scheduler = ReminderScheduler(self.store)
         self.voice = SimpleNamespace(
             config=VoiceConfig(require_wake_phrase=False),
@@ -999,7 +1061,7 @@ class Home(Core):
             registry=self.registry,
             device=lambda: SimpleNamespace(id=1, name="synthetic", base_url="local", model=self.model),
             stt=self.listen,
-            llm=lambda _device: Answering(),
+            llm=lambda _device: Answering(self),
             tts=lambda _honest, _announcements: Voice(),
         )
 
@@ -1035,12 +1097,12 @@ class Home(Core):
         await self.pause("switched")
         return ToolResult("Das Licht ist an.", outcome="done")
 
-    async def meet(self, device: Device) -> Line:
-        """A body connects and is in the real conversation."""
+    async def meet(self, device: Device, bodies: int = 1) -> Line:
+        """A body connects and is in the real conversation, as one of ``bodies``."""
         before, router = len(self.ears), delivery_for(self.store).router
         line = self.line(device)
         line.say(HELLO)
-        await until(lambda: len(self.ears) > before and len(router._speakers) == 1)
+        await until(lambda: len(self.ears) > before and len(router._speakers) == bodies)
         return line
 
     async def ask(self) -> None:
@@ -1050,17 +1112,19 @@ class Home(Core):
 @pytest.fixture
 def homes(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., Home]]:
     """Instances with the whole ``run_conversation`` and stand-ins only for the models."""
-    monkeypatch.setenv("PEBBO_QUIET_HOURS", "")
+    monkeypatch.setenv("PEBBO_QUIET_HOURS", "12:00-12:00")  # None, also when the test runs at night.
     monkeypatch.setattr(pipeline, "SileroVADAnalyzer", lambda **_options: NoVoiceActivity())
     monkeypatch.setattr(pipeline, "LocalSmartTurnAnalyzerV3", lambda: None)
     monkeypatch.setattr(pipeline, "TranscriptTurnStopStrategy", lambda **_options: _silent_strategy())
     made: dict[str, Home] = {}
 
     def decide(_url: str, model: str, *_rest: Any, **_options: Any) -> list[tuple[str, dict[str, Any]]]:
-        made[model].hold("decision")
-        return [(made[model].tool, {})]
+        home = made[model]
+        home.decided += 1
+        home.hold("decision")
+        return [(home.tool, home.arguments)] if home.tool else []
 
-    def agree(_url: str, model: str, *_rest: Any) -> str:
+    def agree(_url: str, model: str, *_rest: Any, **_options: Any) -> str:
         made[model].hold("second look")
         return "given"
 
@@ -1075,6 +1139,26 @@ def homes(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., Home]]:
     yield make
     for home in made.values():
         home.go.set()
+    Home.made.clear()
+
+
+def finish(play: Callable[[], Awaitable[None]]) -> None:
+    """Run a test with real conversations. One that failed hangs up, so that they stop."""
+
+    async def main() -> None:
+        try:
+            await play()
+        except BaseException:
+            for home in Home.made:
+                home.go.set()
+                for line in home.lines:
+                    line.taking.set()
+                    line.hang_up()
+                    with contextlib.suppress(Exception):
+                        await line.end()
+            raise
+
+    asyncio.run(main())
 
 
 async def leave(home: Home) -> None:
@@ -1135,7 +1219,7 @@ def test_nothing_is_done_for_a_session_that_ended(
             assert home.registry.outcomes == ["revoked", "done"] and home.switched == 1
         await leave(home)
 
-    asyncio.run(play())
+    finish(play)
 
 
 @pytest.mark.parametrize("moment", MOMENTS)
@@ -1159,10 +1243,11 @@ def test_what_was_asked_for_is_done_and_said_while_the_session_stands(
         assert home.pairings == [hash_of_token(device.token or "")]
         assert (other.registry.outcomes, other.switched) == (["revoked"], 0)
         assert not gone.sound
+        assert home.asked and "Mach das Licht an." in home.asked[0]
         await leave(home)
         await leave(other)
 
-    asyncio.run(play())
+    finish(play)
 
 
 @pytest.mark.parametrize("tool", ["switch_light", "confirm_routine"])
@@ -1195,7 +1280,7 @@ def test_what_was_done_already_stays_noted_as_done_and_is_not_said(
         assert line.sent == sent and (newer is None or not newer.sound)
         await leave(home)
 
-    asyncio.run(play())
+    finish(play)
 
 
 def test_a_sentence_from_before_the_removal_is_not_taken_up_after_it(homes: Callable[..., Home]) -> None:
@@ -1206,10 +1291,237 @@ def test_a_sentence_from_before_the_removal_is_not_taken_up_after_it(homes: Call
         assert home.store.remove_device(device.id)  # Nobody told the session.
         await home.ask()
         assert await line.end() == sessions.NOT_PAIRED
+        await asyncio.sleep(0.05)
+        # Neither model gets the sentence, and so none of what Pebbo knows either.
+        assert not home.asked and home.decided == 0
         assert not home.registry.outcomes and home.switched == 0
         await leave(home)
 
-    asyncio.run(play())
+    finish(play)
+
+
+@pytest.mark.parametrize("moment", ["after the hello", "while it is set up", "before the answer", "never"])
+def test_a_body_that_is_removed_before_the_first_answer_hears_none(
+    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    async def play() -> None:
+        home = homes("answer", tool="")
+        home.reply = "Guten Morgen."
+        device = home.pair()
+
+        def removing(step: Callable[..., Any]) -> Callable[..., Any]:
+            def first(*arguments: Any) -> Any:
+                home.store.remove_device(device.id)
+                return step(*arguments)
+
+            return first
+
+        if moment == "after the hello":
+            monkeypatch.setattr(home.store, "touch_device", removing(home.store.touch_device))
+        elif moment == "while it is set up":
+            home.voice.stt = removing(home.voice.stt)
+        if moment in ("before the answer", "never"):
+            line = await home.meet(device)
+            await home.ask()
+            await until(home.reached.is_set)
+            assert not line.sound
+            if moment == "before the answer":
+                await home.remove(device)
+            home.go.set()
+        else:
+            line = home.line(device)
+            line.say(HELLO)
+
+        if moment == "never":
+            await until(lambda: len(line.sound) > 4)
+        else:
+            assert await line.end() == sessions.NOT_PAIRED
+            await asyncio.sleep(0.05)
+            assert line.messages[0]["type"] == "hello" and not line.sound
+            assert len(home.ears) == (0 if moment == "after the hello" else 1)
+            assert len(home.asked) == (1 if moment == "before the answer" else 0)
+        await leave(home)
+
+    finish(play)
+
+
+# Timers of a connection (decision 146) -------------------------------------------
+
+
+class Clocks:
+    """The timers of each conversation, by a clock a test can move on, and what they said."""
+
+    def __init__(self) -> None:
+        self.passed = 0.0
+        self.timers: list[LocalTimers] = []
+        self.stops: list[TimerStop] = []
+        self.floors: list[Floor] = []
+        self.told: list[list[tuple[str, Said]]] = []
+
+    def made(self, announce: Announcer, **options: Any) -> LocalTimers:
+        told: list[tuple[str, Said]] = []
+
+        async def noted(text: str, allowed: Allowed) -> Said:
+            said = await announce(text, allowed)
+            told.append((text, said))
+            return said
+
+        self.told.append(told)
+        self.timers.append(LocalTimers(noted, **options, now=lambda: time.monotonic() + self.passed))
+        return self.timers[-1]
+
+    def stop(self, *arguments: Any, **options: Any) -> TimerStop:
+        self.floors.append(options["floor"])
+        self.stops.append(TimerStop(*arguments, **options))
+        return self.stops[-1]
+
+    def hears(self, text: str) -> bool:
+        """A stop word is understood in the first conversation. Whether it also meant a timer."""
+        meant = self.stops[0].heard(text)
+        self.floors[0].transcribed(last=True)
+        return meant
+
+    def lengths(self, number: int) -> list[int]:
+        return [seconds for seconds, _left in self.timers[number].status()]
+
+
+@pytest.fixture
+def clocks(monkeypatch: pytest.MonkeyPatch) -> Clocks:
+    made = Clocks()
+    monkeypatch.setattr(pipeline, "LocalTimers", made.made)
+    monkeypatch.setattr(pipeline, "TimerStop", made.stop)
+    monkeypatch.setattr(timer_stop, "GO_ON_SECONDS", 0.3)
+    return made
+
+
+FIVE_MINUTES = {"minutes": 5}
+
+
+async def set_a_timer(home: Home, line: Line, clocks: Clocks) -> None:
+    """Ask for five minutes at the body that connected last, and hear Pebbo out."""
+    home.arguments = FIVE_MINUTES
+    await home.ask()
+    await until(lambda: clocks.lengths(-1) == [300])
+    await until(lambda: {"type": "tts", "state": "stop"} in line.messages)
+
+
+async def end(home: Home, device: Device, line: Line, ending: str, bodies: int = 1) -> Line | None:
+    """End the session of ``line``. Returns the body's newer connection, if it has one."""
+    newer = None
+    if ending == "removed":
+        await home.remove(device)
+    elif ending == "replaced":
+        newer = await home.meet(device, bodies)
+    elif ending == "hung up":
+        line.hang_up()
+    else:
+        assert home.store.remove_device(device.id)
+    return newer
+
+
+@pytest.mark.parametrize("ending", ["removed", "replaced", "hung up"])
+def test_a_running_timer_ends_with_its_connection_and_leaves_the_others_alone(
+    homes: Callable[..., Home], clocks: Clocks, ending: str
+) -> None:
+    async def play() -> None:
+        home = homes(tool="start_timer")
+        device, other = home.pair(1), home.pair(2)
+        line = await home.meet(device)
+        await set_a_timer(home, line, clocks)
+        neighbour = await home.meet(other, 2)
+        await set_a_timer(home, neighbour, clocks)
+
+        newer = await end(home, device, line, ending, 2)
+        await line.end()
+        await until(lambda: clocks.timers[0].closed)
+        sent, heard = list(line.sent), len(neighbour.sound)
+        clocks.passed = 300
+        # The other body says the end of its own timer, once.
+        await until(lambda: bool(clocks.told[1]))
+        assert [said for _text, said in clocks.told[1]] == ["played"] and len(neighbour.sound) > heard
+        assert clocks.told[0] == [] and clocks.lengths(0) == [] and line.sent == sent
+        if newer is not None:
+            # The next connection of the body knows of no timer and says nothing about one.
+            assert not clocks.timers[2].running and clocks.told[2] == [] and not newer.sound
+        await leave(home)
+
+    finish(play)
+
+
+@pytest.mark.parametrize("ending", ["removed", "replaced"])
+def test_the_end_of_a_timer_that_is_being_said_stops_with_the_connection(
+    homes: Callable[..., Home], clocks: Clocks, ending: str
+) -> None:
+    async def play() -> None:
+        home = homes(tool="start_timer")
+        device = home.pair()
+        line = await home.meet(device)
+        await set_a_timer(home, line, clocks)
+        heard = len(line.sound)
+        clocks.passed = 300
+        await until(lambda: len(line.sound) > heard + 3)
+
+        newer = await end(home, device, line, ending)
+        sent = list(line.sent)
+        await line.end()
+        await until(lambda: clocks.timers[0].closed)
+        await asyncio.sleep(0.6)  # Longer than the timers rest between two looks at the clock.
+        assert line.sent == sent and "played" not in [said for _text, said in clocks.told[0]]
+        assert newer is None or (not newer.sound and clocks.told[1] == [])
+        await leave(home)
+
+    finish(play)
+
+
+@pytest.mark.parametrize("ending", ["removed", "replaced", "noticed by nobody"])
+def test_a_timer_asked_for_before_the_end_of_the_session_is_not_started(
+    homes: Callable[..., Home], clocks: Clocks, ending: str
+) -> None:
+    async def play() -> None:
+        home = homes("decision", "start_timer")
+        home.arguments = FIVE_MINUTES
+        device = home.pair()
+        line = await home.meet(device)
+        await home.ask()
+        await until(home.reached.is_set)
+        newer = await end(home, device, line, ending)
+        home.go.set()
+        await until(lambda: bool(home.registry.outcomes))
+        assert home.registry.outcomes == ["revoked"]
+        assert [timers.newest for timers in clocks.timers] == [0] * len(clocks.timers)
+        await line.end()
+        assert not line.sound and (newer is None or not newer.sound)
+        await leave(home)
+
+    finish(play)
+
+
+@pytest.mark.parametrize("ending", ["removed", "replaced", "noticed by nobody", "never"])
+def test_a_stop_word_for_a_timer_does_nothing_once_the_session_ended(
+    homes: Callable[..., Home], clocks: Clocks, ending: str
+) -> None:
+    async def play() -> None:
+        home = homes(tool="start_timer")
+        device = home.pair()
+        line = await home.meet(device)
+        await set_a_timer(home, line, clocks)
+        # Pebbo waits whether the person goes on, and the session ends in that pause.
+        assert clocks.hears("Stopp den Timer")
+        newer = await end(home, device, line, ending) if ending != "never" else None
+        sent = list(line.sent)
+        await asyncio.wait_for(clocks.stops[0].settled(), 10)
+        if ending == "never":
+            assert home.registry.outcomes == ["started", "cancelled"] and clocks.lengths(0) == []
+            assert [said for _text, said in clocks.told[0]][-1] == "played"
+        else:
+            assert await line.end() == (sessions.REPLACED if ending == "replaced" else sessions.NOT_PAIRED)
+            asked = ["revoked"] if ending == "noticed by nobody" else []
+            assert home.registry.outcomes == ["started", *asked]
+            assert clocks.told[0] == [] and line.sent == sent
+            assert newer is None or (not newer.sound and clocks.told[1] == [])
+        await leave(home)
+
+    finish(play)
 
 
 def test_a_private_reminder_stops_with_the_pairing_and_does_not_count_as_played(
@@ -1245,7 +1557,7 @@ def test_a_private_reminder_stops_with_the_pairing_and_does_not_count_as_played(
         assert line.sent == sent
         await leave(home)
 
-    asyncio.run(play())
+    finish(play)
 
 
 @pytest.mark.parametrize("ending", ["removed", "pipeline"])
@@ -1296,7 +1608,7 @@ def test_a_reminder_cut_off_by_the_end_of_a_session_goes_to_the_phone_once(
         await leave(home)
         assert len(finished) == 1
 
-    asyncio.run(play())
+    finish(play)
 
 
 def test_a_body_that_leaves_while_it_is_greeted_is_not_kept(
@@ -1333,7 +1645,7 @@ def test_a_body_that_leaves_while_it_is_greeted_is_not_kept(
         assert await line.end() == sessions.NOT_PAIRED
         await leave(home)
 
-    asyncio.run(play())
+    finish(play)
 
 
 def _silent_strategy() -> Any:
@@ -1350,11 +1662,13 @@ def test_removing_a_body_over_a_real_connection(monkeypatch: pytest.MonkeyPatch)
 
     async def play() -> None:
         core = Core()
-        app: FastAPI = create_app(store=core.store)
+        serve = gateway.serve_body
 
-        @app.websocket("/xiaozhi/v1/")
-        async def body(websocket: WebSocket) -> None:
-            await gateway.serve_body(websocket, _voice(core))
+        async def body(websocket: WebSocket, store: Store, _none: None) -> None:
+            await serve(websocket, store, _voice(core))
+
+        monkeypatch.setattr(gateway, "serve_body", body)
+        app = create_app(store=core.store)
 
         with socket.socket() as listening:
             listening.bind(("127.0.0.1", 0))
@@ -1391,8 +1705,9 @@ def test_removing_a_body_over_a_real_connection(monkeypatch: pytest.MonkeyPatch)
                     while True:
                         await asyncio.wait_for(wire.recv(), 5)
                 assert closed.value.rcvd is not None and closed.value.rcvd.code == sessions.NOT_PAIRED
-                with pytest.raises(websockets.InvalidStatus):
+                with pytest.raises(websockets.InvalidStatus) as refused:
                     await connect(device)
+                assert refused.value.response.status_code == 403
 
                 await big.send(b"\0" * (SERVER_OPTIONS["ws_max_size"] + 1))
                 with pytest.raises(websockets.ConnectionClosed) as closed:
@@ -1402,6 +1717,49 @@ def test_removing_a_body_over_a_real_connection(monkeypatch: pytest.MonkeyPatch)
             server.should_exit = True
             await serving
         core.store.close()
+
+    asyncio.run(play())
+
+
+def test_a_core_without_voice_asks_a_paired_body_to_come_back_later() -> None:
+    async def play() -> None:
+        store = Core().store
+        for number in (1, 2):
+            store.request_pairing(
+                f"02:00:00:00:00:0{number}", f"client-{number}", "box", f"00000{number}", 1e12
+            )
+        paired, removed = gateway.pair(store, "000001"), gateway.pair(store, "000002")
+        assert paired is not None and removed is not None
+        assert store.remove_device(removed.id)
+        with socket.socket() as listening:
+            listening.bind(("127.0.0.1", 0))
+            url = f"ws://127.0.0.1:{listening.getsockname()[1]}/xiaozhi/v1/"
+            server = uvicorn.Server(uvicorn.Config(create_app(store=store), **SERVER_OPTIONS))
+            serving = asyncio.create_task(server.serve([listening]))
+            await until(lambda: server.started)
+
+            def connect(token: str | None, device_id: str) -> Any:
+                headers = {"Authorization": f"Bearer {token}", "Device-Id": device_id}
+                return websockets.connect(url, additional_headers=headers, proxy=None)
+
+            for _again in range(2):
+                async with connect(paired.token, paired.device_id) as wire:  # The handshake succeeds.
+                    with pytest.raises(websockets.ConnectionClosed) as closed:
+                        await asyncio.wait_for(wire.recv(), 5)
+                assert closed.value.rcvd is not None and closed.value.rcvd.code == sessions.BUSY
+            for token, device_id in (
+                ("synthetic", paired.device_id),
+                (paired.token, removed.device_id),
+                (removed.token, removed.device_id),
+            ):
+                with pytest.raises(websockets.InvalidStatus) as refused:
+                    await connect(token, device_id)
+                assert refused.value.response.status_code == 403
+            open_sessions = sessions.sessions_for(store)
+            assert not open_sessions._busy and not open_sessions._greeting and not open_sessions._talking
+            server.should_exit = True
+            await serving
+        store.close()
 
     asyncio.run(play())
 
@@ -1441,7 +1799,7 @@ def test_the_app_hands_the_session_down_to_the_tools(homes: Callable[..., Home])
             await serving
         await leave(home)
 
-    asyncio.run(play())
+    finish(play)
 
 
 def test_an_empty_packet_does_not_end_the_decoder() -> None:

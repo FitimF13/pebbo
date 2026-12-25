@@ -100,8 +100,11 @@ def create_app(
     )
 
     from pebbo.access import LocalAccess
+    from pebbo.restored import SamePage
 
-    app.add_middleware(LocalAccess)
+    if store is not None:
+        app.add_middleware(SamePage, mark=store.restored_mark)
+    app.add_middleware(LocalAccess)  # Added last, so it looks at a request first.
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_request: Request, error: RequestValidationError) -> JSONResponse:
@@ -141,7 +144,7 @@ def create_app(
             chat = TextChat(store, current_model(voice), registry=registry)
         # A removed person's phones are gone with them, and so is what they wrote.
         app.include_router(control_router(store, on_person_removed=chat.drop_unpaired))
-        app.include_router(device_router(store))
+        app.include_router(device_router(store, voice))
         app.include_router(integrations_router(store, integrations))
         app.include_router(routines_router(store, routines))
         app.include_router(calendar_router(store, calendars))
@@ -210,14 +213,6 @@ def _add_voice_routes(app: FastAPI, voice: "VoiceServices") -> None:
             background_tasks.add_task(run_conversation, webrtc_transport(connection), voice)
 
         return await handler.handle_web_request(request=request, webrtc_connection_callback=on_connection)
-
-    from fastapi import WebSocket
-
-    from pebbo.devices.gateway import serve_body
-
-    @app.websocket("/xiaozhi/v1/")
-    async def body(websocket: WebSocket) -> None:
-        await serve_body(websocket, voice)
 
     @app.patch("/api/offer")
     async def ice_candidate(request: SmallWebRTCPatchRequest) -> dict[str, str]:

@@ -12,6 +12,7 @@ import json
 import sqlite3
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -306,6 +307,26 @@ def held(result: ToolResult) -> int:
 
 
 LOCK = {"name": "Haustür"}
+
+
+def test_a_voice_reset_just_before_writing_leaves_no_request(
+    world: World, sara: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add = world.approvals.book.add
+
+    def reset_then_add(**kwargs: Any) -> tuple[Approval | None, bool]:
+        # Like a synchronous control endpoint running in a worker thread.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(world.store.reset_voice, sara.id).result(timeout=5)
+        return add(**kwargs)
+
+    monkeypatch.setattr(world.approvals.book, "add", reset_then_add)
+    result = world.call(
+        ON, LOCK, person=sara, allowed=lambda: world.store.voice_epoch(sara.id) == sara.voice_epoch
+    )
+    assert world.store.voice_epoch(sara.id) != sara.voice_epoch
+    assert world.waiting() == [] and world.home.calls == []
+    assert result.outcome == "revoked"
 
 
 # What needs an approval -------------------------------------------------------
@@ -1305,12 +1326,17 @@ def tomorrow_evening() -> datetime:
     return clock.now().replace(hour=18, minute=0, second=0, microsecond=0) + timedelta(days=1)
 
 
-def live(world: World, happens: Callable[[PresenceService, Sensors], object]) -> list[RoutineRun]:
-    """Let the real scheduler see tomorrow evening from 17:59 to 18:00, in which something happens."""
+def live(
+    world: World, happens: Callable[[PresenceService, Sensors], object], days: int = 0
+) -> list[RoutineRun]:
+    """Let the real scheduler see tomorrow evening from 17:59 to 18:00, in which something happens.
+
+    Or a later evening: the clock starts a routine once for a planned time.
+    """
     presence, sensors = PresenceService(away_after=60), Sensors()
     scheduler = RoutineScheduler(world.store, world.registry, presence=presence)
     scheduler.add_state_source(sensors)
-    evening = tomorrow_evening()
+    evening = tomorrow_evening() + timedelta(days=days)
 
     async def pass_by() -> list[RoutineRun]:
         await scheduler.tick(evening - timedelta(minutes=1))
@@ -1447,10 +1473,11 @@ def test_an_approval_for_a_routine_a_voice_starts_is_none_for_one_the_clock_star
     assert world.home.calls == [] and len(world.waiting()) == 1
     assert world.decide(world.waiting()[0].id, approve=False, by=sara).status == "denied"
 
-    # Approved again as it is now, it runs.
+    # Approved again as it is now, it runs: not once more for that evening, but on the next.
     assert world.approve_routine(routine, sara)
-    routine_book(world.store).record_run(world.routine(routine), "", [], [], "done", started_at=0)
     live(world, nothing)
+    assert world.home.calls == []
+    live(world, nothing, days=1)
     assert world.home.calls == [(ON, LOCK)]
 
 
@@ -1612,16 +1639,17 @@ def test_a_request_ends_with_the_pairing_of_the_body_it_came_from(
     asked: list[ToolResult | None] = []
 
     async def run(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
-        asked.append(context.interrupted())
+        assert context.still_stands is not None
+        asked.append(context.still_stands())
         world.store.remove_device(again)
-        asked.append(context.interrupted())
+        asked.append(context.still_stands())
         return asked[-1] or ToolResult("Erledigt.")
 
     tool = world.registry.get(ON)
     assert tool is not None
     tool.run = run
     late = world.decide(held(world.call(ON, LOCK, person=jonas, pairing=other)), by=sara)
-    assert asked[0] is None and (late.status, late.outcome) == ("failed", "revoked")
+    assert asked[0] is None and (late.status, late.outcome) == ("invalid", "pairing")
 
 
 def test_a_phone_unpaired_while_pebbo_looks_gets_nothing_done_or_asked_for(
@@ -1669,6 +1697,31 @@ def test_a_call_that_is_cut_off_counts_as_used(world: World, sara: Person, jonas
     assert world.log()[-1] == ("failed", "interrupted")
     # Nobody knows how far it got, so it is not tried again.
     assert world.refused(approval, by=sara) == "closed" and world.home.calls == [(ON, LOCK)]
+
+
+def test_an_approved_tool_that_waits_can_ask_whether_it_may_still_act(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    done: list[str] = []
+    phone = give_phone(world.store, jonas)
+
+    async def slow(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+        await asyncio.sleep(0)
+        if arguments["lose"]:
+            world.store.remove_phone(phone)
+        if not context.stands():
+            return ToolResult(ok=False, outcome="cut off")
+        done.append("acted")
+        return ToolResult("Erledigt.")
+
+    world.registry.register(Tool("langsam", "Takes its time.", {"type": "object"}, slow))
+    world.rule("owner", tool="langsam")
+    asked: dict[str, Any] = {"person": jonas, "origin": f"phone:{phone}", "pairing": pairing_of(jonas)}
+
+    assert world.decide(held(world.call("langsam", {"lose": False}, **asked)), by=sara).status == "done"
+    assert done == ["acted"]
+    after = world.decide(held(world.call("langsam", {"lose": True}, **asked)), by=sara)
+    assert (after.status, after.outcome) == ("failed", "cut off") and done == ["acted"]
 
 
 def test_what_someone_told_pebbos_own_tool_is_not_shown_to_the_owner(
