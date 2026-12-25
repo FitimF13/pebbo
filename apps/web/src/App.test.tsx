@@ -131,15 +131,32 @@ test('a whole conversation: wake, talk, mute, break off, wake again and sleep', 
   hears('user-started-speaking');
   expect(mode()).toBe('listening');
   hears('user-stopped-speaking');
-  hears('user-transcription', { text: 'Wie trinke ich meinen Kaffee?', final: true });
+  hears('server-message', { type: 'phase', phase: 'transcript' });
+  hears('server-message', { type: 'heard', text: 'Wie trinke ich meinen Kaffee?' });
   hears('bot-llm-started');
   expect(mode()).toBe('thinking');
+  hears('server-message', { type: 'phase', phase: 'llm-text' });
   hears('bot-started-speaking');
-  hears('bot-tts-text', { text: 'Ohne Zucker!' });
+  hears('server-message', { type: 'says', text: 'Ohne Zucker!' });
   expect(mode()).toBe('speaking');
-  expect(screen.getByRole('region', { name: 'Untertitel' }).textContent).toBe('Du: Wie trinke ich meinen Kaffee?Pebbo: Ohne Zucker!');
+  const captions = () => screen.getByRole('region', { name: 'Untertitel' }).textContent;
+  expect(captions()).toBe('Du: Wie trinke ich meinen Kaffee?Pebbo: Ohne Zucker!');
   hears('bot-stopped-speaking');
   expect(mode()).toBe('idle');
+  // What the microphone heard of something Pebbo said to one person. The core sends none of
+  // it, and the app would show none of it: its face follows the states, its captions do not.
+  hears('bot-started-speaking');
+  expect(mode()).toBe('speaking');
+  hears('user-started-speaking');
+  hears('user-transcription', { text: 'Zimtstern Vor', final: false });
+  hears('user-transcription', { text: 'Zimtstern Vorrat', final: true });
+  hears('bot-tts-text', { text: 'Zimtstern Vorrat' });
+  hears('bot-output', { text: 'Zimtstern Vorrat', spoken: true, aggregated_by: 'sentence' });
+  hears('user-stopped-speaking');
+  hears('bot-stopped-speaking');
+  expect(mode()).toBe('idle');
+  expect(captions()).toBe('Du: Wie trinke ich meinen Kaffee?Pebbo: Ohne Zucker!');
+  expect(container.textContent).not.toContain('Zimtstern');
   // Something that was not meant for Pebbo
   hears('bot-llm-started');
   hears('server-message', { type: 'emotion', emotion: 'ignore' });

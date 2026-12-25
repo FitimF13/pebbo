@@ -12,6 +12,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 - Pebbo answers while it decides on actions and starts speaking at the first clause of its answer. In a first short series of 7 turns on the reference PC its first word came 2.21 s after the end of a sentence (median); the target of 1.5 s is not reached, and the state as released has not been measured. What it did is said right after the answer. If you say "Stopp" or something new before a device action was sent, it is not started, and Pebbo waits for words you have already begun. "Mhm" or "danke" does not cancel it. What was already sent to a device is not taken back.
 - Pebbo aims for one or two short sentences, longer when you ask for more, and leaves out closing phrases.
 - Interruptions work, "mhm" and "ja" do not stop Pebbo, "stopp" does.
+- The captions of the PC app show a sentence once Pebbo takes it up, and what Pebbo says. What the microphone hears besides that is neither shown nor sent to the page. An echo that Pebbo takes for speech is shown and can do what a guest may do, see [limits](delivery.md#limits).
 
 ### Remember
 

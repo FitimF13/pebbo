@@ -12,6 +12,7 @@ this is compared with the newest start right before the transcript is handled.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from pipecat.frames.frames import Frame, TranscriptionFrame, VADUserStartedSpeakingFrame
@@ -22,6 +23,17 @@ if TYPE_CHECKING:
     from pebbo.voice.session import ConversationState
 
 _SPEECH = "pebbo_speech"
+
+
+def names_speech(frame: TranscriptionFrame) -> bool:
+    """Whether the speech recognition of this transcript says which speech it is of."""
+    return _SPEECH in frame.metadata
+
+
+def speech_of(frame: TranscriptionFrame) -> int | None:
+    """The number of the frame that reported the start of this speech, or None if nobody knows."""
+    speech: int | None = frame.metadata.get(_SPEECH)
+    return speech
 
 
 class SpeechOrder(SegmentedSTTService):
@@ -40,18 +52,27 @@ class SpeechOrder(SegmentedSTTService):
         await super().push_frame(frame, direction)
 
 
-def check_order(user_aggregator: FrameProcessor, state: ConversationState) -> None:
+def check_order(
+    user_aggregator: FrameProcessor,
+    state: ConversationState,
+    arrives: Callable[[TranscriptionFrame], None] = lambda _frame: None,
+) -> None:
     """Take back ``finalized`` for words that were overtaken, before anyone acts on them.
 
     If Pebbo's own speech recognition does not know which speech its words are of, they are
     nobody's. A transcript of another service, which never says so, stays as it is.
+
+    ``arrives`` gets every transcript after that, before any strategy does.
     """
 
     async def check(_processor: FrameProcessor, frame: Frame) -> None:
-        if isinstance(frame, TranscriptionFrame) and _SPEECH in frame.metadata:
-            speech = frame.metadata[_SPEECH]
+        if not isinstance(frame, TranscriptionFrame):
+            return
+        if names_speech(frame):
+            speech = speech_of(frame)
             frame.finalized = frame.finalized and speech is not None and speech == state.newest_speech
             if speech is None:
                 state.words_from_unknown_speech()
+        arrives(frame)
 
     user_aggregator.add_event_handler("on_before_process_frame", check)

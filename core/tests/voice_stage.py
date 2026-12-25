@@ -36,9 +36,10 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     LLMTextFrame,
     OutputAudioRawFrame,
+    OutputTransportMessageFrame,
+    OutputTransportMessageUrgentFrame,
     StartFrame,
     STTMetadataFrame,
-    TranscriptionFrame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
     TTSTextFrame,
@@ -64,16 +65,18 @@ from pebbo.people.speaker import SAMPLE_RATE, SpeakerRecognizer
 from pebbo.providers.service import AT_HOME, Outside
 from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
-from pebbo.store import Store
+from pebbo.store import Person, Role, Store
 from pebbo.tools import builtin_tools
-from pebbo.voice import assistant, backchannel, floor, pipeline, timer_stop, turn_end
+from pebbo.voice import assistant, backchannel, elsewhere, floor, pipeline, timer_stop, turn_end
 from pebbo.voice import wake as wake_module
 from pebbo.voice.announce import Announcements, AnnouncementStartFrame, DiscreetTTSService
 from pebbo.voice.backchannel import SpokenTextMemory
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech
+from pebbo.voice.models import HeardFrame
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
+from pebbo.voice.speech_order import _SPEECH
 from pebbo.voice.turn_end import TranscriptTurnStopStrategy
 
 Announcer = Callable[[str, Callable[[], bool]], Awaitable[Said]]
@@ -137,9 +140,20 @@ class Clock:
             def __getattr__(self, name: str) -> Any:
                 return getattr(asyncio, name)
 
-        for module in (turn_end, turn_analyzer_user_turn_stop_strategy, floor, backchannel, wake_module):
+        # Also how long speech can be the echo of a private announcement, in every conversation.
+        measuring = (
+            turn_end,
+            turn_analyzer_user_turn_stop_strategy,
+            floor,
+            backchannel,
+            elsewhere,
+            wake_module,
+        )
+        for module in measuring:
             monkeypatch.setattr(module, "time", self)
-        for module in (turn_analyzer_user_turn_stop_strategy, user_turn_controller, timer_stop):
+        # Pebbo's own safety window at the end of a turn waits in ``turn_end``.
+        waiting = (turn_end, turn_analyzer_user_turn_stop_strategy, user_turn_controller, timer_stop)
+        for module in waiting:
             monkeypatch.setattr(module, "asyncio", Waits())
 
 
@@ -262,6 +276,18 @@ class _Voice(DiscreetTTSService, TTSService):
 class _Loudspeaker(BaseOutputTransport):
     """Plays in real time, like the WebRTC output, and lets the test see what was played."""
 
+    def __init__(self, params: TransportParams) -> None:
+        super().__init__(params)
+        # Every data message the pipeline hands to the connection, as the PC app would get it.
+        self.sent: list[dict[str, Any]] = []
+        self.sent_at: list[float] = []
+
+    async def send_message(
+        self, frame: OutputTransportMessageFrame | OutputTransportMessageUrgentFrame
+    ) -> None:
+        self.sent_at.append(time.perf_counter())
+        self.sent.append(frame.message)
+
     async def start(self, frame: StartFrame) -> None:
         await super().start(frame)
         await self.set_transport_ready(frame)
@@ -314,11 +340,18 @@ class SlowHome(SimulatedHome):
 class Stage:
     """One conversation in the real pipeline."""
 
-    def __init__(self, ollama: FakeOllama, *, wake: bool) -> None:
-        self.store = Store(":memory:")
-        self.sara = Voices.enrol(self.store, self.store.add_person("Sara", "owner"))
-        self.alex = Voices.enrol(self.store, self.store.add_person("Alex", "adult"))
+    def __init__(
+        self, ollama: FakeOllama, *, wake: bool, body: bool = False, beside: Stage | None = None
+    ) -> None:
+        """``body`` is a conversation at a body, which gets face events instead of the PC app's
+        data messages. ``beside`` is another conversation of the same Pebbo, in the same room."""
+        self.store: Store = beside.store if beside else Store(":memory:")
+        self.sara: Person = beside.sara if beside else self._enrol("Sara", "owner")
+        self.alex: Person = beside.alex if beside else self._enrol("Alex", "adult")
         self.wake = wake
+        self.body = body
+        # The face events a body was sent.
+        self.events: list[dict[str, str]] = []
         # The right to act that a body's session hands down. The PC app has none. Set it before running.
         self.allowed: Callable[[], bool] | None = None
         self.answer = "Mach ich!"
@@ -332,6 +365,8 @@ class Stage:
         # It is not done with a text with one of these in it before the event is set.
         self.slow: dict[str, asyncio.Event] = {}
         self.queued: set[str] = set()
+        # The running conversation, as the core started it.
+        self.conversing: asyncio.Task[None] | None = None
         self.started: set[str] = set()
         # What the conversation model was given, once for each answer.
         self.seen: list[str] = []
@@ -348,7 +383,8 @@ class Stage:
         self._tap_speaking = False
         # The tap learns that Pebbo speaks only after the next person has begun to speak.
         self.late_start = False
-        self.clock = Clock()
+        # The time used by the pipeline is shared by every conversation of this instance.
+        self.clock: Clock = beside.clock if beside else Clock()
         self.floor = Floor()
         self.spoken = SpokenTextMemory()
         # The frames of the person that the pipeline has handled, up to the end of the turn.
@@ -362,11 +398,23 @@ class Stage:
         self.thinking: dict[Kind, asyncio.Event] = {}
         self._loop = asyncio.get_running_loop()
         self._ollama, self._url = ollama, ollama.url
-        ollama.brain = self._think
-        self.quiet()
+        if beside is not None:
+            # One model serves both, with one script.
+            self.script, self.held, self.thinking = beside.script, beside.held, beside.thinking
+        else:
+            ollama.brain = self._think
+            self.quiet()
+        # What stands in for speech recognition and for the model of the voice detection. Without
+        # one the test says itself when speech begins and ends. A test of the way from audio to
+        # transcripts puts the real service and a detection that needs no model here.
+        self.recognition: Callable[[], FrameProcessor] = _Recognition
+        self.detection: Callable[..., Any] = lambda **_options: None
         self._microphone = _Passes()
         self._output = _Loudspeaker(TransportParams(audio_out_enabled=True, audio_out_sample_rate=_RATE))
         self._transport = _Transport(self._microphone, self._output)
+
+    def _enrol(self, name: str, role: Role) -> Person:
+        return Voices.enrol(self.store, self.store.add_person(name, role))
 
     # The model -------------------------------------------------------------
 
@@ -409,17 +457,37 @@ class Stage:
         await self.until(lambda: frame.id in self._handled)
         await self.settle()
 
-    async def start_speaking(self) -> None:
-        await self._hears(VADUserStartedSpeakingFrame(timestamp=self.clock.now()))
+    async def records(self, *sounds: np.ndarray) -> None:
+        """The microphone records these sounds one after the other, at the speed they are made.
+
+        Nothing is waited for, as with a real microphone: where speech begins and ends is for the
+        voice detection to find, and how long that takes is part of what such a test shows.
+        """
+        samples, piece = np.concatenate(sounds), _RATE // 50
+        began = time.monotonic()
+        for at in range(0, len(samples), piece):
+            frame = InputAudioRawFrame(samples[at : at + piece].tobytes(), _RATE, 1)
+            await self._microphone.queue_frame(frame)
+            await asyncio.sleep(max(0.0, began + (at + piece) / _RATE - time.monotonic()))
+
+    async def start_speaking(self) -> int:
+        """Someone begins to speak. Returns the number by which a transcript names this speech."""
+        started = VADUserStartedSpeakingFrame(timestamp=self.clock.now())
+        await self._hears(started)
+        return started.id
 
     async def stop_speaking(self, who: int, seconds: float = 2.0) -> None:
         samples = np.full(int(SAMPLE_RATE * seconds), who * 3277, dtype=np.int16)
         await self._hears(InputAudioRawFrame(samples.tobytes(), SAMPLE_RATE, 1))
         await self._hears(VADUserStoppedSpeakingFrame(timestamp=self.clock.now()))
 
-    async def transcript(self, text: str, *, last: bool = True) -> None:
-        """What speech recognition made of the speech. Not ``last`` if there is more speech by now."""
-        await self._hears(TranscriptionFrame(text, "", "now", finalized=last))
+    async def transcript(self, text: str, *, last: bool = True, of: int | None = None) -> None:
+        """What speech recognition made of the speech. Not ``last`` if there is more speech by now.
+        Pebbo's own also says which speech it is ``of``."""
+        frame = HeardFrame(text, "", "now", finalized=last)
+        if of is not None:
+            frame.metadata[_SPEECH] = of
+        await self._hears(frame)
 
     async def say(self, who: int, text: str, seconds: float = 2.0) -> None:
         await self.start_speaking()
@@ -490,6 +558,10 @@ class Stage:
             assert time.monotonic() < deadline, "Pebbo never came to rest"
             await asyncio.sleep(0.015)
 
+    async def faded(self) -> None:
+        """Wait until speech that begins can no longer be the echo of a private announcement."""
+        await self.until(lambda: not self.spoken.private)
+
     def lit(self) -> int:
         """How often the kitchen light was really switched on."""
         return self.home.switched.count(("Küchenlicht", "on"))
@@ -498,6 +570,16 @@ class Stage:
         """The person's turns as the action agent got them, oldest first."""
         asked = [body["messages"][-1]["content"] for body in self._ollama.asked("decide")]
         return [str(text).rsplit("\n", 1)[-1] for text in asked]
+
+    @property
+    def sent(self) -> list[dict[str, Any]]:
+        """The data messages the connected client was sent, in order."""
+        return self._output.sent
+
+    @property
+    def sent_at(self) -> list[float]:
+        """When each data message reached the transport, before the test waited for the pipeline."""
+        return self._output.sent_at
 
     def requests(self) -> list[dict[str, Any]]:
         """Everything a model was asked."""
@@ -518,8 +600,9 @@ class Stage:
     # The pipeline ----------------------------------------------------------
 
     @contextlib.asynccontextmanager
-    async def running(self, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Stage]:
-        monkeypatch.setattr(pipeline, "SileroVADAnalyzer", lambda **_options: None)
+    async def running(self, monkeypatch: pytest.MonkeyPatch, *, awake: bool = True) -> AsyncIterator[Stage]:
+        """Run the conversation. Not ``awake``: nobody has woken Pebbo yet."""
+        monkeypatch.setattr(pipeline, "SileroVADAnalyzer", self.detection)
         monkeypatch.setattr(pipeline, "LocalSmartTurnAnalyzerV3", lambda **_options: _SmartTurn(self))
         monkeypatch.setattr(pipeline, "Floor", lambda: self.floor)
         monkeypatch.setattr(pipeline, "SpokenTextMemory", lambda: self.spoken)
@@ -598,27 +681,31 @@ class Stage:
                 connect=connect, disconnect=lambda _speak: None, deliver_due=nothing_due
             ),
             device=lambda: ComputeDevice(0, "Test", self._url, "test", 0),
-            stt=_Recognition,
+            stt=self.recognition,
             llm=lambda _device, outside=None: _Answers(self, outside),
             tts=lambda honest, announcements: _Voice(self, honest, announcements),
         )
         ready = asyncio.Event()
 
-        async def on_event(_data: dict[str, str]) -> None:
-            return None
+        async def on_event(data: dict[str, str]) -> None:
+            self.events.append(data)
 
         async def converse() -> None:
             ready.set()
             await pipeline.run_conversation(
-                cast(Any, self._transport), cast(Any, services), on_event, allowed=self.allowed
+                cast(Any, self._transport),
+                cast(Any, services),
+                on_event if self.body else None,
+                allowed=self.allowed,
             )
 
-        task = asyncio.create_task(converse())
+        self.conversing = task = asyncio.create_task(converse())
         await ready.wait()
         await asyncio.sleep(0.3)
         await self._transport.handlers["on_client_connected"](None, None)
         try:
-            await self.begin()
+            if awake:
+                await self.begin()
             yield self
         finally:
             for held in self.held.values():

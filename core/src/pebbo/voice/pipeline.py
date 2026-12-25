@@ -54,6 +54,8 @@ from pebbo.voice.backchannel import (
     words,
 )
 from pebbo.voice.brevity import ShortAnswerFilter
+from pebbo.voice.captions import ClientMessages, HeardCaptions, SaidCaptions
+from pebbo.voice.elsewhere import private_speech_for
 from pebbo.voice.emotion import EmotionTagProcessor
 from pebbo.voice.first_words import FirstClauseAggregator
 from pebbo.voice.floor import Floor
@@ -202,7 +204,8 @@ async def run_conversation(
     Args:
         transport: The PC app's WebRTC connection or a body's WebSocket.
         services: The shared models and the database.
-        events: Where face events go. By default they go to the PC app as RTVI messages.
+        events: Where face events go. By default they go to the PC app as RTVI messages,
+            together with the captions of what Pebbo took up and said (decision 123).
         on_wake_handler: Receives a function that wakes Pebbo, for clients with their own
             wake word.
         on_abort_handler: Receives a function to call when the client stopped playing on
@@ -227,7 +230,12 @@ async def run_conversation(
         services.store, services.recognizer, allowed=allowed, heard_out=heard_out or allowed
     )
     announcements = Announcements()
-    announcements.on_over = spoken.private_over
+    # Another body or the PC app in the same room hears what this one says to one person. Its
+    # echo in a microphone is Pebbo's own voice, like that of any answer, and must not become
+    # part of a conversation, here or wherever else it is heard.
+    overheard = private_speech_for(services.store)
+    announcements.on_begin = lambda text: overheard.began(spoken, text)
+    announcements.on_over = lambda: overheard.over(spoken)
     worker: PipelineWorker | None = None
 
     async def send(data: dict[str, str]) -> None:
@@ -235,6 +243,11 @@ async def run_conversation(
             await events(data)
         elif worker is not None:
             await worker.queue_frames([RTVIServerMessageFrame(data=data)])
+
+    async def caption(data: dict[str, str]) -> None:
+        # Words are shown by the PC app only. A body gets its face and audio.
+        if events is None:
+            await send(data)
 
     async def on_emotion(emotion: str) -> None:
         await send({"type": "emotion", "emotion": emotion})
@@ -264,10 +277,7 @@ async def run_conversation(
     # is speaking, and they are gone when the client disconnects (decision 146).
     timers = state.timers = LocalTimers(announce, language=config.language, hear_out=floor.understood)
 
-    async def on_private_played(text: str) -> None:
-        # Its echo in the microphone is Pebbo's own voice, like that of any answer, and must not
-        # become part of the conversation.
-        spoken.add_private(text)
+    async def on_private_played(_text: str) -> None:
         state.routines.spoke_of_something_else(asked=gate.played)
         await send({"type": "emotion", "emotion": "curious"})
 
@@ -310,6 +320,7 @@ async def run_conversation(
         wake = PebboWakeStrategy(
             timeout=config.conversation_timeout,
             own_voice=lambda text: interruptions.overheard(text) is Overheard.ECHO,
+            overheard=lambda text: interruptions.overheard(text) is not None,
             on_stop=timer_stop.heard,
             on_stop_again=timer_stop.again,
             on_dropped=state.words_dropped,
@@ -352,7 +363,7 @@ async def run_conversation(
             user_turn_strategies_params=UserTurnStrategiesParams(start_mode=StrategyMode.ALL),
         ),
     )
-    check_order(user_aggregator, state)
+    check_order(user_aggregator, state, interruptions.expect)
 
     personal = PersonalContext(
         state,
@@ -376,6 +387,7 @@ async def run_conversation(
             stt,
             user_aggregator,
             personal,
+            HeardCaptions(caption),
             services.llm(
                 device, OutsideFirst(providers_for(services.store), state, lambda: personal.question)
             ),
@@ -386,18 +398,27 @@ async def run_conversation(
             *private_speech_path(
                 announcements,
                 [services.tts(honest, announcements), PitchShifter(config.tts_pitch)],
-                [SpokenTextRecorder(spoken, answer), transport.output(), HeardConfirmation(gate)],
+                [
+                    SpokenTextRecorder(spoken, answer),
+                    transport.output(),
+                    SaidCaptions(caption),
+                    HeardConfirmation(gate),
+                ],
                 on_say=honest.allow,
                 on_play=on_private_played,
             ),
             assistant_aggregator,
         ]
     )
-    worker = PipelineWorker(pipeline, params=PipelineParams(enable_metrics=True))
+    # The speech library's own reports to the client pass ClientMessages, which lets no text through.
+    worker = PipelineWorker(
+        pipeline, params=PipelineParams(enable_metrics=True), rtvi_processor=ClientMessages()
+    )
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
     # Speech at any Pebbo stops what this one is saying to one person only.
     unsubscribe = delivery_for(services.store).whereabouts.subscribe(announcements.hush)
+    leave = overheard.join(spoken)
     if on_abort_handler is not None:
         on_abort_handler(announcements.hush)
 
@@ -416,8 +437,11 @@ async def run_conversation(
     @transport.event_handler("on_client_disconnected")
     async def on_disconnected(_transport: object, _client: object) -> None:
         logger.info("Client disconnected")
-        finish()
-        await runner.cancel()
+        try:
+            finish()
+        finally:
+            # Also when that fails: nobody is there any more to end the conversation later.
+            await runner.cancel()
 
     def finish() -> None:
         """Let go of everything the conversation holds. Only the first call does something."""
@@ -440,6 +464,11 @@ async def run_conversation(
             # Also when the conversation ended before its client was seen to disconnect.
             finish()
         finally:
-            # However the conversation ended: its timers end with it and are never said later.
-            await timers.close()
-            await timer_stop.close()
+            try:
+                # Whatever failed before: the other conversations must not go on taking what they
+                # hear for the echo of an announcement that ended with this one.
+                leave()
+            finally:
+                # However the conversation ended: its timers end with it and are never said later.
+                await timers.close()
+                await timer_stop.close()
