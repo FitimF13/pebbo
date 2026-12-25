@@ -89,9 +89,10 @@ def prompt(request: RoutineRequest) -> str:
     )
     refused = (
         f"Dein letzter Aufruf war nicht brauchbar, Pebbo musste fragen: «{request.refused}» Benutze nur die "
-        "Felder von teach_routine. Eine Uhrzeit ist genau eine Zeit als HH:MM ohne Tag, und Minuten sind "
-        "eine ganze Zahl ohne Einheit. Wochentage stehen nur in weekdays des Auslösers time, sunrise oder "
-        "sunset oder in einer Bedingung weekday, und arguments ist ein Objekt."
+        "Felder von teach_routine. Eine Uhrzeit ist genau eine Zeit als HH:MM ohne Tag, und Minuten und "
+        "daily_limit sind ganze Zahlen ohne Einheit. Was nicht gesagt wurde, bleibt leer statt 0. "
+        "Wochentage stehen nur in weekdays des Auslösers time, sunrise oder sunset oder in "
+        "einer Bedingung weekday, und arguments ist ein Objekt."
         if request.refused
         else ""
     )

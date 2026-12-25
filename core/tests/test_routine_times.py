@@ -1,11 +1,13 @@
 """The times and numbers Pebbo reads back in the phone chat, stores after a yes and acts on."""
 
 import asyncio
+import json
 from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fake_ollama import Kind, tool_calls
 from test_routine_chat import TEACH, YES, Home, home, light, mia, sara, store
 from test_routine_weekdays import WORDS, taught
 
@@ -13,7 +15,7 @@ from pebbo import clock
 from pebbo.delivery.book import DeliverySettings
 from pebbo.routines.engine import RoutineEngine
 from pebbo.routines.storage import Routine, routine_book
-from pebbo.routines.tools import NEEDS_OWNER, NOTHING_OPEN, SAVE_QUESTION
+from pebbo.routines.tools import NEEDS_OWNER, NOTHING_OPEN, SAVE_QUESTION, TEACH_PARAMETERS
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 
@@ -279,7 +281,9 @@ def test_a_time_in_another_form_does_not_replace_owner_approval(home: Home, mia:
 
 ASK_OFFSET = "Wie viele Minuten vor oder nach {} soll die Routine laufen? Höchstens 720."
 ASK_DELAY = "Wie viele Minuten später soll ich dich erinnern? Höchstens 1440."
-ASK_GAP = "Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080."
+ASK_GAP = (
+    "Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080, das ist eine Woche."
+)
 ASK_LIMIT = "Wie oft am Tag soll die Routine höchstens laufen? Möglich ist 1- bis 100-mal."
 
 
@@ -325,7 +329,12 @@ def test_a_number_is_stored_as_given(
 ) -> None:
     given: list[tuple[object, int]] = [(None, usual), ("", usual), ([], usual), ({}, usual)]
     for number in (low, 1, 30, high):
-        given += [(number, number), (str(number), number), (f" {number:+d} ", number)]
+        given += [
+            (number, number),
+            (float(number), number),
+            (str(number), number),
+            (f" {number:+d} ", number),
+        ]
     for value, expected in given:
         routine, _question = numbered(field, value)
         assert taught(store, sara, **routine) == SAVE_QUESTION, value
@@ -339,7 +348,7 @@ def test_a_number_is_stored_as_given(
     "value",
     [
         *("-2 Stunden", "-30 Minuten", "eine Stunde", "30 min", "1 h", "zwei", "1.5", "1e2", "30.0", "3٠"),
-        *(" ", "-", "--5", "+-5", "5-10", "9" * 5000, 10**400, 1.5, 30.0, float("inf"), True, False),
+        *(" ", "-", "--5", "+-5", "5-10", "9" * 5000, 10**400, 30.5, float("inf"), float("nan"), True, False),
         *([30], {"hours": 1}, 20000, "20000", -900, "-900"),
     ],
     ids=lambda value: str(type(value)) if len(repr(value)[:50]) == 50 else repr(value),
@@ -358,6 +367,16 @@ def test_a_number_out_of_range_is_not_moved_into_it(
     for value in (low - 1, high + 1, str(high + 1)):
         routine, question = numbered(field, value)
         assert taught(store, sara, **routine) == question
+
+
+@pytest.mark.parametrize(("field", "_usual", "low", "high"), NUMBERS)
+def test_the_model_is_told_the_range_of_each_number(field: str, _usual: int, low: int, high: int) -> None:
+    told = TEACH_PARAMETERS["properties"]
+    if field in ("sunrise", "sunset"):
+        told, field = told["trigger"]["properties"], "offset_minutes"
+    elif field == "in_minutes":
+        told = told["actions"]["items"]["properties"]
+    assert f"{low} bis {high}" in told[field]["description"] and "leer" in told[field]["description"]
 
 
 @pytest.mark.usefixtures("place")
@@ -387,9 +406,11 @@ def test_an_unclear_offset_switches_nothing_and_keeps_the_old_draft(home: Home, 
         (light(conditions=[{"type": "time_window", "from": "zwei", "to": "vier"}]), ASK_WINDOW),
         (light("24:00", conditions=[{"type": "weekday", "days": ["Fr"]}]), ASK_MIDNIGHT),
         (light(trigger={"type": "sunset", "offset_minutes": "1 h"}), ASK_OFFSET.format("Sonnenuntergang")),
+        (light(actions=[{"type": "remind", "text": "Post", "in_minutes": "1 h"}]), ASK_DELAY),
         (light(cooldown_minutes="1 h"), ASK_GAP),
+        (light(daily_limit=0), ASK_LIMIT),
     ],
-    ids=["time", "window", "midnight", "offset", "gap"],
+    ids=["time", "window", "midnight", "offset", "delay", "gap", "limit"],
 )
 def test_the_next_attempt_learns_which_field_was_unusable(
     home: Home, sara: Person, routine: dict[str, Any], question: str
@@ -406,13 +427,71 @@ def test_the_next_attempt_learns_which_field_was_unusable(
     assert question not in asked()
 
 
-def test_a_question_that_quotes_someone_is_not_passed_on(home: Home, sara: Person) -> None:
+@pytest.mark.parametrize(
+    ("routine", "name"),
+    [
+        (light(conditions=[{"type": "person_home", "who": "Quirin"}]), "Quirin"),
+        (light(device="Geisterlampe"), "Geisterlampe"),
+    ],
+    ids=["person", "device"],
+)
+def test_a_question_that_quotes_a_name_is_not_passed_on(
+    home: Home, sara: Person, routine: dict[str, Any], name: str
+) -> None:
     phone = home.phone(sara)
-    unknown = light(conditions=[{"type": "person_home", "who": "Quirin"}])
-    assert "«Quirin»" in phone.says("Wenn Quirin da ist", TEACH, routine=unknown)
+    assert name in phone.says("Mach das Licht an", TEACH, routine=routine) and not home.statuses()
     phone.says("Um 14 Uhr 30", TEACH, routine=light("14:30"))
     prompt = str(home.ollama.asked("structure")[-1]["messages"][0]["content"])
-    assert "Quirin" not in prompt and "nicht brauchbar" not in prompt
+    assert name not in prompt and "nicht brauchbar" not in prompt
+
+
+def open_draft_in(prompt: str) -> dict[str, Any]:
+    """The draft as the model finds it in its prompt."""
+    before = "Gerade offen ist dieser Entwurf: "
+    draft: dict[str, Any]
+    draft, _end = json.JSONDecoder().raw_decode(prompt, prompt.index(before) + len(before))
+    return draft
+
+
+@pytest.mark.parametrize(
+    ("limits", "spoken"),
+    [
+        ({"daily_limit": 1}, "Sie läuft höchstens 1-mal am Tag."),
+        ({"cooldown_minutes": 0}, "Sie darf sofort wieder laufen."),
+        ({"cooldown_minutes": 120}, "Zwischen zwei Läufen vergehen mindestens 120 Minuten."),
+    ],
+    ids=str,
+)
+def test_changing_only_the_time_keeps_the_agreed_limits(
+    home: Home, sara: Person, limits: dict[str, Any], spoken: str
+) -> None:
+    def later(kind: Kind, body: dict[str, Any]) -> dict[str, Any]:
+        if kind != "structure":
+            return home._think(kind, body)
+        draft = open_draft_in(body["messages"][0]["content"])
+        draft["trigger"]["at"] = "15:00"
+        return tool_calls(("teach_routine", draft))
+
+    phone = home.phone(sara)
+    assert spoken in phone.says("Um zwei, mit einer Grenze", TEACH, routine=light("14:00", **limits))
+    home.ollama.brain = later
+    said = phone.says("Lieber um 15 Uhr", TEACH)
+    assert "Jeden Tag um 15:00" in said and spoken in said and said.endswith(SAVE_QUESTION)
+    phone.says("Ja", YES)
+    kept = home.only()
+    assert kept.status == "active"
+    assert {"cooldown_minutes": 15, "daily_limit": 6} | limits == {
+        "cooldown_minutes": kept.cooldown_minutes,
+        "daily_limit": kept.daily_limit,
+    }
+
+
+def test_the_usual_limits_are_no_part_of_the_draft_the_model_changes(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    phone.says("Um zwei das Licht an", TEACH, routine=light("14:00"))
+    phone.says("Lieber um 15 Uhr", TEACH, routine=light("15:00"))
+    draft = open_draft_in(home.ollama.asked("structure")[-1]["messages"][0]["content"])
+    assert not {"cooldown_minutes", "daily_limit"} & set(draft)
 
 
 # The clocks in Zurich change on 28 March and 31 October 2027.

@@ -99,7 +99,9 @@ _ASK_MIDNIGHT = (
 )
 _ASK_OFFSET = "Wie viele Minuten vor oder nach {event} soll die Routine laufen? Höchstens 720."
 _ASK_DELAY = "Wie viele Minuten später soll ich dich erinnern? Höchstens 1440."
-_ASK_COOLDOWN = "Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080."
+_ASK_COOLDOWN = (
+    "Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080, das ist eine Woche."
+)
 _ASK_DAILY_LIMIT = "Wie oft am Tag soll die Routine höchstens laufen? Möglich ist 1- bis 100-mal."
 _SUN_EVENTS = {"sunrise": "Sonnenaufgang", "sunset": "Sonnenuntergang"}
 _UNCLEAR_CONDITION = "Eine Bedingung habe ich nicht verstanden."
@@ -281,7 +283,8 @@ def parse_number(value: Any, usual: int, low: int, high: int, question: str) -> 
     """
     if _blank(value):
         return usual
-    if isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]{1,6}", value.strip()):
+    digits = isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]{1,6}", value.strip())
+    if digits or (isinstance(value, float) and value.is_integer()):
         value = int(value)
     if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
         raise UnclearField(question)

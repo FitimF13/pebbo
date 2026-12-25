@@ -146,7 +146,7 @@ Everything else prompts a question that names a form Pebbo reads ("Sag es bitte 
 
 Midnight on certain days could be the start or the end of the day. So with days on the trigger or a `weekday` condition, `24:00` or `Mitternacht` as `at` or `from` prompts the question which one you mean. `00:00`, `0 Uhr` and `12 am` are always the start of the day. One limit remains: a draft only keeps `00:00`. If a daily routine at midnight is limited to certain days in a later correction, Pebbo does not ask which end of the day you meant. The read-back then says, for example, "am Freitag um 00:00", which is the night from Thursday to Friday. A window that begins and ends at the same time would never be open, so Pebbo asks for that, too.
 
-Numbers follow the same rule. A field that is missing or blank gets its usual value. Otherwise it has to be a whole number, also as text with a sign such as `"-30"`, and in the range:
+Numbers follow the same rule. A field that is missing or blank gets its usual value. Otherwise it has to be a whole number in the range. `30.0` counts as 30, and digits may also come as text, with a sign if needed, such as `"-30"`:
 
 | Field | Usual value | Range |
 | --- | --- | --- |
@@ -155,7 +155,7 @@ Numbers follow the same rule. A field that is missing or blank gets its usual va
 | `cooldown_minutes` | 15 | 0 to 10080 |
 | `daily_limit` | 6 | 1 to 100 |
 
-Pebbo asks for the number if the field holds anything else, such as `-2 Stunden`, `1.5`, `30.0` or `true`, or a number outside the range. It is neither replaced by the usual value nor moved into the range.
+Pebbo asks for the number if the field holds anything else, such as `-2 Stunden`, `30.5`, the text `"30.0"` or `true`, or a number outside the range. It is neither replaced by the usual value nor moved into the range. The descriptions of the fields tell the model these ranges, and that a number nobody mentioned stays blank instead of 0. A gap or a daily limit other than the usual one is part of the draft the model changes, so "lieber um 15 Uhr" can keep "höchstens einmal am Tag".
 
 As with days, such a question creates no draft and replaces none. The next attempt tells the model what Pebbo had to ask, but only if it is one of Pebbo's fixed questions. One that quotes a name or a device is not passed on. Routines that are already stored stay as they are. This is only about what the core does with the fields. Turning "halb drei am Nachmittag" into `14:30` is the model's part, and how often it gets that right is unmeasured. If it fills in a valid but wrong time, only the read-back shows it.
 

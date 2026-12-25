@@ -276,7 +276,7 @@ describe('errors of the core', () => {
     'Wie viele Minuten vor oder nach Sonnenaufgang soll die Routine laufen? Höchstens 720.',
     'Wie viele Minuten vor oder nach Sonnenuntergang soll die Routine laufen? Höchstens 720.',
     'Wie viele Minuten später soll ich dich erinnern? Höchstens 1440.',
-    'Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080.',
+    'Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080, das ist eine Woche.',
     'Wie oft am Tag soll die Routine höchstens laufen? Möglich ist 1- bis 100-mal.',
   ])('about times and numbers of a routine are translated: %s', (message) => {
     const error = new CoreError(400, message);

@@ -66,8 +66,8 @@ const KNOWN = new Map<string, Translation>([
     'How many minutes later should the reminder come? At most 1440.',
   ),
   same(
-    'Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080.',
-    'How many minutes should pass between two runs at least? At most 10080.',
+    'Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080, das ist eine Woche.',
+    'How many minutes should pass between two runs at least? At most 10080, which is one week.',
   ),
   same(
     'Wie oft am Tag soll die Routine höchstens laufen? Möglich ist 1- bis 100-mal.',

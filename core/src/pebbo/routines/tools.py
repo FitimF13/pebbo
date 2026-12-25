@@ -35,6 +35,8 @@ from pebbo.routines.engine import Firing, RoutineEngine, approved
 from pebbo.routines.model import (
     ACTION_TYPES,
     CONDITION_TYPES,
+    DEFAULT_COOLDOWN_MINUTES,
+    DEFAULT_DAILY_LIMIT,
     ROUTINE_TOOLS,
     TRIGGER_TYPES,
     RoutineError,
@@ -286,11 +288,21 @@ def _parts(routine: Routine) -> dict[str, Any]:
     for condition in conditions:
         if condition["type"] == "weekday":
             condition["days"] = [names[day] for day in condition["days"]]
+    # Limits other than the usual ones were agreed on, so a change of something else has to keep them.
+    agreed = {
+        name: value
+        for name, value, usual in (
+            ("cooldown_minutes", routine.cooldown_minutes, DEFAULT_COOLDOWN_MINUTES),
+            ("daily_limit", routine.daily_limit, DEFAULT_DAILY_LIMIT),
+        )
+        if value != usual
+    }
     return {
         "trigger": trigger,
         "conditions": conditions,
         "actions": routine.actions,
         "report": routine.report,
+        **agreed,
     }
 
 
@@ -938,7 +950,10 @@ TEACH_PARAMETERS: dict[str, Any] = {
                 },
                 "offset_minutes": {
                     "type": "integer",
-                    "description": "Bei sunrise oder sunset: Minuten danach (positiv) oder davor (negativ)",
+                    "description": (
+                        "Bei sunrise oder sunset: Minuten danach (positiv) oder davor (negativ), "
+                        "-720 bis 720, sonst leer"
+                    ),
                 },
                 "who": {
                     "type": "string",
@@ -1001,7 +1016,10 @@ TEACH_PARAMETERS: dict[str, Any] = {
                         ),
                     },
                     "text": {"type": "string", "description": "Bei say und remind: der Text"},
-                    "in_minutes": {"type": "integer", "description": "Bei remind: wie viele Minuten später"},
+                    "in_minutes": {
+                        "type": "integer",
+                        "description": "Bei remind: wie viele Minuten später, 0 bis 1440, sonst leer",
+                    },
                     "tool": {"type": "string", "description": "Bei tool: der Name des Werkzeugs"},
                     "arguments": {"type": "object", "description": "Bei tool: die Argumente des Werkzeugs"},
                     "spoken": {
@@ -1026,9 +1044,14 @@ TEACH_PARAMETERS: dict[str, Any] = {
         },
         "cooldown_minutes": {
             "type": "integer",
-            "description": "Mindestabstand zwischen zwei Läufen, sonst leer",
+            "description": (
+                "Mindestabstand zwischen zwei Läufen in Minuten, 0 bis 10080. Nicht genannt: leer, nicht 0"
+            ),
         },
-        "daily_limit": {"type": "integer", "description": "Höchstens so oft pro Tag, sonst leer"},
+        "daily_limit": {
+            "type": "integer",
+            "description": "Höchstens so oft pro Tag, 1 bis 100. Nicht genannt: leer, nicht 0",
+        },
     },
     "required": ["name", "trigger", "actions"],
 }
