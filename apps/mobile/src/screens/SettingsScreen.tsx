@@ -1,17 +1,18 @@
 import { useCallback, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SegmentedControl } from '@expo/ui/community/segmented-control';
+import { Alert, ScrollView, StyleSheet, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
-import { announce, useLargeText } from '../accessibility';
+import { announce } from '../accessibility';
+import { Choice } from '../components/Choice';
 import { NativeButton } from '../components/NativeButton';
 import { Screen } from '../components/Screen';
-import { AppText, Card, Muted, Notice, SectionTitle } from '../components/ui';
+import { Card, Muted, Notice, Row, SectionTitle } from '../components/ui';
 import type { ErrorCode } from '../errors';
 import { useLatestStrings, useLocalisation, useStrings } from '../i18n';
 import { LANGUAGE_PREFERENCES } from '../i18n/language';
 import { useReport, useSession, type Pairing } from '../session';
 import { useSingleRun } from '../singleRun';
 import { column, useTheme } from '../theme';
+import { DeliverySection } from './DeliverySection';
 
 type Connection = { state: 'connecting' } | { state: 'connected'; version: string } | { state: 'failed'; error: ErrorCode };
 
@@ -22,10 +23,13 @@ export function SettingsScreen() {
     <Screen>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
         style={{ backgroundColor: theme.background }}
         contentContainerStyle={styles.content}
       >
         {demo ? <AboutDemo leave={demo.leave} /> : <PhoneAndConnection pairing={pairing} />}
+        <DeliverySection />
         <LanguageChoice />
         {pairing && <Unpair pairing={pairing} />}
       </ScrollView>
@@ -103,7 +107,6 @@ function PhoneAndConnection({ pairing }: { pairing: Pairing }) {
 }
 
 function LanguageChoice() {
-  const theme = useTheme();
   const { strings, preference, setPreference } = useLocalisation();
   const { demo } = useSession();
   const texts = strings.settings;
@@ -112,13 +115,12 @@ function LanguageChoice() {
     <>
       <SectionTitle>{texts.language}</SectionTitle>
       <Card>
-        <SegmentedControl
-          accessibilityLabel={texts.language}
-          appearance={theme.dark ? 'dark' : 'light'}
+        <Choice
+          label={texts.language}
           values={LANGUAGE_PREFERENCES.map((choice) => languages[choice])}
-          selectedIndex={LANGUAGE_PREFERENCES.indexOf(preference)}
-          onChange={({ nativeEvent }) => {
-            const choice = LANGUAGE_PREFERENCES[nativeEvent.selectedSegmentIndex];
+          selected={LANGUAGE_PREFERENCES.indexOf(preference)}
+          onChange={(index) => {
+            const choice = LANGUAGE_PREFERENCES[index];
             if (choice) setPreference(choice);
           }}
         />
@@ -172,30 +174,7 @@ function Unpair({ pairing }: { pairing: Pairing }) {
   );
 }
 
-/** A label and its value, read as one. With large text the value gets its own line. */
-function Row({ label, value, dot }: { label: string; value: string; dot?: string }) {
-  const theme = useTheme();
-  const large = useLargeText();
-  return (
-    <View accessible accessibilityLabel={`${label}: ${value}`} style={[styles.row, large && styles.rowLarge]}>
-      <AppText style={[styles.label, { color: theme.muted }]}>{label}</AppText>
-      <View style={styles.value}>
-        {dot && <View style={[styles.dot, { backgroundColor: dot }]} />}
-        <Text selectable style={[styles.valueText, { color: theme.text, textAlign: large ? 'left' : 'right' }]}>
-          {value}
-        </Text>
-      </View>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   content: { ...column, padding: 16, gap: 10 },
   more: { marginHorizontal: 16, marginVertical: 12 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', gap: 16, paddingVertical: 4 },
-  rowLarge: { flexDirection: 'column', gap: 2 },
-  label: { fontSize: 16, lineHeight: 22 },
-  value: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
-  valueText: { fontSize: 16, lineHeight: 22, fontWeight: '600', flexShrink: 1 },
-  dot: { width: 10, height: 10, borderRadius: 5 },
 });

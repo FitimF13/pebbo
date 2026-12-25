@@ -8,6 +8,8 @@ export type ButtonIcon = Extract<IconName, 'send' | 'trash'>;
 export interface NativeButtonProps {
   /** The text on the button. With an icon, only the screen reader says it. */
   label: string;
+  /** What the screen reader says instead, where the text alone does not say what it is about. */
+  spoken?: string;
   onPress(): void;
   kind?: ButtonKind;
   /** Show this icon instead of the label. */

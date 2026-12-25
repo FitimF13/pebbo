@@ -74,6 +74,7 @@ Du brauchst dafür ein eigenes Pebbo. Das ist quelloffene Software, die du auf e
 Das kannst du mit der App:
 • Chatten: Schreib Pebbo, was du wissen, planen oder loswerden willst.
 • Erinnerungen: Sieh, was offen ist, und sag ab, was sich erledigt hat.
+• Freigaben: Sag Ja oder Nein, bevor Pebbo etwas Heikles tut, zum Beispiel die Haustür aufschliessen.
 • Gedächtnis: Sieh, was Pebbo über dich weiss, und lösche, was es vergessen soll.
 
 Gut zu wissen:
@@ -98,6 +99,7 @@ You need a Pebbo of your own. It is open-source software that you set up on a co
 What you can do with the app:
 • Chat: write to Pebbo what you want to know, plan or get off your chest.
 • Reminders: see what is open, and cancel what is done.
+• Approvals: say yes or no before Pebbo does something sensitive, such as unlocking the front door.
 • Memory: see what Pebbo knows about you, and delete what it should forget.
 
 Good to know:
@@ -139,9 +141,10 @@ Pebbo is the companion app for a self-hosted assistant that runs on the user's o
 2. Scroll down to "No Pebbo yet?" and tap "Try it without a Pebbo".
 3. Chat: tap one of the three examples and send it. The answers are prepared examples and marked as such. Any other message is answered with the note that no language model runs in the demo. The demo answers in the language of the app. A real Pebbo answers in German for now.
 4. Reminders: about 15 seconds after the start, "Drink a glass of water" becomes due and appears in a card at the top of the chat and of the reminders. If the reminders are open at that moment, the list below the card still shows it too, until you pull the list down or come back to it. Tap "Got it" on the card. Cancel "Water the plants" with the bin.
-5. Memory: delete an entry with the bin.
-6. Settings: change the language, or leave the demo.
-7. "Leave demo" is at the bottom of every tab and returns to the pairing screen. Everything from the demo is then gone.
+5. Approvals: a made-up request to unlock a front door. Tap "Approve" or "Turn down" and confirm. No door exists, only the result is shown.
+6. Memory: delete an entry with the bin.
+7. Settings: change how Pebbo reaches you or the language, or leave the demo.
+8. "Leave demo" is at the bottom of every tab and returns to the pairing screen. Everything from the demo is then gone.
 
 The demo sends nothing and asks for no permission. It also works in flight mode. A paired app connects only to an address on the local network. That is when iOS asks for access to the local network.
 ```
@@ -187,7 +190,7 @@ What the code does, as the basis for the privacy policy and the stores' forms:
 | Address of Pebbo, the phone's token and name, name and role of the person | Stay on the phone in the Keychain or Keystore, not in backups | `src/pairing.ts`, `src/storage.ts` |
 | Chosen language | Stays on the phone, in the same place | `src/i18n/index.tsx`, `src/storage.ts` |
 | Pairing code and name of the phone | To the person's own Pebbo, once | `pair` in `src/api/client.ts` |
-| Chat messages, and which reminders and memories were deleted or seen | To the person's own Pebbo | `createClient` in `src/api/client.ts` |
+| Chat messages, which reminders and memories were deleted or seen, decisions about approvals, and the person's delivery settings such as "I am away" | To the person's own Pebbo | `createClient` in `src/api/client.ts` |
 | Chat on the screen | Only in the app's memory, gone when it closes | `src/screens/ChatScreen.tsx`, `src/chat.ts` |
 | Demo | Nowhere, only in the app's memory | `src/demo/` |
 
@@ -218,7 +221,7 @@ Proposed answers for the forms. **Check before submitting:** the definitions of 
 | Icons inside the app | There: `apps/mobile/assets/icons/`, drawn for Pebbo |
 | Concept picture of Pebbo | There: `lieferung-fm/`. A template for the icon, not a picture of the app |
 
-**Check before submitting:** sizes and numbers of all images. Take the screenshots in the demo, in German and English: chat with an answer, reminders with one that is due, memory, settings. They then show synthetic data only, and the bar of the demo stays visible. The English pictures of the chat need a caption or a line in the listing that a real Pebbo answers in German for now, because the demo answers in English. Pictures of the tests on react-native-web are not screenshots of the app.
+**Check before submitting:** sizes and numbers of all images. Take the screenshots in the demo, in German and English: chat with an answer, reminders with one that is due, approvals, memory, settings. They then show synthetic data only, and the bar of the demo stays visible. The English pictures of the chat need a caption or a line in the listing that a real Pebbo answers in German for now, because the demo answers in English. Pictures of the tests on react-native-web are not screenshots of the app.
 
 ## Build and sign
 

@@ -3,7 +3,7 @@
  * in a paired app, so every screen works with it unchanged. It keeps everything in memory, answers
  * at once and is given neither `fetch` nor a store, so it cannot reach a network, an address or a token.
  */
-import type { AppMemory, AppNotification, AppReminder, ChatResponse } from '@pebbo/contracts';
+import type { AppApproval, AppMemory, AppNotification, AppReminder, ChatResponse, DeliverySettings, DeliveryView } from '@pebbo/contracts';
 import type { DataClient } from '../api/client';
 import type { Strings } from '../i18n/de';
 
@@ -22,12 +22,16 @@ interface Memory {
   source: string;
 }
 
-const PERSON_ID = 0;
+export const PERSON_ID = 0;
+/** As long as a real request waits. The demo's own never runs out, it is offered again. */
+const APPROVAL_SECONDS = 5 * 60;
 /**
  * Soon enough that someone looking around sees a reminder become due. The app asks every 15 seconds
  * (`POLL_MS`), so it appears with the second question, about 15 seconds after the start.
  */
 export const FIRST_DUE_MS = 10_000;
+
+const HOUSEHOLD_QUIET = { start: '22:00', end: '07:00' };
 
 /** Tomorrow at a full hour on the phone's own clock, in milliseconds. */
 function tomorrowAt(hour: number): number {
@@ -51,6 +55,51 @@ export function createDemoClient(strings: () => Strings): DataClient {
     { id: nextId(), text: 'tea', kind: 'preference', source: 'told' },
     { id: nextId(), text: 'birds', kind: 'fact', source: 'learned' },
   ];
+
+  const asked = Date.now() / 1000;
+  let decided: { status: AppApproval['status']; at: number } | undefined;
+  let settings: DeliverySettings = {
+    speak: true,
+    quiet: { mode: 'household', ...HOUSEHOLD_QUIET },
+    escalate_seconds: 180,
+    away: false,
+    away_until: null,
+  };
+
+  function approval(): AppApproval {
+    const { device, room, asker } = strings().demo.approval;
+    const requester = { id: PERSON_ID + 1, name: asker };
+    const now = decided?.at ?? Date.now() / 1000;
+    const round = Math.floor((now - asked) / APPROVAL_SECONDS);
+    return {
+      id: 1,
+      tool: 'demo_HassTurnOff',
+      source: 'mcp:demo',
+      arguments: decided ? {} : { name: device },
+      targets: [{ name: device, domain: 'lock', area: room, kind: '' }],
+      policy: 'owner',
+      reason: 'guarded device',
+      origin: 'voice',
+      actor: requester,
+      requester,
+      approver: { id: PERSON_ID, name: strings().demo.person },
+      status: decided?.status ?? 'pending',
+      outcome: decided?.status === 'done' ? 'done' : '',
+      created_at: asked + round * APPROVAL_SECONDS,
+      expires_at: asked + (round + 1) * APPROVAL_SECONDS,
+      decided_at: decided?.at ?? null,
+      can_approve: !decided,
+      can_deny: !decided,
+    };
+  }
+
+  function delivery(change: Partial<DeliverySettings> = {}): DeliveryView {
+    settings = { ...settings, ...change };
+    if (settings.away_until !== null && settings.away_until * 1000 <= Date.now()) {
+      settings = { ...settings, away: false, away_until: null };
+    }
+    return { settings, presence: { place: settings.away ? 'away' : 'unknown', signals: [] }, urgent_reminders: [] };
+  }
 
   const isDue = ({ dueAt }: Reminder) => dueAt <= Date.now();
   const today = () => reminders.filter(({ dueAt }) => dueAt < tomorrowAt(0));
@@ -113,5 +162,18 @@ export function createDemoClient(strings: () => Strings): DataClient {
     acknowledge: async (ids) => {
       reminders = reminders.filter(({ id }) => !ids.includes(id));
     },
+    approvals: async () => [approval()],
+    decide: async (_id, approve) => {
+      decided ??= { status: approve ? 'done' : 'denied', at: Date.now() / 1000 };
+      return approval();
+    },
+    delivery: async () => delivery(),
+    changeDelivery: async ({ quiet, ...change }) => {
+      if (!quiet) return delivery(change);
+      const hours = { household: HOUSEHOLD_QUIET, off: { start: null, end: null } };
+      return delivery({ ...change, quiet: quiet.mode === 'own' ? quiet : { mode: quiet.mode, ...hours[quiet.mode] } });
+    },
+    setAway: async ({ away, minutes }) =>
+      delivery({ away, away_until: away && minutes ? Date.now() / 1000 + minutes * 60 : null }),
   };
 }

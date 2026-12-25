@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,6 +30,8 @@ from pebbo.netguard import is_home_address, is_local_address
 
 FILE_NAME = "settings.json"
 VERSION = 1
+# How long a change waits for a program that has the settings file open.
+REPLACE_SECONDS = 5.0
 
 
 class SettingsError(ValueError):
@@ -304,10 +307,26 @@ class SettingsFile:
         try:
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
                 file.write(json.dumps(self.document, indent=2, ensure_ascii=False) + "\n")
-            os.replace(temporary, self.path)
+            _replace(temporary, self.path)
         except BaseException:
             Path(temporary).unlink(missing_ok=True)
             raise
+
+
+def _replace(source: str, target: Path) -> None:
+    """Windows replaces no file that another program, such as a virus scanner, has open.
+
+    That mostly lasts for a moment. One that is still refused at the end raises.
+    """
+    until = time.monotonic() + REPLACE_SECONDS
+    while True:
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if time.monotonic() >= until:
+                raise
+        time.sleep(0.1)
 
 
 def load(data_dir: Path, replacing: Iterable[str] = ()) -> SettingsFile:
