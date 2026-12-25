@@ -57,7 +57,7 @@ const DATA = {
     { id: 1, name: LONG, role: 'owner', voice_enabled: true, voice_samples: 3 },
     { id: 2, name: 'Test Person', role: 'colleague', voice_enabled: true, voice_samples: 2 },
   ],
-  '/voice-claims': [{ id: 7, claimed_name: LONG, person_id: null, created_at: 0 }],
+  '/voice-claims': [{ id: 7, claimed_name: LONG, person_id: null, created_at: 0, outdated: false }],
   '/memories': [
     { id: 5, person_id: 1, kind: 'fact', text: TEXT, source: 'learned', created_at: 0 },
     { id: 6, person_id: 1, kind: 'summary', text: TEXT, source: 'withdrawn', created_at: 0 },

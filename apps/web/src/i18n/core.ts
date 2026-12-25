@@ -21,6 +21,11 @@ const KNOWN = new Map<string, Translation>([
   same('Der Besitzer kann nicht entfernt werden.', 'The owner cannot be removed.'),
   same('Stimmerkennung ist für diese Person ausgeschaltet.', 'Voice recognition is turned off for this person.'),
   same('Diese Anfrage gibt es nicht mehr.', 'This request no longer exists.'),
+  same('Diese Anfrage gilt für eine andere Person.', 'This request is for another person.'),
+  same(
+    'Diese Anfrage ist zu alt. Lehne sie ab. Die Person stellt sich danach einfach noch einmal vor.',
+    'This request is too old. Reject it. The person then simply introduces themselves again.',
+  ),
   ['A person needs a name.', { de: 'Gib einen Namen ein.', en: 'Enter a name.' }],
   ['This Pebbo already has an owner.', { de: 'Es gibt schon einen Besitzer.', en: 'There is already an owner.' }],
   // Memory and reminders

@@ -244,6 +244,24 @@ describe('errors of the core', () => {
     expect(errorMessage('de', de, error)).toEqual({ kind: 'generic', text: german });
   });
 
+  // Every reason of the core not to link a voice.
+  test.each([
+    'Diese Person gibt es nicht.',
+    'Diese Anfrage gibt es nicht mehr.',
+    'Diese Anfrage gilt für eine andere Person.',
+    'Diese Anfrage ist zu alt. Lehne sie ab. Die Person stellt sich danach einfach noch einmal vor.',
+    'Stimmerkennung ist für diese Person ausgeschaltet.',
+  ])('about a new voice are translated and do not wake Pebbo: %s', (message) => {
+    for (const [language, texts] of [['de', de], ['en', en]] as const) {
+      const said = errorMessage(language, texts, new CoreError(409, message));
+      expect(said.original).toBeUndefined();
+      if (language === 'de') expect(said.text).toBe(message);
+      else expect(said.text).not.toBe(message);
+      const alert = `${texts.claims.label}: ${said.text}`;
+      expect(wakesPebbo(alert), alert).toBe(false);
+    }
+  });
+
   // Every reason of the core to refuse a local appointment time.
   test.each([
     'Bitte gib Datum und Uhrzeit als JJJJ-MM-TTTHH:MM an.',
