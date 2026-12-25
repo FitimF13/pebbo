@@ -73,14 +73,15 @@ class PrivateSpeech:
         return self._texts
 
 
-_instances: weakref.WeakKeyDictionary[Store, PrivateSpeech] = weakref.WeakKeyDictionary()
+# Under this name an instance keeps it in ``Store.services``.
+_SERVICE = "private speech"
 _instances_lock = threading.Lock()
 
 
 def private_speech_for(store: Store) -> PrivateSpeech:
     """What the conversations of the instance that owns this database share."""
     with _instances_lock:
-        shared = _instances.get(store)
-        if shared is None:
-            shared = _instances[store] = PrivateSpeech()
+        shared = store.services.get(_SERVICE)
+        if not isinstance(shared, PrivateSpeech):
+            shared = store.services[_SERVICE] = PrivateSpeech()
         return shared

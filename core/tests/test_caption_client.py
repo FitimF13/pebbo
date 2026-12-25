@@ -111,6 +111,7 @@ class _Core:
         # What the stand-ins of the conversation model and the voice read.
         self.answer, self.finished, self.sentence_seconds = ANSWER, True, 0.4
         self.seen: list[str] = []
+        self.queued: set[str] = set()
         self.slow: dict[str, asyncio.Event] = {}
         self.silent: set[str] = set()
         self.broken: set[str] = set()
@@ -156,7 +157,7 @@ class _Core:
             scheduler=scheduler,
             device=lambda: ComputeDevice(0, "Test", url, "test", 0),
             stt=stt,
-            llm=lambda _device: _Answers(self),  # type: ignore[arg-type]
+            llm=lambda _device, outside=None: _Answers(self, outside),  # type: ignore[arg-type]
             tts=lambda honest, announcements: _ToneVoice(self, honest, announcements),  # type: ignore[arg-type]
         )
 

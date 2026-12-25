@@ -43,7 +43,7 @@ from voice_stage import LIGHT, Stage
 from pebbo.delivery import delivery_for
 from pebbo.devices.gateway import XiaozhiSerializer
 from pebbo.tools.mcp import DONE
-from pebbo.voice import backchannel, captions, models
+from pebbo.voice import assistant, backchannel, captions, models
 from pebbo.voice.assistant import WORD_MISSING
 from pebbo.voice.backchannel import PRIVATE_GONE_SECONDS, Overheard, SpokenTextMemory
 from pebbo.voice.captions import (
@@ -728,33 +728,30 @@ def test_an_announcement_that_ends_with_its_conversation_fades_for_the_other_one
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("step", ["end_conversation", "unsubscribe"])
 def test_an_announcement_fades_for_the_other_conversation_even_if_ending_its_own_fails(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
+    def fail(*_arguments: object) -> None:
+        raise RuntimeError("a synthetic failure")
+
     async def run() -> None:
         with fake_ollama(lambda _kind, _body: {}) as ollama:
             kitchen = Stage(ollama, wake=False)
             async with kitchen.running(monkeypatch):
-                whereabouts = delivery_for(kitchen.store).whereabouts
-                subscribe = whereabouts.subscribe
-
-                def failing(listener: Any) -> Any:
-                    unsubscribe = subscribe(listener)
-
-                    def fail() -> None:
-                        unsubscribe()
-                        raise RuntimeError("a synthetic failure")
-
-                    return fail
-
-                # What the desk's conversation does first when it ends fails.
-                monkeypatch.setattr(whereabouts, "subscribe", failing)
                 desk = Stage(ollama, wake=False, beside=kitchen)
-                async with desk.running(monkeypatch):
-                    monkeypatch.setattr(whereabouts, "subscribe", subscribe)
-                    await reminded(desk, 6.0)
-                    assert kitchen.spoken._private_until == math.inf
-                assert kitchen.spoken._private_until < math.inf
+                with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="synthetic"):
+                    if step == "unsubscribe":
+                        patch.setattr(
+                            delivery_for(kitchen.store).whereabouts, "subscribe", lambda _hush: fail
+                        )
+                    async with desk.running(monkeypatch):
+                        await reminded(desk, 6.0)
+                        assert kitchen.spoken._private_until == math.inf
+                        if step == "end_conversation":
+                            patch.setattr(assistant.PersonalContext, "end_conversation", fail)
+                # The desk's conversation has ended all the same, and the announcement with it.
+                await kitchen.until(lambda: kitchen.spoken._private_until < math.inf)
                 await kitchen.faded()
 
     asyncio.run(run())

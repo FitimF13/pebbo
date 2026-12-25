@@ -186,6 +186,7 @@ def occurrences(
     *,
     duration: timedelta = timedelta(0),
     exdates: tuple[datetime, ...] = (),
+    require_complete: bool = False,
 ) -> list[datetime]:
     """Start times of an event that overlap ``[window_start, window_end)``.
 
@@ -202,7 +203,23 @@ def occurrences(
         return [start] if overlaps(start) else []
     rule = _rule(rrule)
     frequency = rule.get("FREQ", "")
+    if require_complete:
+        # A partial agenda is useful for reading, but cannot establish uniqueness for deletion.
+        supported = {"FREQ", "INTERVAL", "COUNT", "UNTIL"}
+        if frequency == "WEEKLY":
+            supported.add("BYDAY")
+            if "BYDAY" in rule and not set(rule["BYDAY"].split(",")) <= _WEEKDAYS.keys():
+                raise ValueError("Unsupported weekday rule")
+        if rule.keys() - supported or len(rule) != len(rrule.split(";")):
+            raise ValueError("Unsupported recurrence")
+        if "UNTIL" in rule and not re.fullmatch(r"[0-9]{8}(?:T[0-9]{6}Z?)?", rule["UNTIL"]):
+            raise ValueError("Invalid recurrence end")
+        for key in ("INTERVAL", "COUNT"):
+            if key in rule and (not rule[key].isdigit() or int(rule[key]) < 1):
+                raise ValueError("Invalid recurrence")
     if frequency not in ("DAILY", "WEEKLY", "MONTHLY", "YEARLY"):
+        if require_complete:
+            raise ValueError("Unsupported frequency")
         return [start] if overlaps(start) else []
     interval = max(1, int(rule["INTERVAL"]) if rule.get("INTERVAL", "").isdigit() else 1)
     count = int(rule["COUNT"]) if rule.get("COUNT", "").isdigit() else None
@@ -213,6 +230,8 @@ def occurrences(
             if len(rule["UNTIL"].strip()) == 8:
                 until += timedelta(days=1) - timedelta(seconds=1)
         except ValueError:
+            if require_complete:
+                raise
             until = None
     zone = start.tzinfo
     wall = start.replace(tzinfo=None)
@@ -249,6 +268,8 @@ def occurrences(
                 return found
             if moment.astimezone(UTC) not in skipped and overlaps(moment):
                 found.append(moment)
+    if require_complete and (count is None or produced < count):
+        raise ValueError("Recurrence search reached its limit")
     return found
 
 

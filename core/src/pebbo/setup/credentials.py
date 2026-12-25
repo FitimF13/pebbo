@@ -38,8 +38,8 @@ from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
 
-from pebbo import vault
-from pebbo.setup.install import DATABASE
+from pebbo import files, restored, vault
+from pebbo.setup.install import DATABASE, prepare
 from pebbo.setup.report import Item, Report, command, shell_path
 
 BACKUP_DIR = "backups"
@@ -106,7 +106,7 @@ def _check_stored(database: Path, data_dir: Path) -> list[Item]:
     except sqlite3.Error:
         return [Item("credentials", "skipped", "The database cannot be read.")]
     key_dir = vault.default_key_dir(database)
-    if problem := blocked(state, key_dir):
+    if problem := blocked(state, key_dir, held=restored.standing(database) == "held"):
         items = [Item("credentials", "error", problem.message, problem.fix)]
     elif state.plain:
         message = f"{_count(state.plain)} not encrypted yet."
@@ -140,9 +140,7 @@ def run(action: str, data_dir: Path, *, dry_run: bool = False) -> Report:
     report = Report(f"secrets {action}", data_dir, dry_run=dry_run)
     database = data_dir / DATABASE
     if not database.exists():
-        report.items.append(
-            Item("database", "failed", "There is no database yet.", command("setup", data_dir))
-        )
+        report.items.append(Item("database", "failed", "There is no database yet.", prepare(data_dir)))
         return report
     try:
         (_migrate if action == "migrate" else _rotate)(database, report)
@@ -176,8 +174,12 @@ def _count(number: int) -> str:
     return "1 stored credential is" if number == 1 else f"{number} stored credentials are"
 
 
-def blocked(state: vault.Protection, key_dir: Path) -> Item | None:
-    """Why stored credentials cannot be read at all, with what the owner can do."""
+def blocked(state: vault.Protection, key_dir: Path, *, held: bool) -> Item | None:
+    """Why stored credentials cannot be read at all, with what the owner can do.
+
+    An instance that is ``held`` back starts no control centre and is not released without its key.
+    """
+    again = "Restore the backup again into another new directory."
     lost = "remove the entries that need it in the control centre and add them again"
     if state.key == "damaged":
         message = f"The key file {vault.KEY_FILE} cannot be read, so credentials cannot be used or stored."
@@ -185,12 +187,12 @@ def blocked(state: vault.Protection, key_dir: Path) -> Item | None:
             f"Restore {key_dir} from your backup and keep the damaged file. If the key is lost for good, "
             f"move the damaged file away and {lost}."
         )
-        return Item("credentials", "error", message, fix)
+        return Item("credentials", "error", message, again if held else fix)
     if state.locked:
         reason = "the key is missing" if state.key == "none" else "they belong to a key that is not here"
         message = f"{_count(state.locked)} unreadable because {reason}."
         fix = f"Restore {key_dir} from your backup. If the key is lost for good, {lost}."
-        return Item("credentials", "error", message, fix)
+        return Item("credentials", "error", message, again if held else fix)
     return None
 
 
@@ -239,8 +241,8 @@ def _calendar_errors(db: sqlite3.Connection) -> int:
     return int(db.execute(query).fetchone()[0])
 
 
-def _refused(state: vault.Protection, key_dir: Path, report: Report) -> bool:
-    problem = blocked(state, key_dir)
+def _refused(db: sqlite3.Connection, state: vault.Protection, key_dir: Path, report: Report) -> bool:
+    problem = blocked(state, key_dir, held=restored.waits(db))
     if problem:
         report.items.append(
             Item("credentials", "failed", f"{problem.message} Nothing was changed.", problem.fix)
@@ -252,7 +254,7 @@ def _migrate(database: Path, report: Report) -> None:
     key_dir = vault.default_key_dir(database)
     with session(database, report.dry_run) as db:
         state = vault.survey(db, key_dir)
-        if _refused(state, key_dir, report):
+        if _refused(db, state, key_dir, report):
             return
         if not state.plain and not state.residue:
             message = "No stored credential needs encrypting. The database file was not rewritten."
@@ -273,16 +275,20 @@ def _migrate(database: Path, report: Report) -> None:
             return
         if state.plain:
             try:
-                backup = snapshot(database, BEFORE_ENCRYPTION, db)
+                wait = files.FileWait()  # One for the copy and the key: the database is locked.
+                backup = snapshot(database, BEFORE_ENCRYPTION, db, wait)
             except vault.VaultError as error:
                 report.items.append(Item("backup", "failed", str(error)))
                 return
             report.items.append(Item("backup", "created", f"Copied the database to {backup}."))
+            if os.path.lexists(second := _first_name(backup)):
+                message = f"The same copy still has a second name. Delete it together with the copy: {second}"
+                report.items.append(Item("unfinished", "warning", message))
             # Said from here on, so it is not missing if the next step fails.
             report.notes.append(
                 f"The copy holds the credentials unencrypted. Delete it when you no longer need it: {backup}"
             )
-            keyring = vault.load_keyring(key_dir) or vault.create_keyring(key_dir)
+            keyring = vault.load_keyring(key_dir) or vault.create_keyring(key_dir, wait)
             # In the same transaction: from now on the file is known to need rewriting.
             db.execute(f"CREATE TABLE IF NOT EXISTS {vault.RESIDUE_TABLE} (since REAL)")
             count = _reseal(db, keyring, lambda stored: not vault.is_sealed(stored))
@@ -330,7 +336,7 @@ def _rotate(database: Path, report: Report) -> None:
     key_dir = vault.default_key_dir(database)
     with session(database, report.dry_run) as db:
         state = vault.survey(db, key_dir)
-        if _refused(state, key_dir, report):
+        if _refused(db, state, key_dir, report):
             return
         if state.plain:
             message = f"{_count(state.plain)} not encrypted yet. Nothing was changed."
@@ -381,7 +387,12 @@ def _reseal(db: sqlite3.Connection, keyring: vault.Keyring, wanted: Callable[[st
     return count
 
 
-def snapshot(database: Path, label: str, source: sqlite3.Connection | None = None) -> Path:
+def snapshot(
+    database: Path,
+    label: str,
+    source: sqlite3.Connection | None = None,
+    wait: files.FileWait | None = None,
+) -> Path:
     """A consistent, checked copy of the database in ``backups``, for this user only.
 
     The copy holds what the database holds, so credentials that are not encrypted in the database
@@ -389,7 +400,8 @@ def snapshot(database: Path, label: str, source: sqlite3.Connection | None = Non
 
     While it is written the copy has the ending ``.unfinished``, so a file without that ending is
     always complete and checked. A process that is killed can leave an unfinished one behind, which
-    the doctor reports.
+    the doctor reports. Outside Windows the finished copy has both names for a moment. If the first
+    one cannot be removed, it stays (:func:`_first_name`), and the copy is complete all the same.
 
     ``source`` is a connection that holds the write lock of the database. The copy is then exactly
     the state under that lock, before the connection's own changes. Without it, a database with an
@@ -404,6 +416,7 @@ def snapshot(database: Path, label: str, source: sqlite3.Connection | None = Non
         target, unfinished = _reserve(directory, database, label)
     except OSError:
         raise vault.VaultError("The database could not be copied. Nothing was changed.") from None
+    named = False
     try:
         with closing(vault.read_only(database)) as original, closing(sqlite3.connect(unfinished)) as copy:
             # No journal: a copy that is not finished is thrown away, and nothing else may be left of it.
@@ -416,19 +429,31 @@ def snapshot(database: Path, label: str, source: sqlite3.Connection | None = Non
             same = list(vault.stored_secrets(written)) == expected
         if not (healthy and same):
             raise sqlite3.DatabaseError
-        os.rename(unfinished, target)
+        files.give_name(unfinished, target, wait)
+        named = True
         vault.sync_directory(directory)
+        with contextlib.suppress(OSError):
+            unfinished.unlink(missing_ok=True)
     except BaseException as error:
         failed = "The database could not be copied. Nothing was changed."
-        try:
-            unfinished.unlink(missing_ok=True)
-            target.unlink(missing_ok=True)
-        except OSError:
-            failed += f" Delete what is left of the copy, it can hold credentials: {unfinished}"
+        left = []
+        # Without ``named`` a file with the final name belongs to someone else.
+        for name in (unfinished, target) if named else (unfinished,):
+            try:
+                name.unlink(missing_ok=True)
+            except OSError:
+                left.append(str(name))
+        if left:
+            failed += f" Delete what is left of the copy, it can hold credentials: {', '.join(left)}"
         if isinstance(error, sqlite3.Error | OSError):
             raise vault.VaultError(failed) from None
         raise
     return target
+
+
+def _first_name(copy: Path) -> Path:
+    """The name a copy has while it is written."""
+    return copy.with_name(copy.name + UNFINISHED)
 
 
 def _reserve(directory: Path, database: Path, label: str) -> tuple[Path, Path]:
@@ -437,7 +462,7 @@ def _reserve(directory: Path, database: Path, label: str) -> tuple[Path, Path]:
     for attempt in range(1, 100):
         number = "" if attempt == 1 else f"-{attempt}"
         target = directory / f"{database.stem}-{stamp}-{label}{number}{database.suffix}"
-        unfinished = target.with_name(target.name + UNFINISHED)
+        unfinished = _first_name(target)
         try:
             os.close(os.open(unfinished, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         except FileExistsError:

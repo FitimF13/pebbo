@@ -32,6 +32,8 @@ export interface VoiceClaim {
   claimed_name: string;
   person_id: number | null;
   created_at: number;
+  /** From an earlier version of Pebbo: it links nobody and can only be rejected. */
+  outdated: boolean;
 }
 
 export interface Device {
@@ -64,10 +66,20 @@ export class NotDelivered extends Error {
   }
 }
 
+/**
+ * Which restored backup the core works with, as it was when this page got its first answer. The page
+ * never takes over a later one: what it shows can then be about entries the core no longer has, so
+ * the core refuses its changes until it is reloaded (see pebbo/restored.py).
+ */
+const RESTORED = 'X-Pebbo-Restored';
+let restored: string | undefined;
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const options: RequestInit = { ...init };
-  if (init?.body) options.headers = { 'Content-Type': 'application/json' };
-  const response = await fetch(`${BASE}${path}`, options);
+  const headers: Record<string, string> = {};
+  if (init?.body) headers['Content-Type'] = 'application/json';
+  if (restored) headers[RESTORED] = restored;
+  const response = await fetch(`${BASE}${path}`, { ...init, headers });
+  if (response.ok) restored ??= response.headers.get(RESTORED) ?? '';
   if (!response.ok) {
     const body = (await response.json().catch(() => undefined)) as { detail?: unknown } | undefined;
     throw typeof body?.detail === 'string' ? new CoreError(response.status, body.detail) : new CoreError(response.status);

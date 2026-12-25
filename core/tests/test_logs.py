@@ -1,12 +1,17 @@
 """Errors attached to log lines show their type and place in the code, not what they carried."""
 
+import asyncio
 import io
 import logging
 import sys
 from collections.abc import Iterator
 
+import anyio
 import pytest
 from loguru import logger
+from mcp import ClientSession
+from mcp.shared.message import SessionMessage
+from mcp.types import JSONRPCNotification
 
 from pebbo import logs
 from pebbo.logs import configure_logging, describe_error, keep_out_of_logs
@@ -98,6 +103,49 @@ def test_debug_adds_the_message_of_an_error_but_never_variables(lines: list[str]
     text = "".join(lines)
     assert f"ValueError: cannot read {SPOKEN}" in text
     assert CREDENTIAL not in text
+
+
+@pytest.mark.parametrize("level", ["INFO", "DEBUG"])
+def test_an_error_of_the_integration_library_shows_its_type_and_place_at_every_level(
+    lines: list[str], level: str
+) -> None:
+    configure_logging(level, sink=lines.append)
+
+    # Its errors quote what a server answered, which can be a device's state or a call's arguments.
+    try:
+        fail(SPOKEN, CREDENTIAL)
+    except ValueError as error:
+        logging.getLogger("mcp.client.streamable_http").error("Error parsing JSON response", exc_info=error)
+
+    text = "".join(lines)
+    assert "mcp.client.streamable_http" in text and "Error parsing JSON response" in text
+    assert "builtins.ValueError" in text and "in fail" in text
+    assert SPOKEN not in text and CREDENTIAL not in text
+
+
+@pytest.mark.parametrize("level", ["INFO", "DEBUG"])
+def test_what_an_integration_sends_unasked_stays_out_of_the_logs(lines: list[str], level: str) -> None:
+    """The library's session logs what it cannot read, and not under the name of the library."""
+    configure_logging(level, sink=lines.append)
+
+    async def play() -> None:
+        server, incoming = anyio.create_memory_object_stream[SessionMessage | Exception](1)
+        outgoing, answers = anyio.create_memory_object_stream[SessionMessage](1)
+        async with server, incoming, outgoing, answers, ClientSession(incoming, outgoing):
+            # Without a level, so the library refuses it.
+            message = JSONRPCNotification(
+                jsonrpc="2.0", method="notifications/message", params={"data": SPOKEN}
+            )
+            await server.send(SessionMessage(message))
+            async with asyncio.timeout(10):
+                while "Failed to validate notification" not in "".join(lines):
+                    await asyncio.sleep(0.01)
+
+    asyncio.run(play())
+
+    text = "".join(lines)
+    assert "ValidationError" in text and "parse_server_notification" in text
+    assert "synthetic" not in text  # Not even a part of it: the library shortens long values.
 
 
 class Letters:

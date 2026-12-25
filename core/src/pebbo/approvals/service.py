@@ -10,7 +10,9 @@ permissions the call uses, the person who asked, the person meant to approve, th
 three, where the request came from, the tool's definition and the settings of its source. When
 the approver says yes, all of that is worked out again from the current state. If anything
 differs, the approval is invalid and nothing runs. Otherwise the approval is used up in one
-step and the stored call runs once, at that moment.
+step and the stored call runs once, at that moment. A tool that has to connect first asks again
+right before it sends, also whether the time of the request is over. A call that is stopped there
+was not carried out, and its approval is used up all the same.
 
 When the owner approves a routine, Pebbo remembers each step it spelled out together with the
 devices the step reaches, what they need and the rules that apply at that moment. A run is
@@ -19,6 +21,16 @@ changed tool means the step is held again, like anything else a routine calls. O
 the clock alone starts is covered: presence comes from recognised voices and a device may be
 switched by one, and a voice never approves anything. Approving a routine never hands out the
 owner's rights.
+
+A step of a routine that is held belongs to the run that asked for it. Its request names the
+version of the routine that ran, and counts only while the routine with that number is active in
+exactly that version: not after it was paused, resumed, approved again, changed, deleted or
+replaced by one that got its number. That is checked when the request is made and, with
+everything else an approval is bound to, when a decision arrives and right before the call is sent.
+
+A request that a voice caused, by asking aloud or by its presence letting a routine run, ends with
+that voice: in the database step that deletes it, or at the last check if it was approved already.
+If any of several voices was enough, it ends with the last of them.
 
 An open request ends when the core stops, so a restored backup never brings one back.
 
@@ -39,6 +51,7 @@ from typing import Any
 from loguru import logger
 
 from pebbo.approvals.policy import (
+    PLAYER_PROBLEMS,
     ToolInfo,
     ToolSource,
     Verdict,
@@ -52,11 +65,21 @@ from pebbo.approvals.policy import (
     names,
     tool_default,
 )
-from pebbo.approvals.storage import Approval, ApprovalBook, AuditEntry, Policy, Rule, Status, approval_book
+from pebbo.approvals.storage import (
+    Approval,
+    ApprovalBook,
+    AuditEntry,
+    Policy,
+    Rule,
+    Status,
+    Voices,
+    approval_book,
+    voices_stand,
+)
 from pebbo.routines.model import CLOCK_CONDITIONS, CLOCK_TRIGGERS
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import Person, Store
-from pebbo.tools.registry import TOOL_CHANGED, Tool, ToolContext, ToolRegistry, ToolResult, passive
+from pebbo.tools.registry import REVOKED, TOOL_CHANGED, Tool, ToolContext, ToolRegistry, ToolResult, passive
 
 # How long an approval can be given. After that the request is gone and must be made again.
 APPROVAL_SECONDS = 5 * 60
@@ -70,9 +93,10 @@ ASK_OWNER_YOURSELF = "Das mache ich erst, wenn du es in der App oder im Kontroll
 ASK_OWNER = "Das mache ich erst, wenn der Besitzer es freigibt."
 STILL_WAITING = "Die Freigabe dafür ist noch offen."
 REFUSED = "Das darf ich nicht."
-UNKNOWN_DEVICE = "Dieses Gerät finde ich nicht."
 GUEST = "Das geht nur mit einer Freigabe, und dafür muss ich dich kennen."
 NO_APPROVER = "Das braucht eine Freigabe, und gerade kann sie niemand geben."
+# The reason in the log for a tool whose selection an approval cannot store (``Tool.prepare``).
+NOT_APPROVABLE = "not approvable"
 TOO_MANY = "Es warten schon zu viele Freigaben von dir. Entscheide zuerst die offenen."
 
 
@@ -127,7 +151,10 @@ class Approvals:
     async def check(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult | None:
         """Let a harmless call run, refuse a forbidden one and hold a sensitive one for approval."""
         fresh, context.look_again = context.look_again, False
-        devices = await self._devices(tool, fresh=fresh)
+        info = self._info(tool)
+        # Whether a player is available changes at any time, so an earlier reading does not count.
+        fresh = fresh or (info is not None and info.plays_at_home)
+        devices = context.devices = await self._devices(tool, fresh=fresh)
         # Reading the devices took a moment. Nothing is awaited from here until the call runs or
         # is held, so the tool, the people and their roles are judged as they are now.
         if self.registry.get(tool.name) is not tool:
@@ -135,53 +162,82 @@ class Approvals:
         if tool.consent and (interrupted := context.interrupted()) is not None:
             # The person spoke again while the devices were read. Nothing is asked for in their name.
             return interrupted
-        if context.allowed is not None and not context.allowed():
-            # The phone the request came from was unpaired in the meantime.
-            return ToolResult(ok=False, outcome="revoked")
+        if not context.stands():
+            # The phone or body the request came from was unpaired in the meantime.
+            return ToolResult(ok=False, outcome=REVOKED)
         actor = context.person = self._person(context.person)
         requester = self._person(context.requester) if context.requester is not None else actor
         denied = self.registry.denial(tool, context)
         if denied is not None:
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
         verdict = self._verdict(tool, arguments, devices)
+        # Without an approval of its own a call runs because of the rules or a routine's approval.
+        # Both can end while the tool still connects.
+        context.still_free = lambda: self._ended(tool, arguments, verdict.targets, context)
         if verdict.policy == "allow":
             return None
-        if verdict.policy != "refuse" and self._routine_covers(tool, arguments, verdict, context):
+        if (approver := self._routine_covers(tool, arguments, verdict, context)) is not None:
+            self.book.log(
+                "covered",
+                tool=tool.name,
+                targets=_names(verdict.targets),
+                person_id=approver.id,
+                via=context.origin,
+                detail=verdict.reason,
+                now=self._now(),
+            )
             return None
         if passive(arguments):
             # Something the agent chose on its own is not worth a request or a refusal.
             return ToolResult(ok=False, outcome="denied")
-        person_id = requester.id if requester else None
         if verdict.policy == "refuse":
-            self._refused(tool, verdict, person_id, context.origin, verdict.reason)
-            say = UNKNOWN_DEVICE if verdict.reason == "unknown target" else REFUSED
-            return ToolResult(say, ok=False, outcome="refused")
+            return self._refuse(tool, verdict, requester, context.origin)
+        if tool.prepare is not None:
+            # Nobody could approve what was selected, so nothing is asked for that cannot happen.
+            person_id = requester.id if requester else None
+            self._refused(tool, verdict, person_id, context.origin, NOT_APPROVABLE)
+            return ToolResult(tool.not_approvable, ok=False, outcome="refused")
         if actor is None or requester is None:
             self._refused(tool, verdict, None, context.origin, "guest")
             return ToolResult(GUEST, ok=False, outcome="refused")
-        binding = self._bind(tool, arguments, verdict, actor, requester, context.origin, context.pairing)
+        version = context.routine_version if _of_routine(context.origin) else ""
+        # Whose voice is behind it: the person's who asked aloud, or those that let a routine run.
+        voices = context.voices if context.voice_epoch is None else [{actor.id: context.voice_epoch}]
+        if not self._routine_stands(context.origin, version):
+            # The run belongs to a routine that was paused, changed, deleted or replaced since it
+            # started. Nobody could say yes to a request in its name, so none is made.
+            self._refused(tool, verdict, requester.id, context.origin, "routine")
+            return ToolResult(ok=False, outcome="refused")
+        binding = self._bind(
+            tool, arguments, verdict, actor, requester, context.origin, context.pairing, version, voices
+        )
         if binding.approver is None:
             self._refused(tool, verdict, requester.id, context.origin, "no approver")
             return ToolResult(NO_APPROVER, ok=False, outcome="refused")
         now = self._now()
         self._expire(now)
-        approval, new = self.book.add(
-            tool=tool.name,
-            source=tool.source,
-            arguments=arguments,
-            targets=verdict.targets,
-            policy=verdict.policy,
-            reason=verdict.reason,
-            origin=context.origin,
-            pairing=context.pairing,
-            actor_id=actor.id,
-            requester_id=requester.id,
-            approver_id=binding.approver.id,
-            digest=binding.digest,
-            now=now,
-            expires_at=now + self._lifetime,
-            max_open=MAX_OPEN,
-        )
+        try:
+            approval, new = self.book.add(
+                tool=tool.name,
+                source=tool.source,
+                arguments=arguments,
+                targets=verdict.targets,
+                policy=verdict.policy,
+                reason=verdict.reason,
+                origin=context.origin,
+                pairing=context.pairing,
+                routine=version,
+                voices=voices,
+                actor_id=actor.id,
+                requester_id=requester.id,
+                approver_id=binding.approver.id,
+                digest=binding.digest,
+                now=now,
+                expires_at=now + self._lifetime,
+                max_open=MAX_OPEN,
+            )
+        except LookupError:
+            return ToolResult(ok=False, outcome=REVOKED)
         if approval is None:
             self._refused(tool, verdict, requester.id, context.origin, "too many")
             return ToolResult(TOO_MANY, ok=False, outcome="refused")
@@ -195,10 +251,27 @@ class Approvals:
             say = ASK_OWNER_YOURSELF if requester.role == "owner" else ASK_YOURSELF
         return ToolResult(say, ok=False, outcome="held", data={"approval_id": approval.id})
 
+    def _ended(
+        self, tool: Tool, arguments: dict[str, Any], targets: list[dict[str, str]], context: ToolContext
+    ) -> ToolResult | None:
+        """Why a call that was let through may not run any more without an approval of its own.
+
+        ``None`` if it still may. That needs the same devices as before, by ``context.devices``.
+        """
+        verdict = self._verdict(tool, arguments, context.devices)
+        if verdict.policy == "refuse":
+            return self._refuse(tool, verdict, context.requester or context.person, context.origin)
+        free = (
+            verdict.policy == "allow" or self._routine_covers(tool, arguments, verdict, context) is not None
+        )
+        if free and verdict.targets == targets:
+            return None
+        return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+
     def _routine_covers(
         self, tool: Tool, arguments: dict[str, Any], verdict: Verdict, context: ToolContext
-    ) -> bool:
-        """Whether the owner approved exactly this call as a step of the routine it comes from.
+    ) -> Person | None:
+        """The owner who approved exactly this call as a step of the routine it comes from, if any.
 
         The routine must still be the version that runs, active and approved by someone who is
         the owner now, and the step must be what was remembered at that approval
@@ -208,30 +281,20 @@ class Approvals:
         that something else than the clock started, or that a presence or device condition let
         through.
         """
-        origin = context.origin
-        kind, _, number = origin.partition(":")
+        kind, _, number = context.origin.partition(":")
         if kind != "routine" or not number.isdigit() or not context.by_clock or not verdict.targets:
-            return False
+            return None
+        if verdict.policy == "refuse":
+            return None
         routine, approver = self._approved_routine(int(number))
         if routine is None or approver is None or not _only_by_clock(routine):
-            return False
+            return None
         if routine.version != context.routine_version:
             # The run belongs to a routine that was changed or replaced since it started. What the
             # owner approved with the one that has this number now is not for this run.
-            return False
+            return None
         step = self._step(routine, tool, arguments, verdict)
-        covered = step in self.book.granted(routine.id, approver.id)
-        if covered:
-            self.book.log(
-                "covered",
-                tool=tool.name,
-                targets=_names(verdict.targets),
-                person_id=approver.id,
-                via=origin,
-                detail=verdict.reason,
-                now=self._now(),
-            )
-        return covered
+        return approver if step in self.book.granted(routine.id, approver.id) else None
 
     def _approved_routine(self, routine_id: int) -> tuple[Routine | None, Person | None]:
         """An active routine that needs the owner, with the person who approved it if still the owner."""
@@ -344,7 +407,7 @@ class Approvals:
         actor, requester = self.store.person(approval.actor_id), self.store.person(approval.requester_id)
         problem = self._changed(approval, tool, listed, devices, decider, actor, requester)
         if problem or tool is None or actor is None or requester is None:
-            if not self.book.close(approval.id, "invalid", self._now(), decider.id, via):
+            if not self.book.close(approval.id, "invalid", self._now(), decider.id, via, problem):
                 raise ApprovalError("closed")
             self._log("invalid", approval, person_id=decider.id, via=via, detail=problem)
             return self._closed(approval.id)
@@ -353,7 +416,23 @@ class Approvals:
             raise ApprovalError("closed")
         self._log("approved", approval, person_id=decider.id, via=via)
         logger.info("Approval {} given, running {}", approval.id, tool.name)
-        await self._run(tool, approval, actor, requester)
+
+        def ended(devices: list[dict[str, str]] | None) -> str:
+            """Why the approved call must not be sent any more, or "". Waits for nothing."""
+            if self.book.approval(approval.id) is None:
+                # It went with one of its people, whose number may be someone else's by now.
+                return "person"
+            if self._now() >= approval.expires_at:
+                # The yes came in time, but the call has to leave in time as well.
+                return "expired"
+            decider = self._decider(by, pairing)
+            if decider is None:
+                return "approver"
+            actor, requester = self.store.person(approval.actor_id), self.store.person(approval.requester_id)
+            current = self.registry.get(approval.tool)
+            return self._changed(approval, current, tool, devices, decider, actor, requester)
+
+        await self._run(tool, approval, actor, requester, devices, ended)
         return self._closed(approval.id)
 
     def _changed(
@@ -373,30 +452,86 @@ class Approvals:
         """
         if tool is None or tool is not listed:
             return "tool"
+        if tool.prepare is not None:
+            return NOT_APPROVABLE
         if actor is None or requester is None:
             return "person"
-        if approval.pairing:
-            # Asked for through a phone: that pairing must still stand, for the same person. It
-            # is found by the hash of its token, never by the phone's number, which a later
-            # phone may get.
-            phone = self.store.phone_by_token_hash(approval.pairing)
-            if phone is None or phone.person_id != requester.id:
-                return "pairing"
+        if not self._pairing_stands(approval, requester):
+            return "pairing"
+        if not voices_stand(approval.voices, self.store.voice_epoch):
+            # The voice that asked, or all that let the routine run, were deleted since.
+            return "voice"
+        if not self._routine_stands(approval.origin, approval.routine):
+            # Asked for by a run of a routine: that routine must still be active as it ran.
+            return "routine"
         verdict = self._verdict(tool, approval.arguments, devices)
+        if verdict.policy != approval.policy:
+            # Someone else may be meant to approve now, but only because the call needs something else.
+            return "changed"
         binding = self._bind(
-            tool, approval.arguments, verdict, actor, requester, approval.origin, approval.pairing
+            tool,
+            approval.arguments,
+            verdict,
+            actor,
+            requester,
+            approval.origin,
+            approval.pairing,
+            approval.routine,
+            approval.voices,
         )
         if binding.approver is None or binding.approver.id != decider.id:
             return "approver"
-        if verdict.policy != approval.policy or binding.digest != approval.digest:
+        if binding.digest != approval.digest:
             return "changed"
         if self.registry.denial(tool, ToolContext(self.store, actor)) is not None:
             return "permission"
         return ""
 
-    async def _run(self, tool: Tool, approval: Approval, actor: Person, requester: Person) -> None:
-        """Run the approved call once. A failure is final: the approval is used up either way."""
-        context = ToolContext(self.store, actor, origin=f"approval:{approval.id}", requester=requester)
+    def _pairing_stands(self, approval: Approval, requester: Person) -> bool:
+        """Whether the phone or body the approval was asked for through is still paired.
+
+        It is found by the hash of its token, never by its number, which a later one may get. A
+        phone must also still be the same person's. A body is nobody's: it only has to be paired,
+        and may have connected again since.
+        """
+        if not approval.pairing:
+            return True
+        if approval.origin == "voice":
+            return self.store.is_paired_by_hash(approval.pairing)
+        phone = self.store.phone_by_token_hash(approval.pairing)
+        return phone is not None and phone.person_id == requester.id
+
+    async def _run(
+        self,
+        tool: Tool,
+        approval: Approval,
+        actor: Person,
+        requester: Person,
+        devices: list[dict[str, str]] | None,
+        problem: Callable[[list[dict[str, str]] | None], str],
+    ) -> None:
+        """Run the approved call once. A failure is final: the approval is used up either way.
+
+        ``devices`` are those the approval was just checked by. A tool that waits before it acts asks
+        ``problem`` again, with the devices if it read them again. If that stops the call, it was
+        not sent, and the approval ends as invalid rather than failed.
+        """
+        stopped, reason = ToolResult(ok=False, outcome=REVOKED), ""
+
+        def still_stands() -> ToolResult | None:
+            nonlocal reason
+            reason = problem(context.devices)
+            return stopped if reason else None
+
+        context = ToolContext(
+            self.store,
+            actor,
+            origin=f"approval:{approval.id}",
+            requester=requester,
+            allowed=lambda: not problem(context.devices),
+            devices=devices,
+        )
+        context.still_stands = still_stands
         try:
             result = await tool.run(context, dict(approval.arguments))
         except asyncio.CancelledError:
@@ -408,6 +543,11 @@ class Approvals:
             # No traceback and no message: either could repeat the arguments.
             logger.warning("Approved call {} failed: {}", approval.id, type(error).__name__)
             result = ToolResult(ok=False, outcome="failed")
+        if result is stopped:
+            self.book.finish(approval.id, "invalid", reason)
+            self._log("invalid", approval, person_id=approval.approver_id, detail=reason)
+            logger.info("Approval {} ended before {} was sent", approval.id, tool.name)
+            return
         outcome = result.outcome or ("done" if result.ok else "failed")
         self.book.finish(approval.id, "done" if result.ok else "failed", outcome)
         self._log("executed" if result.ok else "failed", approval, person_id=actor.id, detail=outcome)
@@ -560,15 +700,33 @@ class Approvals:
     def _person(self, person: Person | None) -> Person | None:
         return self.store.person(person.id) if person is not None else None
 
+    def _routine_stands(self, origin: str, version: str) -> bool:
+        """Whether a request from ``origin`` still has behind it what asked for it.
+
+        Always, unless a routine asked. Then the routine with that number must be active and be
+        the version whose run asked. Its number alone could be another routine's by now, and the
+        same routine can have been paused, resumed, approved again or changed since. Without a
+        version nobody can tell, which counts as no.
+        """
+        if not _of_routine(origin):
+            return True
+        number = origin.partition(":")[2]
+        if not version or not number.isdigit():
+            return False
+        routine = routine_book(self.store).routine(int(number))
+        return routine is not None and routine.status == "active" and routine.version == version
+
     def _approver(self, policy: Policy, actor: Person, requester: Person) -> Person | None:
         """Who is meant to approve: the person who asked, if a rule allows that, otherwise the owner.
 
         A person confirms their own request only when it runs with their own permissions, their
-        role allows it and they have a phone to confirm on. The owner can use the control centre.
+        role allows it and they have a phone to confirm on, one that has used its access. The owner
+        can use the control centre.
         """
         own = policy == "confirm" and requester.id == actor.id and requester.role in CONFIRMING_ROLES
         if own and (
-            requester.role == "owner" or any(p.person_id == requester.id for p in self.store.phones())
+            requester.role == "owner"
+            or any(p.person_id == requester.id and p.last_seen_at is not None for p in self.store.phones())
         ):
             return requester
         return next((person for person in self.store.people() if person.role == "owner"), None)
@@ -582,9 +740,11 @@ class Approvals:
         requester: Person,
         origin: str,
         pairing: str,
+        routine: str,
+        voices: Voices,
     ) -> _Binding:
         approver = self._approver(verdict.policy, actor, requester)
-        bound = {
+        bound: dict[str, Any] = {
             "tool": tool.name,
             "source": tool.source,
             "definition": definition(tool, self._info(tool)),
@@ -597,14 +757,29 @@ class Approvals:
             "requester": [requester.id, requester.role],
             "approver": [approver.id, approver.role] if approver is not None else None,
         }
+        if routine:
+            bound["routine"] = routine
+        if voices:
+            bound["voices"] = [sorted(group.items()) for group in voices]
         text = json.dumps(bound, sort_keys=True, ensure_ascii=False, default=str)
         return _Binding(verdict, actor, requester, approver, hashlib.sha256(text.encode()).hexdigest())
 
     # Log ------------------------------------------------------------------
 
     def _expire(self, now: float) -> None:
+        """Close what nobody can approve any more: requests whose time is up, and those of a
+        routine that is no longer active as it ran."""
         for approval in self.book.expire(now):
             self._log("expired", approval)
+        for approval in self.book.pending_of_routines():
+            stands = self._routine_stands(approval.origin, approval.routine)
+            if not stands and self.book.close(approval.id, "invalid", now, outcome="routine"):
+                self._log("invalid", approval, detail="routine")
+
+    def _refuse(self, tool: Tool, verdict: Verdict, person: Person | None, origin: str) -> ToolResult:
+        """Log a call that is refused and answer it. A call a rule forbids always gets the same answer."""
+        self._refused(tool, verdict, person.id if person is not None else None, origin, verdict.reason)
+        return ToolResult(PLAYER_PROBLEMS.get(verdict.reason, REFUSED), ok=False, outcome="refused")
 
     def _refused(self, tool: Tool, verdict: Verdict, person_id: int | None, origin: str, detail: str) -> None:
         self.book.log(
@@ -630,6 +805,11 @@ class Approvals:
             detail=detail,
             now=self._now(),
         )
+
+
+def _of_routine(origin: str) -> bool:
+    """Whether a call comes from a routine, going by where the code that carried it out says."""
+    return origin.partition(":")[0] == "routine"
 
 
 def _only_by_clock(routine: Routine) -> bool:

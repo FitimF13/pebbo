@@ -5,8 +5,8 @@ Pebbo downloads these models once and then runs them locally. Each keeps its own
 | Component | Used for | Licence | Source |
 | --- | --- | --- | --- |
 | Whisper large-v3-turbo (CTranslate2 conversion) | Speech recognition | MIT | [OpenAI](https://huggingface.co/openai/whisper-large-v3-turbo) |
-| Pocket TTS, German model | Speech synthesis | Code MIT, weights CC BY 4.0, © Kyutai | [Kyutai](https://github.com/kyutai-labs/pocket-tts) |
-| Voice "vera" (VCTK speaker p229) | Pebbo's default voice | CC BY 4.0, from the [CSTR VCTK Corpus](https://datashare.ed.ac.uk/handle/10283/3443), University of Edinburgh | [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices) |
+| Pocket TTS, German model, or the English one if chosen | Speech synthesis | Code MIT, weights CC BY 4.0, © Kyutai | [Kyutai](https://github.com/kyutai-labs/pocket-tts) |
+| Voice "vera" (VCTK speaker p229) | Pebbo's default voice in both languages | CC BY 4.0, from the [CSTR VCTK Corpus](https://datashare.ed.ac.uk/handle/10283/3443), University of Edinburgh | [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices) |
 | Voice "alba" (Alba MacKenna, casual) | Alternative voice | CC BY 4.0, voice acted by Alba MacKenna | [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices) |
 | Ministral 3 8B Instruct | Answers | Apache-2.0, © Mistral AI | [Mistral AI](https://huggingface.co/mistralai/Ministral-3-8B-Instruct-2512) |
 | CAM++ speaker embedding model (3D-Speaker, VoxCeleb) | Speaker recognition | Apache-2.0 | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) |
@@ -60,15 +60,16 @@ The app has no in-app QR scanner: expo-camera scans codes on Android with Google
 
 | Component | Used for | Licence | Source |
 | --- | --- | --- | --- |
-| xiaozhi-esp32 firmware | Firmware of Pebbo bodies, built with Pebbo's board code | MIT | [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) |
+| xiaozhi-esp32 firmware | Firmware of Pebbo bodies, built with Pebbo's board code | MIT. The text beside its GIF decoder gifdec releases that into the public domain; which version it is, and whether it has changes by LVGL under MIT, is open. The origin of its sounds is open | [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) |
 | ESP-IDF 6.1 | Building the firmware, and its libraries inside it | Apache-2.0, with parts under other permissive licences | [Espressif](https://github.com/espressif/esp-idf) |
-| esp-wifi-connect, esp-ml307 | Wi-Fi setup, HTTP and WebSocket in the firmware | MIT | [78](https://github.com/78) |
+| esp-wifi-connect, esp-ml307 | Wi-Fi setup, HTTP and WebSocket in the firmware | esp-wifi-connect MIT, esp-ml307 Apache-2.0 | [78](https://github.com/78) |
+| Feather (origin concluded from the drawings, the package names none) | Four icons in the Wi-Fi setup page of esp-wifi-connect | MIT, if they are Feather's | [Feather](https://github.com/feathericons/feather) |
 | cJSON, LVGL | JSON and drawing in the firmware | MIT | [cJSON](https://github.com/DaveGamble/cJSON), [LVGL](https://github.com/lvgl/lvgl) |
-| xiaozhi-fonts, uart-uhci | Packaged fonts and serial driver in the firmware | Apache-2.0 as declared by the packages. The fonts inside have their own licences, see the next row | [78](https://github.com/78) |
-| Noto Sans, Noto Emoji, Material Symbols | Text, symbols and icons in the firmware, converted in xiaozhi-fonts | Noto [SIL Open Font License 1.1](https://github.com/notofonts/latin-greek-cyrillic/blob/main/OFL.txt), Material Symbols Apache-2.0 | [Noto](https://github.com/notofonts), [Noto Emoji](https://github.com/google/fonts/tree/main/ofl/notoemoji), [Material](https://github.com/google/material-design-icons) |
+| xiaozhi-fonts, uart-uhci | Packaged fonts in the firmware. The serial driver is only compiled, nothing of it is in the image | Apache-2.0 as declared by the packages. The fonts inside have their own licences, see the next row | [78](https://github.com/78) |
+| Noto Sans (with SC, TC, JP, KR, Thai and Arabic), Noto Emoji, Material Symbols Outlined | Text, symbols and icons in the firmware, converted in xiaozhi-fonts, which names the font files but not their origin or version | As far as they are the published fonts: Noto [SIL Open Font License 1.1](https://github.com/notofonts/latin-greek-cyrillic/blob/main/OFL.txt), Material Symbols Apache-2.0 | [Noto](https://github.com/notofonts), [Noto Emoji](https://github.com/google/fonts/tree/main/ofl/notoemoji), [Material](https://github.com/google/material-design-icons) |
 | Montserrat, Font Awesome 5 Free | LVGL's built-in font in the firmware | SIL Open Font License 1.1 | [Montserrat](https://github.com/JulietaUla/Montserrat), [Font Awesome](https://github.com/FortAwesome/Font-Awesome/tree/5.x) |
-| esp-sr, esp_audio_codec, esp_audio_effects, esp_image_effects, esp_new_jpeg, gmf_fft | Echo cancellation, Opus, resampling and pictures in the firmware, partly as compiled libraries | Espressif's modified MIT licence: free to use, only with Espressif products | [Espressif component registry](https://components.espressif.com) |
-| esp-dsp, dl_fft, mqtt, esp_codec_dev, esp_lvgl_port, esp_lcd_ili9341, button, led_strip, cmake_utilities | Drivers and helpers in the firmware | Apache-2.0, dl_fft MIT | [Espressif component registry](https://components.espressif.com) |
+| esp-sr, esp_audio_codec, esp_audio_effects, esp_image_effects, esp_new_jpeg, gmf_fft | Echo cancellation, Opus, resampling and pictures in the firmware, partly as compiled libraries. gmf_fft is only needed to build | Espressif's modified MIT licence: free to use, only with Espressif products. Which third-party code is inside is open, among it WebRTC and the version of Opus | [Espressif component registry](https://components.espressif.com) |
+| esp-dsp, dl_fft, mqtt, esp_codec_dev, esp_lvgl_port, esp_lcd_ili9341, button, led_strip, cmake_utilities | Drivers and helpers in the firmware | Apache-2.0, dl_fft MIT and Apache-2.0, message code of mqtt BSD-3-Clause | [Espressif component registry](https://components.espressif.com) |
 | PyAV (FFmpeg with libopus) | Opus audio for bodies in the core | BSD-3-Clause, bundled FFmpeg LGPL-2.1 | [PyAV](https://github.com/PyAV-Org/PyAV) |
 | build123d | Building the case (development only) | Apache-2.0 | [build123d](https://github.com/gumyr/build123d) |
 | VTK | Case preview images (development only) | BSD-3-Clause | [VTK](https://vtk.org) |
@@ -77,7 +78,9 @@ The exact versions of the firmware's components are in [idf_component.yml](../ha
 
 - All of them were public for at least 7 days. xiaozhi-fonts 2.0.1 and dl_fft 0.8.1 were newer and not taken.
 - Their readable source code contains no usage statistics, internet time or downloads of their own. What the firmware itself could contact and how that is closed is listed under [what the firmware can reach](devices.md#what-the-firmware-can-reach).
-- The package xiaozhi-fonts names the Noto fonts as its source but contains no copy of the Open Font License. Whoever passes on an image must add that licence and the copyright notices of the fonts.
+- The package xiaozhi-fonts names the Noto fonts as its source but contains no copy of the Open Font License. The licence texts and copyright notices found for the fonts and the other parts of a local check image are in [hardware/firmware/notices](../hardware/firmware/notices/README.md), with the evidence, the open points with who can settle each, and the limits of the check (2026-12-24, decision 114). `python hardware/firmware/notices.py` compares them offline with the pinned sources, and with `--build` with a finished build. `python hardware/firmware/read_build.py` reads from a finished build which headers have code in it. That is no clearance to pass on an image, and none may be passed on while a point is open. `notices.py --release` fails as long as that is so.
+- That image also contained GCC's runtime library, under GPL-3.0-or-later with the GCC runtime library exception: 32 compiled objects, and code from 54 headers of libstdc++ in 52 objects compiled here. Whether the conditions of the exception are met is open, so both are recorded as a finding and not accepted. Two of these headers also name the Boost Software License 1.0, which is recorded as a finding until its admission is decided.
+- Its list of certificate authorities comes from Mozilla's `certdata.txt`, which is under MPL-2.0. This concerns that list, not the whole firmware.
 - Pebbo does not distribute firmware images. The libraries under Espressif's licence may only be used with Espressif chips, which the BOX-3 has. They cannot be read as source code; that they reach nothing rests on the network check in Pebbo's board code and on the search of the finished program for addresses.
 
 Voices in the Kyutai voice collection marked as non-commercial (Expresso, EARS) must not be used as Pebbo defaults.
@@ -90,7 +93,7 @@ Checked on 2026-11-21 with the installed packages of the core and `pnpm licenses
 - All Python dependencies are under permissive licences (MIT, BSD, Apache-2.0, ISC, PSF and similar), with two exceptions that are allowed:
   - `num2words` (LGPL), used unmodified as a library by the speech pipeline. Pebbo does not bundle or change it.
   - NVIDIA's CUDA runtime packages (`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`, `nvidia-cuda-nvrtc-cu12`, NVIDIA licence), installed only with the optional `gpu` extra on the user's machine and never redistributed by Pebbo.
-- No GPL code is bundled. The firmware's own licence (MIT) and the hardware licence (CERN-OHL-P v2) are compatible with the Apache-2.0 code.
+- No GPL code is bundled. This is about what Pebbo publishes. For the runtime objects of GCC in a locally built firmware image see [above](#software-for-the-body-and-the-case). The firmware's own licence (MIT) and the hardware licence (CERN-OHL-P v2) are compatible with the Apache-2.0 code.
 
 ## Development aids
 

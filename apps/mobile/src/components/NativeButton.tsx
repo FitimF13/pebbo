@@ -10,7 +10,7 @@ import type { NativeButtonProps } from './nativeButton.types';
  * Not a `Pressable`: react-native-web passes it `disabled` and `onPress` in an effect after the
  * render. Until that ran, a button that already looks free would still ignore a tap.
  */
-export function NativeButton({ label, onPress, kind = 'primary', icon, disabled = false, wide = false }: NativeButtonProps) {
+export function NativeButton({ label, spoken = label, onPress, kind = 'primary', icon, disabled = false, wide = false }: NativeButtonProps) {
   const theme = useTheme();
   const [background, color] = {
     primary: [theme.accent, theme.accentText],
@@ -20,7 +20,7 @@ export function NativeButton({ label, onPress, kind = 'primary', icon, disabled 
   return (
     <View
       role="button"
-      aria-label={label}
+      aria-label={spoken}
       aria-disabled={disabled}
       onClick={disabled ? undefined : () => onPress()}
       style={[

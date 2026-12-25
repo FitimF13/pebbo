@@ -13,7 +13,7 @@ Version 1 contains every phase below, plus English (decision 90), setup through 
 Next steps, in order:
 
 1. Agents test the whole software end to end on the reference PC and fix what they find.
-2. The owner tests in short sessions of about 15 minutes, one area each: conversation and memory on the PC, reminders with the phone app, the smart home with real devices. Findings become issues.
+2. The owner tests in [short sessions of about 15 minutes](owner-checks.md), one area each: conversation and memory on the PC, reminders with the phone app, the smart home with real devices. Findings become issues.
 3. When the software sessions pass, the body follows: an ESP32-S3-BOX-3 in a case from a print service. The always-on box follows at the gate.
 
 | Phase | Goal | Acceptance checks |

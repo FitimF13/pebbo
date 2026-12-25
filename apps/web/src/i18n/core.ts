@@ -21,6 +21,11 @@ const KNOWN = new Map<string, Translation>([
   same('Der Besitzer kann nicht entfernt werden.', 'The owner cannot be removed.'),
   same('Stimmerkennung ist für diese Person ausgeschaltet.', 'Voice recognition is turned off for this person.'),
   same('Diese Anfrage gibt es nicht mehr.', 'This request no longer exists.'),
+  same('Diese Anfrage gilt für eine andere Person.', 'This request is for another person.'),
+  same(
+    'Diese Anfrage ist zu alt. Lehne sie ab. Die Person stellt sich danach einfach noch einmal vor.',
+    'This request is too old. Reject it. The person then simply introduces themselves again.',
+  ),
   ['A person needs a name.', { de: 'Gib einen Namen ein.', en: 'Enter a name.' }],
   ['This Pebbo already has an owner.', { de: 'Es gibt schon einen Besitzer.', en: 'There is already an owner.' }],
   // Memory and reminders
@@ -36,6 +41,60 @@ const KNOWN = new Map<string, Translation>([
   same('Dieses Handy gibt es nicht.', 'This phone does not exist.'),
   same('Diese Kopplung ist nicht mehr offen.', 'This pairing is no longer open.'),
   // Routines
+  same('An welchen Wochentagen soll die Routine laufen?', 'Which days of the week should the routine run on?'),
+  same(
+    'Eine Angabe zum Start habe ich nicht verstanden. Wann soll die Routine laufen?',
+    'Something about the start was not understood. When should the routine run?',
+  ),
+  same(
+    'Die Uhrzeit habe ich nicht verstanden. Wann genau soll die Routine laufen? Sag es bitte so: um 14 Uhr 30.',
+    'The time was not understood. When exactly should the routine run? Please say it like this: at 2:30 pm.',
+  ),
+  same(
+    'Von wann bis wann soll das gelten? Sag es bitte so: von 14 Uhr 30 bis 18 Uhr.',
+    'From when until when should this apply? Please say it like this: from 2:30 pm to 6 pm.',
+  ),
+  same(
+    'Meinst du Mitternacht am Anfang oder am Ende des Tages? Sag mir bitte den Tag mit 0 Uhr, zum Beispiel: Samstag um 0 Uhr.',
+    'Do you mean midnight at the start or at the end of the day? Please name the day with 12 am, for example: Saturday at 12 am.',
+  ),
+  same(
+    'Wie viele Minuten vor oder nach Sonnenaufgang soll die Routine laufen? Höchstens 720.',
+    'How many minutes before or after sunrise should the routine run? At most 720.',
+  ),
+  same(
+    'Wie viele Minuten vor oder nach Sonnenuntergang soll die Routine laufen? Höchstens 720.',
+    'How many minutes before or after sunset should the routine run? At most 720.',
+  ),
+  same(
+    'Wie viele Minuten später soll ich dich erinnern? Höchstens 1440.',
+    'How many minutes later should the reminder come? At most 1440.',
+  ),
+  same(
+    'Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080, das ist eine Woche.',
+    'How many minutes should pass between two runs at least? At most 10080, which is one week.',
+  ),
+  same(
+    'Wie oft am Tag soll die Routine höchstens laufen? Möglich ist 1- bis 100-mal.',
+    'How often may the routine run per day at most? 1 to 100 times are possible.',
+  ),
+  same(
+    'Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal.',
+    'What exactly to do then was not understood. Please say it again.',
+  ),
+  same(
+    'Eine Grenze pro Woche kann ich noch nicht. Ein kleineres Tageslimit geht, zum Beispiel einmal am Tag. Wie oft am Tag soll die Routine höchstens laufen?',
+    'A limit per week is not possible yet. A lower daily limit is, for example once a day. How often may the routine run per day at most?',
+  ),
+  same('Eine Bedingung habe ich nicht verstanden.', 'One of the conditions was not understood.'),
+  same(
+    'Abstände wie «jeden zweiten Montag» oder «alle zwei Stunden» kann ich noch nicht. Feste Wochentage gehen, zum Beispiel jeden Montag. Wann soll die Routine laufen?',
+    'Intervals such as “every second Monday” or “every two hours” are not possible yet. Fixed days of the week are, for example every Monday. When should the routine run?',
+  ),
+  same(
+    'Feiertage, Ferien und einzelne Kalendertage kenne ich noch nicht. Feste Wochentage gehen, zum Beispiel Montag bis Freitag. Wann soll die Routine laufen?',
+    'Public holidays, school holidays and single dates are not known yet. Fixed days of the week are possible, for example Monday to Friday. When should the routine run?',
+  ),
   same('Diese Routine gibt es nicht mehr.', 'This routine no longer exists.'),
   same(
     'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.',
@@ -50,9 +109,37 @@ const KNOWN = new Map<string, Translation>([
   ),
   // Calendar
   same('Datum oder Uhrzeit stimmen nicht.', 'The date or time is not valid.'),
+  same('Das Datum stimmt nicht.', 'The date is not valid.'),
+  same(
+    'Datum oder Uhrzeit liegen ausserhalb des gültigen Bereichs.',
+    'The date or time is outside the valid range.',
+  ),
+  same('Bitte gib Datum und Uhrzeit als JJJJ-MM-TTTHH:MM an.', 'Please enter the date and time as YYYY-MM-DDTHH:MM.'),
+  same(
+    'Diese Uhrzeit gibt es an diesem Tag nicht. Bitte wähle eine andere.',
+    'This time does not exist on that day. Please choose another one.',
+  ),
+  [
+    'Diese Uhrzeit gibt es zweimal. Bitte gib den UTC-Versatz an oder wähle eine andere.',
+    // The form has no field for an offset.
+    {
+      de: 'Diese Uhrzeit gibt es an diesem Tag zweimal. Bitte wähle eine andere.',
+      en: 'This time occurs twice on that day. Please choose another one.',
+    },
+  ],
+  same('Diesen Tag gibt es in dieser Zeitzone nicht.', 'This day does not exist in this time zone.'),
+  same(
+    'Für einen ganzen Tag ist das Ende der Beginn des nächsten Tages.',
+    'A whole day ends when the next day begins.',
+  ),
+  same('Das Ende muss nach dem Beginn liegen.', 'The end must be after the start.'),
   same('Diesen Kalender gibt es nicht mehr.', 'This calendar no longer exists.'),
   same('Der Termin konnte nicht gelesen werden.', 'The appointment could not be read.'),
   same('Diesen Termin gibt es nicht mehr.', 'This appointment no longer exists.'),
+  same('Dieser Termin hat sich geändert. Bitte prüfe ihn noch einmal.', 'This appointment has changed. Please check it again.'),
+  same('Bitte bestätige das Löschen der ganzen Serie.', 'Please confirm that the whole series is to be deleted.'),
+  same('Diesen Termin kannst du nur im Kontrollzentrum löschen.', 'You can only delete this appointment in the control centre.'),
+  same('Dieses Datum kann ich nicht anzeigen.', 'This date cannot be shown.'),
   same('Termine aus einem abonnierten Kalender sind nur lesbar.', 'Appointments from a subscribed calendar are read-only.'),
   same('Der Kalender konnte nicht gelesen werden.', 'The calendar could not be read.'),
   same('Der Kalender ist zu gross.', 'The calendar is too large.'),
@@ -73,6 +160,18 @@ const KNOWN = new Map<string, Translation>([
     'This address is not on the home network. Allow the public address explicitly if you trust it.',
   ),
   same('Die Adresse muss mit http:// oder https:// beginnen.', 'The address must start with http:// or https://.'),
+  same(
+    'Diese Adresse lässt sich nicht eindeutig lesen. Schreibe sie in der Form http://host:port/pfad: als Host einen Namen aus Buchstaben, Ziffern, Punkten, Bindestrichen und Unterstrichen oder eine IP-Adresse in üblicher Schreibweise, ohne Rückstrich.',
+    'This address cannot be read in one way only. Write it as http://host:port/path: as the host a name of letters, digits, dots, hyphens and underscores or an IP address in its usual notation, without a backslash.',
+  ),
+  same(
+    'Diese Adresse erreicht in Home Assistant alle Entitäten. Verwende die Adresse, die auf /api/mcp/assist endet: Sie enthält nur die Geräte, die für Assist freigegeben sind.',
+    'In Home Assistant this address reaches every entity. Use the address that ends in /api/mcp/assist: it holds only the devices exposed to Assist.',
+  ),
+  same(
+    'Der gespeicherte Zugangstoken gilt nur für die bisherige Adresse. Gib den Zugangstoken für die neue Adresse neu ein.',
+    'The stored access token is only for the previous address. Enter the access token for the new address again.',
+  ),
   same('Diese Adresse finde ich nicht.', 'This address cannot be found.'),
   same(
     'Nicht erreichbar. Läuft der Server und stimmt die Adresse?',
@@ -87,13 +186,53 @@ const KNOWN = new Map<string, Translation>([
     'Diesen Rechner gibt es nicht oder er lässt sich nicht entfernen.',
     'This computer does not exist or cannot be removed.',
   ),
+  same(
+    'Diesen Rechner gibt es nicht oder seine Adresse steht in den Einstellungen.',
+    'This computer does not exist, or its address is in the settings.',
+  ),
+  // Providers outside the home
+  same('Diesen Anbieter gibt es nicht mehr.', 'This provider no longer exists.'),
+  same('Diese Person hat diesem Anbieter nicht zugestimmt.', 'This person has not agreed to this provider.'),
+  same('Fragen von Kindern gehen nie an einen Anbieter.', 'Questions of children never go to a provider.'),
+  same(
+    'Sieh dir zuerst an, was dieser Anbieter bekäme. Die Vorschau gilt nicht mehr.',
+    'First look at what this provider would get. The preview is no longer valid.',
+  ),
+  same('Die Adresse muss mit https:// beginnen.', 'The address must start with https://.'),
+  same(
+    'Die Adresse darf weder Benutzername, Passwort noch Zusätze mit ? oder # enthalten.',
+    'The address must not contain a user name, a password or additions with ? or #.',
+  ),
+  same(
+    'Ein Anbieter braucht einen vollständigen Namen im Internet. Rechner zu Hause gehören zu «Rechner».',
+    'A provider needs a full name on the internet. Computers at home belong under “Computers”.',
+  ),
+  same(
+    'Der Pfad der Adresse stimmt nicht. Er sieht meistens so aus: /v1',
+    'The path of the address is not right. It usually looks like this: /v1',
+  ),
+  same('Der Schlüssel darf keine Leerzeichen oder Sonderzeichen enthalten.', 'The key must not contain spaces or special characters.'),
+  same(
+    'Dieser Schlüssel gehört schon zu einer anderen Person. Jede Person braucht ihren eigenen.',
+    'This key already belongs to another person. Each person needs their own.',
+  ),
+  same(
+    'Zugangsdaten können gerade nicht sicher gespeichert werden. «pebbo doctor» sagt, was fehlt.',
+    'Credentials cannot be stored safely right now. “pebbo doctor” says what is missing.',
+  ),
   // Two instances
   same('Diese Instanz ist nicht verbunden.', 'This instance is not connected.'),
   same('Dieser Code ist ungültig oder abgelaufen.', 'This code is invalid or has expired.'),
   same('Die andere Instanz ist nicht erreichbar.', 'The other instance cannot be reached.'),
-  same('Die andere Instanz ist nicht mehr verbunden.', 'The other instance is no longer connected.'),
+  same(
+    'Die andere Instanz ist nicht erreichbar. Prüfe die Adresse.',
+    'The other instance cannot be reached. Check the address.',
+  ),
+  same('Prüfe den Namen der anderen Instanz.', 'Check the name of the other instance.'),
   same('Die Kopplung hat nicht geklappt.', 'Pairing did not work.'),
   same('Diese Übergabe wartet nicht mehr auf eine Freigabe.', 'This handoff is no longer waiting for approval.'),
+  // An earlier core sends these while it still runs beside the updated page.
+  same('Die andere Instanz ist nicht mehr verbunden.', 'The other instance is no longer connected.'),
   same('Die Übergabe konnte nicht gespeichert werden.', 'The handoff could not be saved.'),
   same('Die Übergabe ist verschwunden.', 'The handoff is gone.'),
   [
@@ -101,6 +240,15 @@ const KNOWN = new Map<string, Translation>([
     { de: 'Die Adresse muss mit http:// oder https:// beginnen.', en: 'The address must start with http:// or https://.' },
   ],
   same('Das hat nicht geklappt.', 'That did not work.'),
+  // Players
+  same('Dieses Gerät finde ich nicht.', 'I cannot find this device.'),
+  same(
+    'Welche Lautsprecher bereit sind, sehe ich gerade nicht. Versuch es bitte später noch einmal.',
+    'I cannot see right now which speakers are ready. Please try again later.',
+  ),
+  same('Auf welchem Lautsprecher soll ich das abspielen?', 'Which speaker should I play this on?'),
+  same('Dieser Lautsprecher ist gerade nicht erreichbar.', 'This speaker cannot be reached right now.'),
+  same('Das passt auf mehrere Lautsprecher. Welchen meinst du?', 'This fits several speakers. Which one do you mean?'),
 ]);
 
 /** Messages that contain a name or a number, with it as the first group. */

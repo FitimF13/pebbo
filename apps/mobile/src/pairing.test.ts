@@ -3,7 +3,7 @@ import { pairingLink, parsePairingLink } from '@pebbo/contracts';
 import type { Fetch } from './api/client';
 import { appendMessages, markFailed, myMessage, pebboMessage, VISIBLE_MESSAGES, withoutMessage } from './chat';
 import { AppError, errorCode } from './errors';
-import { forgetCredentials, loadCredentials, pairPhone, unpairPhone } from './pairing';
+import { forgetCredentials, isAttemptWith, loadCredentials, pairPhone, unpairPhone } from './pairing';
 import type { ValueStore } from './storage';
 
 function memoryStore(initial: string | null = null): ValueStore & { value: string | null } {
@@ -21,6 +21,7 @@ function memoryStore(initial: string | null = null): ValueStore & { value: strin
 }
 
 const paired: Fetch = async (url, init) => {
+  if (url.endsWith('/api/app/me')) return Response.json({});
   const { code, name } = JSON.parse(String(init?.body)) as { code: string; name: string };
   if (!url.endsWith('/api/app/pair') || code !== '042817') return Response.json({ detail: 'Falscher Code.' }, { status: 404 });
   return Response.json({ token: 'tok', phone: { id: 7, name }, person: { id: 2, name: 'Sara', role: 'adult' } });
@@ -134,4 +135,15 @@ describe('chat messages', () => {
     expect(shown).toHaveLength(VISIBLE_MESSAGES);
     expect(shown.at(-1)?.text).toBe(`Nachricht ${VISIBLE_MESSAGES + 4}`);
   });
+});
+
+test.each([
+  ['the same address and code', 'http://192.168.1.20:8100', '042817', true],
+  ['the address typed without scheme and port', ' 192.168.1.20 ', '042817', true],
+  ['another code', 'http://192.168.1.20:8100', '042818', false],
+  ['another address', 'http://192.168.1.21:8100', '042817', false],
+  ['another port', 'http://192.168.1.20:8200', '042817', false],
+  ['an unusable address', 'pebbo.example.org', '042817', false],
+])('isAttemptWith compares an attempt with a QR code: %s', (_, address, code, same) => {
+  expect(isAttemptWith({ address: 'http://192.168.1.20:8100', code: '042817' }, { address, code })).toBe(same);
 });

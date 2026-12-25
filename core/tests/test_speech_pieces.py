@@ -312,11 +312,18 @@ def test_a_transcript_that_comes_while_the_next_piece_is_spoken_is_not_called_th
     awake(scene)
 
 
-def test_a_transcript_marked_final_before_the_next_piece_starts_arrives_during_it(awake: Any) -> None:
-    """Delay delivery after the pinned service has decided whether the transcript is final."""
+@pytest.mark.parametrize("whole", [False, True], ids=["by its beginning", "by all of it"])
+@pytest.mark.parametrize("second", [TOLD, CALL_IN_THE_ECHO], ids=["echo", "echo with a call"])
+@pytest.mark.parametrize("sleeps", [False, True], ids=["awake", "asleep"])
+def test_the_next_piece_overtakes_a_transcript_that_was_marked_as_the_last(
+    request: pytest.FixtureRequest, sleeps: bool, second: str, whole: bool
+) -> None:
+    """The pinned service marks a transcript when it sends it. Until the conversation handles it,
+    someone can begin or even finish another piece, and the mark is out of date."""
 
     async def scene(ear: Ear) -> None:
         stage = ear.stage
+        since = len(stage.sent)
         marked, release = asyncio.Event(), asyncio.Event()
         flags: list[bool] = []
 
@@ -333,19 +340,22 @@ def test_a_transcript_marked_final_before_the_next_piece_starts_arrives_during_i
         assert await said == "lost"
         await asyncio.wait_for(marked.wait(), 5)
         assert flags == [True]
-        await stage.records(ear.whisper.sound(GUEST, TOLD))
-        await ear.got("begins", "ends", "begins")
+        await stage.records(ear.whisper.sound(GUEST, second), silence() if whole else silence(0.0))
+        await ear.got("begins", "ends", "begins", *(["ends"] if whole else []))
         release.set()
-        await stage.until(lambda: len(ear.heard.transcripts()) == 1)
-        assert stage.spoken.private_awaited
-        await stage.records(silence())
+        await stage.until(lambda: len(ear.heard.transcripts()) >= 1)
+        if not whole:
+            await stage.records(silence())
         await stage.until(lambda: len(ear.heard.transcripts()) == 2)
         await stage.silence()
+        # Both left the service as the last one. The first was none any more when it was handled.
         assert flags == [True, True]
+        assert ear.heard.transcripts() == [(OPENING, False), (second, True)]
         assert not stage.spoken.private_awaited
-        assert captions_of(stage) == [] and stage.seen == []
+        assert "awake" not in wakes(stage, since)
+        assert captions_of(stage, since) == [] and stage.seen == [] and stage.turns() == []
 
-    awake(scene)
+    request.getfixturevalue("asleep" if sleeps else "awake")(scene)
 
 
 # Pieces without a transcript ---------------------------------------------------------------
