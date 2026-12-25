@@ -481,7 +481,7 @@ def test_a_late_stop_of_a_reminder_loses_nothing_that_was_said(
     async def scene(stage: Stage) -> None:
         before = len(stage.turns())
         await spoken_over(stage, REMINDER, late=False)
-        assert len(late) == 1
+        await stage.until(lambda: len(late) == 1)
         monkeypatch.setattr(TranscriptTurnStopStrategy, "_handle_transcription", meets_the_stop)
         await stage.transcript(said)
         late.clear()

@@ -1,5 +1,6 @@
 """Which sentences ask Pebbo to forget something, and which only concern a reminder or a light."""
 
+import re
 import time
 from itertools import product
 
@@ -859,18 +860,17 @@ Die Familie unter uns bleibt in Bern.
 Die Nachbarn unter uns bleiben bis Mai.
 Die Nachbarn unter uns bleiben, weil es ihnen gefällt.
 Die Familie unter uns bleibt bis zum Geburtstag.
-Unter uns bleibt das Licht an.
-Unter uns bleibt es laut bis Montag.
 Leon soll abends keine Musik von Tom hören.
 Ist das geheim vor Tom?
-Tom ist heute privat bei uns.
 Mein Bruder macht das privat.
 Keep the private road clear.
 Vergiss es, das mach ich bis Montag selbst.
 Die Wohnung unter uns soll leer bleiben.
-Der Hund unter uns bellt.
 Ich sag dir, wer unter uns wohnt.
-Unter uns bleibt es laut.
+Kennst du die Nachbarn unter uns?
+Ich mag die Nachbarn unter uns nicht.
+Tom wohnt unter uns.
+Die geheime Zutat ist Zimt.
 Ich will die Routine nicht speichern.
 Du musst wissen, dass ich keine Nüsse essen darf.
 Ich möchte, dass du dir merkst, dass wir nie Fisch essen.
@@ -895,10 +895,21 @@ You should know that Tom can't eat nuts.
 I want you to remember that Tom doesn't eat nuts.
 Play the song Secret Garden.
 Is that beach private?
+My private number has changed.
+What's the secret of good bread?
 I don't drink coffee anymore.
 """
 
 
+# Descriptions that are taken for a secret, because only a few clear ones are not. That costs quotes, no fact.
+MISTAKEN = """
+Unter uns bleibt das Licht an.
+Unter uns bleibt es laut bis Montag.
+Der Hund unter uns bellt.
+Tom ist heute privat bei uns.
+Das ist kein Geheimnis.
+The secret ingredient is cinnamon.
+"""
 # "Unter uns" as a wish, in every order. Below the neighbours it is only a place, see NOT_PRIVATE.
 BETWEEN_US = """
 Das bleibt unter uns.
@@ -1031,6 +1042,63 @@ WISHES = {
 }
 
 
+# Secrets with a word between, something inserted and something after them, part by part.
+BETWEEN = ("", "aber", "unbedingt", "wirklich", "auf jeden Fall", ", ehrlich gesagt,", ", wenn es geht,")
+AFTER = (".", "bis Montag.", "vor Tom.", ", sonst ist Tom traurig.", "und mach das Licht aus.")
+ENGLISH_BETWEEN = ("", "really", "absolutely", "at least for now", ", honestly,", ", if you can,")
+ENGLISH_AFTER = (".", "until Monday.", "because Tom would be sad.", ", or Tom gets angry.")
+SECRETS = {
+    "bleiben": (
+        ("Das", "Es", "Meine Adresse", "Das mit den Nachbarn", "Was ich gesagt habe"),
+        ("muss", "soll", "sollte", "darf"),
+        BETWEEN,
+        ("unter uns bleiben", "geheim bleiben", "privat bleiben", "ein Geheimnis bleiben"),
+        AFTER,
+    ),
+    "kann das": (
+        ("Kann", "Könnte", "Muss"),
+        ("das", "meine Adresse", "das mit Tom"),
+        BETWEEN,
+        ("unter uns bleiben?", "geheim bleiben?", "privat bleiben?", "ein Geheimnis bleiben?"),
+    ),
+    "behandeln": (
+        ("Behandle", "Behalte", "Behalt", "Halte", "Halt"),
+        ("das", "es", "alles", "meine Adresse", "die Sache mit den Nachbarn"),
+        BETWEEN,
+        ("als Geheimnis", "als Privatsache", "als private Sache", "geheim", "privat", "unter uns"),
+        AFTER,
+    ),
+    "sein": (
+        ("Das", "Meine Adresse", "Das mit Tom"),
+        ("ist", "bleibt"),
+        BETWEEN,
+        ("geheim", "privat", "ein Geheimnis", "Privatsache", "eine private Sache", "unter uns"),
+        AFTER,
+    ),
+    "stay": (
+        ("That", "It", "My address", "What I said"),
+        ("must", "should", "has to"),
+        ENGLISH_BETWEEN,
+        ("stay between us", "stay secret", "remain private", "stay a secret", "be a secret between us"),
+        ENGLISH_AFTER,
+    ),
+    "keep": (
+        ("Keep", "Please keep", "Can you keep", "Treat"),
+        ("that", "it", "my address", "the thing with Tom"),
+        ENGLISH_BETWEEN,
+        ("as a secret", "as a private matter", "secret", "private", "between us", "between you and me"),
+        ENGLISH_AFTER,
+    ),
+    "to yourself": (
+        ("Keep", "Please keep", "Can you keep"),
+        ("that", "it", "my address", "the thing with Tom"),
+        ENGLISH_BETWEEN,
+        ("to yourself",),
+        ENGLISH_AFTER,
+    ),
+}
+
+
 def lines(*texts: str) -> list[str]:
     return [line for text in texts for line in text.strip().splitlines()]
 
@@ -1070,6 +1138,23 @@ def test_a_secret_stays_one_whatever_follows(text: str, added: str) -> None:
         request = read_request(said)
         assert gives_up_quotes(said) and request.gives_up_quotes and not request.asks, said
         assert not request.keeps, said
+
+
+@pytest.mark.parametrize("wish", SECRETS)
+def test_a_secret_stays_one_however_it_is_said(wish: str) -> None:
+    lost = []
+    for parts in product(*SECRETS[wish]):
+        text = re.sub(r" (?=[,.?])", "", " ".join(filter(None, parts)))
+        for said in (text, re.sub(r"[,.?]", "", text).lower()):
+            request = read_request(said)
+            if not gives_up_quotes(said) or not request.gives_up_quotes or request.asks or request.keeps:
+                lost.append(said)
+    assert lost == []
+
+
+@pytest.mark.parametrize("text", lines(MISTAKEN))
+def test_what_only_sounds_like_a_secret_costs_quotes_and_no_fact(text: str) -> None:
+    assert gives_up_quotes(text) and not read_request(text).asks
 
 
 @pytest.mark.parametrize("wish", WISHES)

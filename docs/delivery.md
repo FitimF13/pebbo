@@ -110,7 +110,7 @@ A reminder is said to one person, and whoever speaks next may be someone else. S
   - With any other stop word ("nein", "warte", "stopp"), however long the text is, Pebbo stops what it was doing.
   - With other words nobody knows who said what. Pebbo then gives up an action that was not sent yet, and asks for the whole sentence again if a request follows within 5 seconds.
 
-  Stopping the reminder does not interrupt the handling of what the person says, however late the stop gets through on a busy computer. What someone says over a reminder without its words is an ordinary turn of theirs. Speech that never got a transcript counts as speech over the reminder until nobody has spoken for 5 seconds.
+  Stopping the reminder does not interrupt the handling of what the person says, also if the stop gets through late on a busy computer. A very late one can still cut off an answer that Pebbo has begun by then. The person's words stay in the conversation. What someone says over a reminder without its words is an ordinary turn of theirs. Speech that never got a transcript counts as speech over the reminder until nobody has spoken for 5 seconds.
 - When speech synthesis fails, the connected PC app is told "Speech synthesis failed" and, where it is known, the type of the error, never its message.
 
 ### Restarts and failures

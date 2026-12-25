@@ -204,39 +204,18 @@ _DO_NOT_KEEP = re.compile(
 _TELL_ON = re.compile(r"(?:n't|\bnot|\bnever|\bto)(?: ever)? (?:share|repeat)\b")
 # What someone may, should or has to, in every person: "darf", "dürfen", "musst", "müssen".
 _MODAL = r"(?:darf\w*|dürf\w*|soll\w*|muss\w*|müss\w*|brauch\w*)"
-# A phrase is complete here: the clause ends, or a time, a person or a reason follows ("bis Montag", "vor
-# Tom", "because ...") or the next sentence without a comma ("ich ..."). "Das Geheimnis von Tom" goes on.
-_COMPLETE = (
-    r"(?= ?(?:$|[.,!?;:])| (?:und|oder|aber|and|or|but|bis|vor|gegenüber|für|weil|wenn|damit|denn|solange"
-    r"|until|till|unless|because|since|from|for|if|when|while|ich|wir|i|we)\b)"
-)
-# "Das soll unter uns bleiben", "aber das unter uns", "unter uns bleibt das". With such a word for what was
-# said it does not matter what follows. "Die Familie unter uns bleibt bis Mai" is about the neighbours.
-_US = r"\bunter uns(?: beiden| zwei(?:en)?)?\b"
-_THAT = r"\b(?:das|es|dies|alles|gespräch|unterhaltung)"
-_BETWEEN_US = (
-    rf"{_THAT} {_US}(?! (?:wohn|leb)\w*)|{_THAT} (?:sag\w*|erzähl\w*) (?:\w+ ){{1,3}}{_US}"
-    rf"|\b(?:sag\w*|erzähl\w*)\b[^.!?;:]{{0,80}}{_US}{_COMPLETE}"
-    rf"|\b(?:{_MODAL}|kann|könn\w*|wird|würd\w*)(?: nur)? {_US} bleiben\b"
-    rf"|\b(?:dass|wenn) [^.,!?;:]{{1,80}} {_US} b(?:leib|lieb)\w*|{_US} (?:behalten|lassen|halten)\b"
-    rf"|{_US} bleibt (?:das|es|dies|alles){_COMPLETE}|{_US} (?:{_MODAL}|kann) {_THAT} bleiben\b"
-)
-# The gaps are limited, so a long text cannot make the search slow.
+# "das geht niemanden etwas an", "sag das niemandem". The gaps are limited, so a long text cannot make the
+# search slow.
 _SECRET = re.compile(
-    rf"{_BETWEEN_US}|"
     r"\bbehalt\w*\b[^.!?;:]{0,80}\bfür dich\b|\bfür dich (?:behalten|behältst)\b"
-    # Something between us, not the neighbours below us.
-    r"|\b(?:bleib\w*|behalt\w*|nur|ganz|(?:das|es) (?:ist|war|sei))\b[^.!?;:]{0,80}\bunter uns\b"
-    r"(?! (?:wohn|leb)\w*)"
-    r"|(?:^|[.,!?;:] )unter uns(?: gesagt\b| ?$| [.,!?;:])"
+    r"|\bich (?:will|möchte) (?:das|es) (?:nicht|nie) (?:speichern|gespeichert)\b"
+    r"|\bgeh(?:t|en)\b[^.,!?;:]{0,80}\b(?:niemand\w*|kein(?:en|em)|\w+ nichts)\b[^.,!?;:]{0,80}\ban\b"
+    r"|\b(?:none of [\w']+|(?:nobody|no one)(?: else)?'s) business\b"
     r"|\b(?<!ich )(?:sag|sag's|sags|sage|erzähl|erzähl's|erzähle|verrat|verrate)\b(?! mir\b)"
     r"(?:[^.,!?;:]{0,80}\b(?:niemande[mn]|keinem|nicht weiter|nichts davon)\b"
     r"|(?: (?:das|es|davon|dies))*(?: mit(?: \w+){1,3})? niemand\b)"
     r"|\b(?:darf|soll|sollte|muss)\b[^.!?;:]{0,80}\b(?:niemand|keiner)\b[^.!?;:]{0,80}\b(?:wissen|erfahren|hören)\b"
-    r"|\b(?:keep|leave) (?:that|this|it|what\b[^.!?;:]{0,80}|everything\b[^.!?;:]{0,80}) "
-    r"(?:to yourself|between (?:us|you and me))\b"
-    r"|\b(?:that|this|it)(?:'s| is| stays| was| remains)?(?: \w+)? between (?:us|you and me|the two of us)\b"
-    r"|(?:^|[.,!?;:] )(?:strictly )?between (?:us|you and me) ?(?:$|[.,!?;:])"
+    r"|\b(?:keep|leave)\b[^.!?;:]{0,80}\bto yourself\b"
     r"|(?:^|[.,!?;:] |\b(?:and|but|you should|you must|can you|could you) )"
     r"(?:don't|never|not) tell (?!me\b|you\b)\w+"
     r"|(?<!i )(?<!i'll )\btell (?:nobody|no one)\b|\boff the record\b"
@@ -246,6 +225,33 @@ _PASS_ON = re.compile(
     r"\b(?:nicht|niemande[mn]|keinem) (?:(?:das|davon|es) )?"
     r"(?:weitersagen|weitererzählen|verraten|sagen|erzählen)\b"
 )
+# One of these words protects what was said, however the sentence goes on. That costs a few quotes at most.
+_SECRET_WORD = re.compile(
+    r"\b(?:unter uns|between (?:us|you and me|the two of us)|geheim(?:e[mnrs]?|nis\w*|sache|(?:zu)?halten)?"
+    r"|privat(?:e[mnrs]?|sache)?|secrets?)\b"
+)
+# Words for what was said, or that say what something is. Up to one of them a clause is about a thing.
+_SAID = (
+    r"(?:das|es|dies|alles|was|sache|gespräch|unterhaltung|that|this|it|everything|what|als|as"
+    r"|ist|sind|is|are|soll\w*|bleib\w*|should|stay\w*)\b"
+)
+_THING = rf"^(?:(?!{_SAID})\S+ )*"
+# The exceptions: these clearly describe something. Whatever is not listed is taken for a secret.
+_DESCRIBED = re.compile(
+    # Who or what is below us, but not "Behalt die Sache mit den Nachbarn unter uns".
+    rf"^(?:(?!{_SAID}|(?:be)?halt|lass)\S+ )*(?:nachbarn|familie|leute|wohnung) unter uns\b(?! (?:be)?halten)"
+    r"|\bunter uns (?:wohn|leb)\w*|^(?:\S+ ){0,2}(?:wohn|leb)\w* unter uns\b"
+    r"|\b(?:difference|distance|wall|fence) between us\b"
+    # "Meine private Nummer ist neu", "Play the song Secret Garden".
+    rf"|{_THING}(?:(?:mein|dein|sein|ihr|unser)\w*|die|der|de[mn]|the|my|your|his|her|our|their)"
+    r" (?:private|geheime)[mnrs]? \w+"
+    rf"|^(?:play|spiel\w*)(?: (?!{_SAID})\S+)*"
+    # "Mein Bruder macht das privat", "Ist das geheim?".
+    r"|\b(?:macht|trifft|treffen)(?: \S+){0,2} privat$"
+    r"|^(?:what's|(?:(?:was|what) )?(?:ist|sind|war|waren|is|are|was|were))"
+    rf" (?:das|die|der|es|that|this|the|it)(?: (?!{_SAID})\S+)* (?:geheim|privat|private|geheimnis|secret)\b"
+)
+_CLAUSE_ENDS = re.compile(r" ?[.,!?;:] ?| (?:und|and(?! me\b)|aber|but|dass|weil|because) ")
 
 _REQUEST = re.compile(
     r"^(?:(?:nein|no|und|and|danke|thanks|gut|good) (?:, )?)*(?:(?:kannst|könntest|würdest|willst) du"
@@ -275,7 +281,7 @@ _COURTESY = _words(
     "nein nee nö no nope danke thanks thank you gut good super yes genau merci bis später tschüss bye mir dir"
 )
 _KEEP_IT = re.compile(
-    r"^(?:(?:behalte?|keep)\b(?!.*\b(?:für dich|unter uns|yourself|between)\b)"
+    r"^(?:(?:behalte?|keep)\b"
     r"|(?:lass|leave) (?!(?:uns|mich|me|us)\b)(?!.*\b(?:weg|raus|out|sein|fallen|verschwinden)\b))"
 )
 _GONE = re.compile(r"\b(?:weg|raus|gone)\b")
@@ -287,26 +293,8 @@ _MAY_ASK = re.compile(
 _WANTED_GONE = re.compile(r"\b(?:soll|sollte|muss|kann|should|must|has to|can)\b.*\b(?:weg|raus|gone)\b")
 _WRONG = re.compile(r"\b(?:falsch|gelogen|wrong|a lie)\b")
 _RIGHT = re.compile(r"\b(?:stimmt|wahr|true|right)\b")
-# Who may know something. That is a wish about the quotes, not one to delete a fact. "Das ist privat" is
-# one, "Meine private Nummer ist neu" is not. Nor is "Im Bad geht kein Licht an".
-_HIDDEN = r"(?:privat|private[mnrs]?|privatsache|geheim|geheime[mnrs]?|geheimnis|secret)"
-_SECRETLY = r"(?:privat|private|geheim|secret)"
-_PRIVATE = re.compile(
-    rf"\b(?:das|es|that|this|it)(?:'s| ist| bleibt| war| is| stays| was)\b.*\b{_HIDDEN}\b"
-    r"|(?:\S (?:ist|sind|bleibt|bleiben|war|is|are|stays|was) (?:\w+ )?|^(?:\w+ )?)"
-    rf"(?:{_HIDDEN}$|{_SECRETLY}{_COMPLETE})"
-    # "Halt meine Adresse geheim": "halt" is also a filler and is gone by now.
-    # Without an ending it never describes a noun, so anything may follow.
-    r"|^(?!(?:ist|sind|war|waren)\b).*\bgeheim\b"
-    r"|^(?:das|es|dies|alles) privat\b|\b(?:keep|leave) (?:\w+ )?it (?:secret|private)\b"
-    rf"|^(?:das|es|dies|alles)(?: (?:mit|von|über|was)\b.*)? {_SECRETLY}{_COMPLETE}"
-    r"|\bich (?:will|möchte) (?:das|es) (?:nicht|nie) (?:speichern|gespeichert)\b"
-    rf"|\b{_HIDDEN} (?:bleib|halt|behalt|behand)\w*"
-    rf"|\b(?:bleib\w*|(?:be)?halt\w*|behand\w*|keep|stay)\b.*\b{_SECRETLY}{_COMPLETE}"
-    r"|\b(?:none of [\w']+|(?:nobody|no one)(?: else)?'s) business\b"
-    rf"|\bgeh(?:t|en)\b.*\b(?:niemand\w*|kein(?:en|em)|\w+ nichts)\b.*\ban{_COMPLETE}"
-)
 _ENGLISH_MODAL = r"(?:(?:should|must|may|need)(?:n't)?|needs|ha(?:s|ve) to)"
+# Who may know something: a wish about the quotes, not one to delete a fact.
 # "merk dir das" is not among them: that asks Pebbo to know something.
 _KNOWS = re.compile(
     r"\b(?:know\w*|kenn\w*|hear\w*|find out|remember\w*|save\w*|store\w*|wiss\w*|weisst?|erfähr\w*|erfahren"
@@ -864,6 +852,8 @@ def _asks_for_secrecy(text: str) -> bool:
     """ "Behalt das für dich" gives up the quotes. It does not ask to delete a fact."""
     if _SECRET.search(text) or (_DO_NOT_KEEP.search(text) and _TELL_ON.search(text)):
         return True
+    if any(_SECRET_WORD.search(_DESCRIBED.sub(" ", clause)) for clause in _CLAUSE_ENDS.split(text)):
+        return True
     return _PASS_ON.search(text) is not None and not (
         _FOR_SOMEONE.search(text) or re.search(r"\b(?:ich|wir|er)\b", text)
     )
@@ -1016,7 +1006,8 @@ def read_request(text: str) -> Request:
     joined = " ".join(words)
     clauses = _separate(_requests(joined))
     whole = _asks_to_delete(words, _PLEASE_NOT.search(text) is not None)
-    given_up = whole or _asks_for_secrecy(joined) or _is_private(clauses)
+    secret = _asks_for_secrecy(joined)
+    given_up = whole or secret or _may_not_be_known(clauses)
 
     # On its own a clause may look like a request: "my parents are old and | forget things".
     # And "vergiss es" on its own is one, but not in "Vergiss es, ich mach das selbst".
@@ -1044,12 +1035,10 @@ def read_request(text: str) -> Request:
     wanted: list[list[str]] = []  # The clauses that ask to forget.
     besides: list[list[str]] = []
     for clause in clauses:
-        # "Keep that private" is no "keep that".
         said_so = " ".join(clause)
-        kept = _KEEP_IT.search(said_so) is not None and not (
-            _PRIVATE.search(said_so) or _asks_for_secrecy(said_so)
-        )
-        keeps = keeps or kept
+        kept = _KEEP_IT.search(said_so) is not None and not _asks_for_secrecy(said_so)
+        # "Keep that, if you can, private" is no "keep that".
+        keeps = keeps or (kept and not secret)
         kept = kept or _is_left_out(clause) or (_is_exception(clause) and (forgets or bool(previous)))
         is_spared = kept or _is_spared(clause, previous, forgets)
         # "Lösch die Erinnerung und das mit dem Kaffee": the second is to be deleted as well.
@@ -1236,12 +1225,10 @@ def _is_negative(words: Sequence[str]) -> bool:
     return any(_NO.fullmatch(word) or word in _DENYING or word.endswith("n't") for word in words)
 
 
-def _is_private(clauses: list[list[str]]) -> bool:
-    """Whether it is about who may know something: "das geht niemanden etwas an"."""
+def _may_not_be_known(clauses: list[list[str]]) -> bool:
+    """Whether it is about who may know something: "Tom darf das nicht wissen"."""
     sentences: list[list[str]] = []
     for clause in clauses:
-        if _PRIVATE.search(" ".join(clause)):
-            return True
         # "Ich will nicht, | dass jemand davon weiss" is one wish.
         if sentences and clause[0] in ("dass", "that") and re.search(_WANTING, " ".join(sentences[-1])):
             sentences[-1] += clause
