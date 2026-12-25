@@ -704,6 +704,59 @@ def restart(world: World, store: Store) -> World:
     return after
 
 
+def test_idle_expiry_during_a_decision_and_shutdown(
+    store: Store, sara: Person, jonas: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(store=store)
+    approvals: Approvals = app.state.approvals
+    home = FakeHome(approvals.registry)
+    approvals.add_source(home)
+    now = [1_000_000.0]
+    monkeypatch.setattr(approvals, "_now", lambda: now[0])
+
+    async def ask(note: int) -> int:
+        context = ToolContext(store, jonas)
+        return held(await approvals.registry.call(ON, {**LOCK, "code": SECRET, "note": note}, context))
+
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "time", lambda: now[0])
+        async with app.router.lifespan_context(app):
+            first, running = await ask(1), await ask(2)
+            home.gate = asyncio.Event()
+            decision = asyncio.create_task(approvals.decide(running, True, by=None, via="control centre"))
+            while not home.calls:
+                if decision.done():
+                    await decision
+                    pytest.fail("The call did not reach the home.")
+                await asyncio.sleep(0)
+            now[0] += 1
+            later = await ask(3)
+            now[0] += APPROVAL_SECONDS - 1
+            # Give timers due at this instant a turn. No list, decision or new call wakes Pebbo.
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            rows = {entry.id: entry for entry in approvals.book.approvals()}
+            assert (rows[first].status, rows[first].arguments) == ("expired", {})
+            assert (rows[running].status, rows[running].arguments) == ("executing", {})
+            assert rows[later].status == "pending" and rows[later].arguments["code"] == SECRET
+            home.gate.set()
+            assert (await decision).status == "done" and len(home.calls) == 1
+            now[0] += 1
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert [entry.approval_id for entry in approvals.book.audit() if entry.event == "expired"] == [
+                later,
+                first,
+            ]
+            last = await ask(4)
+        stopped = approvals.book.approval(last)
+        assert stopped is not None and (stopped.status, stopped.arguments) == ("invalid", {})
+        assert SECRET not in repr(approvals.book.audit())
+
+    asyncio.run(run())
+
+
 def test_no_request_outlives_the_core_that_made_it(world: World, sara: Person, jonas: Person) -> None:
     # A database that is started again may be a backup in which a request still waits that was
     # denied, withdrawn or used since. So none of them counts after a start.

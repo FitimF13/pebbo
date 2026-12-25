@@ -137,10 +137,42 @@ class Approvals:
         self._sources: list[ToolSource] = [source] if source is not None else []
         self._now = now
         self._lifetime = lifetime
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._timer: asyncio.TimerHandle | None = None
+        self._end_open()
+
+    def _end_open(self) -> None:
         for approval in self.book.end_open(self._now()):
             # Either the core stopped while this call ran and nobody knows whether it took effect,
             # or it was still waiting, perhaps in a backup older than its decision.
             self._log(approval.status, approval, detail=approval.outcome)
+
+    def start(self) -> None:
+        """Keep one alarm for the earliest waiting request, even on an otherwise idle core."""
+        self._loop = asyncio.get_running_loop()
+        self._schedule()
+
+    def stop(self) -> None:
+        self._loop = None
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        self._end_open()
+
+    def _schedule(self) -> None:
+        if self._loop is None:
+            return
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        deadline = self.book.next_expiry()
+        if deadline is not None:
+            self._timer = self._loop.call_later(max(0, deadline - self._now()), self._wake)
+
+    def _wake(self) -> None:
+        self._timer = None
+        self._expire(self._now())
+        self._schedule()
 
     def add_source(self, source: ToolSource) -> None:
         """Use another source of tools that knows its tools and devices."""
@@ -243,6 +275,11 @@ class Approvals:
             return ToolResult(TOO_MANY, ok=False, outcome="refused")
         if not new:
             return ToolResult(STILL_WAITING, ok=False, outcome="held", data={"approval_id": approval.id})
+        if self._loop is not None:
+            if self._loop is asyncio.get_running_loop():
+                self._schedule()
+            else:
+                self._loop.call_soon_threadsafe(self._schedule)
         self._log("requested", approval, person_id=requester.id, via=context.origin, detail=verdict.reason)
         logger.info("Approval {} requested for {}", approval.id, tool.name)
         if binding.approver.id != requester.id:

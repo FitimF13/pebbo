@@ -413,7 +413,8 @@ class ApprovalBook:
         with self._lock, self._db:
             return (
                 self._db.execute(
-                    "UPDATE approvals SET status = 'executing', decided_at = ?, decided_by = ?, "
+                    "UPDATE approvals SET status = 'executing', arguments = '{}', "
+                    "decided_at = ?, decided_by = ?, "
                     "decided_via = ? WHERE id = ? AND status = 'pending' AND expires_at > ?",
                     (now, decided_by, via, approval_id, now),
                 ).rowcount
@@ -477,6 +478,13 @@ class ApprovalBook:
                 "WHERE id = ? AND status = 'executing'",
                 (status, outcome, approval_id),
             )
+
+    def next_expiry(self) -> float | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT MIN(expires_at) FROM approvals WHERE status = 'pending'"
+            ).fetchone()
+        return float(row[0]) if row[0] is not None else None
 
     def expire(self, now: float) -> list[Approval]:
         """Close the approvals nobody decided in time and return them."""

@@ -77,7 +77,18 @@ def create_app(
             calendars.start()
         # Connect to the MCP servers in the background, so a slow one never delays the start.
         connecting = asyncio.create_task(integrations.refresh()) if integrations is not None else None
-        yield
+        if approvals is not None:
+            approvals.start()
+        try:
+            yield
+        finally:
+            try:
+                await shutdown(connecting)
+            finally:
+                if approvals is not None:
+                    approvals.stop()
+
+    async def shutdown(connecting: asyncio.Task[None] | None) -> None:
         if connecting is not None:
             connecting.cancel()
         if routines is not None and calendars is not None:
