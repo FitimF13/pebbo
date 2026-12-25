@@ -37,7 +37,7 @@ from pebbo.voice.sentences import Sentence
 if TYPE_CHECKING:
     from pebbo.calendars.storage import CalendarView
     from pebbo.routines.storage import Routine
-    from pebbo.store import Memory
+    from pebbo.store import Memory, PendingReminders
     from pebbo.voice.session import SpokenTurn
 
 # everyone: also guests. household: recognised household members. owner: only the owner.
@@ -169,6 +169,8 @@ class ToolContext:
     pairing: str = ""
     # Only for selecting an appointment. Never sent to a model or stored in the conversation.
     calendar: CalendarView | None = field(default=None, repr=False, kw_only=True)
+    # The same for selecting a reminder.
+    reminders: PendingReminders | None = field(default=None, repr=False, kw_only=True)
     # The sentence the tool was chosen for, and its turn (pebbo.voice.session.SpokenTurn) in a spoken
     # conversation. Like ``talk`` they are kept from the start of the turn: deciding takes a moment, and
     # by then someone else may have spoken or the conversation may be over. Tools never read the last
@@ -550,6 +552,11 @@ class ToolRegistry:
 
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
+
+    def selects(self, name: str) -> bool:
+        """Whether the tool picks the entry it changes, such as the reminder to cancel."""
+        tool = self.get(name)
+        return tool is not None and tool.prepare is not None
 
     def tools(self) -> list[Tool]:
         return list(self._tools.values())

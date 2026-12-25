@@ -43,14 +43,23 @@ from pebbo.providers.foreign import Foreign, only_agrees
 from pebbo.routines.model import ROUTINE_TOOLS
 from pebbo.routines.talk import OpenQuestion, RoutineTalk
 from pebbo.routines.tools import one_step
-from pebbo.store import QUOTED_SUMMARY, Person, Store
+from pebbo.store import QUOTED_SUMMARY, PendingReminders, Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import known_facts, overlap
 from pebbo.tools.registry import CUT_OFF as CUT_OFF_OUTCOME
-from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult, passive, text_argument
+from pebbo.tools.registry import (
+    NOT_WANTED,
+    Consent,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+    passive,
+    text_argument,
+)
 from pebbo.voice.actions import GUEST, check_consent, choose_actions
 from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame, AnnouncementStopFrame
 from pebbo.voice.floor import Floor
+from pebbo.voice.forgetting import asks_to_cancel
 from pebbo.voice.honesty import HonestSpeech, promises
 from pebbo.voice.ollama_setup import llm_request
 from pebbo.voice.persona import SYSTEM_PROMPT
@@ -632,6 +641,7 @@ class ActionAgent:
         word_missing: bool = False,
         after_foreign: bool = False,
         calendar: CalendarView | None = None,
+        reminders: PendingReminders | None = None,
     ) -> list[tuple[str, ToolResult]]:
         """Decide what to do after a sentence and do it.
 
@@ -653,8 +663,13 @@ class ActionAgent:
         sentence about a routine only does that (see :func:`pebbo.routines.tools.one_step`);
         anything else the agent picked is left out, noted as :data:`LEFT_OUT`.
 
-        ``calendar`` is the appointments a cancellation may choose from. Left out, they are read
-        here, before anything is waited for.
+        While Pebbo waits for this person's answer to a question, a mere "yes" belongs to that
+        question and cancels no appointment or reminder. Next to another tool such a call is noted as
+        :data:`LEFT_OUT` too. A sentence that itself asks to cancel one is no mere yes, however short
+        (:func:`pebbo.voice.forgetting.asks_to_cancel`).
+
+        ``calendar`` and ``reminders`` are the appointments and the reminders a cancellation may
+        choose from. Left out, they are read here, before anything is waited for.
 
         A person who was removed or whose voice was deleted gets nothing done from then on, and what
         was already found out for them is not said.
@@ -691,6 +706,7 @@ class ActionAgent:
             turn=spoken,
             sentence=sentence,
             calendar=calendar,
+            reminders=reminders,
         )
         results: list[tuple[str, ToolResult]] = []
         try:
@@ -699,8 +715,11 @@ class ActionAgent:
             if not all(self._decider):
                 sentence.settle()
             else:
-                if person is not None and not unsure and tool_context.calendar is None:
-                    tool_context.calendar = calendar_book(self._state.store).view(person)
+                if person is not None and not unsure:
+                    if tool_context.calendar is None:
+                        tool_context.calendar = calendar_book(self._state.store).view(person)
+                    if tool_context.reminders is None:
+                        tool_context.reminders = self._state.store.pending_reminders(person)
                 if after_foreign and only_agrees(tool_context.utterance):
                     results = [("decision", UNDECIDED)]
                     tool_context.talk.moved_on(tool_context.talk.question)
@@ -714,7 +733,7 @@ class ActionAgent:
         return results if allowed() else []
 
     def acted(self, results: list[tuple[str, ToolResult]]) -> bool:
-        """Whether a tool that acts on the home ran, a routine changed or an appointment was cancelled."""
+        """Whether a tool that acts on the home ran, a routine changed or an entry was cancelled."""
         done = [(name, self._registry.get(name)) for name, result in results if result.ok]
         return any(name in ROUTINE_TOOLS or (tool is not None and tool.consent) for name, tool in done)
 
@@ -751,16 +770,17 @@ class ActionAgent:
         word_missing: bool,
     ) -> list[tuple[str, ToolResult]]:
         talk: RoutineTalk = context.talk
+        asked = talk.open(person.id) if person is not None else None
         calls = await self._decide(person, messages, context)
         if calls is None:
             return [("decision", UNDECIDED)]
         if word_missing:
             yes = [call for call in calls if call[0] == "confirm_routine"]
             if not yes:
-                asked = any(not passive(arguments) for _name, arguments in calls)
+                wanted = any(not passive(arguments) for _name, arguments in calls)
                 # What it wanted Pebbo to remember is missing, so "das" does not mean an older fact.
                 context.sentence.settle(failed=any(name in ("remember", "forget") for name, _args in calls))
-                return [("decision", WORD_MISSING)] if asked else []
+                return [("decision", WORD_MISSING)] if wanted else []
             # Pebbo reads its question out again, and the answer to that one counts.
             talk.unheard()
             calls = yes
@@ -777,6 +797,15 @@ class ActionAgent:
 
         context.consent = consent
         kept = not left_out
+        mere_yes = only_agrees(context.utterance) and not asks_to_cancel(context.utterance)
+        if asked is not None and mere_yes:
+            # This yes belongs to what Pebbo asked, so it selects no reminder or appointment to cancel.
+            strays = [call for call in chosen if self._registry.selects(call[0])]
+            chosen = [call for call in chosen if call not in strays]
+            if strays and not chosen:
+                results.append((strays[0][0], ToolResult(NOT_WANTED, ok=False, outcome="unwanted")))
+            elif strays and not left_out:
+                results.append(("decision", LEFT_OUT))
 
         def settle(open_calls: Sequence[tuple[str, dict[str, Any]]]) -> None:
             """What this sentence stores is clear once no such call is left."""

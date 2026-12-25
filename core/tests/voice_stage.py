@@ -319,6 +319,8 @@ class Stage:
         self.sara = Voices.enrol(self.store, self.store.add_person("Sara", "owner"))
         self.alex = Voices.enrol(self.store, self.store.add_person("Alex", "adult"))
         self.wake = wake
+        # The right to act that a body's session hands down. The PC app has none. Set it before running.
+        self.allowed: Callable[[], bool] | None = None
         self.answer = "Mach ich!"
         # Whether Smart Turn finds the next sentence finished.
         self.finished = True
@@ -607,7 +609,9 @@ class Stage:
 
         async def converse() -> None:
             ready.set()
-            await pipeline.run_conversation(cast(Any, self._transport), cast(Any, services), on_event)
+            await pipeline.run_conversation(
+                cast(Any, self._transport), cast(Any, services), on_event, allowed=self.allowed
+            )
 
         task = asyncio.create_task(converse())
         await ready.wait()

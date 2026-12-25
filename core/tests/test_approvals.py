@@ -61,6 +61,7 @@ from pebbo.tools.registry import (
     ToolRegistry,
     ToolResult,
 )
+from pebbo.tools.reminders import register_reminder_tools
 
 SOURCE = "mcp:zuhause"
 ON, OFF, DIM, STATE, SCRIPT = (
@@ -875,6 +876,20 @@ def test_a_call_bound_to_a_selection_is_never_held_for_an_approval(
     world.rule("refuse", tool="delete_event")
     forbidden = world.call("delete_event", {"what": "Training"}, person=jonas, origin=origin, pairing=pairing)
     assert forbidden.say == REFUSED and book.events() == [event]
+
+
+@pytest.mark.parametrize("policy", ["confirm", "owner"])
+def test_a_reminder_is_never_cancelled_through_an_approval(
+    world: World, sara: Person, jonas: Person, policy: Policy
+) -> None:
+    register_reminder_tools(world.registry)
+    reminder = world.store.add_reminder(jonas.id, "Training", (clock.now() + timedelta(days=1)).timestamp())
+    world.rule(policy, tool="cancel_reminder")
+    result = world.call("cancel_reminder", {"what": "Training"}, person=jonas)
+    assert (result.ok, result.outcome) == (False, "refused")
+    assert result.say == "Diese Erinnerung kannst du nur in der App oder im Kontrollzentrum absagen."
+    assert not world.waiting() and world.store.reminders() == [reminder]
+    assert world.log()[-1] == ("refused", "not approvable")
 
 
 @pytest.mark.parametrize("change", ["confirm", "refuse", "removed", "unpaired"])

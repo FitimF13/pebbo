@@ -35,10 +35,12 @@ _FULL_STOP = re.compile(r"(?<=[.!?])\s+")
 # After "am 13." or "bei Dr." the sentence may go on. "Um 18:30." ends one.
 _MAY_GO_ON = re.compile(rf"(?:(?<![\d:])\d+\.|{_ABBREVIATION})$", re.IGNORECASE)
 
-# How the calendar tool's confirmation of a deletion begins.
+# How the tools' confirmations of a deletion begin.
 APPOINTMENT_DELETED = "Termin gelöscht:"
-# Confirmations of deletions. Each one counts for the turn it was made in, see ``allow_claims``.
-_DELETED = (APPOINTMENT_DELETED,)
+REMINDER_DELETED = "Erinnerung gelöscht:"
+# Each one counts for the turn it was made in, see ``allow_claims``. It begins a sentence, unlike the
+# task of a reminder that is read out: "Ich soll dich erinnern: Termin gelöscht: Anna anrufen."
+_DELETED = re.compile(rf"(?:^|[.!?]\s)(?:{APPOINTMENT_DELETED}|{REMINDER_DELETED})", re.IGNORECASE)
 
 # "abgesagt", "gelöscht" and the like are dropped if in doubt. "gestrichen", "entfernt" and "removed"
 # have everyday meanings, so they only count for what Pebbo says it did itself or for an entry.
@@ -320,8 +322,7 @@ class HonestSpeech:
         # The confirmation of an earlier deletion cannot authorise a new turn. A reminder that is
         # still to be said stays, whatever its text is about.
         self._allowed = deque(
-            (s for s in self._allowed if not any(_normal(deleted) in s for deleted in _DELETED)),
-            maxlen=self._allowed.maxlen,
+            (s for s in self._allowed if not _DELETED.search(s)), maxlen=self._allowed.maxlen
         )
         self._claims_allowed = allowed
         self._clause = ("", False)

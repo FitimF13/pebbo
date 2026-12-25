@@ -29,6 +29,24 @@ Only a fresh, clean, confirmed voice lets Pebbo speak. Every other signal can on
 
 When in doubt, Pebbo stays silent and uses the phone. A reminder that went to the phone before a word of it was said is still said once if the rule allows it later while it is unacknowledged. A reminder that Pebbo began to say is never started again.
 
+## Cancelling a pending reminder
+
+In speech or chat, name the task. If two reminders match, repeat the request with the day or time, for example “Cancel my parcel reminder for January 14 at eight in the morning” or “Sag die Erinnerung ans Paket am 14. Januar um acht Uhr morgens ab.” Only the person's own pending reminders count. Guests and uncertain voices cannot cancel one.
+
+The `cancel_reminder` tool takes `what` (a whole phrase from the task, ignoring case and extra spaces) and, when given, `day` (`YYYY-MM-DD`) and `time` (`HH:MM`) in the household's time zone. All of them must match the same record. An empty task, an unknown field or a wrong day or time leaves everything open. If the task and local minute still match twice, for example when the clocks go back, select the entry by ID in the phone's reminder list or in the control centre.
+
+Punctuation counts as a word boundary. “Milk” matches both “Milk, eggs and bread” and “Buy milk”, but not “Buttermilk”. A few common words such as “the” and “und” cannot identify a task on their own. They still count inside a longer phrase. This is literal matching, so repeat the wording of the task if a paraphrase fails.
+
+Pebbo checks the request a second time for consent. Voice and phone chat keep the pending list from the start of the request, before anything is waited for. Under the write lock the core checks the unique match again, and that the phone's pairing still stands or that the voice which asked was not deleted since. It reads back the change before confirming it (decision 135). A replacement with the same name cannot stand in for a reminder delivered in the meantime. In the phone chat, a change made by an earlier message that is still being handled also stops the cancellation. Nothing is cancelled for a body that was removed while Pebbo decided, or because of a mere “yes” to an answer from an outside provider or to a question Pebbo itself asked about something else.
+
+One gap remains. Whether the body is still there, the person's role and the rules are checked right before the write, not in the same step. A change that arrives between the two no longer stops the cancellation. The phone's pairing or the voice, and that the reminder is unchanged, are checked in the write itself.
+
+The confirmation names the task, the day and the time, for example “Erinnerung gelöscht: Paket, am Donnerstag, 14. Januar um 08:00.” So you hear it if Pebbo understood the wrong one, and can set it again.
+
+Only the tool confirms a cancellation. The [chat](phone.md#how-the-chat-answers) and speech filters drop what the model says about it itself, with the same rule as for [appointments](routines.md#calendar): if in doubt, the sentence goes. They use wording patterns, so they can miss other phrasings or suppress a similar statement. They do not verify how the model interpreted the person's words.
+
+If a rule makes `cancel_reminder` wait for [approval](approvals.md#who-approves), Pebbo asks for none, cancels nothing and refers to the app and the control centre.
+
 ## Where a person is
 
 Pebbo tells four places apart:

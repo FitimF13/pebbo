@@ -158,6 +158,21 @@ def test_unpairing_the_phone_ends_a_question_under_way(chat: Chat, provider: Fak
         chat.write(QUESTION)
 
 
+@pytest.mark.parametrize(("text", "gone"), [("Ja, mach das", False), ("Sag die Erinnerung an Tee ab", True)])
+def test_a_yes_to_an_answer_from_outside_cancels_no_reminder(
+    chat: Chat, provider: FakeProvider, tools: list[Call], text: str, gone: bool
+) -> None:
+    turn_on(chat.store, chat.alex, provider)
+    provider.reply["choices"][0]["message"]["content"] = f"{OUTSIDE} Möglich wäre auch, den Tee zu streichen."
+    reminder = chat.store.add_reminder(chat.alex.id, "Tee", time.time() + 3600)
+    assert chat.write(QUESTION).answer.startswith(OUTSIDE)
+    # Whatever the model at home makes of it.
+    tools[:] = [("cancel_reminder", {"what": "Tee"})]
+    actions = chat.write(text).actions
+    assert chat.store.reminders() == ([] if gone else [reminder])
+    assert any(action.startswith("Erinnerung gelöscht: Tee, ") for action in actions) is gone
+
+
 # Speaking ------------------------------------------------------------------------------
 
 
@@ -230,6 +245,26 @@ def test_a_question_from_a_removed_body_is_not_sent(play: Any, provider: FakePro
         await stage.say(stage.sara.id, f"Hey Pebbo, {QUESTION}")
         await stage.silence()
         assert not there[0] and not provider.requests
+
+    play(scene)
+
+
+def test_a_spoken_yes_to_an_answer_from_outside_cancels_no_reminder(
+    play: Any, provider: FakeProvider
+) -> None:
+    async def scene(stage: Stage) -> None:
+        turn_on(stage.store, stage.sara, provider)
+        reminder = stage.store.add_reminder(stage.sara.id, "Tee", time.time() + 3600)
+        await stage.say(stage.sara.id, f"Hey Pebbo, {QUESTION}")
+        await stage.silence()
+        assert stage.played == [OUTSIDE]
+        stage.does(("cancel_reminder", {"what": "Tee"}), consent="bitte")
+        await stage.say(stage.sara.id, "Pebbo, ja, mach das bitte")
+        await stage.silence()
+        assert stage.store.reminders() == [reminder]
+        await stage.say(stage.sara.id, "Pebbo, sag die Erinnerung an Tee ab")
+        await stage.silence()
+        assert not stage.store.reminders()
 
     play(scene)
 

@@ -11,7 +11,8 @@ The chat reloads the person after waiting for an earlier message and after gathe
 Both model requests check access when their workers start and after connecting and any TLS
 handshake, before sending HTTP data. The chat checks again before each tool and before saving a turn.
 
-What the routine tools say is the whole answer, because the model wrote its own before they ran.
+Routine tools and requests to clarify a cancellation replace the model's guess. A successful
+cancellation goes into actions with the other confirmations.
 When the action agent fails or leaves something out, the reply says that nothing was done, and
 as long as a routine waits for a yes, the reply says that it is not saved.
 """
@@ -145,10 +146,10 @@ def honest_answer(text: str, allowed: list[str]) -> str:
 
 def _answers(name: str, result: ToolResult) -> bool:
     """Whether a tool's sentence is the answer itself, so the model's own answer is dropped."""
-    if name == "delete_event":
-        return bool(result.say) and not result.ok
     if not result.say:
         return False
+    if name in ("delete_event", "cancel_reminder"):
+        return not result.ok
     if name == "forget":
         return result.outcome == "asked"
     return name in ROUTINE_TOOLS or (result.ok and result.outcome in ANSWERING_OUTCOMES)
@@ -253,6 +254,7 @@ class TextChat:
 
         # A previous message or a context source may keep this request waiting.
         calendar = calendar_book(self._store).view(person)
+        reminders = self._store.pending_reminders(person)
         async with session.lock:
             state = session.state
             # An earlier message of this phone may have held the lock for a while.
@@ -303,6 +305,7 @@ class TextChat:
                 session.foreign.left_out(messages),
                 after_foreign=session.foreign.just_answered(messages),
                 calendar=calendar,
+                reminders=reminders,
             )
 
             # Deciding and answering run at the same time, as in the voice conversation.

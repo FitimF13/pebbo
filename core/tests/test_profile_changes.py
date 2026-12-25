@@ -500,7 +500,7 @@ def test_a_reminder_cannot_follow_a_reused_number(monkeypatch: pytest.MonkeyPatc
 def while_reading_reminders(
     monkeypatch: pytest.MonkeyPatch, store: Store, person: Person, how: str
 ) -> Callable[[], None]:
-    """The person or their voice goes while a reminder tool reads, after the registry's last check.
+    """The person or their voice goes while a reminder is planned, after the registry's last check.
 
     Returns what puts the store back.
     """
@@ -567,11 +567,18 @@ def test_cancelling_in_the_repeated_hour_needs_the_voice_that_asked(
         datetime.fromisoformat(due).timestamp() for due in (first, second)
     ]
     context = ToolContext(store, alex, house.runner.state, origin="voice")
-    restore = while_reading_reminders(monkeypatch, store, alex, how)
-    result = asyncio.run(registry.call("cancel_reminder", {"what": "Tee"}, context))
-    restore()
+    cancel = store.cancel_selected_reminder
+
+    def end_first(*args: Any, **kwargs: Any) -> bool:
+        """The person or their voice goes after the registry's last check."""
+        if how != "nothing":
+            end(store, alex, how)
+        return cancel(*args, **kwargs)
+
+    monkeypatch.setattr(store, "cancel_selected_reminder", end_first)
+    result = asyncio.run(registry.call("cancel_reminder", {"what": "Tee", "time": "01:57"}, context))
     if how == "nothing":
-        assert result.say == "Erinnerung gelöscht: Tee."
+        assert result.say == "Erinnerung gelöscht: Tee, heute um 01:57 vor der Zeitumstellung."
         assert store.reminders(alex.id) == both[1:]
         house.at(first)
         assert house.home.run() == []
