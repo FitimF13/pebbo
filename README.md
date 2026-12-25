@@ -41,7 +41,7 @@ Pebbo holds natural spoken conversations in German on a PC or in its own body, r
 | [Third-party models](docs/third-party.md) | Models and voices with their licences and attribution |
 | [Pebbo bodies](docs/devices.md) | Pairing and running an ESP32-S3-BOX-3 body |
 | [Hardware](hardware/README.md) | Shopping list, printed case, firmware and assembly |
-| [Relay](docs/relay.md) | The protected way for a phone to its Pebbo from outside the home network, so far the protocol only |
+| [Relay](docs/relay.md) | The protected way for a phone to its Pebbo from outside the home network, so far the protocol and the relay service, not in use |
 | [Push gateway](docs/push-gateway.md) | The separate gateway for encrypted notifications, so far checked against stand-in providers only |
 | [Office](docs/office.md) | A second instance with approved handoffs |
 | [Compute devices](docs/compute.md) | Where the language model runs and the fallback |

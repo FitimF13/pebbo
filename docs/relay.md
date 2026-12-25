@@ -2,14 +2,15 @@
 
 The relay lets a paired phone reach its own Pebbo away from home, without an open port on the home router (decisions 12, 38 and 169). The core and the phone both connect outwards to it, and it passes frames between them that it cannot read.
 
-**Nothing uses it yet.** What exists is the protocol on this page, its types, fixed examples and the core's side of a session. There is no relay service, nothing connects anywhere, and phones still talk to the core on the home network as [phone app](phone.md) describes.
+**Nothing uses it yet.** What exists is the protocol on this page, the core's side of a session and the relay itself. The core does not connect to a relay, none is deployed, and phones still talk to the core on the home network as [phone app](phone.md) describes.
 
 | Exists | Follows |
 | --- | --- |
-| Version 1 of the protocol between phone and core | The relay service `pebbo.relay` and its connection to the core |
+| Version 1 of the protocol between phone and core, and the way between relay and core | The core's connection to a relay |
+| The relay service `pebbo.relay` | A guide to run it on a server of your own |
 | Types, limits and bytes in [`packages/contracts/src/relay.ts`](../packages/contracts/src/relay.ts) | The owner's switch, the address of the relay and the connection from the core, off by default |
 | Fixed examples in [`packages/contracts/vectors/relay-v1.json`](../packages/contracts/vectors/relay-v1.json), checked by the core and by the contracts package | Which requests may come over the relay, and the end of a session when a phone is removed |
-| The core's side of a session in `pebbo.remote.session` | The phone's side in the app ([issue 73](https://github.com/FitimF13/pebbo/issues/73)) and how to run a relay |
+| The core's side of a session in `pebbo.remote.session` | The phone's side in the app ([issue 73](https://github.com/FitimF13/pebbo/issues/73)) |
 
 ## Who trusts whom
 
@@ -19,14 +20,32 @@ The relay lets a paired phone reach its own Pebbo away from home, without an ope
 
 ## The way to the core
 
-The part between phone and relay is fixed here for the app. The part between relay and core comes with the service.
-
 1. At home the phone gets its `RelayAccess` from the core: the relay's address, a random name for the instance (`route`) and a random key of its own (`access`). The core never gives it out over the relay. The access admits the phone at the relay and opens nothing in Pebbo.
 2. Away from home the phone opens a WebSocket to `<address>/v1/phone`. The address begins with `wss://`. `ws://` is allowed only for this computer itself, for tests. The certificate is checked as usual, and no redirect is followed.
 3. Its first frame is text: `{"v":1,"route":"…","access":"…"}`. Both values stay out of the address and the headers, which servers often log.
-4. The relay answers with the text frame `{"v":1,"ready":true}`, or closes the connection. From here on every frame is binary and passes unchanged.
+4. The relay fetches the core and answers with the text frame `{"v":1,"ready":true}`, or closes the connection. From here on every frame is binary and passes unchanged.
 
 The relay closes with one of the codes in `RELAY_CLOSED`. For an unknown route, a wrong access and a core that is not connected it is the same one. **A close code comes from the relay, so it is only a hint.** Whatever it says, the phone keeps its pairing.
+
+## Between relay and core
+
+The core opens every connection itself, to the same address. A Pebbo has a route (16 random bytes as base64url, 22 characters) and a key (32 random bytes, 43 characters). The operator of the relay admits it with the route and the SHA-256 of the key, so the relay's settings contain nothing anyone could sign in with. The first frame of each connection is text and arrives within 5 seconds.
+
+| Path | Purpose | First frame | Then |
+| --- | --- | --- | --- |
+| `/v1/core` | One connection that stays open | `{"v":1,"route":"…","key":"…"}` | The relay answers `{"v":1,"ready":true}` |
+| `/v1/channel` | One connection for one waiting phone | `{"v":1,"ticket":"…"}` | The relay answers `{"v":1,"ready":true}` here and to the phone. From then on everything is binary |
+
+On `/v1/core` two kinds of text frames follow:
+
+- **Core to relay:** `{"phones":["…"]}` with the SHA-256 (64 hex digits) of the `access` of every phone that may come, at most 32. Each list replaces the one before. A phone that is no longer in it is cut off at once.
+- **Relay to core:** `{"open":"…"}` when a phone waits. The core opens a `/v1/channel` with this ticket within 10 seconds. A ticket works once and only for this phone.
+
+**Pieces.** On a channel the core sends a frame of the session in pieces: a byte `00` if more follow or `01` for the last one, then 1 to 65 536 bytes. The relay puts them together and gives the phone the frame as one. So no connection can make the relay hold a message larger than 65 537 bytes before it is known. Frames from the phone reach the core unchanged.
+
+**Ends.** If one side of a channel goes, the relay closes the other. The core's close code `4406` (another version of the protocol) reaches the phone, every other one becomes `4410`. If the core's `/v1/core` connection ends, all its phones are closed with `4404`. A newer connection with the same route takes over, and the earlier one gets `4409`. A core that is not admitted gets `4401`, whether its route or its key is wrong.
+
+Each phone has a connection of its own from the relay to the core, not a share in a common one. So there is no numbering of our own to get wrong, and a phone that does not read holds up only itself.
 
 ## A session
 
@@ -81,6 +100,21 @@ The plaintext is JSON in UTF-8, filled up with spaces to a multiple of 256 bytes
 
 An answer to a request that was accepted in time may still arrive after the 600 seconds.
 
+The relay has limits of its own (`pebbo.relay.limits`). They are made so that neither a phone nor a stranger can take a place from anyone else:
+
+| Limit | Value |
+| --- | --- |
+| Connections that have not said yet who they are | 8 per address (an IPv6 /64 counts as one), 256 in total, 5 seconds. They have places of their own. If all are taken, a newcomer gets one from the address that holds the most |
+| Phones per instance | 32 |
+| Connections per phone | 2. The newest ends the oldest |
+| New connections per phone | 20 in 60 seconds, then `4429` |
+| Rate per phone, plus 1024 bytes for every frame | To the core 256 KiB per second after 1 MiB at once, to the phone 1 MiB per second after 4 MiB. Faster is slowed down, not refused |
+| Length of a connection of a phone | 900 seconds |
+| Time for the other side to take a frame | 20 seconds |
+| Frames held per direction and connection | 1 |
+
+A connection that no longer answers is noticed within 40 seconds.
+
 ## Why this way
 
 The parts are standards from libraries: HPKE seals, ECDSA signs, and the signature covers both session keys as in TLS 1.3. What Pebbo adds is what RFC 9180 leaves to the application, and each addition answers one attack.
@@ -97,6 +131,21 @@ The parts are standards from libraries: HPKE seals, ECDSA signs, and the signatu
 
 **Why not TLS inside the relay's connection.** It would be the first choice, but React Native lets an app neither run TLS over a WebSocket nor trust a certificate of its own without native code for each platform.
 
+## The relay as a service
+
+`pebbo.relay` stands alone like the [push gateway](push-gateway.md): it imports the standard library, Starlette and itself, nothing else of Pebbo, and nothing in the core imports it. `python -m pebbo.relay` serves it with uvicorn. It keeps everything in memory, writes no file and connects to nobody.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PEBBO_RELAY_INSTANCES` | none, required | The admitted instances as `route:hash`, separated by spaces. The hash is the SHA-256 of the key |
+| `PEBBO_RELAY_HOST`, `PEBBO_RELAY_PORT` | `127.0.0.1`, `8443` | Where it listens |
+| `PEBBO_RELAY_CERTIFICATE`, `PEBBO_RELAY_KEY` | none | Files with a certificate for the relay's name and its key |
+| `PEBBO_RELAY_PROXY` | none | The IP address of a reverse proxy in front of it. Only this one may say in `X-Forwarded-For` where a connection comes from. Without the setting every connection through a proxy counts as the same address, so strangers could use up the places of others |
+
+Without a certificate or a proxy it answers on loopback addresses only. `GET /v1/health` returns `{"status":"ok"}` and nothing about who is connected.
+
+The log (`pebbo.relay`) says that a core connected or went, and the type of an unexpected error. It contains no route, key, access, ticket, address or frame. There is no access log.
+
 ## What the relay still sees
 
 - Which route and which phone's access are connected, from which network address, when, and how many frames of which size. The spaces hide small differences only.
@@ -106,12 +155,14 @@ The parts are standards from libraries: HPKE seals, ECDSA signs, and the signatu
 ## Tests
 
 - `core/tests/test_relay_session.py`: the fixed examples, and sessions between two made-up instances and made-up phones in which the relay changes, repeats, swaps, drops and makes up frames. No network is involved.
+- `core/tests/test_relay_service.py`: the relay served on this computer's loopback address, with two made-up instances, made-up phones and strangers: a whole session through it, who may come, the end of a phone's access, wrong first frames, limits, and that nobody takes a place from another.
 - `packages/contracts/src/relay.test.ts`: the same examples against the bytes of `relay.ts`. They are opened there a second time, step by step as in RFC 9180 with Web Crypto, so the examples do not rest on one library alone.
 
 `refused_offers` and `refused_frames` in the examples are what a client has to refuse. All keys in them are made up. They are written with `uv run python tools/relay_vectors.py ../packages/contracts/vectors/relay-v1.json` in `core/`. The numbers change each time, so this is done only to add a case, never to make a failing test pass. A change of the bytes is a new version.
 
 ## Limits of this part
 
+- The relay was tried only on one computer, without TLS and not under load. Connections that open and never send a WebSocket request are not counted by it. The firewall or the proxy in front of it has to bound them, and no relay can keep out an attack from very many addresses.
 - Nobody outside the project has reviewed the protocol.
 - It was not tried on a phone, and with no JavaScript library for HPKE yet.
 - Whether a token is valid, which paths are open, and that a session ends when its phone is removed is not part of a session. The connection from the core brings these checks, and nothing may use a session before.
