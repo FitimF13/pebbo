@@ -276,6 +276,13 @@ class Room:
         return text
 
     async def handle(self) -> None:
+        """Pebbo takes up the turn. Only a voice the test holds back (:meth:`hold`) is still unknown then.
+
+        Pebbo itself waits just 0.6 s. On a busy computer even the stand-in may take longer, and a
+        turn that has nothing to do with this would come from someone unknown.
+        """
+        if all(released.is_set() for released in self.voices.waiting.values()):
+            await self.state.settled(10)
         await self.personal._handle_context(LLMContextFrame(self.context), FrameDirection.DOWNSTREAM)
 
     async def answer(self, text: str = "Schön!") -> None:
@@ -399,6 +406,25 @@ def test_each_speaker_gets_only_their_own_words() -> None:
     assert room.quotes(room.sara) == [f"Sara sagte: «{COFFEE}»"]
     assert room.quotes(room.alex) == [f"Alex sagte: «{TENNIS}»"]
     assert not any("Pfefferminz" in m.text or "Schön" in m.text for m in room.store.all_memories())
+
+
+def test_a_busy_computer_makes_nobody_a_guest_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A recognition slower than the 0.6 s Pebbo waits only matters where a test holds it back."""
+    identify = Voices.identify
+
+    def slowly(voices: Voices, samples: np.ndarray) -> Identification | None:
+        time.sleep(0.8)
+        return identify(voices, samples)
+
+    monkeypatch.setattr(Voices, "identify", slowly)
+
+    async def play(room: Room) -> None:
+        await room.speak(room.sara.id)
+        room.write(COFFEE)
+        await room.handle()
+        assert room.state.person == room.sara and room.state.turns[-1].acts_for == room.sara.id
+
+    scene(play)
 
 
 def test_a_voice_identified_after_its_turn_was_handled_is_not_the_person_before() -> None:
