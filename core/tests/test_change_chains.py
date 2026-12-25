@@ -14,9 +14,11 @@ from collections.abc import Sequence
 from typing import Any
 
 import pytest
+from test_fact_corrections import changed
 from test_profile_changes import (
     CINNAMON,
     HONEY,
+    MILK,
     NO_CINNAMON,
     PLAIN,
     SWEET,
@@ -38,7 +40,6 @@ pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
 LITTLE = "Trinkt Kaffee mit wenig Zucker"
 MUCH = "Trinkt Kaffee mit viel Zucker"
-MILK = "Trinkt Kaffee mit Milch"
 PLAYS = "Spielt Tennis"
 SAID = ("Ich trinke meinen Kaffee ohne Zucker", "Nein, mit wenig Zucker", "Doch lieber mit viel Zucker")
 FORGET_IT = "Vergiss das bitte wieder."
@@ -121,8 +122,10 @@ def nothing_changed_is_said(said: list[str]) -> bool:
 def test_three_corrections_in_three_sentences_leave_one_fact(decisions: Decisions, naming: str) -> None:
     async def talk(room: Room) -> None:
         coffee_and_tea(room)
-        for (text, actions), new in zip(corrections(naming), (PLAIN, LITTLE, MUCH), strict=True):
-            assert await room.ask(room.alex.id, text, actions) == [f"Alles klar, geändert: {new}."]
+        steps = zip(corrections(naming), (SWEET, PLAIN, LITTLE), (PLAIN, LITTLE, MUCH), strict=True)
+        for (text, actions), old, new in steps:
+            say = changed(new, old if naming == "nothing" else "")
+            assert await room.ask(room.alex.id, text, actions) == [say]
         assert sorted(room.facts(room.alex)) == sorted([MUCH, SWEET_TEA])
 
     scene(talk, decisions)
@@ -144,7 +147,7 @@ def test_three_corrections_in_one_decision_leave_what_it_does_not_call_outdated(
             assert said and said[-1].endswith(f"Alles klar, geändert: {MUCH}.")
         else:
             assert sorted(room.facts(room.alex)) == sorted([PLAIN, LITTLE, MUCH, SWEET_TEA])
-            told = [f"Alles klar, geändert: {PLAIN}."]
+            told = [changed(PLAIN, SWEET if naming == "nothing" else "")]
             assert said == [" ".join(told + [f"Hab ich mir gemerkt: {text}." for text in (LITTLE, MUCH)])]
 
     scene(talk, decisions)

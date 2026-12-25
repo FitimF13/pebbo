@@ -212,6 +212,8 @@ class ToolContext:
     voice: Any = field(init=False, default=None)
     people_revision: int | None = field(init=False, default=None)
     voice_epoch: int | None = field(init=False)
+    # The language of Pebbo's own sentences, as far as there are any besides German.
+    language: str = field(init=False, default="de")
     # What a correction or "forget the last one" referred to before the model started thinking.
     # Read in the same moment the context is made, with nothing waited for in between.
     facts_at_decision: list[Memory] | None = field(init=False, default=None, repr=False)
@@ -233,6 +235,7 @@ class ToolContext:
         if self.lost is None and self.floor is not None:
             self.lost = self.floor.lost
         self.talk = getattr(self.state, "routines", None)
+        self.language = getattr(self.state, "language", "de")
         if self.utterance is None:
             self.utterance = str(getattr(self.state, "last_utterance", "") or "")
         if self.turn is None:
@@ -329,6 +332,17 @@ class ToolContext:
             elif change.asked < self._taken_up:
                 before.append(change.removed)
         return here, before
+
+    def guessed(self) -> list[Memory]:
+        """The speaker's facts that this conversation replaced although nobody named them."""
+        return [
+            change.removed
+            for change in self._changes
+            if change.removed is not None
+            and change.stored is not None
+            and not change.named
+            and self._same_voice(change)
+        ]
 
     def _same_voice(self, change: MemoryChange) -> bool:
         person = self.person

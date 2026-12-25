@@ -1467,10 +1467,10 @@ def _cancels(clause: Sequence[str]) -> bool:
 def content_words(text: str) -> set[str]:
     """The words that say what a sentence is about, without their usual endings."""
     words = (word for word in _WORD.findall(text.lower().replace("ß", "ss")) if word not in _FUNCTION_WORDS)
-    return {_without_ending(word) for word in words}
+    return {without_ending(word) for word in words}
 
 
-def _without_ending(word: str) -> str:
+def without_ending(word: str) -> str:
     """One form for the singular, the plural and the cases of a word, and another one for a person that
     is named after it: "football" and "footballs", but "footballer" and "footballers"."""
     if len(word) <= 4:

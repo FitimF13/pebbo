@@ -22,7 +22,7 @@ from pebbo.routines.talk import (
     talk_of,
 )
 from pebbo.store import Memory, MemoryChanged, Person, Store
-from pebbo.tools.corrections import only_numbers_differ, same_text
+from pebbo.tools.corrections import names_differ, only_numbers_differ, same_text
 from pebbo.tools.registry import (
     CUT_OFF,
     NOT_HEARD,
@@ -64,6 +64,14 @@ FACT_CHANGED = "Der Eintrag hat sich inzwischen geändert."
 # Said when a stored fact may no longer hold, but it is not clear that it does or which one. It is
 # just as true when the person meant no correction, and beside what else happened in the turn.
 UNCLEAR_OLD_FACT = "Dafür habe ich keinen bisherigen Eintrag geändert."
+# Said when a fact took the place of another one: of the one that was named, or of one Pebbo chose.
+_CHANGED = {
+    "changed": {"de": "Alles klar, geändert: {new}."},
+    "guessed": {
+        "de": "Alles klar, geändert: {new}. Dafür habe ich «{old}» gelöscht.",
+        "en": "Got it, changed: {new}. I deleted «{old}» for it.",
+    },
+}
 _WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
 _MEMORY_SUBJECT = re.compile(
     r"^\s*(?:die person|der nutzer|die nutzerin|der benutzer|die benutzerin|der user|die userin)\s+",
@@ -159,6 +167,9 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     if settled is None:
         # Someone else stored, edited or deleted it during the wait, or its number was reused.
         return ToolResult(ok=False, outcome="changed")
+    if not old and settled.replaced is not None and any(same_fact(m.text, fact) for m in context.guessed()):
+        # The person says again what Pebbo had replaced on its own. Guessing again would cost the next one.
+        settled = Settled(unclear=True)
     replaced = settled.replaced
     # No entry with the old text stays among the person's facts, and the new one is stored once.
     removed = [
@@ -192,9 +203,10 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
         return ToolResult(ok=False, outcome="revoked")
     # What the answer says is what happened. The confirmation of a turn does not word it anew.
     if replaced is not None:
-        return ToolResult(
-            f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact, "replaced": replaced.text}
-        )
+        # Whoever did not name the old fact has to hear which one went, or nobody notices a wrong guess.
+        kind = "changed" if old and same_fact(replaced.text, old) else "guessed"
+        say = _CHANGED[kind].get(context.language, _CHANGED[kind]["de"]).format(new=fact, old=replaced.text)
+        return ToolResult(say, outcome="stored", data={"text": fact, "replaced": replaced.text})
     if settled.unclear and (old or not quiet):
         # In passing, it is said only when the call named an old fact: the person may take that one
         # for corrected. Otherwise nobody asked for a change, and a remark would only disturb.
@@ -270,7 +282,11 @@ def _rules(facts: list[Memory], new: str, old: str = "") -> Settled:
     if any(similarity(m.text, new) >= ALMOST_SAME for m in facts):
         # A changed name, a negation and a typing error look the same.
         return Settled(unclear=True)
-    return Settled(replaced=_variant(facts, new))
+    variant = _variant(facts, new)
+    if variant is not None and names_differ(memory_text(variant.text), new):
+        # Two cats, or one with a new name. Nothing goes, also no neighbour that is less alike.
+        return Settled(unclear=True)
+    return Settled(replaced=variant)
 
 
 def _in_view(
