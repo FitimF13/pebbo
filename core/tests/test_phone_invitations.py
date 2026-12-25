@@ -256,6 +256,27 @@ def test_the_end_of_a_code_does_not_pass_to_the_next_person_with_that_number(hom
     assert home.listed()["ended"] == []
 
 
+@pytest.mark.parametrize("end", [lock, withdraw], ids=["locked", "cancelled"])
+def test_an_end_is_no_news_once_there_is_a_newer_code(
+    home: Home, end: Callable[[Home, dict[str, Any]], None]
+) -> None:
+    old = home.invite(home.alex)
+    end(home, old)
+    assert home.reason(old["id"]) is not None
+    new = home.invite(home.alex)
+    assert home.listed()["ended"] == []  # "Create a new one" would stand above the new code.
+
+    use(home, new)
+    assert [(ended["id"], ended["reason"]) for ended in home.listed()["ended"]] == [(new["id"], "used")]
+
+
+def test_a_code_that_was_replaced_is_still_named(home: Home) -> None:
+    # A page that shows it has to say that there is a newer one.
+    old = home.invite(home.sara)
+    new = home.invite(home.sara)
+    assert home.reason(old["id"]) == "replaced" and home.open() == [new["id"]]
+
+
 # A pairing that breaks off --------------------------------------------------
 
 
@@ -279,6 +300,41 @@ def test_a_phone_that_never_got_its_access_does_not_stay_paired(
     assert [(end["person_id"], end["reason"]) for end in home.listed()["ended"]] == [
         (home.sara, "unfinished")
     ]
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["running", "restarted"])
+@pytest.mark.parametrize("second", ["confirmed", "open"])
+def test_a_lost_pairing_is_no_news_once_the_person_has_a_newer_code(
+    home: Home, clock: Clock, second: str, restart: bool
+) -> None:
+    lost = home.pair(home.invite(home.sara)["code"]).json()["token"]  # The answer is lost on its way.
+    newer = home.invite(home.sara)
+    if second == "confirmed":
+        use(home, newer)
+    if restart:
+        home.restart()
+    else:
+        clock.passes(store_module.CONFIRM_SECONDS + 1)
+
+    assert home.me(lost) == 401
+    assert len(home.listed()["phones"]) == (second == "confirmed")
+    assert "unfinished" not in [ended["reason"] for ended in home.listed()["ended"]]
+
+
+def test_a_lost_pairing_stays_old_when_nobody_looked_for_long(home: Home, clock: Clock) -> None:
+    home.pair(home.invite(home.sara)["code"])
+    newer = home.invite(home.sara)
+    use(home, newer)
+    clock.passes(LIFE + 1)  # The end of the newer code is not named any more, but it is known.
+    assert home.listed()["ended"] == [] and len(home.listed()["phones"]) == 1
+
+
+def test_only_the_latest_of_several_lost_pairings_is_named_after_a_restart(home: Home) -> None:
+    for _ in range(2):
+        home.pair(home.invite(home.sara)["code"])
+    home.restart()
+    assert home.listed()["phones"] == []
+    assert [ended["reason"] for ended in home.listed()["ended"]] == ["unfinished"]
 
 
 def test_the_first_request_with_its_access_completes_a_pairing(home: Home, clock: Clock) -> None:

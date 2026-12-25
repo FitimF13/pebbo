@@ -247,6 +247,8 @@ class Store:
         self._unconfirmed_phones: dict[int, _Unconfirmed] = {}
         # The latest pairings that ended, the last one at the end.
         self._ended_pairings: dict[int, EndedPairing] = {}
+        # The number of each person's newest pairing, however long ago it ended.
+        self._newest_pairings: dict[int, int] = {}
         # Before an introduction is transcribed we cannot know which name it will mention.
         self._people_revision = 0
         with self._lock:
@@ -256,6 +258,8 @@ class Store:
             self._db.executescript(SCHEMA)
             self._db.executescript(INTEGRATIONS_SCHEMA)
             self._db.executescript(PHONE_SCHEMA)
+            for row in self._db.execute("SELECT id, person_id FROM phone_pairings"):
+                self._newest_pairings[row["person_id"]] = row["id"]
         # Seals the secrets the core must read back (see ``pebbo.vault``).
         self.vault = Vault(None if memory else key_dir or default_key_dir(Path(path)), self._db, self._lock)
 
@@ -360,6 +364,7 @@ class Store:
             self._delete_voice(person_id)
             self._db.execute("DELETE FROM people WHERE id = ?", (person_id,))
             # The number can go to someone new, who has nothing to do with these.
+            self._newest_pairings.pop(person_id, None)
             for ended in [end for end in self._ended_pairings.values() if end.person_id == person_id]:
                 del self._ended_pairings[ended.id]
 
@@ -958,6 +963,7 @@ class Store:
                 (number, person_id, code_hash, expires_at, now),
             )
             self._pairings_until[number] = until
+            self._newest_pairings[person_id] = number
         return PhonePairing(number, person_id, expires_at - now)
 
     def phone_pairings(self, now: float | None = None) -> list[PhonePairing]:
@@ -976,9 +982,18 @@ class Store:
             ]
 
     def ended_phone_pairings(self) -> list[EndedPairing]:
-        """The pairings that ended in the last minutes, and why. The latest one is the last."""
+        """The pairings whose end in the last minutes is news, and why. The latest one is the last.
+
+        That is the newest pairing of each person. How an earlier one ended says nothing about where
+        the person stands now, also if its phone is removed only later. A replaced one is named as
+        well, for the page that still shows its code.
+        """
         with self._lock:
-            return self._recently_ended()
+            return [
+                ended
+                for ended in self._recently_ended()
+                if ended.reason == "replaced" or ended.id == self._newest_pairings.get(ended.person_id)
+            ]
 
     def open_code_hashes(self, now: float | None = None) -> set[str]:
         now = time.time() if now is None else now
@@ -1070,16 +1085,26 @@ class Store:
         """Remove phones that never used their token in time. The caller holds the lock.
 
         After a restart these are all that did not use it before. Which pairing they came from is
-        forgotten then, so their end gets a number of its own.
+        forgotten then, so their end gets a number of its own, unless the person has a newer pairing
+        or phone. Then it is no news.
         """
-        rows = self._db.execute("SELECT id, person_id FROM phones WHERE last_seen_at IS NULL").fetchall()
+        rows = self._db.execute(
+            "SELECT id, person_id, EXISTS (SELECT 1 FROM phones AS later "
+            "WHERE later.person_id = phones.person_id AND later.id > phones.id) AS outdated "
+            "FROM phones WHERE last_seen_at IS NULL"
+        ).fetchall()
         for row in rows:
             waiting = self._unconfirmed_phones.get(row["id"])
             if waiting is not None and waiting.until > steady():
                 continue
             self._db.execute("DELETE FROM phones WHERE id = ?", (row["id"],))
             self._unconfirmed_phones.pop(row["id"], None)
-            pairing_id = waiting.pairing_id if waiting is not None else _unused_number()
+            if waiting is not None:
+                pairing_id = waiting.pairing_id
+            elif row["outdated"] or row["person_id"] in self._newest_pairings:
+                continue
+            else:
+                pairing_id = self._newest_pairings[row["person_id"]] = _unused_number()
             used = self._ended_pairings.get(pairing_id)
             self._remember_end(
                 EndedPairing(

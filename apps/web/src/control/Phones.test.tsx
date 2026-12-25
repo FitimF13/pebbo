@@ -6,6 +6,7 @@ import { en } from '../i18n/en';
 import { button, clickAndConfirm, mockCore, press, refuse, renderPanel, unreachable } from '../test/core';
 import type { Person } from './api';
 import { Phones } from './Phones';
+import { Shell } from './shell';
 
 const people: Person[] = [
   { id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 },
@@ -111,8 +112,8 @@ describe('a code that is over', () => {
       await screen.findByRole('group', { name: texts.phones.code });
       const shown = core.state.pairings.at(-1)!;
       core.state.pairings = [];
-      // "gone" is a code the core does not know any more.
-      if (reason !== 'gone') core.state.ended = [...core.state.ended, { ...shown, reason }];
+      // The core names the newest code of a person. "gone" is a code it does not know any more.
+      core.state.ended = reason === 'gone' ? [] : [{ ...shown, reason }];
       await nextRefresh();
       expect(screen.queryByRole('group', { name: texts.phones.code })).toBeNull();
       expect(screen.getAllByText(texts.phones.codeEnded[reason]('Alex')).length).toBeGreaterThan(0);
@@ -282,6 +283,48 @@ describe('what the core knows is said without the page that showed the code', ()
     await nextRefresh();
     expect(screen.queryByText(/Ein Handy hat den Kopplungscode.*benutzt\.$/)).toBeNull();
     expect(screen.getAllByText(/Sara.*nicht gekoppelt/)).toHaveLength(2);
+  });
+});
+
+describe('a code the core does not know any more', () => {
+  async function forgotten() {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const core = mockPhones();
+    const view = renderPanel(<Phones people={people} />);
+    await showCode();
+    core.state.pairings = [];
+    await nextRefresh();
+    expect(message()).toBe(de.phones.codeEnded.gone('Alex'));
+    return { core, ...view };
+  }
+  const message = () => document.querySelector('.panel .message p')?.textContent;
+
+  test('is named for ten minutes, like one the core knows', async () => {
+    await forgotten();
+    await act(() => vi.advanceTimersByTimeAsync(9 * 60_000));
+    expect(message()).toBeDefined();
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(message()).toBeUndefined();
+  });
+
+  test('does not hide what became of a later code of the same person', async () => {
+    const { core } = await forgotten();
+    core.state.pairings = [{ id: 20, person_id: 1, seconds_left: 600 }];
+    await nextRefresh();
+    expect(message()).toBeUndefined();
+    core.end('locked', 20);
+    await nextRefresh();
+    expect(message()).toBe(de.phones.codeEnded.locked('Alex'));
+  });
+
+  test('is not named for someone else who got the number of the person', async () => {
+    const { rerender } = await forgotten();
+    rerender(
+      <Shell>
+        <Phones people={[{ ...people[0]!, name: 'Tom' }, people[1]!]} />
+      </Shell>,
+    );
+    expect(message()).toBeUndefined();
   });
 });
 

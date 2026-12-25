@@ -13,6 +13,8 @@ import { Badge, Entry, Field, Fill, FormCard, Panel, RemoveButton } from './ui';
 import { useResource } from './useResource';
 
 const REFRESH_MS = 3000;
+/** As long as the core names an end (`ENDED_KNOWN_SECONDS`). */
+const GONE_MS = 10 * 60_000;
 
 const minutes = (seconds: number) => Math.max(1, Math.ceil(seconds / 60));
 
@@ -20,7 +22,10 @@ type End = Omit<EndedPhonePairing, 'reason'> & { reason: PairingEnd | 'gone' };
 
 const keyOf = (end: End) => `${end.id} ${end.reason}`;
 
-/** The ends worth a message: the latest of each person, without codes someone replaced on purpose elsewhere. */
+/**
+ * The ends worth a message. The core names only the end of a person's newest code, and codes that
+ * were replaced. Those are news only to the page that showed them, until the newer code ends too.
+ */
 function worthSaying(ends: End[], shownHere: number | undefined): End[] {
   const said = ends.filter((end) => end.reason !== 'replaced' || end.id === shownHere);
   return said.filter((end, index) => !said.slice(index + 1).some((later) => later.person_id === end.person_id));
@@ -32,8 +37,8 @@ export function Phones({ people }: { people: Person[] }) {
   const phones = useResource(phonesApi.list, REFRESH_MS);
   /** The code this page shows. The core gives it out only once. */
   const [pairing, setPairing] = useState<NewPhonePairing>();
-  /** The number of the last code shown here, also when it is over. */
-  const [shownHere, setShownHere] = useState<number>();
+  /** The last code shown here, also when it is over, and the name of its person at that time. */
+  const [shownHere, setShownHere] = useState<{ id: number; name: string | undefined }>();
   /** The code shown here ended, and the core no longer knows why. */
   const [gone, setGone] = useState<End>();
   const [dismissed, setDismissed] = useState<string[]>([]);
@@ -58,7 +63,20 @@ export function Phones({ people }: { people: Person[] }) {
     setPairing(undefined);
   }, [pairing, data, loadError]);
 
-  const known = data && worthSaying(gone ? [...data.ended, gone] : data.ended, shownHere);
+  useEffect(() => {
+    if (!gone) return;
+    const timer = setTimeout(() => setGone(undefined), GONE_MS);
+    return () => clearTimeout(timer);
+  }, [gone]);
+
+  // Whatever the core knows of a newer code of this person counts more, and the number of a removed
+  // person can belong to someone else.
+  const goneCounts =
+    gone &&
+    data &&
+    ![...data.pairings, ...data.ended].some((item) => item.person_id === gone.person_id) &&
+    people.some((person) => person.id === gone.person_id && person.name === shownHere?.name);
+  const known = data && worthSaying(goneCounts ? [gone] : data.ended, shownHere?.id);
   // The core names an end only for a while, so the messages go by themselves.
   const ends = (known ?? []).filter((end) => !dismissed.includes(keyOf(end)) && people.some((person) => person.id === end.person_id));
   const messages = [...new Set(ends.map((end) => end.reason))].map((reason) => {
@@ -97,7 +115,7 @@ export function Phones({ people }: { people: Person[] }) {
     // Shown only now that the list of open pairings knows it. Before, it would count as over.
     if (created) {
       setPairing(created);
-      setShownHere(created.id);
+      setShownHere({ id: created.id, name: people.find((person) => person.id === personId)?.name });
       setGone(undefined);
     }
     return worked;

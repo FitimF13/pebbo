@@ -70,7 +70,7 @@ Rules are set in the control centre API. They are part of the owner's settings a
 - Without an owner nobody can approve, and the call is refused.
 - A person can have five requests waiting. Further ones are refused until some are decided. Held steps of a routine count for the person who taught it.
 
-An approval belongs to a person, not to one of their phones: any phone paired for the approver can decide, also one paired after the request was made. The phone a decision comes from must be paired at the moment the decision takes effect.
+An approval belongs to a person, not to one of their phones: any phone paired for the approver can decide, also one paired after the request was made. The phone a decision comes from must be paired at the moment the decision takes effect. If a request went to the owner because the person who asked had no phone to confirm on, and such a phone is paired and confirmed while the request waits, the owner's yes is refused and nothing runs. The person asks again and then confirms it themselves.
 
 What a person told one of Pebbo's own tools, such as the text of a reminder, is shown only to that person. If the owner made a rule that holds such a tool, the owner decides whether it runs without reading what it was given.
 

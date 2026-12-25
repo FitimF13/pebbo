@@ -117,7 +117,7 @@ export interface PairedPhone {
 export interface PhonesResponse {
   phones: PairedPhone[];
   pairings: PhonePairing[];
-  /** The codes that ended in the last minutes, the latest one last. */
+  /** The codes that ended in the last minutes, the latest one last: each person's newest code, and replaced ones. */
   ended: EndedPhonePairing[];
 }
 
