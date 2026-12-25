@@ -32,6 +32,8 @@ export interface VoiceClaim {
   claimed_name: string;
   person_id: number | null;
   created_at: number;
+  /** From an earlier version of Pebbo: it links nobody and can only be rejected. */
+  outdated: boolean;
 }
 
 export interface Device {

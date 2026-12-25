@@ -50,7 +50,8 @@ def test_guests_cannot_store_anything_and_hear_why(store: Store) -> None:
 
     assert runner.call("remember", text="Mag Pizza", explicit=True).say == GUEST_UNKNOWN
     assert runner.call("remember", text="Mag Pizza", explicit=False).say == ""
-    runner.state.claimed_names.add("Sara")
+    hear_unknown_voice(runner.state)
+    assert runner.call("introduce", name="Sara").outcome == "claimed"
     assert runner.call("set_reminder", text="Training", due=in_days(1)).say == GUEST_UNCONFIRMED
     assert store.all_memories() == [] and store.reminders() == []
 
@@ -170,7 +171,7 @@ def test_only_a_self_introduction_claims_the_voice(store: Store) -> None:
     introductions = ["Hey Pebbo, ich bin Sara.", "Hallo, Sara hier.", "Mein Name ist Sara", "Ich heisse Sara"]
     for introduction in introductions:
         runner.state.last_utterance = introduction
-        runner.state.claimed_names.clear()
+        runner.state.claims.clear()
         assert runner.call("introduce", name="Sara").outcome == "claimed", introduction
 
 
