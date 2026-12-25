@@ -33,6 +33,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import component_files  # noqa: E402
-from build_firmware import BOARD, BOARD_CODE, COMMIT, OVERLAY  # noqa: E402
+from build_firmware import BOARD, BOARD_CODE, COMMIT, OVERLAY, own_environment  # noqa: E402
 
 PATCH = OVERLAY / "pebbo.patch"
 LANGUAGE = "de-DE"
@@ -93,17 +94,21 @@ def digest(content: bytes) -> str:
 def check_source(source: Path) -> None:
     """The firmware sources must be the pinned commit with today's patch, and nothing else."""
     git = ["git", "-c", "core.autocrlf=false", "-c", "core.fsmonitor=false", "-C", str(source)]
-    head = subprocess.run([*git, "rev-parse", "--show-prefix", "HEAD"], capture_output=True, text=True)
+    head = subprocess.run([*git, "rev-parse", "--show-prefix", "HEAD"], capture_output=True, text=True, env=own_environment())
     if head.returncode or head.stdout.splitlines() != ["", COMMIT]:  # No prefix: a repository of its own.
         raise SystemExit(f"The sources in {source} are not the pinned commit {COMMIT}.")
 
     # The commit with the patch, put together in an index of its own. The sources stay untouched.
     with tempfile.TemporaryDirectory() as folder:
         objects = subprocess.run(
-            [*git, "rev-parse", "--git-path", "objects"], capture_output=True, text=True, check=True
+            [*git, "rev-parse", "--git-path", "objects"],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=own_environment(),
         ).stdout.strip()
         (Path(folder) / "objects").mkdir()
-        env = os.environ | {
+        env = own_environment() | {
             "GIT_INDEX_FILE": str(Path(folder) / "index"),
             "GIT_OBJECT_DIRECTORY": str(Path(folder) / "objects"),
             "GIT_ALTERNATE_OBJECT_DIRECTORIES": str((source / objects).resolve()),
@@ -136,32 +141,44 @@ def check_components(source: Path) -> None:
     component_files.check(source / "managed_components", OVERLAY, only=COMPONENTS)
 
 
-def check_own(out: Path) -> None:
-    """Everything in the folder must be what the last build here wrote. Only then may it be replaced."""
-    try:
-        own = json.loads((out / WRITTEN).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        own = {}
-    for path in (out, *out.rglob("*")):  # A folder comes before what is in it, so no link is followed.
-        if not os.path.lexists(path):
-            return
+def check_own(out: Path) -> dict[str, str]:
+    """What the last build wrote into the folder. Anything else in it, or a link, stops the build."""
+
+    def foreign(path: Path) -> SystemExit:
+        return SystemExit(
+            f"{path} was not written by the last build here, or is a link. "
+            "Name a new folder with --out, or delete this one first."
+        )
+
+    if not os.path.lexists(out):
+        return {}
+    own: dict[str, str] = {}
+    listed = out / WRITTEN
+    if os.path.lexists(listed):
+        try:
+            if component_files.is_link(listed) or listed.stat().st_nlink > 1:
+                raise foreign(listed)
+            own = json.loads(listed.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            raise foreign(listed) from None
+        if not isinstance(own, dict) or not all(isinstance(value, str) for value in own.values()):
+            raise foreign(listed)
+    waiting = [out]
+    while waiting:
+        path = waiting.pop()
         name = path.relative_to(out).as_posix()
-        if component_files.is_link(path):
-            problem = "is a link"
-        elif path.is_dir() or (name == WRITTEN and own):
-            continue
-        elif not path.is_file() or path.stat().st_nlink > 1 or digest(path.read_bytes()) != own.get(name):
-            problem = "was not written by the last build here"
-        else:
-            continue
-        raise SystemExit(f"{path} {problem}. Name a new folder with --out, or delete this one first.")
-
-
-def note_own(out: Path) -> None:
-    files = {path.relative_to(out).as_posix(): path for path in out.rglob("*") if path.is_file()}
-    files.pop(WRITTEN, None)
-    listed = {name: digest(path.read_bytes()) for name, path in sorted(files.items())}
-    (out / WRITTEN).write_text(json.dumps(listed, indent=1), encoding="utf-8")
+        try:
+            if component_files.is_link(path):
+                raise foreign(path)
+            if stat.S_ISDIR(path.lstat().st_mode):
+                waiting += [path / each for each in os.listdir(path)]
+            elif path != listed and (path.lstat().st_nlink > 1 or digest(path.read_bytes()) != own.get(name)):
+                raise foreign(path)
+        except OSError:  # Also a name that Windows lists but does not find.
+            raise foreign(path) from None
+    if not out.is_dir():
+        raise foreign(out)
+    return own
 
 
 def language_header(source: Path) -> str:
@@ -179,10 +196,12 @@ def language_header(source: Path) -> str:
     return text
 
 
-def write_if_new(path: Path, text: str) -> None:
+def write_if_new(out: Path, name: str, text: str, own: dict[str, str]) -> None:
+    path = out / name
     if not path.exists() or path.read_text(encoding="utf-8") != text:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="\n")
+    own[name] = digest(text.encode())
 
 
 def sounds(source: Path) -> str:
@@ -262,29 +281,32 @@ def build(source: Path, out: Path, compiler: list[str], jobs: int) -> Path:
     if not (source / "main" / "application.cc").exists() or not (source / "managed_components").exists():
         raise SystemExit(f"No prepared firmware sources in {source}. Run build_firmware.py first.")
     check_source(source)
-    check_own(out)
+    if source.resolve() in (out.resolve(), *out.resolve().parents):
+        raise SystemExit("--out must not be inside --source.")
+    own = check_own(out)
     out.mkdir(parents=True, exist_ok=True)
     try:
-        return build_own(source, out, compiler, jobs)
+        return build_own(source, out, own, compiler, jobs)
     finally:
-        note_own(out)
+        (out / WRITTEN).write_text(json.dumps(own, indent=1), encoding="utf-8")
 
 
-def build_own(source: Path, out: Path, compiler: list[str], jobs: int) -> Path:
-    """Build in a folder in which everything is from this script."""
+def build_own(source: Path, out: Path, own: dict[str, str], compiler: list[str], jobs: int) -> Path:
+    """Build in a folder in which everything is from this script, and note in ``own`` what it writes."""
     main = source / "main"
     components = source / "managed_components"
     network = components / "78__esp-ml307"
     json_library = components / "espressif__cjson" / "cJSON"
     fakes = out / "include"
     parts = dict.fromkeys(FAKE_HEADERS, "sim_idf.h") | FAKE_PARTS
-    for old in fakes.rglob("*.h"):  # One that is no longer a fake must not hide the real one.
-        if old.relative_to(fakes).as_posix() not in (*parts, "assets/lang_config.h"):
-            old.unlink()
-    for name, part in parts.items():
-        write_if_new(fakes / name, f'#include "{part}"\n')
-    write_if_new(out / "sounds.S", sounds(source))
-    write_if_new(fakes / "assets" / "lang_config.h", language_header(source))
+    texts = {f"include/{name}": f'#include "{part}"\n' for name, part in parts.items()}
+    texts |= {"sounds.S": sounds(source), "include/assets/lang_config.h": language_header(source)}
+    # One that is no longer a fake must not hide the real one.
+    for old in [name for name in own if name.startswith("include/") and name not in texts]:
+        (out / old).unlink(missing_ok=True)
+        del own[old]
+    for name, text in texts.items():
+        write_if_new(out, name, text, own)
 
     flags = ["-O1", "-g0", "-w", '-DBOARD_TYPE="esp-box-3"', '-DBOARD_NAME="pebbo-box-3"']
     flags += ['-DBOARD_MANUFACTURER="espressif"', f"-I{HERE}", f"-I{fakes}", f"-I{BOARD_CODE}"]
@@ -315,7 +337,12 @@ def build_own(source: Path, out: Path, compiler: list[str], jobs: int) -> Path:
     def compile_one(unit: tuple[Path, list[str]]) -> tuple[Path, str]:
         path, options = unit
         result = objects / (path.name + ".o")
-        return result, compile_unit([*compiler, *flags, *options], compiler_state, path, result)
+        try:
+            return result, compile_unit([*compiler, *flags, *options], compiler_state, path, result)
+        finally:
+            for made in (result, result.with_suffix(".d"), result.with_suffix(".stamp")):
+                if made.exists():
+                    own[made.relative_to(out).as_posix()] = digest(made.read_bytes())
 
     with ThreadPoolExecutor(jobs) as pool:
         results = list(pool.map(compile_one, units))
@@ -325,9 +352,12 @@ def build_own(source: Path, out: Path, compiler: list[str], jobs: int) -> Path:
 
     program_file = out / ("simulator.exe" if os.name == "nt" else "simulator")
     libraries = ["-lws2_32"] if os.name == "nt" else ["-ldl", "-pthread"]
-    subprocess.run(
-        [*compiler, *(str(path) for path, _ in results), *libraries, "-o", str(program_file)], check=True
-    )
+    # Linkers leave more files next to the program. They are not needed, so they stay elsewhere.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        linked = Path(folder) / program_file.name
+        subprocess.run([*compiler, *(str(path) for path, _ in results), *libraries, "-o", str(linked)], check=True)
+        shutil.copy(linked, program_file)
+        own[program_file.name] = digest(linked.read_bytes())
     return program_file
 
 

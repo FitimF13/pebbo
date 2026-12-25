@@ -1,6 +1,7 @@
 """The components of the body firmware against dependencies.lock, with synthetic ones."""
 
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -367,6 +368,31 @@ def test_the_build_takes_the_sources_from_the_checked_folder(
     assert env["GIT_ALLOW_PROTOCOL"] == "file"
 
 
+def test_the_patch_is_applied_to_the_sources_whatever_the_owner_named(
+    builder: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With GIT_DIR and GIT_WORK_TREE of another repository git leaves the patch out without an error."""
+    sources, mine = tmp_path / "xiaozhi", tmp_path / "mine"
+    for folder in (sources, mine):
+        write(folder / "main" / "one.cc", "int one;\n")
+        synthetic_git(folder, "init", "-q")
+    write(sources / builder.BOARD / "board.cc", "original\n")
+    patch = "--- a/main/one.cc\n+++ b/main/one.cc\n@@ -1 +1 @@\n-int one;\n+int patched;\n"
+    write(builder.OVERLAY / "pebbo.patch", f"diff --git a/main/one.cc b/main/one.cc\n{patch}")
+    write(builder.OVERLAY / "idf_component.yml", "")
+    write(builder.OVERLAY / "sdkconfig.pebbo", "")
+    monkeypatch.setenv("GIT_DIR", str(mine / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path))  # The sources lie in it.
+    builder.install_overlay(sources, "http://127.0.0.1:8100/xiaozhi/ota/")
+    assert (sources / "main" / "one.cc").read_text() == "int patched;\n"
+    assert (mine / "main" / "one.cc").read_text() == "int one;\n"
+
+
+def test_no_program_is_started_without_saying_what_it_inherits(builder: ModuleType) -> None:
+    for start in (builder.run, builder.output):
+        assert inspect.signature(start).parameters["env"].default is inspect.Parameter.empty
+
+
 def test_the_component_manager_gets_its_answers_from_files(
     builder: ModuleType, source: Path, tmp_path: Path
 ) -> None:
@@ -675,7 +701,9 @@ def fetcher(
     git = ["git", "-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.com"]
     for command in (["init", "-q"], ["add", "."], ["commit", "-q", "--no-gpg-sign", "-m", "Synthetic"]):
         subprocess.run([*git, *command], cwd=repository, check=True)  # noqa: S603
-    monkeypatch.setattr(builder, "COMMIT", builder.output(["git", "rev-parse", "HEAD"], repository))
+    monkeypatch.setattr(
+        builder, "COMMIT", builder.output(["git", "rev-parse", "HEAD"], repository, dict(os.environ))
+    )
     monkeypatch.setattr(fetch_firmware, "REPOSITORY", str(repository))
     monkeypatch.setattr(fetch_firmware, "PROTOCOL", "file")
     monkeypatch.setattr(fetch_firmware, "STORAGE", registry.address)

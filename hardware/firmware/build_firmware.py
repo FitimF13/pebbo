@@ -83,12 +83,12 @@ HARMLESS_ADDRESSES = {
 WEB_ADDRESS = re.compile(rb"\b(?:https?|wss?|mqtts?|ftp)://[^\s\"'<>\\)\x00-\x1f\x7f-\xff]*")
 
 
-def run(command: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
+def run(command: list[str], cwd: Path, env: dict[str, str]) -> None:
     print("$", " ".join(command), flush=True)
     subprocess.run(command, cwd=cwd, env=env, check=True)
 
 
-def output(command: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
+def output(command: list[str], cwd: Path, env: dict[str, str]) -> str:
     return subprocess.run(command, cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
 
@@ -143,7 +143,7 @@ def check_idf() -> Path:
         raise SystemExit(f"ESP-IDF must be v6.1 at commit {IDF_COMMIT}.")
     if output(["git", "status", "--porcelain", "--untracked-files=all"], idf, env):
         raise SystemExit("ESP-IDF has changed or additional files; build with an unchanged copy.")
-    if COMPILER not in output(["xtensa-esp32s3-elf-gcc", "--version"]):
+    if COMPILER not in output(["xtensa-esp32s3-elf-gcc", "--version"], idf, env):
         raise SystemExit(f"The compiler must be {COMPILER}, as installed by ESP-IDF v6.1.")
     return idf
 
@@ -186,7 +186,8 @@ def checkout(work: Path, origin: str, env: dict[str, str], run_fetch: Callable[.
 
 def install_overlay(source: Path, ota_url: str) -> None:
     """Pebbo's changes: the patch, the components, the settings and the board code."""
-    run(["git", "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn", str(OVERLAY / "pebbo.patch")], source)
+    patch = ["git", "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn", str(OVERLAY / "pebbo.patch")]
+    run(patch, source, own_environment())
     shutil.copy(OVERLAY / "idf_component.yml", source / "main" / "idf_component.yml")
     shutil.copy(OVERLAY / "dependencies.lock", source / "dependencies.lock")
     settings = (OVERLAY / "sdkconfig.pebbo").read_text(encoding="utf-8")

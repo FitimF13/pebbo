@@ -8,6 +8,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -308,6 +309,14 @@ def test_another_commit_or_patch_is_refused(
         simulator.check_source(tmp_path)
 
 
+def test_git_looks_at_the_sources_and_not_at_what_the_owner_names(
+    simulator: ModuleType, prepared: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "another.git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "overlay"))
+    simulator.check_source(prepared)
+
+
 def test_checking_leaves_the_sources_as_they_were(simulator: ModuleType, prepared: Path) -> None:
     def state() -> dict[str, bytes]:
         return {str(path): path.read_bytes() for path in prepared.rglob("*") if path.is_file()}
@@ -403,19 +412,117 @@ def test_nothing_is_touched_that_the_build_did_not_write(
     assert not set(after) - set(before)
 
 
+def test_a_name_that_cannot_be_looked_up_is_foreign(
+    compile_again: Callable[..., list[str]], tmp_path: Path
+) -> None:
+    """Windows finds a name with a dot at the end only in a special notation."""
+    out = tmp_path / "out"
+    write(out / "include" / "mine.h", "not saved elsewhere\n")
+    special = "\\\\?\\" if os.name == "nt" else ""
+    note = f"{special}{out.resolve()}{os.sep}a_note."
+    descriptor = os.open(note, os.O_CREAT | os.O_WRONLY)
+    os.close(descriptor)
+    try:
+        with pytest.raises(SystemExit, match="Name a new folder with --out"):
+            compile_again()
+        assert (out / "include" / "mine.h").read_text() == "not saved elsewhere\n"
+        assert sorted(os.listdir(out)) == ["a_note.", "include"]
+    finally:
+        os.unlink(note)
+
+
+def test_what_someone_adds_during_a_build_stays_foreign(
+    compile_again: Callable[..., list[str]],
+    simulator: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out, compile_unit = tmp_path / "out", simulator.compile_unit
+
+    def meanwhile(*unit: Any) -> Any:
+        write(out / "include" / "mine.h", "not saved elsewhere\n")
+        return compile_unit(*unit)
+
+    monkeypatch.setattr(simulator, "compile_unit", meanwhile)
+    compile_again()
+    with pytest.raises(SystemExit, match=r"mine\.h.*Name a new folder with --out"):
+        compile_again()
+    assert (out / "include" / "mine.h").read_text() == "not saved elsewhere\n"
+
+
+def hard_link(listed: Path, elsewhere: Path) -> None:
+    (elsewhere / "mine.json").write_bytes(listed.read_bytes())
+    listed.unlink()
+    os.link(elsewhere / "mine.json", listed)
+
+
+def folder_link(listed: Path, elsewhere: Path) -> None:
+    listed.unlink()
+    make_link(listed, elsewhere)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        hard_link,
+        folder_link,
+        lambda listed, _: write(listed, "[]"),
+        lambda listed, _: write(listed, '{"sounds.S": 1}'),
+        lambda listed, _: write(listed, '"sounds.S"'),
+        lambda listed, _: write(listed, "not saved elsewhere\n"),
+        lambda listed, _: listed.write_bytes(b"\xff"),
+        lambda listed, _: write(listed, "[" * 100_000),
+    ],
+    ids=["hard link", "link", "list", "numbers", "text", "no JSON", "no text", "deep"],
+)
+def test_a_list_of_files_from_elsewhere_counts_for_nothing(
+    compile_again: Callable[..., list[str]],
+    simulator: ModuleType,
+    tmp_path: Path,
+    damage: Callable[[Path, Path], None],
+) -> None:
+    out, elsewhere = tmp_path / "out", tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    compile_again()
+    write(tmp_path / "source" / "main" / "settings.cc", "// changed\n")
+    damage(out / simulator.WRITTEN, elsewhere)
+    before = contents(out), contents(elsewhere)
+    with pytest.raises(SystemExit, match="Name a new folder with --out, or delete this one first"):
+        compile_again()
+    assert (contents(out), contents(elsewhere)) == before
+
+
 def test_a_failed_build_can_be_repeated(
     compile_again: Callable[..., list[str]],
     simulator: ModuleType,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    everything = compile_again()
-    monkeypatch.setattr(simulator, "compile_unit", lambda *_unit: "synthetic failure")
+    compile_again()
+    compile_unit = simulator.compile_unit
+    for name in ("settings.cc", "application.cc"):
+        write(tmp_path / "source" / "main" / name, "// changed\n")
+
+    def half(command: list[str], state: str, path: Path, result: Path) -> Any:
+        if path.name == "application.cc":
+            return "synthetic failure"
+        return compile_unit(command, state, path, result)
+
+    monkeypatch.setattr(simulator, "compile_unit", half)
     with pytest.raises(SystemExit, match="synthetic failure"):
         compile_again()
-    monkeypatch.undo()
-    monkeypatch.setattr(simulator, "check_source", lambda source: None)
-    assert set(compile_again()) <= set(everything)
+    monkeypatch.setattr(simulator, "compile_unit", compile_unit)
+    assert compile_again() == ["application.cc"]
+
+
+@pytest.mark.parametrize("place", ["source", "source/main/sim"])
+def test_nothing_is_built_inside_the_sources(
+    compile_again: Callable[..., list[str]], simulator: ModuleType, tmp_path: Path, place: str
+) -> None:
+    before = contents(tmp_path / "source")
+    with pytest.raises(SystemExit, match="--out must not be inside --source"):
+        simulator.build(tmp_path / "source", tmp_path / place, [sys.executable, "none"], 1)
+    assert contents(tmp_path / "source") == before
 
 
 def test_the_sources_are_only_read(compile_again: Callable[..., list[str]], tmp_path: Path) -> None:
