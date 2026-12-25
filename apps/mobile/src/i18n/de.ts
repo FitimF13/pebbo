@@ -219,7 +219,7 @@ export const de = {
       unknown:
         'Von Pebbo kam keine Antwort. Ich weiss nicht, ob deine Entscheidung angekommen ist, und sende sie nicht nochmals. Sobald Pebbo antwortet, siehst du hier den Stand.',
       /** The list has answered since, and the request is still open. */
-      waiting: 'Die Anfrage wartet noch. Du kannst jetzt entscheiden.',
+      waiting: 'Die Anfrage wartet noch. Du kannst jetzt entscheiden, aber deine erste Antwort kann trotzdem noch wirken.',
       /** Refused after an earlier decision about the same request got no answer. */
       earlier:
         'Diese zweite Antwort zählt nicht. Ob deine erste etwas ausgelöst hat, weiss ich noch nicht. Sobald Pebbo antwortet, siehst du hier den Stand.',

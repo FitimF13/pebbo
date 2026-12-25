@@ -86,7 +86,7 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
   const [deciding, setDeciding] = useState<number>();
   const [locked, setLocked] = useState<ReadonlySet<number>>(new Set());
   const known = useRef<AppApproval[] | undefined>(undefined);
-  /** What the screen says about a decision nobody knows the end of, until a list tells more. */
+  /** What the screen says about a decision nobody knows the end of, until a list tells the end. */
   const awaiting = useRef<Outcome | undefined>(undefined);
   /** Every request that ever had such a decision. However it ends, that decision may have done it. */
   const doubted = useRef(new Set<number>());
@@ -95,7 +95,8 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
   const conclude = useCallback(
     (next: Outcome) => {
       const texts = strings.current.approvals;
-      awaiting.current = next.refused && OPEN_ENDED.has(next.refused) ? next : undefined;
+      const more = next.refused ? OPEN_ENDED.has(next.refused) : isOpen(next.approval);
+      awaiting.current = more ? next : undefined;
       setOutcome(next);
       announce(`${actionOf(next.approval, texts)}. ${outcomeText(next, texts)}`);
     },
@@ -120,9 +121,13 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
       const said = awaiting.current;
       if (!said) return;
       const now = next.find(({ id }) => id === said.approval.id);
-      if (now && !isOpen(now)) return conclude({ approval: now });
-      const refused = !now ? 'missing' : now.status === 'pending' ? 'waiting' : undefined;
-      if (refused && refused !== said.refused) conclude({ approval: now ?? said.approval, refused });
+      const tells: Outcome = !now
+        ? { approval: said.approval, refused: 'missing' }
+        : now.status === 'pending'
+          ? { approval: now, refused: 'waiting' }
+          : { approval: now };
+      // The same state again is not said again.
+      if (tells.refused !== said.refused || tells.approval.status !== said.approval.status) conclude(tells);
     },
     [announce, conclude, strings],
   );

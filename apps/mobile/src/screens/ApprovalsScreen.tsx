@@ -44,7 +44,10 @@ export function ApprovalsScreen() {
       idOf={({ id }) => id}
       header={
         outcome && (
-          <Notice good={!outcome.refused && isDone(outcome.approval)} action={{ label: strings.common.ok, onPress: dismiss }}>
+          <Notice
+            good={!outcome.refused && (isDone(outcome.approval) || isOpen(outcome.approval))}
+            action={{ label: strings.common.ok, onPress: dismiss }}
+          >
             {`${actionOf(outcome.approval, texts)}. ${outcomeText(outcome, texts)}`}
           </Notice>
         )

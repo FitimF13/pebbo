@@ -349,7 +349,23 @@ describe('an answer that is lost', () => {
     await answerDialog('Freigeben');
     expect(await screen.findByText(de.approvals.states.executing)).toBeDefined();
     expect(screen.queryByText(de.approvals.checking)).toBeNull();
-    expect(await result()).toBe(`${OPEN}. ${de.approvals.refused.unknown}`);
+    expect(await result()).toBe(`${OPEN}. ${de.approvals.states.executing}`);
+  });
+
+  test('follows the request from waiting to running to its end, and says each once', async () => {
+    const { pebbo } = await openApprovals(approval(7));
+    await loseAnswer(pebbo, false);
+    expect(await result()).toBe(`${OPEN}. ${de.approvals.refused.waiting}`);
+    pebbo.approvals = [approval(7, { status: 'executing', can_approve: false, can_deny: false })];
+    await askAgain();
+    await askAgain();
+    expect(await result()).toBe(`${OPEN}. ${de.approvals.states.executing}`);
+    pebbo.approvals = [approval(7, { status: 'done' })];
+    await askAgain();
+    await askAgain();
+    expect(await result()).toBe(`${OPEN}. ${de.approvals.states.done}`);
+    const { refused, states } = de.approvals;
+    expect(announced).toEqual([refused.unknown, refused.waiting, states.executing, states.done].map((text) => `${OPEN}. ${text}`));
   });
 
   test('a refusal after it names what the list says, not that nothing was set off', async () => {
