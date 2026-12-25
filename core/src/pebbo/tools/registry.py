@@ -8,9 +8,10 @@ teaching new phrases. The registry, not the model, checks who may use a tool.
 Every tool returns a :class:`ToolResult`. Its ``say`` is a short factual sentence spoken
 after Pebbo's answer, so Pebbo never has to claim an action itself.
 
-Tools that act on the home set ``consent``: before one runs in a conversation, the person's
-sentence is read a second time to check that they want exactly this now. A question about a
-lamp is no wish to switch it, whatever the action agent picked. If in doubt, nothing happens.
+Tools that act on the home or cancel an appointment set ``consent``: before one runs in a
+conversation, the person's sentence is read a second time to check that they want exactly this
+now. A question about a lamp is no wish to switch it, whatever the action agent picked. If in
+doubt, nothing happens.
 Such a tool is also not started once the person has spoken again or the conversation has ended
 since their sentence. If someone is speaking when it is about to start, Pebbo first waits for what
 they say and then checks everything again. What was already sent to a device stays done.
@@ -33,6 +34,7 @@ from loguru import logger
 from pebbo.store import Person, Store
 
 if TYPE_CHECKING:
+    from pebbo.calendars.storage import CalendarView
     from pebbo.routines.storage import Routine
     from pebbo.store import Memory
     from pebbo.voice.session import SpokenTurn
@@ -161,6 +163,8 @@ class ToolContext:
     # The hash of the token of the phone the call comes from, if it comes from one. An approval
     # asked for through a phone is void once that pairing ends.
     pairing: str = ""
+    # Only for selecting an appointment. Never sent to a model or stored in the conversation.
+    calendar: CalendarView | None = field(default=None, repr=False, kw_only=True)
     # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
     # turn: it may end while a tool still runs, and its question must not reach the next conversation.
     talk: Any = field(init=False)
@@ -426,6 +430,11 @@ class Tool:
     # What the tool says to a voice that is nobody's for sure, in place of the general sentence.
     # It gets no person and must neither read nor change anything of one.
     unsure: Callable[[ToolContext], ToolResult] | None = None
+    # Bind a selection before consent or the guard can wait. Retries keep that same choice. An
+    # approval stores the words of a call and not the selection, so it cannot cover such a tool.
+    prepare: Callable[[ToolContext], None] | None = None
+    # What Pebbo says instead of asking for an approval, if a rule wants one for such a tool.
+    not_approvable: str = "Das geht nur im Kontrollzentrum."
 
     def schema(self) -> dict[str, Any]:
         """The tool in the OpenAI function format that Ollama understands."""
@@ -610,6 +619,8 @@ class ToolRegistry:
             # Something the agent chose on its own is not worth a refusal.
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
         try:
+            if tool.prepare is not None:
+                tool.prepare(context)
             unwanted = await self._without_consent(tool, arguments, context)
             if unwanted is not None:
                 return unwanted

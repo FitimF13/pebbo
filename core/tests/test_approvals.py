@@ -13,7 +13,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -42,6 +42,9 @@ from pebbo.approvals.service import (
     Approvals,
 )
 from pebbo.approvals.storage import Approval, Policy
+from pebbo.calendars import tools as calendar_tools
+from pebbo.calendars.storage import calendar_book
+from pebbo.calendars.tools import register_calendar_tools
 from pebbo.delivery import delivery_for
 from pebbo.presence import PresenceService
 from pebbo.routines.engine import Firing, RoutineScheduler, StateChange
@@ -847,6 +850,82 @@ def test_a_rule_lets_people_confirm_on_their_own_phone(
     assert world.home.calls == [(OFF, light)]
     # Other devices are untouched by the rule.
     assert world.call(ON, {"name": "Flurlicht"}, person=jonas).ok
+
+
+@pytest.mark.parametrize("policy", ["confirm", "owner"])
+@pytest.mark.parametrize("channel", ["voice", "phone"])
+def test_a_call_bound_to_a_selection_is_never_held_for_an_approval(
+    world: World, sara: Person, jonas: Person, channel: str, policy: Policy
+) -> None:
+    """An approval stores the words of a call, so it could not carry the selected entry along."""
+    register_calendar_tools(world.registry)
+    book = calendar_book(world.store)
+    tomorrow = clock.now() + timedelta(days=1)
+    event = book.add_event(jonas.id, "Training", tomorrow)
+    world.rule(policy, tool="delete_event")
+    pairing = world.pairing(jonas) if channel == "phone" else ""
+    phone = world.store.phone_by_token_hash(pairing)
+    origin = f"phone:{phone.id}" if phone is not None else "voice"
+    result = world.call("delete_event", {"what": "Training"}, person=jonas, origin=origin, pairing=pairing)
+    assert (result.ok, result.outcome) == (False, "refused")
+    assert result.say == "Diesen Termin kannst du nur im Kontrollzentrum löschen."
+    assert not world.waiting() and book.events() == [event]
+    assert world.log()[-1] == ("refused", "not approvable") and "Training" not in world.stored()
+
+    world.rule("refuse", tool="delete_event")
+    forbidden = world.call("delete_event", {"what": "Training"}, person=jonas, origin=origin, pairing=pairing)
+    assert forbidden.say == REFUSED and book.events() == [event]
+
+
+@pytest.mark.parametrize("change", ["confirm", "refuse", "removed", "unpaired"])
+def test_what_ends_a_call_right_before_the_deletion_stops_it(
+    world: World, jonas: Person, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """The guard let the call through. What changes while the entry is looked up still counts."""
+    register_calendar_tools(world.registry)
+    book = calendar_book(world.store)
+    event = book.add_event(None, "Training", clock.now() + timedelta(days=1))
+    pairing = world.pairing(jonas)
+    phone = world.store.phone_by_token_hash(pairing)
+    assert phone is not None
+    look_up = calendar_tools._matching_events
+
+    def meanwhile(*args: Any) -> Any:
+        if change == "removed":
+            world.store.remove_person(jonas.id)
+        elif change == "unpaired":
+            world.store.remove_phone(phone.id)
+        else:
+            policy: Policy = "confirm" if change == "confirm" else "refuse"
+            world.approvals.book.set_rule("delete_event", "", policy, "", "", "")
+        return look_up(*args)
+
+    monkeypatch.setattr(calendar_tools, "_matching_events", meanwhile)
+    result = world.call(
+        "delete_event",
+        {"what": "Training"},
+        person=jonas,
+        origin=f"phone:{phone.id}",
+        pairing=pairing,
+        allowed=lambda: world.store.phone_by_token_hash(pairing) is not None,
+    )
+    outcomes = {"confirm": "changed", "refuse": "refused"}
+    assert (result.ok, result.outcome) == (False, outcomes.get(change, "revoked"))
+    assert book.events() == [event] and not world.waiting()
+
+
+def test_a_stored_request_for_such_a_call_ends_with_a_reason(world: World, sara: Person) -> None:
+    register_calendar_tools(world.registry)
+    tool = world.registry.get("delete_event")
+    assert tool is not None
+    book = calendar_book(world.store)
+    event = book.add_event(sara.id, "Training", clock.now() + timedelta(days=1))
+    world.rule("owner", tool="delete_event")
+    world.registry.register(replace(tool, prepare=None))
+    waiting = held(world.call("delete_event", {"what": "Training"}, person=sara))
+    world.registry.register(tool)
+    assert world.decide(waiting, by=sara).status == "invalid"
+    assert world.log()[-1] == ("invalid", "not approvable") and book.events() == [event]
 
 
 def test_a_request_made_for_someone_else_is_not_confirmed_by_the_one_who_runs_it(
