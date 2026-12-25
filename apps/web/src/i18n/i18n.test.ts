@@ -233,6 +233,23 @@ describe('errors of the core', () => {
     expect(errorMessage('de', de, new CoreError(422, 'A person needs a name.')).text).toBe('Gib einen Namen ein.');
   });
 
+  test('about a player that cannot be chosen are known in both languages', () => {
+    const said = (language: 'de' | 'en', message: string) =>
+      errorMessage(language, language === 'de' ? de : en, new CoreError(409, message)).text;
+    const sentences = {
+      'Dieses Gerät finde ich nicht.': 'I cannot find this device.',
+      'Welche Lautsprecher bereit sind, sehe ich gerade nicht. Versuch es bitte später noch einmal.':
+        'I cannot see right now which speakers are ready. Please try again later.',
+      'Auf welchem Lautsprecher soll ich das abspielen?': 'Which speaker should I play this on?',
+      'Dieser Lautsprecher ist gerade nicht erreichbar.': 'This speaker cannot be reached right now.',
+      'Das passt auf mehrere Lautsprecher. Welchen meinst du?': 'This fits several speakers. Which one do you mean?',
+    };
+    for (const [german, english] of Object.entries(sentences)) {
+      expect(said('de', german)).toBe(german);
+      expect(said('en', german)).toBe(english);
+    }
+  });
+
   test.each([
     ['Die andere Instanz ist nicht erreichbar. Prüfe die Adresse.', 'The other instance cannot be reached. Check the address.'],
     ['Prüfe den Namen der anderen Instanz.', 'Check the name of the other instance.'],
@@ -242,6 +259,24 @@ describe('errors of the core', () => {
     const error = new CoreError(400, german);
     expect(errorMessage('en', en, error)).toEqual({ kind: 'generic', text: english });
     expect(errorMessage('de', de, error)).toEqual({ kind: 'generic', text: german });
+  });
+
+  // Every reason of the core not to link a voice.
+  test.each([
+    'Diese Person gibt es nicht.',
+    'Diese Anfrage gibt es nicht mehr.',
+    'Diese Anfrage gilt für eine andere Person.',
+    'Diese Anfrage ist zu alt. Lehne sie ab. Die Person stellt sich danach einfach noch einmal vor.',
+    'Stimmerkennung ist für diese Person ausgeschaltet.',
+  ])('about a new voice are translated and do not wake Pebbo: %s', (message) => {
+    for (const [language, texts] of [['de', de], ['en', en]] as const) {
+      const said = errorMessage(language, texts, new CoreError(409, message));
+      expect(said.original).toBeUndefined();
+      if (language === 'de') expect(said.text).toBe(message);
+      else expect(said.text).not.toBe(message);
+      const alert = `${texts.claims.label}: ${said.text}`;
+      expect(wakesPebbo(alert), alert).toBe(false);
+    }
   });
 
   // Every reason of the core to refuse a local appointment time.

@@ -23,6 +23,9 @@ Rules:
 - What a call may do without an approval is decided by ``pebbo.approvals``, from the device
   overview of the server (:meth:`McpTools.overview`) and never from what the server says about
   its own tools.
+- For a request to play something at the home's Home Assistant the devices are read once more in
+  the session that sends it. The approvals judge it by that reading in the same last check as
+  every call, so it reaches one available player or is not sent.
 
 Pebbo opens a fresh MCP session for each call. On the home network this costs a few
 milliseconds and avoids stale sessions after the server restarts.
@@ -913,7 +916,7 @@ class McpTools:
                     name=name,
                     description=f"{server.name}: {description}",
                     parameters=parameters(tool.input_schema),
-                    run=self._runner(server.id, tool.name, acts=not only_reads),
+                    run=self._runner(server.id, tool.name, name, acts=not only_reads),
                     permission=server.permission,
                     source=source,
                     consent=not only_reads,
@@ -960,12 +963,14 @@ class McpTools:
         name: str,
         arguments: dict[str, Any],
         withdrawn: Callable[[], ToolResult | None] | None = None,
+        judge_by: Callable[[list[dict[str, str]] | None], None] | None = None,
     ) -> CallToolResult | ToolResult:
         """Call a tool on a server. Raises if the server is gone or does not answer.
 
         Connecting takes a moment. ``withdrawn`` is asked after that and once more right before the
         call is sent (see :func:`open_session`). If it returns a result, the server gets no call and
-        that is the result.
+        that is the result. With ``judge_by`` the devices are read first in the same session and
+        handed to it, so ``withdrawn`` can judge the call by them, or by ``None`` if that failed.
         """
         stopped: ToolResult | None = None
 
@@ -977,14 +982,23 @@ class McpTools:
         server = self._store.mcp_server(server_id)
         if server is None or not server.enabled:
             raise LookupError("The integration is no longer enabled.")
+        reading = False
         # The session's own tasks send the call. They see what was set before it was opened.
         opened = _MAY_SEND.set(may_send)
         try:
             async with asyncio.timeout(CALL_TIMEOUT), self._open(server) as client:
+                if judge_by is not None:
+                    reading = True
+                    judge_by(await self._read_devices(server_id, client))
+                    reading = False
                 if may_send():
                     result: CallToolResult = await client.call_tool(name, arguments)
                     return result
         except Exception:
+            if judge_by is not None and reading and stopped is None:
+                # The devices could not be read, so the call itself was not sent. The last check says why.
+                judge_by(None)
+                may_send()
             if stopped is None:
                 raise
         finally:
@@ -992,15 +1006,29 @@ class McpTools:
         assert stopped is not None  # noqa: S101 - otherwise the call was made or raised
         return stopped
 
+    async def _read_devices(self, server_id: int, client: Client) -> list[dict[str, str]] | None:
+        """The devices as the server lists them now, or ``None`` if it does not."""
+        live = self._live.get(server_id)
+        if live is None:
+            return None
+        result: CallToolResult = await client.call_tool(live.tool, {})
+        return None if result.is_error else live_devices(_text(result))
+
     def _runner(
-        self, server_id: int, name: str, *, acts: bool = True
+        self, server_id: int, name: str, registered: str, *, acts: bool = True
     ) -> Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]:
         async def run(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+            def judge_by(devices: list[dict[str, str]] | None) -> None:
+                context.devices = devices
+
             logger.debug("MCP server {} tool {} with {}", server_id, name, arguments)
             try:
                 # Set by the registry, and by the approvals for a call that was approved.
                 withdrawn = context.still_stands or (context.interrupted if acts else None)
-                result = await self.call(server_id, name, arguments, withdrawn)
+                # While Pebbo connects, a player can go away or its name can come to mean another one.
+                info = self.describe(registered)
+                again = judge_by if info is not None and info.plays_at_home else None
+                result = await self.call(server_id, name, arguments, withdrawn, again)
             except Exception as error:
                 # No traceback: it could carry the arguments or the request headers.
                 logger.warning("MCP tool {} on server {} failed: {}", name, server_id, type(error).__name__)
@@ -1066,8 +1094,8 @@ class McpTools:
         config = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
         # Offering Home Assistant's tool names and a device list does not make a server one. Its
         # tools are judged by them only if the owner said that this is the home's Home Assistant.
-        judged = server.id in self._live and is_home(self._store, server)
-        return ToolInfo(intent=known[1], config=config, judged=judged)
+        home = is_home(self._store, server)
+        return ToolInfo(intent=known[1], config=config, judged=home and server.id in self._live, home=home)
 
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         """The devices of a tool source, or ``None`` without a current overview. Never raises.

@@ -445,7 +445,7 @@ def test_nothing_a_client_kept_from_before_works_at_the_same_address(
             assert (answer.status_code, answer.json()) == (409, {"detail": restored.OLD_PAGE}), path
             assert answer.headers[HEADER] == current
     # Even one that somehow has today's mark finds none of the old questions.
-    for (method, path, body), expected in zip(writes[:7], (409, 409, 404, 409, 400, 404, 400), strict=True):
+    for (method, path, body), expected in zip(writes[:7], (409, 409, 404, 409, 400, 404, 404), strict=True):
         answer = client.request(method, f"/api/control/{path}", json=body, headers={HEADER: current})
         assert answer.status_code == expected, (path, answer.text)
 

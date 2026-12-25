@@ -138,9 +138,13 @@ class ToolContext:
     # whether the call may still be sent, checked as right before the run and without waiting. For
     # a tool that takes a moment before it sends. A result it returns is handed back as it is.
     still_stands: Callable[[], ToolResult | None] | None = None
-    # Set by the guard when it lets a call run: whether it still would, for the same devices.
-    # Waits for nothing.
-    still_free: Callable[[], bool] | None = None
+    # Set by the guard when it lets a call run: why it would not any more, or ``None`` if it still
+    # would, judged by ``devices``. Waits for nothing. A call it refuses is logged each time, so ask
+    # no further once it gave a reason.
+    still_free: Callable[[], ToolResult | None] | None = None
+    # The devices the approvals judge the call by. They set them. A tool that reads the devices again
+    # before it sends replaces them, and the checks above then judge by the new ones.
+    devices: list[dict[str, str]] | None = None
     # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
     # carries the call out sets it, never a model or a client. It names the channel in approvals
     # and their log. For a routine it also says which routine's approval the call may rest on,
@@ -514,7 +518,7 @@ class ToolRegistry:
                 if tool.unsure is not None:
                     return tool.unsure(context)
                 return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
-            claimed = bool(getattr(context.state, "claimed_names", None))
+            claimed = context.state is not None and context.state.awaits_confirmation()
             return ToolResult(GUEST_UNCONFIRMED if claimed else GUEST_UNKNOWN, ok=False, outcome="denied")
         if tool.permission == "owner" and person.role != "owner":
             return ToolResult(OWNER_ONLY, ok=False, outcome="denied")
@@ -584,9 +588,9 @@ class ToolRegistry:
         denied = self.denial(tool, context)
         if denied is not None:
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
-        if context.still_free is not None and not context.still_free():
-            # A rule or the source's settings changed, or the approval of the routine ended.
-            return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+        if context.still_free is not None and (ended := context.still_free()) is not None:
+            # A rule, the source's settings or a device changed, or the approval of the routine ended.
+            return ended
         return context.interrupted() if tool.consent else None
 
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
