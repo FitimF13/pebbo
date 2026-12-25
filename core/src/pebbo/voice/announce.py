@@ -19,7 +19,11 @@ short timer (``pebbo.timers``) take it as well: they are nobody's, but are said 
 
 From the last question on, :meth:`Announcements.hush` stops the audio that was not handed
 over yet: when someone starts to speak at any Pebbo, when the body reports that it stopped
-playing, and when the router no longer waits.
+playing, and when the router no longer waits. The stop travels from the output back to the answer
+gate, against the direction of speech, so the two can pass each other on the way. What was handed to
+speech synthesis before a stop is therefore never heard after it, however far the stop has come: the
+hold drops all speech from the stop on until the answer gate, which has the stop by then, marks where
+new speech begins (:class:`SpeechResumesFrame`).
 
 Speech synthesis may quote the text in what it reports when it fails.
 :class:`DiscreetTTSService` takes that out before anything is logged or sent to the PC app.
@@ -40,6 +44,7 @@ from typing import Any, Literal
 from loguru import logger
 from pipecat.frames.frames import (
     CancelFrame,
+    ControlFrame,
     DataFrame,
     EndFrame,
     ErrorFrame,
@@ -92,6 +97,18 @@ class AnnouncementStopFrame(InterruptionFrame):
     """Stops an announcement that is being played. Unlike any other interruption it does not mean
     that the person cut Pebbo off: a cough, or someone at another Pebbo, is enough for it."""
 
+    # Which stop of the conversation this is, see ``Announcements.stops``.
+    number: int = 0
+
+
+@dataclass
+class SpeechResumesFrame(ControlFrame):
+    """What follows was handed to speech synthesis after the stop with this number. An interruption
+    does not remove it, or Pebbo would stay silent."""
+
+    number: int = 0
+    interruptible: bool = field(default=False, init=False)
+
 
 @dataclass
 class AnnouncementProbeFrame(DataFrame):
@@ -128,6 +145,10 @@ class Announcements:
         self._loop: asyncio.AbstractEventLoop | None = None
         # Stops the audio output at once. Set by whoever sits at the output.
         self.cutter: Callable[[], None] | None = None
+        # How often an announcement was stopped at the output. Only grows.
+        self.stops = 0
+        # Whether an answer gate marks where speech resumes after a stop.
+        self.resumes = False
         # Told the text right when an announcement is let go to the body, before any of its
         # audio, and when it is over, whatever became of it. Always in this order.
         self.on_begin: Callable[[str], None] = lambda _text: None
@@ -425,6 +446,8 @@ class AnnouncementHold(FrameProcessor):
         # How much other speech went on to the output, now and when the probe was sent.
         self._passed = 0
         self._probed = -1
+        # The last stop after which speech resumed.
+        self._resumed = 0
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -434,6 +457,9 @@ class AnnouncementHold(FrameProcessor):
             return
         if direction == FrameDirection.UPSTREAM:
             await self.push_frame(frame, direction)
+            return
+        if isinstance(frame, SpeechResumesFrame):
+            self._resumed = max(self._resumed, frame.number)
             return
         if isinstance(frame, AnnouncementStartFrame):
             # Collected also if nobody waits for it any more, so that it is never heard.
@@ -452,9 +478,15 @@ class AnnouncementHold(FrameProcessor):
             if not isinstance(frame, TextFrame):
                 self._frames.append(frame)
             return
+        elif isinstance(frame, (OutputAudioRawFrame, TextFrame)) and self._from_before_a_stop():
+            return
         elif isinstance(frame, OutputAudioRawFrame):
             self._passed += 1
         await self.push_frame(frame, direction)
+
+    def _from_before_a_stop(self) -> bool:
+        """Whether speech that arrives now was handed to speech synthesis before the last stop."""
+        return self._announcements.resumes and self._resumed < self._announcements.stops
 
     def _drop(self) -> None:
         self._number, self._collecting, self._frames = None, False, []
@@ -515,11 +547,14 @@ class PlaybackReceipt(FrameProcessor):
     def cut(self) -> None:
         """Stop the audio output: what was not handed to the body yet is dropped."""
         self._cutting = self.create_task(self.broadcast_interruption(), "stop a private announcement")
+        # Known at once to the hold and the answer gate, long before the stop reaches them.
+        self._announcements.stops += 1
 
     async def broadcast_frame(self, frame_cls: type[Frame], **kwargs: Any) -> None:
         # The only interruption that begins here is the one of ``cut``.
-        stops = frame_cls is InterruptionFrame
-        await super().broadcast_frame(AnnouncementStopFrame if stops else frame_cls, **kwargs)
+        if frame_cls is InterruptionFrame:
+            frame_cls, kwargs = AnnouncementStopFrame, {"number": self._announcements.stops}
+        await super().broadcast_frame(frame_cls, **kwargs)
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)

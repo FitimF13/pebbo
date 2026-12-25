@@ -57,7 +57,13 @@ from pebbo.tools.registry import (
     text_argument,
 )
 from pebbo.voice.actions import GUEST, check_consent, choose_actions
-from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame, AnnouncementStopFrame
+from pebbo.voice.announce import (
+    AnnouncementEndFrame,
+    Announcements,
+    AnnouncementStartFrame,
+    AnnouncementStopFrame,
+    SpeechResumesFrame,
+)
 from pebbo.voice.floor import Floor
 from pebbo.voice.forgetting import asks_to_cancel
 from pebbo.voice.honesty import HonestSpeech, promises
@@ -392,11 +398,20 @@ class ActionGate(FrameProcessor):
     the tools have really run. A confirmation of an answer the person interrupted is dropped,
     and Pebbo does not start one while the person is speaking or before it understood what they
     said (see :class:`~pebbo.voice.floor.Floor`).
+
+    The stop of a private announcement clears what waits to be played, on its way from the output up
+    to here. Until it has arrived nothing is handed over, because nobody could tell whether the stop
+    still removes it. What was handed over before is surely gone (see ``AnnouncementHold``) and is
+    said again. So a confirmation is heard exactly once, however the two meet.
     """
 
-    def __init__(self, floor: Floor | None = None) -> None:
+    def __init__(self, floor: Floor | None = None, announcements: Announcements | None = None) -> None:
         super().__init__()
         self._floor = floor or Floor()
+        self._announcements = announcements or Announcements()
+        self._announcements.resumes = True
+        # The number of the last stop of an announcement that has arrived here.
+        self._stop = 0
         # Called when a confirmation was played to its end, with whether nothing was said into it
         # that Pebbo failed to understand.
         self.on_heard: Callable[[bool], None] = lambda _clearly: None
@@ -504,8 +519,8 @@ class ActionGate(FrameProcessor):
         if not self._after and self._if_dropped and self.drops_all(self._answer):
             self._after = self._if_dropped
         self._if_promised = self._if_dropped = ""
-        if self._person_speaking or not self._after:
-            return
+        if self._person_speaking or not self._after or self._stop < self._announcements.stops:
+            return  # The end of their speech, or the stop that is on its way here, takes it up again.
         if self._floor.open:
             self._say_later(0.0)
             return
@@ -519,6 +534,7 @@ class ActionGate(FrameProcessor):
     def _announcement_stopped(self) -> None:
         """A private announcement was stopped, and with it everything Pebbo was about to play.
 
+        That includes a confirmation that was not played yet: it was handed over before the stop.
         Nobody cut this turn off, so what its tools did is still said. Its answer is not: whatever
         was missing of it does not come any more.
         """
@@ -547,6 +563,8 @@ class ActionGate(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if isinstance(frame, AnnouncementStopFrame):
+            self._stop = max(self._stop, frame.number)
+            await self.push_frame(SpeechResumesFrame(frame.number))
             self._announcement_stopped()
         elif isinstance(frame, InterruptionFrame) and self._answer_started:
             # The interruption that begins a turn can arrive after begin(), but always before
@@ -560,6 +578,9 @@ class ActionGate(FrameProcessor):
                 self._say_later(_CONFIRMATION_PAUSE_SECONDS)
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, LLMFullResponseStartFrame):
             self._answer_started = True
+            if self._stop < self._announcements.stops:
+                # A new answer does not wait for the stop, and is not from before it either.
+                await self.push_frame(SpeechResumesFrame(self._announcements.stops))
         elif direction == FrameDirection.DOWNSTREAM and isinstance(frame, LLMTextFrame):
             self._answer += frame.text
         await self.push_frame(frame, direction)

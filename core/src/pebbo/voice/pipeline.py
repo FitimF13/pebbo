@@ -225,11 +225,11 @@ async def run_conversation(
     answer = SpokenAnswer()
     honest = HonestSpeech()
     floor = Floor()
-    gate = ActionGate(floor)
+    announcements = Announcements()
+    gate = ActionGate(floor, announcements)
     state = ConversationState(
         services.store, services.recognizer, allowed=allowed, heard_out=heard_out or allowed
     )
-    announcements = Announcements()
     # Another body or the PC app in the same room hears what this one says to one person. Its
     # echo in a microphone is Pebbo's own voice, like that of any answer, and must not become
     # part of a conversation, here or wherever else it is heard.

@@ -7,23 +7,26 @@ reminder may say and where it goes is tested in ``test_delivery``.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 
 import pytest
-from fake_ollama import fake_ollama
+from fake_ollama import Call, Kind, fake_ollama
 from loguru import logger
 from pipecat.frames.frames import Frame, OutputAudioRawFrame, TranscriptionFrame
-from pipecat.processors.frame_processor import FrameDirection
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from test_floor import Play, Scene, ask_for_light, question, teach
 from test_routine_chat import YES
 from voice_stage import LIGHT, Stage
 
 from pebbo.routines.tools import SAVE_QUESTION
-from pebbo.tools.mcp import DONE
-from pebbo.voice import backchannel
+from pebbo.tools.mcp import DONE, FAILED
+from pebbo.voice import assistant, backchannel
 from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame, AnnouncementStopFrame
 from pebbo.voice.assistant import (
+    LEFT_UNDONE,
+    NOT_DONE,
+    PARTLY_UNDONE,
     WORD_MISSING,
     ActionGate,
     ConfirmationFrame,
@@ -153,6 +156,180 @@ def test_a_sound_over_a_reminder_stops_only_the_reminder(play: Play, said: str) 
         await stage.until(lambda: DONE in stage.played)
         await stage.silence()
         assert stage.lit() == 1 and stage.played == ["Mach ich!", DONE]
+
+    play(scene)
+
+
+class HeldStop:
+    """The stop of an announcement is under way to one part of the pipeline until the test lets it in."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, before: type[FrameProcessor] = ActionGate) -> None:
+        self.passes, self.waits = asyncio.Event(), asyncio.Event()
+        queue = before.queue_frame
+
+        async def on_its_way(
+            part: FrameProcessor,
+            frame: Frame,
+            direction: FrameDirection = FrameDirection.DOWNSTREAM,
+            callback: Any = None,
+        ) -> None:
+            if isinstance(frame, AnnouncementStopFrame):
+                self.waits.set()
+                # Whoever passes it on does not wait, so speech can meet it on the way.
+                self._under_way = asyncio.create_task(arrives(part, frame, direction))
+            else:
+                await queue(part, frame, direction, callback)
+
+        async def arrives(part: FrameProcessor, frame: Frame, direction: FrameDirection) -> None:
+            await self.passes.wait()
+            await queue(part, frame, direction)
+
+        monkeypatch.setattr(before, "queue_frame", on_its_way)
+
+
+async def light_that_fails(stage: Stage) -> Callable[[], None]:
+    release = await ask_for_light(stage)
+    stage.home.targets = lambda arguments: []  # type: ignore[method-assign]
+    return release
+
+
+async def undecided(stage: Stage) -> Callable[[], None]:
+    """The model's decision is of no use, so nothing is done although Pebbo promised it."""
+    stage.does(LIGHT)
+    think = stage._ollama.brain
+
+    def fails(kind: Kind, body: dict[str, Any]) -> dict[str, Any]:
+        reply = think(kind, body)
+        assert kind != "decide", "the model breaks down"
+        return reply
+
+    stage._ollama.brain = fails
+    release = stage.hold("decide")
+    await stage.say(stage.sara.id, "Mach das Küchenlicht an")
+    await stage.while_thinking("decide")
+    await stage.until(lambda: "Mach ich!" in stage.played and not stage.speaking)
+    return release.set
+
+
+async def went_on(stage: Stage, *calls: Call) -> Callable[[], None]:
+    """Sara went on speaking before the light was switched on, and Pebbo still thinks about that."""
+    stage.does(*calls, LIGHT)
+    consent = stage.hold("consent")
+    await stage.say(stage.sara.id, "Mach das bitte, und mach das Küchenlicht an")
+    await stage.while_thinking("consent")
+    await stage.until(lambda: "Mach ich!" in stage.played and not stage.speaking)
+    stage.quiet()
+    release = stage.hold("decide")
+    await stage.say(stage.sara.id, "Wie wird morgen eigentlich das Wetter?")
+    await stage.while_thinking("decide")
+    await stage.until(lambda: stage.played.count("Mach ich!") == 2 and not stage.speaking)
+    consent.set()
+    await stage.handled()
+    return release.set
+
+
+async def left_undone(stage: Stage) -> Callable[[], None]:
+    return await went_on(stage)
+
+
+async def partly_undone(stage: Stage) -> Callable[[], None]:
+    return await went_on(stage, ("start_timer", {"minutes": 5}))
+
+
+BEFORE, MEANWHILE, BETWEEN, AFTER = "before", "before, synthesised meanwhile", "between", "after"
+
+
+@pytest.mark.parametrize("handed_over", [BEFORE, MEANWHILE, BETWEEN, AFTER])
+@pytest.mark.parametrize(
+    ("asks", "says", "lit"),
+    [
+        (ask_for_light, DONE, 1),
+        (light_that_fails, FAILED, 0),
+        (undecided, NOT_DONE, 0),
+        (left_undone, LEFT_UNDONE, 0),
+        (partly_undone, PARTLY_UNDONE, 0),
+    ],
+    ids=["done", "failed", "undecided", "left undone", "partly undone"],
+)
+def test_what_pebbo_did_is_said_once_whenever_a_reminder_is_stopped(
+    play: Play,
+    monkeypatch: pytest.MonkeyPatch,
+    asks: Callable[[Stage], Awaitable[Callable[[], None]]],
+    says: str,
+    lit: int,
+    handed_over: str,
+) -> None:
+    """Pebbo hands over what it says before the stop, while the stop is on its way or after it."""
+
+    async def scene(stage: Stage) -> None:
+        monkeypatch.setattr(assistant, "_DECISION_TIMEOUT_SECONDS", 60.0)
+        release = await asks(stage)
+        stage.clock.stop()  # From here on only the order of events decides.
+        voice = type(stage.voice)
+        stop = HeldStop(monkeypatch, voice if handed_over == MEANWHILE else ActionGate)
+        # Neither the reminder nor what is said about the request ends before the test lets it.
+        synthesised, resume = asyncio.Event(), asyncio.Event()
+        stage.slow[says] = synthesised
+        write = stage._output.write_audio_frame
+
+        async def play_part(frame: OutputAudioRawFrame) -> bool:
+            if any(frame.audio):
+                await resume.wait()
+            return await write(frame)
+
+        monkeypatch.setattr(stage._output, "write_audio_frame", play_part)
+        reminder = stage.remind(REMINDER)
+        await stage.until(lambda: stage.playing)
+        if handed_over in (BEFORE, MEANWHILE):
+            release()
+            await stage.until(lambda: says in stage.started)
+        stage.hush()  # Someone speaks at another Pebbo.
+        assert await reminder == "lost"
+        await asyncio.wait_for(stop.waits.wait(), 8)
+        if handed_over == MEANWHILE:
+            synthesised.set()
+            await stage.until(lambda: says in stage.finished_speech)
+            await stage.settle()
+        elif handed_over == BETWEEN:
+            release()
+            await stage.until(lambda: stage.gate.owes)
+            await stage.settle()
+        stop.passes.set()
+        if handed_over == AFTER:
+            await stage.settle()
+            release()
+        resume.set()
+        synthesised.set()
+        await stage.until(lambda: says in stage.played)
+        await stage.silence()
+        assert stage.played.count(says) == 1 and stage.played[-1] == says
+        assert stage.lit() == lit and len(stage.home.switched) == lit
+
+    play(scene)
+
+
+@pytest.mark.parametrize("handed_over", [BEFORE, BETWEEN, AFTER])
+def test_nothing_is_said_about_an_action_that_was_stopped_over_a_reminder(
+    play: Play, monkeypatch: pytest.MonkeyPatch, handed_over: str
+) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        stop = HeldStop(monkeypatch)
+        if handed_over == AFTER:
+            stop.passes.set()
+        await reminded(stage)
+        await stage.start_speaking()
+        await stage.stop_speaking(stage.sara.id)
+        await asyncio.wait_for(stop.waits.wait(), 8)
+        if handed_over == BEFORE:
+            release()
+        await stage.transcript("Stopp")
+        if handed_over != BEFORE:
+            release()
+        await stage.settle()
+        stop.passes.set()
+        await stage.silence()
+        assert stage.lit() == 0 and stage.played == ["Mach ich!"]
 
     play(scene)
 

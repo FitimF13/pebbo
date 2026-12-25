@@ -271,6 +271,7 @@ class _Voice(DiscreetTTSService, TTSService):
             raise RuntimeError(f"cannot say {text}")
         tone = np.full(int(_RATE * self._stage.sentence_seconds), 8000, dtype=np.int16).tobytes()
         yield TTSAudioRawFrame(tone, _RATE, 1, context_id=context_id)
+        self._stage.finished_speech.update(part for part in self._stage.slow if part in text)
 
 
 class _Loudspeaker(BaseOutputTransport):
@@ -368,6 +369,7 @@ class Stage:
         # The running conversation, as the core started it.
         self.conversing: asyncio.Task[None] | None = None
         self.started: set[str] = set()
+        self.finished_speech: set[str] = set()
         # What the conversation model was given, once for each answer.
         self.seen: list[str] = []
         # Says something private, as the reminder scheduler does. Set once a client is connected.
@@ -659,6 +661,12 @@ class Stage:
                 await super().push_frame(frame, direction)
 
         monkeypatch.setattr(pipeline, "HeardConfirmation", Heard)
+
+        def answer_gate(*parts: Any) -> assistant.ActionGate:
+            self.gate = assistant.ActionGate(*parts)
+            return self.gate
+
+        monkeypatch.setattr(pipeline, "ActionGate", answer_gate)
         config = replace(
             VoiceConfig(), require_wake_phrase=self.wake, conversation_timeout=60.0, tts_pitch=1.0
         )
@@ -683,7 +691,7 @@ class Stage:
             device=lambda: ComputeDevice(0, "Test", self._url, "test", 0),
             stt=self.recognition,
             llm=lambda _device, outside=None: _Answers(self, outside),
-            tts=lambda honest, announcements: _Voice(self, honest, announcements),
+            tts=self._speech_synthesis,
         )
         ready = asyncio.Event()
 
@@ -713,6 +721,10 @@ class Stage:
             await self._transport.handlers["on_client_disconnected"](None, None)
             await asyncio.wait({task}, timeout=10)
             assert task.done()
+
+    def _speech_synthesis(self, honest: HonestSpeech, announcements: Announcements) -> _Voice:
+        self.voice = _Voice(self, honest, announcements)
+        return self.voice
 
     def _note(self, frame: Frame, direction: FrameDirection) -> None:
         if direction != FrameDirection.DOWNSTREAM:
