@@ -42,7 +42,8 @@ export function mockCore(given: Record<string, Answer> = {}) {
       calls.push(call);
       const reading = call.method === 'GET';
       const answer = answers[`${call.method} ${call.url}`] ?? (reading ? answers[call.url] : undefined);
-      const result = typeof answer === 'function' ? (answer as (call: Call) => unknown)(call) : answer;
+      // An answer can be a promise, to decide when it arrives.
+      const result = await (typeof answer === 'function' ? (answer as (call: Call) => unknown)(call) : answer);
       if (result instanceof Response) return result;
       if (result === undefined && !reading) return new Response(null, { status: 204 });
       return Response.json(result ?? []);

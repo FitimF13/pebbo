@@ -1,9 +1,16 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n';
 import { rememberFocus } from '../focus';
 
 const NOTICE_MS = 5000;
+
+interface Notice {
+  key: number;
+  text: string;
+  about: number | undefined;
+  until: number;
+}
 
 interface Question {
   text: string;
@@ -12,8 +19,12 @@ interface Question {
 }
 
 interface ShellValue {
-  /** Say that something worked, visibly and to screen readers. */
-  announce(text: string): void;
+  /**
+   * Say that something worked, visibly and to screen readers. It takes the place of the notice
+   * before it. A notice `about` something, such as one request, only takes the place of the one
+   * about the same: the results of two requests stay in view together, each for its own time.
+   */
+  announce(text: string, about?: number): void;
   /** Ask before something is gone for good. */
   confirm(question: Question): Promise<boolean>;
   /**
@@ -41,38 +52,44 @@ export const isRepeat = (event: MouseEvent) => event.detail > 1;
 /** Notices and the confirmation dialog that all panels share. */
 export function Shell({ children }: { children: ReactNode }) {
   const { t } = useI18n();
-  const [notice, setNotice] = useState('');
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const lastNotice = useRef(0);
   const [question, setQuestion] = useState<Question>();
   const dialog = useRef<HTMLDialogElement>(null);
   const [errors, setErrors] = useState<HTMLElement | null>(null);
-  // Counted together with the change, so the effect runs once the page has really changed.
-  const [settled, setSettled] = useState(0);
-  const restores = useRef<(() => void)[]>([]);
+  // Kept in the state with the change, so each one runs once its own change is on the page. An
+  // effect can call `holdFocus` just before the one below runs for an earlier change.
+  const [restores, setRestores] = useState<(() => void)[]>([]);
   const nameOf = useRef(t.common.listGoesOn);
   const answer = useRef<((confirmed: boolean) => void) | undefined>(undefined);
   /** Back to where the question came from. */
   const goBack = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
-    if (!notice) return;
-    const timeout = window.setTimeout(() => setNotice(''), NOTICE_MS);
+    if (notices.length === 0) return;
+    const next = Math.min(...notices.map(({ until }) => until));
+    const timeout = window.setTimeout(() => setNotices((now) => now.filter(({ until }) => until > next)), Math.max(0, next - Date.now()));
     return () => window.clearTimeout(timeout);
-  }, [notice]);
+  }, [notices]);
+
+  const announce: ShellValue['announce'] = useCallback((text, about) => {
+    const notice = { key: ++lastNotice.current, text, about, until: Date.now() + NOTICE_MS };
+    setNotices((now) => [...now.filter((other) => other.about !== about), ...(text ? [notice] : [])]);
+  }, []);
 
   useEffect(() => {
     nameOf.current = t.common.listGoesOn;
   }, [t]);
 
   useEffect(() => {
-    for (const restore of restores.current.splice(0)) restore();
-  }, [settled]);
+    if (restores.length === 0) return;
+    for (const restore of restores) restore();
+    setRestores((now) => now.filter((restore) => !restores.includes(restore)));
+  }, [restores]);
 
   const holdFocus: ShellValue['holdFocus'] = useCallback((options) => {
     const restore = rememberFocus((item) => nameOf.current(item), options);
-    return () => {
-      restores.current.push(restore);
-      setSettled((count) => count + 1);
-    };
+    return () => setRestores((now) => [...now, restore]);
   }, []);
 
   const confirm = useCallback(
@@ -88,7 +105,7 @@ export function Shell({ children }: { children: ReactNode }) {
       }),
     [],
   );
-  const value = useMemo(() => ({ announce: setNotice, confirm, holdFocus, errors }), [confirm, holdFocus, errors]);
+  const value = useMemo(() => ({ announce, confirm, holdFocus, errors }), [announce, confirm, holdFocus, errors]);
 
   const settle = (confirmed: boolean) => {
     answer.current?.(confirmed);
@@ -117,8 +134,14 @@ export function Shell({ children }: { children: ReactNode }) {
       </dialog>
       {/* What has to be seen shares one place, so nothing covers anything else. */}
       <div className="tray">
-        <p className="notice" role="status" data-visible={notice !== ''}>
-          {notice}
+        {/* Not atomic: what is new is read out, without what still stands beside it. */}
+        <p className="notice" role="status" aria-atomic="false" data-visible={notices.length > 0}>
+          {notices.map(({ key, text }, index) => (
+            <Fragment key={key}>
+              {index > 0 && <br />}
+              {text}
+            </Fragment>
+          ))}
         </p>
         <div className="tray-errors" ref={setErrors} />
       </div>

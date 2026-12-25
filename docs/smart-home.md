@@ -23,7 +23,7 @@ Pebbo can use exactly the entities that are exposed to Assist.
 3. Choose **Expose entities** (Entitäten freigeben), select the lights, switches, covers and media players Pebbo may use, and confirm.
 4. Turn off **Expose new entities** if new devices should not appear in Pebbo automatically.
 
-Voice identifies people, it does not authenticate them. Pebbo therefore does not open a lock, an alarm, a door, a garage door or a gate on a spoken sentence: the call is held until the owner approves it, see [approvals](approvals.md). The owner approves it in the [phone app](phone.md#approving-on-the-phone). The control centre has no screen for it yet. Exposing these devices is still a decision to take with care, because everything exposed to Assist is visible to Pebbo.
+Voice identifies people, it does not authenticate them. Pebbo therefore does not open a lock, an alarm, a door, a garage door or a gate on a spoken sentence: the call is held until the owner approves it, see [approvals](approvals.md). The owner approves it in the [phone app](phone.md#approving-on-the-phone) or in the [control centre](approvals.md#deciding-in-the-control-centre). Exposing these devices is still a decision to take with care, because everything exposed to Assist is visible to Pebbo.
 
 ## 3. Create an access token
 

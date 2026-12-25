@@ -119,6 +119,35 @@ interface PanelProps<T> {
   children(data: T): ReactNode;
 }
 
+interface ActionErrorProps {
+  /** The number of the one thing it is about, for whoever has to know which error has the focus. */
+  about?: number;
+  /** What it is about, which tells it apart from the other errors in view. */
+  area: string;
+  message: ErrorMessage;
+  onDismiss(): void;
+  children?: ReactNode;
+}
+
+/** The error of an action. It stays in view until someone closes it. */
+export function ActionError({ about, area, message, onDismiss, children }: ActionErrorProps) {
+  const { t } = useI18n();
+  return (
+    <InTray>
+      <div className="message message-danger" role="alert" data-about={about}>
+        <Icon name="alert" />
+        <p>
+          <strong>{area}:</strong> <ErrorText message={message} />
+          {children}
+        </p>
+        <button type="button" className="icon-button" aria-label={t.common.actionOn(t.common.dismiss, area)} onClick={onDismiss}>
+          <Icon name="close" />
+        </button>
+      </div>
+    </InTray>
+  );
+}
+
 /** One area of the control centre with its loading, error and outdated states. */
 export function Panel<T>({ area, resource, children }: PanelProps<T>) {
   const { language, t } = useI18n();
@@ -137,17 +166,7 @@ export function Panel<T>({ area, resource, children }: PanelProps<T>) {
         </p>
       )}
       {actionError !== undefined && (
-        <InTray>
-          <div className="message message-danger" role="alert">
-            <Icon name="alert" />
-            <p>
-              <strong>{area}:</strong> <ErrorText message={errorMessage(language, t, actionError)} />
-            </p>
-            <button type="button" className="icon-button" aria-label={t.common.actionOn(t.common.dismiss, area)} onClick={dismiss}>
-              <Icon name="close" />
-            </button>
-          </div>
-        </InTray>
+        <ActionError area={area} message={errorMessage(language, t, actionError)} onDismiss={dismiss} />
       )}
       <StaleContext value={stale || saidAbove}>{children(data)}</StaleContext>
     </div>

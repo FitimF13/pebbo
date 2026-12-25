@@ -8,7 +8,8 @@ export const SPOKEN = {
 
 /**
  * Notes in order what the page gives a screen reader to say by itself: what gets the focus, the
- * question of a dialog and what appears in messages. A rough model. A real screen reader may leave
+ * question of a dialog and what appears in messages: all of the message, or only what is new in it
+ * with `aria-atomic="false"`. A rough model. A real screen reader may leave
  * something out, add something or say it in another order.
  */
 export function listen(language: keyof typeof SPOKEN): string[] {
@@ -34,6 +35,11 @@ export function listen(language: keyof typeof SPOKEN): string[] {
     const changed = new Set<Element>();
     for (const { target, addedNodes } of records) {
       const around = (target instanceof Element ? target : target.parentElement)?.closest(messages);
+      if (around?.getAttribute('aria-atomic') === 'false') {
+        for (const node of addedNodes) if (node.isConnected) say(node.textContent);
+        if (target instanceof Text) say(target.data);
+        continue;
+      }
       if (around) changed.add(around);
       for (const node of addedNodes) {
         if (!(node instanceof Element)) continue;

@@ -107,6 +107,10 @@ const KNOWN = new Map<string, Translation>([
     'Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.',
     'Only an owner can approve this routine, and there is none.',
   ),
+  // Approvals
+  same('Diese Freigabe gibt es nicht.', 'This approval does not exist.'),
+  same('Diese Freigabe kannst du nicht erteilen.', 'You cannot give this approval.'),
+  same('Diese Freigabe ist nicht mehr offen.', 'This approval is no longer open.'),
   // Calendar
   same('Datum oder Uhrzeit stimmen nicht.', 'The date or time is not valid.'),
   same('Das Datum stimmt nicht.', 'The date is not valid.'),
