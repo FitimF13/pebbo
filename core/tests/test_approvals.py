@@ -49,7 +49,7 @@ from pebbo.delivery import delivery_for
 from pebbo.presence import PresenceService
 from pebbo.routines.engine import Firing, RoutineScheduler, StateChange
 from pebbo.routines.storage import Routine, RoutineRun, routine_book
-from pebbo.store import Person, Store
+from pebbo.store import Person, Store, hash_of_token
 from pebbo.tools.mcp import device_preview
 from pebbo.tools.registry import (
     OWNER_ONLY,
@@ -629,7 +629,7 @@ def test_an_approval_covers_only_what_was_asked_for(
     change(world, {"sara": sara, "jonas": jonas})
     after = world.decide(approval, by=sara)
 
-    assert (after.status, after.arguments) == ("invalid", {})
+    assert (after.status, after.outcome, after.arguments) == ("invalid", why, {})
     assert world.home.calls == [] and world.log()[-1] == ("invalid", why)
     assert world.refused(approval, by=sara) == "closed"
 
@@ -1695,7 +1695,7 @@ def test_a_request_ends_with_the_pairing_of_the_phone_it_came_from(
     give_phone(world.store, jonas, 2)
     after = world.decide(approval.id, by=sara)
 
-    assert after.status == "invalid" and world.log()[-1] == ("invalid", "pairing")
+    assert (after.status, after.outcome) == world.log()[-1] == ("invalid", "pairing")
     assert world.home.calls == []
     # While the pairing stands, the same request runs.
     asked["pairing"] = pairing_of(jonas, 2)
@@ -1704,6 +1704,45 @@ def test_a_request_ends_with_the_pairing_of_the_phone_it_came_from(
     asked["pairing"] = world.pairing(sara)
     assert world.decide(held(world.call(ON, LOCK, **asked)), by=sara).status == "invalid"
     assert world.home.calls == [(ON, LOCK)]
+
+
+def test_a_request_ends_with_the_pairing_of_the_body_it_came_from(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    def pair(number: int) -> tuple[int, str]:
+        world.store.request_pairing(f"02:00:00:00:00:{number:02x}", "client", "box", f"{number:06d}", 1e12)
+        body = world.store.pair_device(f"{number:06d}", f"synthetic-body-{number}")
+        assert body is not None and body.token is not None
+        return body.id, hash_of_token(body.token)
+
+    body, pairing = pair(1)
+    lost = held(world.call(ON, LOCK, person=jonas, pairing=pairing))
+    world.store.remove_device(body)
+    again, other = pair(2)
+    assert again == body, "another body has the number now"
+    ended = world.decide(lost, by=sara)
+    assert (ended.status, ended.outcome) == world.log()[-1] == ("invalid", "pairing")
+    assert world.home.calls == []
+
+    # Which connection the body has at the moment does not matter, the owner decides on the call.
+    assert world.decide(held(world.call(ON, LOCK, person=jonas, pairing=other)), by=sara).status == "done"
+    assert world.home.calls == [(ON, LOCK)]
+
+    # The approved call asks again right before it is sent, as reaching the device takes a moment.
+    asked: list[ToolResult | None] = []
+
+    async def run(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        assert context.still_stands is not None
+        asked.append(context.still_stands())
+        world.store.remove_device(again)
+        asked.append(context.still_stands())
+        return asked[-1] or ToolResult("Erledigt.")
+
+    tool = world.registry.get(ON)
+    assert tool is not None
+    tool.run = run
+    late = world.decide(held(world.call(ON, LOCK, person=jonas, pairing=other)), by=sara)
+    assert asked[0] is None and (late.status, late.outcome) == ("invalid", "pairing")
 
 
 def test_a_phone_unpaired_while_pebbo_looks_gets_nothing_done_or_asked_for(

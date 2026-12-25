@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS approvals (
     policy TEXT NOT NULL CHECK (policy IN ('confirm', 'owner')),
     reason TEXT NOT NULL,
     origin TEXT NOT NULL,
-    -- The hash of the token of the phone the request came from, or ''. Never the token.
+    -- The hash of the token of the phone or body the request came from, or ''. Never the token.
     pairing TEXT NOT NULL DEFAULT '',
     actor_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     requester_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
@@ -152,7 +152,7 @@ class Approval:
     reason: str
     # Where the request came from: "voice", "phone:<id>", "routine:<id>" or "".
     origin: str
-    # The hash of the token of the phone the request came from, or "". It names that one
+    # The hash of the token of the phone or body the request came from, or "". It names that one
     # pairing: when it ends, the request ends with it.
     pairing: str
     # Whose permissions the call uses, who asked for it and who is meant to approve it.
@@ -376,15 +376,21 @@ class ApprovalBook:
             )
 
     def close(
-        self, approval_id: int, status: Status, now: float, decided_by: int | None = None, via: str = ""
+        self,
+        approval_id: int,
+        status: Status,
+        now: float,
+        decided_by: int | None = None,
+        via: str = "",
+        outcome: str = "",
     ) -> bool:
         """End a waiting approval without running it. ``False`` if it was no longer waiting."""
         with self._lock, self._db:
             return (
                 self._db.execute(
                     "UPDATE approvals SET status = ?, arguments = '{}', decided_at = ?, decided_by = ?, "
-                    "decided_via = ? WHERE id = ? AND status = 'pending'",
-                    (status, now, decided_by, via, approval_id),
+                    "decided_via = ?, outcome = ? WHERE id = ? AND status = 'pending'",
+                    (status, now, decided_by, via, outcome, approval_id),
                 ).rowcount
                 > 0
             )

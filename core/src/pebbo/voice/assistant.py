@@ -578,8 +578,8 @@ class ActionAgent:
         self._allowed = allowed
         self._floor = floor
         self._leaving = leaving
-        # Where the person's words come from: a voice, or "phone:<id>" for the text chat, then
-        # with the hash of that phone's token.
+        # Where the person's words come from: a voice, or "phone:<id>" for the text chat. With the
+        # hash of the token of the phone or body they came through.
         self._origin, self._pairing = origin, pairing
 
     async def source_context(self, person: Person | None) -> list[str]:
@@ -734,8 +734,11 @@ class ActionAgent:
             if talk.question is not None and talk.question is not before and self._leaving():
                 talk.unheard()
                 result = replace(result, say=NO_YES_ANY_MORE)
-            # Whoever speaks next must not hear what a conversation that ended meanwhile was about.
-            results.append((name, CUT_OFF if talk.ended and name in ROUTINE_TOOLS else result))
+            if talk.ended and name in ROUTINE_TOOLS:
+                # Whoever speaks next must not hear what a conversation that ended meanwhile was
+                # about. What was done stays noted as done.
+                result = ToolResult(ok=result.ok, outcome=result.outcome)
+            results.append((name, result))
         return results
 
     async def _consent(
@@ -852,15 +855,28 @@ class PersonalContext(FrameProcessor):
         answer: SpokenAnswer | None = None,
         floor: Floor | None = None,
         leaving: Callable[[], bool] = lambda: False,
+        allowed: Callable[[], bool] | None = None,
+        pairing: str = "",
     ) -> None:
+        """``allowed`` says whether the client may still have something done, and ``pairing`` is
+        the hash of its token, see :class:`ToolContext`. The PC app has neither. ``leaving`` is
+        explained at :class:`ActionAgent`."""
         super().__init__()
         self._state = state
+        self._allowed = allowed
         self.on_history_dropped = on_history_dropped
         self._floor = floor
         if floor is not None:
             floor.owes, floor.on_cut = self._owes, self._cut_off
         self._agent = ActionAgent(
-            state, llm_base_url, decision_model or llm_model, registry, floor=floor, leaving=leaving
+            state,
+            llm_base_url,
+            decision_model or llm_model,
+            registry,
+            allowed=allowed,
+            floor=floor,
+            pairing=pairing,
+            leaving=leaving,
         )
         self._speech = speech
         self._gate = gate
@@ -901,6 +917,8 @@ class PersonalContext(FrameProcessor):
         self._answers: _Part | None = None
         self._speaking = False
         self._context: LLMContext | None = None
+        # Whether the turn is still on its way to the language model.
+        self._underway = False
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -925,6 +943,7 @@ class PersonalContext(FrameProcessor):
 
     async def _handle_context(self, frame: LLMContextFrame, direction: FrameDirection) -> None:
         context = self._context = frame.context
+        self._underway = True
         messages = user_messages(context)
         self._turn = messages[-1] if messages else None
         spoken = None
@@ -999,6 +1018,7 @@ class PersonalContext(FrameProcessor):
         self._let_go_of_removed(context)
         text = context_for(self._state.store, self._speaker, unsure=self._unsure, extra=extra)
         # Nothing waits from here to the push, so the model gets what was just put together.
+        self._underway = False
         self._note_what_pebbo_said()
         if new:
             if self._speaking:
@@ -1010,7 +1030,12 @@ class PersonalContext(FrameProcessor):
         await self.push_frame(LLMContextFrame(seen), direction)
 
     def _gone(self, context: LLMContext) -> bool:
-        """Whether the conversation ended while Pebbo waited. Its turn is not handled any more."""
+        """Whether the conversation, or the client's right to it, ended while Pebbo waited. Its turn
+        is not handled any more, and marked as dropped if the right to it ended."""
+        if self._allowed is not None and not self._allowed():
+            if self._turn is not None:
+                self._state.drop_turn(self._turn)
+            return True
         return self._turn is not None and not any(m is self._turn for m in context.get_messages())
 
     def _let_go_of_removed(self, context: LLMContext) -> None:
@@ -1130,6 +1155,8 @@ class PersonalContext(FrameProcessor):
         Only a recognised person's conversation is kept. Guests' small talk is not, and neither
         is the conversation of someone who was removed, whoever has their number now.
         """
+        if self._underway:
+            self._gone(context)  # A turn that will be given up has to be known as such by now.
         self._let_go_of_removed(context)
         person = self._state.history_person()
         messages = self._with_speakers(context.get_messages(), person) if person is not None else []

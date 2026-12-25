@@ -42,7 +42,7 @@ The body runs the open-source [xiaozhi-esp32](https://github.com/78/xiaozhi-esp3
 | Conversation | `WS /xiaozhi/v1/` | 16 kHz Opus from the microphones, 24 kHz Opus to the speaker, 60 ms packets. Face changes are sent as emotion messages. |
 
 - **Listening:** the BOX-3 cancels Pebbo's own voice on the device (acoustic echo cancellation), so its microphone stream stays clean while Pebbo speaks and Pebbo can be interrupted. Pebbo's board code keeps the conversation channel open all the time. The core decides when it hears "Hey Pebbo", as for the PC app, so the body has no wake word of its own.
-- **Security:** each body has its own token. The core accepts body connections only from private network addresses, and the control centre only from the computer itself (decision 55).
+- **Security:** each body has its own token. The core accepts body connections only from private network addresses, and the control centre only from the computer itself (decision 55). A connection belongs to one pairing, see [connections](#connections).
 - **Testing without hardware:** `core/tools/device_sim.py` behaves like a body: it pairs, connects, streams WAV clips as Opus and records Pebbo's answers.
 
 ```sh
@@ -51,6 +51,56 @@ uv run python tools/device_sim.py script.json --pair --out reply.wav
 ```
 
 After a [restore](backup.md#old-answers-at-the-same-address), leave out `--pair`. Enter the new code in a freshly loaded control centre, then start the simulator again. Its automatic pairing request does not carry the mark required after a restore.
+
+## Connections
+
+A body has at most one connection that counts, and it belongs to one pairing in one instance (decision 150, `pebbo.devices.sessions`). The core asks its database whether that pairing still stands before each message it sends and after each one it receives.
+
+- **Removing a body** in the control centre ends its connection at once, also while Pebbo speaks or while the body is still connecting. The core sends no more sound, faces or answers and ignores what the body still sends. A private reminder that was being said counts as not played and goes to the person's phone. The control centre does not wait for the body.
+- **What was asked for before that:** the pairing and the session are also the right to have something done. They are asked again after every wait on the way to a tool: after the model decided, after the second look at the sentence, after the approvals check and, for integrations, once the connection to the server stands, right before the call is sent. If the body was removed, its connection ended or was replaced, or the database cannot be asked, the tool does not run. So nothing Pebbo remembers about someone is changed, no voice request is made, no yes to a routine counts and nothing is played. A saved routine runs at its time whether or not the body it was taught at is still there. A call that was sent before that cannot be taken back. It stays noted as done in the log, and nobody hears its result. After a removal Pebbo also keeps no summary of the conversation that was still running at the body. When the connection is only replaced or ends, the conversation is summarised as after every other end, but a sentence that was dropped because the connection had ended is never quoted. If that sentence was a wish to forget something, Pebbo also stops quoting that person's earlier conversations. A request that waits for [approval](approvals.md#what-an-approval-is-bound-to) becomes invalid when the body it came from is removed. It outlasts a mere reconnect, because the approver decides about that exact call.
+- **Who is speaking:** a voice that is still being compared when the body is removed, or when a newer connection takes over, says nothing any more about where the person is and whether they came home, starts no routine and does not change the stored voice. It counts as an unclear voice, so Pebbo says nothing private aloud for a while. The same holds when the core itself ends the connection, for example because the body takes nothing any more. If the body only hung up, a sentence that was finished before counts as it does at the PC app. Speech that is heard out after the end never counts.
+- **Timers** belong to the connection, not to the household or the room (decision 146). When the body is removed, replaced by its next connection or gone, its [timers](features.md#timers) end without a sound, also in the middle of saying that one is over. The next connection starts without timers. "Stopp den Timer" does nothing any more if the connection ended while Pebbo still waited whether the sentence goes on. Timers at other bodies go on.
+- **Connecting again:** the newest connection of a body replaces the earlier one, for example after a Wi-Fi failure. The new conversation starts when the earlier one of the same pairing has stopped, after five seconds at the latest. The late end of an earlier connection changes nothing for a later one, also not for another body that got the same number in the database.
+- **Restart of the core:** pairings stay, connections do not. The core accepts a paired body again with its token. A body that was removed while it or the core was off is refused and has to pair again.
+- **Body without power or Wi-Fi:** the core notices within about 40 seconds and shows it as online until then. If the body connects again earlier, that takes effect at once.
+
+| Limit | Value | What happens beyond it |
+| --- | --- | --- |
+| Conversations at the same time, with those still stopping | 8 per instance | The body is turned away |
+| Time to say hello after connecting | 10 seconds | Disconnected |
+| One message with sound, one text message | 8 KiB, 16,384 characters | Disconnected |
+| Sound the core has not worked through yet | 60 seconds | Disconnected, so that it does not pile up |
+| Time for the body to take a message | 5 seconds | Disconnected |
+| What a body says about itself at its start | 32 KiB within 10 seconds | The request is refused |
+| Its `Device-Id` and its `Client-Id` | 64 characters each | The request is refused |
+
+The core closes a connection with one of these codes:
+
+| Code | Meaning | Is the body still paired? |
+| --- | --- | --- |
+| 1000 | The conversation ended in the ordinary way | Yes, connect again |
+| 1008 | The body did not keep to the protocol, a time limit or the limit for unprocessed sound | Yes, connect again |
+| 1009 | A message was too big | Yes, connect again |
+| 1011 | Something failed in the core, it could not check the pairing, or the body did not answer its regular pings | Not known, try again later |
+| 1012 | The core is stopping or restarting | Yes, try again later |
+| 1013 | The core cannot talk right now: no place is free, or it runs without voice | Yes, try again later |
+| 4401 | The pairing is gone | No, pair again |
+| 4409 | A newer connection of the same body took over | Yes. Only the newer connection counts, so do not connect again because of this one |
+
+A code reaches the body only on a connection that was open. If the pairing is already missing when a body connects, the core refuses the WebSocket handshake with HTTP status 403 and there is no close code. No other reason is told that way: a paired body is always let in first and then gets one of the codes above, also when a newer connection replaced it before that. The same status refuses a connection from an address that may not reach the core. The body then asks the core at its [start](#how-it-works) whether it is still paired. Without any close code, for example after a Wi-Fi failure, nothing is said about the pairing.
+
+Broken messages below these limits are skipped. The core never calls a body back: after a disconnect it only accepts a new connection, and it does not tell the body when a place is free. When the body tries again is up to its firmware, which waits longer between attempts after several failures. Do not count on endless attempts without a restart: firmware may restart after several refusals in a row, to ask whether it is still paired. Whether a firmware tells the close codes apart is not settled here.
+
+What the core cannot do: take back sound that already left it. If the network was slow, the body may still get and play what was on its way when it was removed. A conversation that hangs keeps its place among the eight until it stops, at worst until the core restarts, and only the log shows it. Two programs that use the token of the same body replace each other again and again.
+
+Other limits that remain:
+
+- **An answer can get lost.** If the connection ends after a tool ran, the light is on but nobody hears so, and the next connection does not say it later. Someone who then asks again has it done a second time.
+- **An open approval** of a removed body stays in the list until someone decides it or it expires, after five minutes at the latest. A yes makes it invalid and nothing runs. The app then says that the body is no longer paired.
+- **The database is asked for every packet of sound.** A query took 0.16 ms on average (99 % under 0.5 ms) for one body after another on a Windows PC, with eight paired bodies and a database file on an SSD. With several bodies speaking at once and a busy database it was not measured.
+- **The limit for unprocessed sound** was tested with stand-ins only, not yet with the real speech recognition and voice. Whether slow recognition can reach it in an ordinary conversation is open.
+
+`core/tests/test_body_sessions.py` covers this offline, with synthetic bodies in two instances and stand-ins for the models, in part through the core's own route and the whole voice conversation. It was not checked with the firmware or a real body yet.
 
 ## What the firmware can reach
 

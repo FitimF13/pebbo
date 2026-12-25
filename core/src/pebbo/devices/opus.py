@@ -19,6 +19,9 @@ class OpusDecoder:
         self._resampler = av.AudioResampler(format="s16", layout="mono", rate=sample_rate)
 
     def decode(self, packet: bytes) -> bytes:
+        """The sound of one packet. A broken or empty one is skipped."""
+        if not packet:
+            return b""  # The codec would take it for the end of the stream.
         pcm = bytearray()
         try:
             frames = self._codec.decode(av.Packet(packet))
