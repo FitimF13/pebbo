@@ -85,7 +85,7 @@ function Frame({ section, pebbo }: ControlCenterProps) {
             ) : (
               <>
                 <VoiceClaims claims={claims} people={people} run={household.run} />
-                <SectionContent section={section} people={people} claims={claims} run={household.run} approvals={approvals} />
+                <SectionContent section={section} people={people} claims={claims} run={household.run} approvals={approvals} stale={household.loadError !== undefined} />
               </>
             )
           }
@@ -101,9 +101,11 @@ interface SectionProps {
   claims: VoiceClaim[];
   run: Run;
   approvals: ApprovalsState;
+  /** The page says above that it is not up to date. */
+  stale: boolean;
 }
 
-function SectionContent({ section, people, claims, run, approvals }: SectionProps) {
+function SectionContent({ section, people, claims, run, approvals, stale }: SectionProps) {
   switch (section) {
     case 'people':
       return <People people={people} claims={claims} run={run} />;
@@ -112,7 +114,7 @@ function SectionContent({ section, people, claims, run, approvals }: SectionProp
     case 'reminders':
       return <Reminders people={people} />;
     case 'approvals':
-      return <Approvals approvals={approvals} />;
+      return <Approvals approvals={approvals} above={JSON.stringify([stale, claims])} />;
     case 'routines':
       return <Routines people={people} approvals={approvals.current} />;
     case 'calendar':

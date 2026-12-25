@@ -251,6 +251,87 @@ def test_what_someone_told_a_tool_of_pebbos_own_is_null_for_the_owner(app: App) 
     assert [entry["arguments"] for entry in listed(app, app.phone(mia))] == [{"text": "Mag Tee"}]
 
 
+# The control centre reads the same types ------------------------------------------------
+
+
+def shown(app: App) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = app.control.get("/api/control/approvals").json()
+    APPROVALS.check(entries, "AppApproval[]", "approvals")
+    return entries
+
+
+def answered(app: App, number: int, approve: bool) -> tuple[str, str]:
+    """Decide in the control centre. The status and the outcome of the request afterwards."""
+    reply = app.control.post(f"/api/control/approvals/{number}", json={"approve": approve})
+    assert reply.status_code == 200, reply.text
+    APPROVALS.check(reply.json(), "AppApproval", "decision")
+    return reply.json()["status"], reply.json()["outcome"]
+
+
+def test_the_control_centre_gets_the_same_types_and_decides_as_the_owner(app: App) -> None:
+    jonas = app.store.add_person("Jonas", "adult")
+    app.store.add_person("Sara", "owner")
+    first, second = app.ask(jonas), app.ask(jonas, SCRIPT, {"laut": True})
+
+    entries = shown(app)
+    assert [(entry["id"], entry["can_approve"], entry["can_deny"]) for entry in entries] == [
+        (second, True, True),
+        (first, True, True),
+    ]
+    assert [entry["arguments"] for entry in entries] == [{"laut": True}, DOOR]
+
+    assert answered(app, first, True) == ("done", "done")
+    assert answered(app, second, False) == ("denied", "")
+    app.home.ok = False
+    assert answered(app, app.ask(jonas), True) == ("failed", "failed")
+    changed = app.ask(jonas)
+    app.approvals.registry.register(app.home.tool(UNLOCK))
+    asyncio.run(app.approvals.set_rule("", "Haustür", "confirm"))
+    assert answered(app, changed, True) == ("invalid", "changed")
+    asked = app.ask(jonas)
+    app.store.reset_voice(jonas.id)
+
+    ends = {entry["id"]: (entry["status"], entry["outcome"]) for entry in shown(app)}
+    assert (ends[changed], ends[asked]) == (("invalid", "changed"), ("invalid", "voice"))
+    assert all(entry["arguments"] == {} and not entry["can_deny"] for entry in shown(app))
+    assert len(app.home.calls) == 2
+
+
+def test_the_control_centre_shows_what_only_someone_else_may_approve(app: App) -> None:
+    app.store.add_person("Sara", "owner")
+    jonas = app.store.add_person("Jonas", "adult")
+    app.phone(jonas)
+    asyncio.run(app.approvals.set_rule("remember", "", "confirm"))
+    number = app.ask(jonas, "remember", {"text": "Mag Tee"})
+
+    [entry] = shown(app)
+
+    # What someone told one of Pebbo's own tools is withheld, not empty.
+    assert (entry["source"], entry["arguments"]) == ("pebbo", None)
+    assert (entry["can_approve"], entry["can_deny"]) == (False, True)
+    yes = app.control.post(f"/api/control/approvals/{number}", json={"approve": True})
+    assert yes.status_code == 403
+    assert answered(app, number, False) == ("denied", "")
+
+
+def test_a_refusal_in_the_control_centre_has_the_status_the_page_reads(app: App) -> None:
+    app.store.add_person("Sara", "owner")
+    jonas = app.store.add_person("Jonas", "adult")
+    closed, gone = app.ask(jonas), app.ask(jonas, SCRIPT, {})
+    assert answered(app, closed, False)[0] == "denied"
+
+    def refusal(number: int) -> tuple[int, str]:
+        reply = app.control.post(f"/api/control/approvals/{number}", json={"approve": True})
+        return reply.status_code, reply.json()["detail"]
+
+    assert refusal(closed)[0] == 409
+    # A request goes with a person it names. The answer is the same as for one that never was.
+    assert app.control.delete(f"/api/control/people/{jonas.id}").is_success
+    assert refusal(gone) == refusal(1)
+    assert refusal(gone)[0] == 404
+    assert shown(app) == [] and app.home.calls == []
+
+
 def test_the_delivery_settings_are_what_the_app_expects(app: App) -> None:
     phone = app.phone(app.store.add_person("Sara", "owner"))
     own = {"mode": "own", "start": "21:30", "end": "06:45"}

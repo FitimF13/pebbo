@@ -146,7 +146,12 @@ test('has a text for every reason the core gives for a request that became inval
     ...returned('def ended(', 'await self._run('),
     ...returned('def _changed(', 'def _pairing_stands('),
     ...[...storage!.matchAll(/status = 'invalid', outcome = '(\w+)'/g)].map(([, code]) => code!),
+    ...[...(service! + storage!).matchAll(/_close\([^)]*"invalid"[^)]*"(\w+)"\)/g)].map(([, code]) => code!),
+    // Returned by its name.
+    ...(/return NOT_APPROVABLE$/m.test(service!) ? [/^NOT_APPROVABLE = "(.*)"$/m.exec(service!)![1]!] : []),
   ]);
+  expect(codes).toContain('voice');
+  expect(codes).toContain('not approvable');
   expect([...codes].sort()).toEqual(Object.keys(texts.invalid).sort());
   expect(Object.keys(MESSAGES.en.approvals.invalid)).toEqual(Object.keys(texts.invalid));
 });
@@ -155,14 +160,14 @@ test.each(['de', 'en'] as const)('says in %s why a request became invalid, in th
   const { approvals } = MESSAGES[language];
   const codes = Object.keys(approvals.invalid);
   // A later core can send others, also ones that every object has.
-  const later = ['', 'not approvable', 'constructor'];
+  const later = ['', 'a later reason', 'constructor'];
   const core = coreWith(door, ...[...codes, ...later].map((code, index) => closed({ ...door, id: index + 1 }, 'invalid', code)));
   await open('approvals', language);
   const list = within(screen.getByRole('region', { name: approvals.recent }));
   for (const code of codes) expect(list.getByText(approvals.invalid[code]!)).toBeDefined();
   expect(list.getAllByText(approvals.results.invalid)).toHaveLength(later.length);
   expect(list.getAllByText(approvals.states.invalid)).toHaveLength(codes.length + later.length);
-  expect(document.body.textContent).not.toMatch(/approvable|constructor|Jonas|Haustür/);
+  expect(document.body.textContent).not.toMatch(/a later reason|constructor|Jonas|Haustür/);
 
   core.answers[`POST /approvals/${door.id}`] = () => closed(door, 'invalid', 'routine');
   look();
@@ -171,6 +176,12 @@ test.each(['de', 'en'] as const)('says in %s why a request became invalid, in th
   await wait();
   expect(details().textContent).toContain(approvals.invalid.routine);
   expect(document.querySelector('.notice')!.textContent).toContain(approvals.invalid.routine);
+});
+
+test('the end of a routine does not promise that the step asks again', () => {
+  // Resuming a paused routine approves it anew and can cover the step, and a deleted one never runs.
+  expect(texts.invalid.routine).toMatch(/fortzusetzen gibt sie neu frei\. Ob der Schritt dann wieder fragt, hängt von der Routine ab\.$/);
+  expect(MESSAGES.en.approvals.invalid.routine).toMatch(/approves it anew\. Whether the step then asks again depends on the routine\.$/);
 });
 
 test('a reason or a kind of device this page does not know shows as the core named it', async () => {
@@ -570,7 +581,9 @@ describe('without a clear answer', () => {
     for (const fail of lose) fail();
     await wait();
     expect(alerts()).toEqual([expect.stringContaining(approvals.unclear), expect.stringContaining(approvals.unclear)]);
-    expect(new Set(alerts()).size).toBe(2);
+    const name = (request: AppApproval, number: number) => approvals.name(number, createFormat(language).time(request.created_at));
+    // Each can be closed by itself, and the button says which one it closes.
+    for (const area of [name(door, 1), name(script, 2)]) expect(button(`${common.dismiss}: ${area}`)).toBeDefined();
     expect(screen.getAllByRole('link', { name: routines.toApprovals }).length).toBeGreaterThanOrEqual(2);
 
     core.store({ ...door, status: 'executing', can_approve: false, can_deny: false });
@@ -581,7 +594,6 @@ describe('without a clear answer', () => {
     core.store(closed(script, 'failed', 'interrupted'));
     await wait(4100);
     expect(alerts()).toEqual([]);
-    const name = (request: AppApproval, number: number) => approvals.name(number, createFormat(language).time(request.created_at));
     expect(said.filter((text) => /: (Freigegeben|Approved)/.test(text))).toEqual([
       `${name(door, 1)}: ${approvals.results.executing}`,
       `${name(door, 1)}: ${approvals.results.done}`,
@@ -590,7 +602,6 @@ describe('without a clear answer', () => {
     expect(said.join(' ') + document.body.textContent).not.toMatch(/Jonas|Haustür|zuhause/);
     expect(joined(said).filter(wakesPebbo)).toEqual([]);
     expect(core.sent()).toHaveLength(2);
-    expect(common.dismiss).toBeDefined();
   });
 
   test.each([
@@ -611,6 +622,10 @@ describe('without a clear answer', () => {
     expect(alerts()).toEqual([expect.stringContaining(texts.vanished)]);
     expect(details().textContent).toContain(texts.vanished);
     expect(document.body.textContent).not.toMatch(/nichts ausgeführt|Freigabe gibt es nicht/);
+    // Nothing of the old request shows again, and nothing invites to repeat it.
+    expect(document.body.textContent).not.toMatch(/Jonas|Haustür|zuhause|sichert das Zuhause/);
+    expect(within(details()).getAllByRole('button').map((each) => each.textContent)).toEqual([texts.close]);
+    expect([texts.vanished, MESSAGES.en.approvals.vanished].join()).not.toMatch(/nochmal|erneut|neu fragen|again/);
     await wait(20_000);
     expect(alerts()).toHaveLength(1);
   });
@@ -912,5 +927,126 @@ describe('a held step of a routine', () => {
     expect(details().textContent).not.toContain(approvals.once);
     look(script);
     expect(details().textContent).toContain(approvals.once);
+  });
+});
+
+describe('outside the details', () => {
+  const link = () => screen.getAllByRole('link', { name: MESSAGES.de.routines.toApprovals })[0]!;
+  const title = () => screen.getByRole('heading', { level: 1 });
+
+  test('the focus on the hint goes to the title when the last request runs out', async () => {
+    const core = coreWith({ ...door, expires_at: seconds + 2 });
+    await open('people');
+    link().focus();
+    const asked = core.calls.length;
+    await wait(2500);
+    expect(screen.queryByRole('link', { name: MESSAGES.de.routines.toApprovals })).toBeNull();
+    // By the clock alone, before any refresh.
+    expect(core.calls).toHaveLength(asked);
+    expect(document.activeElement).toBe(title());
+  });
+
+  test('the hint that goes takes no focus from anything else', async () => {
+    coreWith({ ...door, expires_at: seconds + 2 });
+    await open('people');
+    link().focus();
+    const other = screen.getAllByRole('button').find((each) => each !== document.activeElement)!;
+    other.focus();
+    await wait(2500);
+    expect(document.activeElement).toBe(other);
+  });
+
+  /** A yes without an answer, then a look at `section`. The core learns the result later. */
+  async function unclear(section: Section) {
+    const core = coreWith(door);
+    core.answers[`POST /approvals/${door.id}`] = refuse(500);
+    const view = await open();
+    look();
+    await settle();
+    press(texts.approve);
+    await wait();
+    view.rerender(page(section));
+    await wait();
+    const alert = screen.getByRole('alert');
+    return { alert, comes: () => core.store(closed(door, 'done', 'done')) };
+  }
+
+  test.each(['button', 'a'])('the focus in a warning (%s) goes to the title when the result comes in another section', async (control) => {
+    const { alert, comes } = await unclear('people');
+    alert.querySelector<HTMLElement>(control)!.focus();
+    expect(alert.contains(document.activeElement)).toBe(true);
+    comes();
+    await wait(4100);
+    expect(alerts()).toEqual([]);
+    expect(document.activeElement).toBe(title());
+  });
+
+  test('the focus in a warning goes to the request when the result comes beside its details', async () => {
+    const { alert, comes } = await unclear('approvals');
+    alert.querySelector('button')!.focus();
+    comes();
+    await wait(4100);
+    expect(alerts()).toEqual([]);
+    expect(document.activeElement).toBe(details());
+  });
+});
+
+test('the result of one request stays in view when another one follows, and goes after its own time', async () => {
+  coreWith(door, script);
+  await open();
+  const shown = () => document.querySelector('.notice')!.textContent;
+  for (const request of [door, script]) {
+    look(request);
+    await settle();
+    press(texts.approve);
+    await wait();
+  }
+  const name = (request: AppApproval, number: number) => texts.name(number, createFormat('de').time(request.created_at));
+  const [first, second] = [`${name(door, 1)}: ${texts.results.done}`, `${name(script, 2)}: ${texts.results.done}`];
+  expect(shown()).toBe(first + second);
+  // Only what is new is read out.
+  expect(document.querySelector('.notice')!.getAttribute('aria-atomic')).toBe('false');
+  await wait(4500);
+  expect(shown()).toBe(second);
+  await wait(1000);
+  expect(shown()).toBe('');
+});
+
+describe('what moves the buttons from above locks them', () => {
+  const locked = () => yes()!.getAttribute('aria-disabled');
+
+  test('a new voice that introduced itself', async () => {
+    const core = coreWith(door);
+    await open();
+    look();
+    await settle();
+    expect(locked()).toBe('false');
+    core.answers['/voice-claims'] = [{ id: 5, claimed_name: 'Mia', person_id: null, created_at: seconds, outdated: false }];
+    await wait(3300);
+    expect(screen.getByText(/Eine neue Stimme/)).toBeDefined();
+    expect(locked()).toBe('true');
+    fireEvent.click(yes()!);
+    expect(core.sent()).toEqual([]);
+    await settle();
+    expect(locked()).toBe('false');
+  });
+
+  test('the note at another request that its answer is unclear', async () => {
+    const core = coreWith(door, script);
+    let lose = () => {};
+    core.answers[`POST /approvals/${door.id}`] = () => new Promise((_, fail) => (lose = () => fail(new TypeError('lost'))));
+    await open();
+    look();
+    await settle();
+    press(texts.approve);
+    look(script);
+    await settle();
+    expect(locked()).toBe('false');
+    lose();
+    await wait();
+    expect(screen.getByText(texts.unclearRow)).toBeDefined();
+    expect(locked()).toBe('true');
+    fireEvent.click(yes()!);
+    expect(core.sent()).toHaveLength(1);
   });
 });

@@ -1,5 +1,6 @@
 import type { AppApproval, ApprovalPerson, ApprovalTarget } from '@pebbo/contracts';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { focusSectionTitle } from '../focus';
 import { errorMessage, useI18n, type Messages } from '../i18n';
 import { addressOf } from '../route';
 import { exact, isRounded, resultOf, stateOf, textFor, visible, type ShownState } from './approvalState';
@@ -48,15 +49,23 @@ export function ApprovalNotice({ approvals: { current, resource }, here, silent 
   const newest = waiting.reduce<AppApproval | undefined>((last, next) => (last && last.created_at >= next.created_at ? last : next), undefined);
   const unknown = resource.loadError !== undefined && !silent && !here;
   const text = waiting.length > 0 ? t.approvals.waiting(waiting.length) : unknown ? t.approvals.waitingUnknown : '';
+  const linked = text !== '' && !here;
+  // The link goes with the last request, also by the clock alone. React reports no blur then.
+  const focused = useRef(false);
+  useLayoutEffect(() => {
+    if (linked || !focused.current) return;
+    focused.current = false;
+    if (!document.activeElement || document.activeElement === document.body) focusSectionTitle();
+  }, [linked]);
   return (
-    <div className={text && !here ? 'request approval-notice' : 'visually-hidden'}>
+    <div className={linked ? 'request approval-notice' : 'visually-hidden'}>
       {/* It stays on the page, because screen readers miss a region that is only just added. */}
       <p role="status">
         {/* A new element for a new request, so it is read out also when the number stays the same. */}
         <span key={newest?.id ?? 0}>{text}</span>
       </p>
-      {text && !here && (
-        <a className="button" href={addressOf('approvals')}>
+      {linked && (
+        <a className="button" href={addressOf('approvals')} onFocus={() => (focused.current = true)} onBlur={() => (focused.current = false)}>
           {t.routines.toApprovals}
         </a>
       )}
@@ -88,16 +97,23 @@ export function ApprovalProblems({ approvals: { problems, nameOf, dismiss }, her
 }
 
 /** Requests for an approval: which ones wait, one of them in detail with yes and no, and what became of the others. */
-export function Approvals({ approvals }: { approvals: ApprovalsState }) {
+export function Approvals({ approvals, above }: { approvals: ApprovalsState; above: string }) {
   const { t } = useI18n();
   return (
     <Panel area={t.control.sections.approvals.label} resource={approvals.resource}>
-      {(requests) => <Requests requests={requests} approvals={approvals} />}
+      {(requests) => <Requests requests={requests} approvals={approvals} above={above} />}
     </Panel>
   );
 }
 
-function Requests({ requests, approvals }: { requests: AppApproval[]; approvals: ApprovalsState }) {
+interface RequestsProps {
+  requests: AppApproval[];
+  approvals: ApprovalsState;
+  /** Changes when something above this section comes, goes or changes. */
+  above: string;
+}
+
+function Requests({ requests, approvals, above }: RequestsProps) {
   const { t, format } = useI18n();
   const { holdFocus } = useShell();
   const [chosen, setChosen] = useState<number>();
@@ -107,6 +123,7 @@ function Requests({ requests, approvals }: { requests: AppApproval[]; approvals:
     .filter(({ status }) => status === 'pending' || status === 'executing')
     .sort((a, b) => a.expires_at - b.expires_at || a.id - b.id);
   const closed = requests.filter((request) => !open.includes(request));
+  const isUnclear = (id: number) => approvals.problems.get(id)?.kind === 'unclear';
 
   const toggle = (id: number) => {
     opener.current = document.activeElement;
@@ -136,7 +153,7 @@ function Requests({ requests, approvals }: { requests: AppApproval[]; approvals:
                 request={request}
                 name={approvals.nameOf(request.id)}
                 meta={t.approvals.until(format.time(request.expires_at))}
-                result={approvals.problems.get(request.id)?.kind === 'unclear' ? t.approvals.unclearRow : undefined}
+                result={isUnclear(request.id) ? t.approvals.unclearRow : undefined}
                 actions={
                   <ActionButton
                     label={t.approvals.look}
@@ -156,7 +173,7 @@ function Requests({ requests, approvals }: { requests: AppApproval[]; approvals:
           id={chosen}
           request={requests.find((request) => request.id === chosen)}
           approvals={approvals}
-          place={open.map(({ id }) => id).join()}
+          place={JSON.stringify([above, open.map((request) => [request.id, stateOf(request), isUnclear(request.id)])])}
           onClose={close}
         />
       )}
@@ -206,7 +223,7 @@ interface DetailsProps {
   /** Missing once the core no longer has it. */
   request: AppApproval | undefined;
   approvals: ApprovalsState;
-  /** Changes when the list above changes, which may move this. */
+  /** Changes when something above changes, which may move this. */
   place: string;
   onClose(): void;
 }

@@ -118,7 +118,7 @@ export function useApprovals(): ApprovalsState {
           const answer = await approvalsApi.decide(id, approve);
           setAnswers((now) => new Map(now).set(id, answer));
           setAnnounced((now) => new Set(now).add(id));
-          announce(`${nameOf(id)}: ${resultOf(answer, t)}`);
+          announce(`${nameOf(id)}: ${resultOf(answer, t)}`, id);
         } catch (error) {
           blocked.current.add(id);
           let kind: Problem['kind'] = error instanceof DecisionUnclear ? 'unclear' : 'refused';
@@ -143,7 +143,6 @@ export function useApprovals(): ApprovalsState {
   // After a problem, the core still knows what became of the request, perhaps only much later.
   useEffect(() => {
     if (!current) return;
-    const news: string[] = [];
     let next = problems;
     for (const [id, problem] of problems) {
       if (sending.has(id)) continue;
@@ -154,15 +153,19 @@ export function useApprovals(): ApprovalsState {
       }
       const state = stateOf(request);
       if (state === 'pending' || state === problem.said) continue;
-      news.push(`${nameOf(id)}: ${resultOf(request, t)}`);
+      announce(`${nameOf(id)}: ${resultOf(request, t)}`, id);
       // A call that still runs has another result to come. That the core refused stays true.
       const settled = problem.kind === 'unclear' && state !== 'executing';
       next = settled ? without(next, id) : withPart(next, id, { said: state, hidden: problem.hidden || problem.kind === 'unclear' });
       setAnnounced((now) => new Set(now).add(id));
     }
-    if (next !== problems) setProblems(next);
-    if (news.length > 0) announce(news.join(' '));
-  }, [announce, current, nameOf, problems, sending, t]);
+    if (next === problems) return;
+    // Someone may be on a button or a link of a message that goes now.
+    const gone = [...problems].filter(([id, { hidden }]) => !hidden && (next.get(id)?.hidden ?? true));
+    const settleFocus = holdFocus({ from: gone.find(([, { place }]) => place?.isConnected)?.[1].place });
+    setProblems(next);
+    settleFocus();
+  }, [announce, current, holdFocus, nameOf, problems, sending, t]);
 
   const renew = useCallback((id: number) => {
     blocked.current.delete(id);
