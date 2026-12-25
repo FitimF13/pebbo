@@ -27,8 +27,13 @@ from collections.abc import Iterator
 
 from pebbo.voice.speech_text import clean_for_speech
 
-# Where the voice splits an answer too: "Okay... abgesagt!" and "Okay… Abgesagt!" are one sentence.
-SENTENCE_END = re.compile(r"(?:(?<=[!?])|(?<=\.)(?<!\.\.)|(?<=\.\.)(?!\s+[a-zäöü]))\s+")
+# Common abbreviations, whose dot ends no sentence.
+_ABBREVIATION = r"\b(?:(?:dr|prof|hr|fr|st|mrs?|ms|ca)\.|z\.(?:\s?b\.)?)"
+# The voice does not begin a sentence with a small letter either: "Okay... abgesagt!" is one.
+_SENTENCE_END = re.compile(r"(?<=[.!?])(?!\s+[a-zäöü])\s+")
+_FULL_STOP = re.compile(r"(?<=[.!?])\s+")
+# After "am 13." or "bei Dr." the sentence may go on. "Um 18:30." ends one.
+_MAY_GO_ON = re.compile(rf"(?:(?<![\d:])\d+\.|{_ABBREVIATION})$", re.IGNORECASE)
 
 # How the calendar tool's confirmation of a deletion begins.
 APPOINTMENT_DELETED = "Termin gelöscht:"
@@ -45,28 +50,34 @@ _ENTRY = r"\b\w*(?:termine?|einträge?|eintrag|erinnerung(?:en)?)\b"
 _ENTRY_EN = r"\b(?:appointments?|events?|entry|entries|reminders?)\b"
 # "..., dass du abgesagt hast" is about somebody else.
 _NOT_PEBBO = r"(?!\s+(?:zu|hast|hat|habt|haben|hatte|hatten|hattest|wird|werden)\b)"
-# Within one sentence, also past the dot of "am 13. Januar".
-_WITHIN = r"(?:[^.!?]|(?<=\d)\.){0,60}?\b"
+# Within one sentence, also past the dot of "am 13. Januar" and "bei Dr. Meier".
+_INSIDE = rf"(?:{_ABBREVIATION}|[^.!?]|(?<=\d)\.)"
+_WITHIN = rf"{_INSIDE}{{0,90}}?\b"
 _WITHIN_EN = (
     r"(?:,?\s+(?!(?:you|your|they|their|he|his|she|her|we|be|if|when|a|an|the|far)\b)[\w'’]+){0,3},?\s+"
 )
-_CLAUSE = r"[,;:]\s|\s[–—-]\s|(?:\.{2,}|…)\s*"
+_MONTHS = r"(?:jan|feb|mär|apr|mai|jun|jul|aug|sep|okt|nov|dez)"
+# "Das kostet 13. Der Termin ..." may be two sentences, "am 13. Januar" and "am 13. um neun" are not.
+_CLAUSE = (
+    r"[,;:]\s|\s[–—-]\s|(?:\.{2,}|…)\s*"
+    rf"|(?<=\d)\.\s+(?=(?-i:[A-ZÄÖÜ]))(?!(?i:{_MONTHS}))"
+)
 # At the beginning or after another part of the sentence: "Super, abgesagt!"
 _CLAUSE_BEGINS = rf"(?:^|{_CLAUSE})\W*"
 _CLAUSE_OVER = r"(?=\s*(?:[.!,;:…–—]|$))"
-# A word of a short confirmation, also "13." and "18:30".
-_HEADWORD = r"(?:\d+[.:]\d+|\d+\.|[\w«»\"'’-]+)\s+"
+# A word of a short confirmation, also "13.", "18:30" and "Dr.".
+_HEADWORD = rf"(?:{_ABBREVIATION}|\d+[.:]\d+|\d+\.|[\w«»\"'’-]+)\s+"
 _CANCELLATIONS = [
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
         # "Ich habe das Training abgesagt", "Hab ich storniert". Not "Ich habe gehört, sie ist gestrichen".
-        rf"\bhab(?:e|['’]?s)?\b(?:{_WITHIN}{_CANCELLED}|(?:(?!\b(?:ist|sind)\b)[^.!?]){{0,60}}?\b{_REMOVED}){_NOT_PEBBO}",
+        rf"\bhab(?:e|['’]?s)?\b(?:{_WITHIN}{_CANCELLED}|(?:(?!\b(?:ist|sind)\b){_INSIDE}){{0,90}}?\b{_REMOVED}){_NOT_PEBBO}",
         # "Das Training ist jetzt abgesagt", "wurde storniert"
         rf"\b(?:ist|sind|wurde|wurden)\b{_WITHIN}{_CANCELLED}{_NOT_PEBBO}",
         # "Die Erinnerung wurde entfernt", "Den Termin am 13. Januar mit Anna gelöscht"
         rf"{_ENTRY}{_WITHIN}(?:{_CANCELLED}|{_REMOVED}){_NOT_PEBBO}",
         # "Abgesagt!", "Super, Training abgesagt."
-        rf"{_CLAUSE_BEGINS}(?:(?!(?:du|er|sie|wir|ihr|hast|hat|habt|haben|wird|werden)\b){_HEADWORD}){{0,7}}"
+        rf"{_CLAUSE_BEGINS}(?:(?!(?:du|er|sie|wir|ihr|hast|hat|habt|haben|wird|werden)\b){_HEADWORD}){{0,12}}"
         rf"{_CANCELLED}{_CLAUSE_OVER}",
         # "Sure, deleted it.", "Training cancelled.". Not "Your sister cancelled" or "Anna has cancelled".
         rf"{_CLAUSE_BEGINS}(?:(?!(?:you|he|she|they|we|who|some\w+|every\w+|my|your|his|her|their|our|the|has|had|have)\b)"
@@ -249,6 +260,21 @@ _WORD = re.compile(r"[^\W_]")
 _CLAUSE_END = re.compile(r"(?:[,:–—]|\s-)\s*$")
 
 
+def sentences(answer: str, end: re.Pattern[str] = _SENTENCE_END) -> list[str]:
+    """The sentences of an answer, each to be judged on its own.
+
+    What follows a date or an abbreviation stays with it, even where the voice makes a cut: half
+    a claim such as "Januar entfernt." would not be recognised. If in doubt two sentences are one.
+    """
+    whole: list[str] = []
+    for part in end.split(answer.strip()):
+        if whole and _MAY_GO_ON.search(whole[-1]):
+            whole[-1] += f" {part}"
+        else:
+            whole.append(part)
+    return whole
+
+
 def claims_action(sentence: str) -> bool:
     """Whether a sentence claims that Pebbo remembered, forgot or planned something, or that an entry
     is gone. The first may be true after an action that ran, the last is never the answer's to say."""
@@ -311,18 +337,18 @@ class HonestSpeech:
         """What may be said of a whole ``sentence``: all of it or nothing."""
         if self.is_allowed(sentence):
             return sentence
-        return "" if self._claims(sentence) else sentence
+        return "" if self._claims(clean_for_speech(sentence)) else sentence
 
     def drops_all(self, answer: str) -> bool:
         """Whether nothing is left to say of an answer that did say something, as the model wrote it."""
-        sentences = [s for s in SENTENCE_END.split(clean_for_speech(answer)) if _WORD.search(s)]
-        return bool(sentences) and not any(self.filter(sentence) for sentence in sentences)
+        said = [s for s in sentences(clean_for_speech(answer)) if _WORD.search(s)]
+        return bool(said) and not any(self.filter(sentence) for sentence in said)
 
     def speak(self, text: str) -> str:
         """What may be spoken of ``text``, as it is handed to speech synthesis piece by piece.
 
         ``text`` is a sentence, the first clause of one, or the rest after that clause. The
-        rest is judged together with its clause.
+        rest is judged together with its clause. So is what follows "am 13.", where Pipecat cuts too.
         """
         if self.is_allowed(text):
             return text
@@ -330,14 +356,13 @@ class HonestSpeech:
         spoken = clean_for_speech(text)
         whole = f"{clause} {spoken}" if clause else spoken
         drop = dropped or self._claims(whole)
-        if _CLAUSE_END.search(text):
+        if _CLAUSE_END.search(text) or _MAY_GO_ON.search(spoken):
             self._clause = (whole, drop)
         return "" if drop else text
 
     def _claims(self, text: str) -> bool:
-        text = clean_for_speech(text)
         return (
-            claims_cancellation(text)
+            any(claims_cancellation(part) for part in (text, *sentences(text, _FULL_STOP)))
             or claims_to_eat(text)
             or (claims_action(text) and not self._claims_allowed)
         )

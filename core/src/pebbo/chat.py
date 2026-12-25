@@ -45,7 +45,7 @@ from pebbo.voice.assistant import (
 )
 from pebbo.voice.brevity import shorten
 from pebbo.voice.emotion import EMOTIONS, split_emotion
-from pebbo.voice.honesty import SENTENCE_END, HonestSpeech
+from pebbo.voice.honesty import HonestSpeech, sentences
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speech_text import clean_for_speech
 from pebbo.voice.summary import withdraw_if_asked
@@ -136,7 +136,7 @@ def honest_answer(text: str, allowed: list[str]) -> str:
     repeated = {" ".join(sentence.split()).lower() for sentence in allowed}
     kept = [
         "" if " ".join(sentence.split()).lower() in repeated else speech.filter(sentence)
-        for sentence in SENTENCE_END.split(text.strip())
+        for sentence in sentences(text)
     ]
     return " ".join(sentence for sentence in kept if sentence).strip()
 

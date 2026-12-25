@@ -1,6 +1,7 @@
 """Cancellation through the built-in registry, with a fixed local clock."""
 
 import asyncio
+import re
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -16,11 +17,12 @@ from voice_stage import Stage
 from pebbo import clock
 from pebbo.app import create_app
 from pebbo.calendars.storage import CalendarEvent, CalendarView, calendar_book
-from pebbo.chat import ChatModel, NotPaired, TextChat
+from pebbo.chat import ChatModel, NotPaired, TextChat, honest_answer
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import Consent, ToolContext, ToolResult
 from pebbo.voice import assistant
+from pebbo.voice.first_words import FirstClauseAggregator
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.session import ConversationState
 
@@ -807,6 +809,23 @@ CLAIMS = [
     "Du hast recht, abgesagt!",
     "Du hast morgen einen freien Abend, Training abgesagt!",
     "You have a free evening, training cancelled!",
+    # The dot of a date or an abbreviation ends no sentence.
+    "Ich habe den Termin am 13. Januar entfernt.",
+    "Ich habe das Training am 13. Januar gestrichen.",
+    "Ich habe den Termin am 13. Januar um neun Uhr mit Anna und Tom gelöscht.",
+    "Ich habe den Termin am 13. Januar mit Anna im Café an der Ecke gelöscht.",
+    "Erledigt, Training am 13. Januar mit Anna im Café an der Ecke gelöscht.",
+    "Ich habe den Termin am 13. gelöscht.",
+    "Ich habe den Termin bei Dr. Meier gelöscht.",
+    "Ich habe den Termin bei Dr. Meier entfernt.",
+    "Ich habe das Training bei Prof. Dr. Meier am 13. Januar gestrichen.",
+    "Okay, Training mit Hr. Meier abgesagt.",
+    "Ich habe z. B. das Training abgesagt.",
+    # Here the number does end one, which excuses nothing in the next.
+    "Das kostet 13. Der Termin ist gelöscht.",
+    "Das kostet nicht 13. Der Termin ist gelöscht.",
+    "Ich habe das Training abgesagt am 13. Soll ich noch etwas tun?",
+    "Okay. abgesagt!",
 ]
 NO_CLAIMS = [
     "Ist das Training abgesagt?",
@@ -853,6 +872,10 @@ NO_CLAIMS = [
     "Ich habe den Termin nicht, wie gewünscht, gelöscht.",
     "Your sister has, as far as I know, cancelled.",
     "Anna has cancelled.",
+    "Du hast den Termin am 13. Januar abgesagt.",
+    "Deine Schwester hat bei Dr. Meier abgesagt.",
+    "Ich habe den Termin bei Dr. Meier am 13. Januar nicht gelöscht.",
+    "Dein Termin ist am 13. Der Bahnhof ist 500 Meter entfernt.",
     "She's cancelled her trip.",
     "Your sister cancelled.",
     "The appointment your sister cancelled was on Monday.",
@@ -893,14 +916,34 @@ EVERYDAY = [
 ]
 
 
+def spoken(answer: str) -> str:
+    """What the voice says of an answer that arrives letter by letter, cut as Pipecat cuts it."""
+
+    async def scene() -> str:
+        speech, aggregator = HonestSpeech(), FirstClauseAggregator(language="de")
+        pieces = [piece.text async for piece in aggregator.aggregate(answer)]
+        if rest := await aggregator.flush():
+            pieces.append(rest.text)
+        return " ".join(filter(None, map(speech.speak, pieces)))
+
+    return asyncio.run(scene())
+
+
 @pytest.mark.parametrize("claim", CLAIMS)
 def test_the_models_own_confirmation_of_a_cancellation_is_dropped(claim: str) -> None:
     speech = HonestSpeech()
     # An action that did run confirms only itself.
     speech.allow_claims(True)
     assert not speech.filter(claim) and not speech.speak(claim)
-    # The gate that replaces a dropped answer sees it the same way. It hears "Den Termin am 13." first.
-    assert speech.drops_all(claim) == ("13. " not in claim)
+    # The gate that replaces a dropped answer sees it the same way.
+    assert speech.drops_all(claim)
+    # The chat shows nothing of it. The voice may have begun the sentence, but never says the claim.
+    assert not honest_answer(claim, [])
+    assert not re.search(
+        r"abgesagt|storniert|gelöscht|gestrichen|entfernt|cancell?ed|deleted|removed|called off",
+        spoken(claim),
+        re.I,
+    )
 
 
 @pytest.mark.parametrize("sentence", NO_CLAIMS)
@@ -908,6 +951,7 @@ def test_questions_and_denials_about_a_cancellation_are_said(sentence: str) -> N
     speech = HonestSpeech()
     assert speech.filter(sentence) == speech.speak(sentence) == sentence
     assert not speech.drops_all(sentence)
+    assert honest_answer(sentence, []) == sentence
 
 
 @pytest.mark.parametrize("sentence", EVERYDAY)
@@ -915,6 +959,20 @@ def test_everyday_sentences_with_the_same_words_are_said(sentence: str) -> None:
     speech = HonestSpeech()
     assert speech.filter(sentence) == speech.speak(sentence) == sentence
     assert not speech.drops_all(sentence)
+    assert honest_answer(sentence, []) == spoken(sentence) == sentence
+
+
+def test_the_voice_says_what_goes_on_after_a_date_unless_it_is_a_claim() -> None:
+    for sentence in (
+        "Du hast den Termin am 13. Januar abgesagt.",
+        "Ich habe den Termin bei Dr. Meier am 13. Januar nicht gelöscht.",
+        "Dein Termin ist am 13. Januar um neun. Bis dann!",
+    ):
+        assert spoken(sentence) == sentence
+    assert (
+        spoken("Ich habe den Termin am 13. Januar entfernt. Bis dann!")
+        == "Ich habe den Termin am 13. Bis dann!"
+    )
 
 
 def test_a_claim_in_two_halves_and_a_reminder_registered_before_the_turn() -> None:
