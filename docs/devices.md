@@ -28,7 +28,7 @@ An N100 mini PC is too slow for the language model and speech recognition. It on
    ```
    Both steps remove the saved settings, also those of an earlier Pebbo image: the body then needs the Wi-Fi password and pairing again. If settings survive because only the program was written from the build folder, the firmware ignores every saved server and deletes it at the next start. The Wi-Fi and the pairing with the same core stay.
 4. **Wi-Fi.** On first start the body opens a hotspot named `Xiaozhi-XXXX`. Join it with a phone, open `http://192.168.4.1` and enter the home Wi-Fi. The core cannot be chosen there: the field for a server that the stock firmware shows under "Advanced" is hidden. The page belongs to a component that Pebbo does not change, so it still saves a server that someone sends to it directly. The body never uses that server and deletes it at the next start.
-5. **Pair it.** The body shows a six-digit code and says it once. Open the control centre, section **Geräte**, and enter the code. The body connects and Pebbo greets you. A body that was removed there goes quiet at once, soon restarts by itself (at the earliest two minutes after it was switched on) and shows a new code. Every body must also pair again after [a backup was restored](backup.md#restore-a-backup).
+5. **Pair it.** The body shows a six-digit code and says it once. Open the control centre, section **Geräte**, and enter the code. The body connects and Pebbo greets you. A body that was removed there goes quiet at once, soon restarts by itself (at the earliest two minutes after it was switched on) and shows a new code. Only a core that refuses the conversation as not allowed has this effect, never one that is off, busy or hangs up. Every body must also pair again after [a backup was restored](backup.md#restore-a-backup).
 6. **Talk.** Say "Hey Pebbo" as with the PC app. Pressing the cap mutes the microphones. A click on the BOX-3's boot button (left side, under the case) pauses and resumes listening. See [what the body shows](#what-the-body-shows).
 
 ## How it works
@@ -64,11 +64,12 @@ After a [restore](backup.md#old-answers-at-the-same-address), leave out `--pair`
 | Paused | Red, steady | Sleeping face and "Pause. Ich höre erst wieder zu, wenn du den Knopf drückst." |
 | Core or Wi-Fi out of reach | Lavender, breathing | The error with the address of the core |
 
-- **Pause:** a click on the boot button ends the conversation at once, also in the middle of a sentence. Nothing more is sent, and the microphones are switched off within 15 seconds. The pause lasts until the next click, also over a power cut. It is a function of the software. The mute button under the cap is separate and belongs to the BOX-3's own hardware; the firmware does not know its state and shows nothing for it.
+- **Pause:** a click on the boot button ends the conversation, also in the middle of a sentence. From the click on, no sound is sent, whatever the body is doing, and Pebbo stops talking with the end of the conversation. If it is just connecting to the core, light and screen can follow a few seconds later. The microphones are switched off within 15 seconds. The pause lasts until the next click, also over a power cut. During Wi-Fi setup, while the code is shown and until the core has answered for the first time after a start, a click changes nothing, because nothing would show the pause. It is a function of the software. The mute button under the cap is separate and belongs to the BOX-3's own hardware; the firmware does not know its state and shows nothing for it.
 - **Night:** from 22:00 to 07:00 the light has a quarter of its brightness and the screen 10 percent. The hours are fixed. The body takes the time from the core at every start and then counts on, so it notices a change to summer time only after a restart.
-- **Touch:** a tap on the screen makes Pebbo laugh for two seconds. It never starts or ends anything.
+- **Touch:** a tap on the screen makes Pebbo laugh for two seconds. While Pebbo speaks, a tap does nothing. It never starts or ends anything.
 - **Language:** the texts on the screen and the announcements of the body itself are German, also if the core's [speech language](running.md#speech-language) is English.
-- **Without the core:** the body tries again by itself, at first after two seconds, later every 30 seconds, and beeps only once. At start it asks at least once a minute until the core answers.
+- **Without the core:** the body tries again by itself. It waits two seconds at first, twice as long after each failure, and at most 30 seconds. The same holds if the core is busy or ends the conversation within 30 seconds. The body neither restarts nor loses its pairing over this. At start it asks at least once a minute until the core answers. It beeps for a missing core only at start; while it is running, only light and screen show it.
+- **If the core knows the body but refuses to talk,** for example because it was started without its voice, the body restarts once as if it had been removed. If that did not help, it keeps asking and restarts again after an hour at the earliest.
 - **Without the Wi-Fi at start:** if the body does not find its Wi-Fi within a minute after it was switched on, for example because the router starts more slowly after a power cut, it opens the setup hotspot. It then does not look for the saved Wi-Fi again. Switch it off and on once the Wi-Fi is back.
 
 ## What the firmware can reach
@@ -103,7 +104,7 @@ During Wi-Fi setup the body runs an open hotspot with a web page. Someone within
 - **For checking only:** with `--core http://127.0.0.1:8100` the image is called `pebbo-box-3-check.bin`. A body with it can reach nothing, also no core at home from older settings.
 - **Installing ESP-IDF:** Espressif's ESP-IDF Installation Manager sends usage data by default, among them the operating system and redacted error messages ([its own list](https://docs.espressif.com/projects/idf-im-ui/en/latest/general_info.html#privacy-and-data-collection)). Switch that off before installing: untick the box on the first page, or set `EIM_DO_NOT_TRACK=1` for the command line. Pebbo's build never starts the manager.
 
-**Last checked build** (2026-12-24, on Windows, for 127.0.0.1, nothing flashed), with the code that the simulator tests: about twelve minutes, the program fills 65 percent of its partition.
+**Last checked build** (2026-12-24, on Windows, for 127.0.0.1, nothing flashed): about twelve minutes, the program fills 65 percent of its partition.
 
 | Part | Bytes | SHA-256 |
 | --- | --- | --- |
@@ -111,25 +112,25 @@ During Wi-Fi setup the body runs an open hotspot with a web page. Someone within
 | Faces and font | 1,430,237 | `cfc66f53b19e5a11d5f4028b19aeb4d8d4d12bef2bcbe2aad14e6ac162575853` |
 | Image | 9,818,845 | `b0c17e730a38cf07a9905e023bb8e7e94064bcb41355938611d0a7da859be590` |
 
-This image was built once. Whether a build can be repeated was checked with the image before it, from the same pinned sources, components and settings: a second build in another new folder on the same computer gave exactly the same image, byte for byte. Other computers and systems were not compared. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.
+This image was built once. Whether a build can be repeated was checked with the image before it, from the same pinned sources, components and settings: a second build in another new folder on the same computer gave exactly the same image, byte for byte. Other computers and systems were not compared. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet. It is also older than the current code: the pause that counts from the click on, the growing waits and the stricter rule for a new code are not in it.
 
 ## The simulator
 
-[hardware/firmware/simulator/](../hardware/firmware/simulator/) builds a program for this computer from the same prepared sources as the image (decision 121): the firmware's application, protocol, audio path, HTTP and WebSocket clients, Pebbo's board code and the network guard run unchanged. The build stops if the sources are not the pinned commit with the current patch.
+[hardware/firmware/simulator/](../hardware/firmware/simulator/) builds a program for this computer from the same prepared sources as the image (decision 121): the firmware's application, protocol, audio path, HTTP and WebSocket clients, Pebbo's board code and the network guard run unchanged. The build stops if the sources are not the pinned commit with the current patch, if files were changed or added, or if the two components it compiles differ from `dependencies.lock`. It does not look at other folders that git ignores.
 
-These parts are fakes: ESP-IDF with its tasks, timers and saved settings, the display (it keeps names of faces and texts, no pixels), the lights (they keep the colours), the touch panel, the button, the sound chip, echo cancellation and voice detection, the conversion between sample rates, Wi-Fi and its setup page. Opus is the real library, in the build that PyAV brings along, not the one for the chip. The address of the core is given when the simulator starts instead of being compiled in. The clock runs 10 to 100 times faster where the body only waits. The simulator opens connections to the one port of its core on this computer and to nothing else, and reports every attempt.
+These parts are fakes: ESP-IDF with its tasks, timers and saved settings, the firmware's `Assets` (packed faces and font) and `SystemInfo` (memory and MAC address), the TCP connection below the network guard (`HostTcp` opens a loopback socket instead of the chip's `EspTcp`), the display (it keeps names of faces and texts, no pixels; `lcd_display.cc` does not run), the lights (they keep the colours), the touch panel, the button, the sound chip, echo cancellation and voice detection, the conversion between sample rates, Wi-Fi and its setup page. Opus is the real library, in the build that PyAV brings along, not the one for the chip. The few build settings that matter are set by hand in `sim_idf.h` instead of being taken from `sdkconfig.pebbo`, with a message style that needs no LVGL. The address of the core is given when the simulator starts instead of being compiled in. The clock runs 10 to 100 times faster where the body only waits. The simulator opens connections to the one port of its core on this computer and to nothing else, and reports every attempt.
 
-The tests in [test_firmware_simulator.py](../core/tests/test_firmware_simulator.py) connect it to the real core over loopback. Only speech recognition, the language model and the voice are replaced, and all sound is silence or a tone:
+The tests in [test_firmware_simulator.py](../core/tests/test_firmware_simulator.py) connect it to the real core over loopback. Only speech recognition, the language model and the voice are replaced, and all sound is silence or a tone. A core that is busy is imitated by the test. The last run (2026-12-25) had 36 cases on Windows 11, with a simulator built by `zig c++` 0.17.1 (clang 22.1.8, C++23, `-O1`). Linux and other compilers are untested, and CI skips these tests:
 
 | Area | What is tested |
 | --- | --- |
 | Pairing | Code on the screen, read out once, own token after pairing. A body that is removed while it talks or while it is off goes quiet, gets a new code and a new token, also after a backup was restored. An answer that was still on its way is not played |
 | Several bodies | Two bodies with their own tokens: sound, faces and texts reach only the one they are meant for, and removing one does not disturb the other |
-| Connection | Core off and on again, core started after the body, Wi-Fi lost, restart with a saved pairing, no Wi-Fi at start |
+| Connection | Core off for longer than two minutes and on again, core started after the body, Wi-Fi lost, restart with a saved pairing, no Wi-Fi at start, also for a body that is already paired. A core that is busy, hangs up or does not answer: growing waits, no restart, same pairing. A core without its voice |
 | Change of the core | An image for another core on the same flash: neither core sees the token of the other. Servers saved by another firmware or through the setup page are not used, also not for the first question right after the setup |
 | Sound | Opus in both directions, microphones on while Pebbo speaks |
-| Waking | The core wakes Pebbo and sets every face; the body has no wake word of its own |
-| Pause | No packet and no recorded sound during a pause, also after a restart and when the button is pressed while the core is still answering |
+| Waking | The core wakes Pebbo and sets every face. That the body has no wake word of its own follows from the setting `CONFIG_WAKE_WORD_DISABLED`, which a test of the build checks, not from the simulator |
+| Pause | No packet and no recorded sound during a pause, also after a restart, when the button is pressed while the core is still answering, and in the moment in which the body decides to connect. A click during the setup changes nothing |
 | Display, touch, light, night | Faces, messages, colours while listening, speaking, paused and without the core, a tap, a body without a touch panel, both edges of the night |
 | Errors | Broken messages and packets, a core that offers foreign firmware, servers, faces or announcements |
 | Network | HTTP, TCP, TLS, UDP, MQTT and WebSocket to anything but the core are refused |
@@ -141,6 +142,7 @@ See [development](development.md#body-simulator) for the commands.
 The simulator says nothing about the hardware. A target build shows that the image can be built, not that it runs. None of this has been tested yet:
 
 - The image starts on a BOX-3, with enough memory and stack in long use.
+- Everything in the firmware's `lcd_display.cc`: how faces, texts, the code and the pause really look. The simulator replaces this file.
 - The mute button really silences the microphones while the firmware runs. The simulator tests only the pause of the software.
 - The touch panel answers at one of its two addresses, and how the red circle below the screen behaves.
 - The light chain on IO39: order of the colours, brightness, all 27 lights.

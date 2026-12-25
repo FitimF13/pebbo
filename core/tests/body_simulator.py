@@ -166,8 +166,13 @@ class Body:
             if event["event"] == "connect" and not event["core"]
         ]
 
+    def log(self, text: str) -> list[str]:
+        """The lines of the firmware's log that contain this text."""
+        lines = [event["text"] for event in self.events if event["event"] == "log"]
+        return [line for line in lines if text in line]
+
     def logged(self, text: str) -> int:
-        return sum(text in event["text"] for event in self.events if event["event"] == "log")
+        return len(self.log(text))
 
     def setting(self, space: str, key: str) -> str | None:
         for line in self.flash.read_text(encoding="utf-8").splitlines():

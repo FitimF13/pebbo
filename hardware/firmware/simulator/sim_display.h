@@ -12,16 +12,13 @@ public:
         height_ = height;
     }
     void SetStatus(const char* status) override { Show(sim_box.status, status); }
-    void ShowNotification(const char* text, int) override { Show(sim_box.notification, text); }
-    void ShowNotification(const std::string& text, int) override { Show(sim_box.notification, text.c_str()); }
+    void ShowNotification(const char*, int) override {}
+    void ShowNotification(const std::string&, int) override {}
     bool SetEmotion(const char* emotion) override {
         Show(sim_box.face, emotion);
         return true;
     }
-    void SetChatMessage(const char* role, const char* content) override {
-        Show(sim_box.message_role, role);
-        Show(sim_box.message, content);
-    }
+    void SetChatMessage(const char*, const char* content) override { Show(sim_box.message, content); }
     void ClearChatMessages() override { Show(sim_box.message, ""); }
     void UpdateStatusBar(bool) override {}
     void SetPowerSaveMode(bool) override {}

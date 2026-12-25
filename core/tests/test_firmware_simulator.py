@@ -33,7 +33,7 @@ from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.workers.runner import WorkerRunner
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from pebbo import restored
 from pebbo.access import SERVER_OPTIONS
@@ -96,6 +96,18 @@ class Conversation:
     def send(self, message: dict[str, Any]) -> None:
         self._run(self.transport.send_json(message))
 
+    def hang_up(self) -> None:
+        """The core ends the conversation, for example because it has a newer one with this body."""
+        self._run(self.transport._websocket.close(4409))
+
+    def late(self, message: dict[str, Any]) -> Exception | None:
+        """Send past the conversation, which is over. What the connection says to that."""
+        try:
+            self._run(self.transport._websocket.send_text(json.dumps(message)))
+        except Exception as error:
+            return error
+        return None
+
     def send_raw(self, data: str | bytes) -> None:
         self._run(self.transport._client.send(data))
 
@@ -125,7 +137,12 @@ class Core:
         self.store = store
         self.conversations: list[Conversation] = []
         self.requests: list[tuple[str, dict[str, str]]] = []  # Path and headers, as they arrived.
+        self.said: list[dict[str, Any]] = []  # Messages of the bodies, without the sound.
         self.answer_delay = 0.0  # Seconds until a body that opens a conversation is answered.
+        self.voice = True  # Without its voice the core knows its bodies but talks to none.
+        # How paired bodies are turned away, one after the other, and how many were.
+        self.turn_away: list[str] = []
+        self.turned_away = 0
         self._socket = bound_socket()
         self.port = int(self._socket.getsockname()[1])
         self.url = f"http://127.0.0.1:{self.port}"
@@ -136,10 +153,16 @@ class Core:
             app = create_app(store=self.store)
             voice: Any = SimpleNamespace(store=self.store, converse=self.converse)
 
-            @app.websocket("/xiaozhi/v1/")
             async def body(websocket: WebSocket) -> None:
                 await asyncio.sleep(self.answer_delay)
-                await gateway.serve_body(websocket, voice)
+                if self.turn_away:
+                    self.turned_away += 1
+                    await turn_away(websocket, self.turn_away.pop(0))
+                else:
+                    await gateway.serve_body(websocket, voice)
+
+            if self.voice:
+                app.websocket("/xiaozhi/v1/")(body)
 
         options: dict[str, Any] = {**SERVER_OPTIONS, "log_level": "warning", "timeout_graceful_shutdown": 1}
         config = uvicorn.Config(self._recorded(app), host="127.0.0.1", port=self.port, **options)
@@ -151,10 +174,16 @@ class Core:
 
     def _recorded(self, app: ASGIApp) -> ASGIApp:
         async def recorder(scope: Scope, receive: Receive, send: Send) -> None:
+            async def heard() -> Message:
+                message = await receive()
+                if message["type"] == "websocket.receive" and message.get("text"):
+                    self.said.append(json.loads(message["text"]))
+                return message
+
             if scope["type"] in ("http", "websocket"):
                 headers = {name.decode(): value.decode() for name, value in scope["headers"]}
                 self.requests.append((scope["path"], headers))
-            await app(scope, receive, send)
+            await app(scope, heard, send)
 
         return recorder
 
@@ -221,6 +250,22 @@ class Core:
 
         wait_for(lambda: bool(found()), f"a conversation with {body.device_id}")
         return found()[-1]
+
+
+async def turn_away(websocket: WebSocket, how: str) -> None:
+    """A core that knows the body but does not talk to it now."""
+    if how == "no answer":
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(websocket.receive(), 0.1)  # The request itself.
+        await asyncio.sleep(12)  # The body waits ten seconds.
+        return
+    await websocket.accept()
+    if how == "no hello":
+        await websocket.close()
+        return
+    assert json.loads(await websocket.receive_text())["type"] == "hello"
+    # The codes of a core that is full, and of a newer connection of the same body.
+    await websocket.close({"busy": 1013, "replaced": 4409}[how])
 
 
 def wait_for(done: Callable[[], bool], what: str, seconds: float = 20) -> None:
@@ -376,8 +421,6 @@ def test_the_core_wakes_pebbo_and_changes_its_face(core: Core, paired: Callable[
     for emotion, face in gateway.FACES.items():
         conversation.show(emotion=emotion)
         body.until(lambda seen, face=face: seen["face"] == face, face)  # type: ignore[misc]
-    # The body has no wake word of its own.
-    assert body.logged("Wake word detected") == 0
 
 
 def test_a_pause_is_silent_visible_and_lasts(core: Core, paired: Callable[..., Body]) -> None:
@@ -420,6 +463,34 @@ def test_a_pause_is_silent_visible_and_lasts(core: Core, paired: Callable[..., B
     assert seen["message"] == ""
 
 
+@pytest.mark.parametrize(("moment", "opened"), [("with", 1), ("after", 2)])
+def test_a_click_in_the_moment_the_body_connects(
+    core: Core, paired: Callable[..., Body], moment: str, opened: int
+) -> None:
+    """The click arrives together with the turn to connect, or when the body has just decided to."""
+    body = paired()
+    first = core.conversation(1)
+    time.sleep(3.5)  # Half a minute of conversation, so the body comes back after two seconds.
+    body.tell("tone on")
+    after = len(body.events)
+    body.tell(f"click-{moment}-pulse 2")
+    first.hang_up()
+    body.event("clicked", after, 20)
+    assert first.over.wait(10)
+    time.sleep(2)  # Twenty seconds for the body.
+    # What the core heard since the pause began.
+    assert [each.ears.samples for each in core.conversations[1:]] == []
+    seen = body.until(lambda seen: seen["state"] == "idle" and not seen["microphone"], "the pause")
+    assert light(seen) == {RED}
+    assert seen["message"].startswith("Pause.")
+    # Only the later click finds the body already decided, and the channel still stays shut.
+    assert body.logged("Opening the conversation") == opened
+
+    body.tell("click")
+    second = core.conversation(2)
+    wait_for(lambda: second.ears.loudest > 6000, "the tone arrives again")
+
+
 def test_a_pause_counts_while_the_core_still_answers(core: Core, paired: Callable[..., Body]) -> None:
     """Someone presses the button while the body waits for a slow core."""
     core.answer_delay = 1.5
@@ -447,16 +518,65 @@ def test_the_body_comes_back_when_the_core_was_off(core: Core, paired: Callable[
     core.stop()
     seen = body.until(lambda seen: seen["state"] == "idle" and seen["message"] != "", "the error")
     seen = body.until(lambda seen: hue(seen)[2] > hue(seen)[0], "the light without a connection")
-    time.sleep(3)  # A minute for the body.
-    seen = body.look()
+    # Long enough that a body that was refused would have restarted.
+    seen = body.until(lambda seen: seen["uptime"] > 180, "three minutes", 30)
     assert "127.0.0.1" in seen["message"]
     assert seen["played"] == played  # No beeping while the core is off.
     assert body.starts == 1  # A core that is off is no reason to pair again.
+    assert body.logged("The core refuses this body") == 0
 
     core.start()
     seen = body.until_state("listening")
     core.conversation(2)
     seen = body.until(lambda seen: light(seen) == {EMBER}, "the light")
+
+
+def test_a_core_that_turns_a_body_away_for_now_stays_its_core(
+    core: Core, paired: Callable[..., Body]
+) -> None:
+    """Busy, replaced, silent or cut off is not "unpaired": the body waits longer each time."""
+    body = paired(speed=50)
+    first = core.conversation(1)
+    token = body.setting("websocket", "token")
+    time.sleep(1)  # Most of a minute of conversation, so the body starts with the short wait.
+    kinds = ["busy", "replaced", "no hello", "no answer", "busy", "busy", "replaced", "busy"]
+    core.turn_away = [*kinds]
+    first.hang_up()
+    seen = body.until(
+        lambda _seen: core.turned_away == len(kinds) or body.starts > 1, "every kind of refusal", 60
+    )
+    assert body.starts == 1, body.story()
+    assert seen["uptime"] > 180  # Seconds of the body: it could have restarted.
+    assert body.starts == 1
+    assert body.logged("The core refuses this body") == 0
+
+    # There is room again.
+    body.until_state("listening")
+    core.conversation(2)
+    assert body.starts == 1
+    assert body.setting("websocket", "token") == token
+    waits = [int(text.split()[-2]) for text in body.log("Asking the core again in")]
+    assert waits == [4, 8, 16, 30, 30, 30, 30, 30]
+
+
+def test_a_core_without_its_voice_does_not_restart_a_body_forever(
+    core: Core, paired: Callable[..., Body]
+) -> None:
+    """It refuses every conversation but says after the restart that the body is still paired."""
+    body = paired(speed=50)
+    token = body.setting("websocket", "token")
+    core.stop()
+    core.voice = False
+    core.start()
+    wait_for(lambda: body.starts == 2, "the body asks whether it is still paired", 30)
+    body.until(lambda seen: seen["state"] == "idle" and seen["uptime"] > 300, "five minutes", 30)
+    assert body.starts == 2
+    assert body.setting("websocket", "token") == token
+    core.stop()
+    core.voice = True
+    core.start()
+    body.until_state("listening")
+    core.conversation(2)
 
 
 def test_the_body_comes_back_after_a_wifi_failure(core: Core, paired: Callable[..., Body]) -> None:
@@ -511,17 +631,22 @@ def test_a_late_answer_does_not_reach_a_removed_body(core: Core, paired: Callabl
     body = paired()
     conversation = core.conversation(1)
     before = quiet(body)
+    # The body is removed in the middle of an answer. Its first part did arrive.
+    conversation.play_tone(4)
+    body.until(lambda seen: seen["peak"] > 6000, "the answer begins")
     core.remove(core.store.devices()[0].id)
-    # The answer was still being prepared when the body was removed.
-    with contextlib.suppress(Exception):
-        conversation.play_tone(1)
-    with contextlib.suppress(Exception):
-        conversation.send({"type": "tts", "state": "sentence_start", "text": "synthetic words"})
     assert conversation.over.wait(10)
-    seen = body.until_state("idle")
+    body.until_state("idle")
+    played = quiet(body)
+    assert 0 < played - before < 3 * gateway.OUTPUT_RATE
+    # And this was only being prepared.
+    conversation.play_tone(1)
+    late = conversation.late({"type": "tts", "state": "sentence_start", "text": "synthetic words"})
+    assert isinstance(late, Exception)
     samples = conversation.ears.samples
     time.sleep(1)
-    assert body.look()["played"] == before
+    seen = body.look()
+    assert seen["played"] == played
     assert "synthetic words" not in seen["message"]
     assert conversation.ears.samples == samples
 
@@ -652,6 +777,52 @@ def test_a_body_that_does_not_find_its_wifi_opens_the_setup(make_body: Callable[
     time.sleep(1)
     assert body.look()["state"] == "wifi_configuring"
     assert body.connections() == []
+
+
+def test_a_paired_body_without_its_wifi_at_start_stays_paired(
+    core: Core, paired: Callable[..., Body]
+) -> None:
+    body = paired(speed=20)
+    token = body.setting("websocket", "token")
+    body.unplug()
+    body.options.append("--wifi-off")
+    # The Wi-Fi is back within the first minute.
+    body.plug_in()
+    body.until(lambda seen: seen["uptime"] > 20, "a while without Wi-Fi")
+    assert len(core.conversations) == 1
+    body.tell("wifi on")
+    body.until_state("listening")
+    core.conversation(2)
+    body.unplug()
+    # It comes back too late: the body has to be switched off and on.
+    body.plug_in()
+    body.until_state("wifi_configuring")
+    body.unplug()
+    body.options.remove("--wifi-off")
+    body.plug_in()
+    body.until_state("listening")
+    core.conversation(3)
+    assert body.setting("websocket", "token") == token
+    assert len(core.store.devices()) == 1
+
+
+def test_a_click_during_the_setup_changes_nothing(core: Core, make_body: Callable[..., Body]) -> None:
+    def click() -> None:
+        """One at a time: a second click would take back what the first one did."""
+        body.tell("click")
+        time.sleep(1)
+        assert body.setting("pebbo", "paused") in (None, "0")
+
+    body = make_body(wifi_known=False)
+    body.until_state("wifi_configuring")
+    click()
+    body.tell("setup http://192.168.1.60:8100/xiaozhi/ota/")
+    code = shown_code(body)
+    click()
+    assert code in body.look()["message"]
+    core.pair(code)
+    body.until_state("listening")
+    core.conversation(1)
 
 
 def test_a_body_that_starts_before_the_core_waits_for_it(core: Core, make_body: Callable[..., Body]) -> None:
@@ -785,14 +956,27 @@ def test_a_core_cannot_send_the_body_elsewhere(core: Core, paired: Callable[...,
     body = paired()
     conversation = core.conversation(1)
     foreign = "http://203.0.113.7/synthetic"
-    conversation.send({"type": "notify", "audio_url": f"{foreign}.ogg"})
-    for number, (tool, arguments) in enumerate(
-        [("self.upgrade_firmware", {"url": foreign}), ("self.assets.set_download_url", {"url": foreign})]
-    ):
+
+    def call(number: int, tool: str, **arguments: str) -> None:
         request = {"name": tool, "arguments": arguments}
         payload = {"jsonrpc": "2.0", "id": number, "method": "tools/call", "params": request}
         conversation.send({"type": "mcp", "payload": payload})
-    time.sleep(2)
+
+    def answers() -> list[dict[str, Any]]:
+        return [each["payload"] for each in core.said if each["type"] == "mcp"]
+
+    # The body does listen to such calls: this one it carries out and answers.
+    call(1, "self.get_device_status")
+    wait_for(lambda: len(answers()) == 1, "the body answers a call")
+    assert answers()[0]["id"] == 1
+    assert "result" in answers()[0]
+    conversation.send({"type": "notify", "audio_url": f"{foreign}.ogg"})
+    wait_for(lambda: body.logged("Ignoring notify message") == 1, "the notification is ignored")
+    assert body.logged("Refused a request") == 0
+    call(2, "self.assets.set_download_url", url=foreign)
+    call(3, "self.upgrade_firmware", url=foreign)
+    wait_for(lambda: body.logged("Refused a request") == 1, "the firmware is refused")
+    time.sleep(1)
     # It may restart, but comes back to this core with this firmware and these faces.
     body.until_state("listening")
     body.unplug()

@@ -25,12 +25,14 @@
 #include "touch_panel.h"
 
 #include <esp_log.h>
+#include <esp_system.h>
 #include <esp_lcd_panel_vendor.h>
 #include <driver/i2c_master.h>
 #include <driver/spi_common.h>
 #include <sys/time.h>
 #include <time.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <mutex>
@@ -63,10 +65,18 @@ constexpr int kNightStartHour = 22;
 constexpr int kNightEndHour = 7;
 constexpr int kNightBrightness = 10;
 constexpr int64_t kLaughMs = 2000;
+// Seconds before the next attempt to open the conversation. The first is doubled with every
+// attempt that failed. A conversation that did not last is a failed attempt, too.
+constexpr int kFirstWaitSeconds = 2;
+constexpr int kLongestWaitSeconds = 30;
+constexpr int kSteadySeconds = 30;
 // Attempts that the core refused before the body restarts and asks to be paired again, and
 // how long it must have been running, so that it never restarts in a quick loop.
 constexpr int kMaxRefusals = 3;
 constexpr int64_t kMinUptimeForRestartMs = 120 * 1000;
+// If a restart did not help, because the core says that the body is paired and still refuses
+// to talk, the next one waits longer.
+constexpr int64_t kMinUptimeForNextRestartMs = 60 * 60 * 1000;
 
 int64_t NowMs() { return esp_timer_get_time() / 1000; }
 
@@ -86,6 +96,11 @@ bool IsSettingUp(DeviceState state) {
     return state != kDeviceStateIdle && state != kDeviceStateConnecting &&
            state != kDeviceStateListening && state != kDeviceStateSpeaking &&
            state != kDeviceStateNotifying;
+}
+
+bool IsInConversation(DeviceState state) {
+    return state == kDeviceStateConnecting || state == kDeviceStateListening ||
+           state == kDeviceStateSpeaking;
 }
 
 // Pebbo's light: a warm glow like the concept, never the default red and green.
@@ -238,10 +253,11 @@ private:
     esp_timer_handle_t touch_timer_ = nullptr;
 
     // Used by the main task only.
-    bool paused_ = false;
     bool night_ = false;
-    bool attempting_ = false;       // A connection was started and has not led to listening yet.
-    unsigned connections_ = 0;      // Connections to the core before that attempt.
+    bool attempting_ = false;       // The conversation was opened, and it is not over yet.
+    bool has_talked_ = false;       // There was a conversation since the start.
+    unsigned refused_before_ = 0;   // Refusals of the core before that attempt.
+    int talk_seconds_ = 0;
     int idle_seconds_ = 0;
     int failures_ = 0;
     int refusals_ = 0;
@@ -288,7 +304,7 @@ private:
     void Pulse() {
         CheckNight();
         CheckListening();
-        Glow()->Show(paused_, failures_ >= 2, night_);
+        Glow()->Show(Application::GetInstance().IsPaused(), failures_ >= 2, night_);
     }
 
     void CheckNight() {
@@ -302,55 +318,91 @@ private:
         }
     }
 
-    // Opens the conversation again whenever Pebbo is idle, with a longer wait after failures
-    // so an unreachable core is not hammered.
+    // Opens the conversation again whenever Pebbo is idle, with a longer wait after each failure
+    // so a core that is busy or out of reach is not hammered.
     void CheckListening() {
         auto& app = Application::GetInstance();
         auto state = app.GetDeviceState();
-        if (state == kDeviceStateListening || state == kDeviceStateSpeaking) {
-            attempting_ = false;
-            failures_ = 0;
-            refusals_ = 0;
+        if (app.IsPaused()) {
+            if (IsInConversation(state)) {
+                app.EndConversation();
+            }
+            ForgetAttempts();
+            return;
         }
-        if (paused_ || state != kDeviceStateIdle) {
+        if (state == kDeviceStateListening || state == kDeviceStateSpeaking) {
+            has_talked_ = true;
+            refusals_ = 0;
+            if (++talk_seconds_ >= kSteadySeconds) {
+                failures_ = 0;
+            }
+        }
+        if (state != kDeviceStateIdle) {
             idle_seconds_ = 0;
             return;
         }
         if (attempting_) {
             attempting_ = false;
-            failures_++;
-            // The core answered but did not want to talk: this body is no longer paired.
-            // A core that is off says nothing about that.
-            refusals_ = CoreOnlyNetwork::Connections() == connections_ ? 0 : refusals_ + 1;
+            // Only a core that refuses the conversation itself says that this body is not
+            // paired. One that is off, busy or hangs up says nothing about that.
+            refusals_ = CoreOnlyNetwork::Refusals() == refused_before_ ? 0 : refusals_ + 1;
+            if (talk_seconds_ < kSteadySeconds) {
+                failures_++;
+                ESP_LOGI(TAG, "Asking the core again in %d s", Wait());
+            }
+            talk_seconds_ = 0;
         }
-        if (refusals_ >= kMaxRefusals && NowMs() >= kMinUptimeForRestartMs) {
+        if (refusals_ >= kMaxRefusals && NowMs() >= MinUptimeForRestart()) {
             ESP_LOGW(TAG, "The core refuses this body; restarting to be paired again");
             app.Reboot();
             return;
         }
-        // 2 s after becoming idle; after several failed attempts, 30 s between tries.
-        if (++idle_seconds_ < (failures_ < 4 ? 2 : 30)) {
+        if (++idle_seconds_ < Wait()) {
             return;
         }
         idle_seconds_ = 0;
         attempting_ = true;
-        connections_ = CoreOnlyNetwork::Connections();
+        refused_before_ = CoreOnlyNetwork::Refusals();
+        ESP_LOGI(TAG, "Opening the conversation");
         app.ToggleChatState();
     }
 
-    // In the main task.
-    void TogglePause() {
-        paused_ = !paused_;
-        Settings("pebbo", true).SetInt("paused", paused_);
+    int Wait() const {
+        int wait = kFirstWaitSeconds;
+        for (int i = 0; i < failures_ && wait < kLongestWaitSeconds; i++) {
+            wait *= 2;
+        }
+        return std::min(wait, kLongestWaitSeconds);
+    }
+
+    int64_t MinUptimeForRestart() const {
+        return has_talked_ || esp_reset_reason() != ESP_RST_SW ? kMinUptimeForRestartMs
+                                                               : kMinUptimeForNextRestartMs;
+    }
+
+    void ForgetAttempts() {
         attempting_ = false;
+        talk_seconds_ = 0;
         idle_seconds_ = 0;
         failures_ = 0;
         refusals_ = 0;
-        if (paused_) {
-            Application::GetInstance().EndConversation();
+    }
+
+    // In the task of the button. The pause itself counts at once, even if the main task is busy
+    // for a while; the rest follows there.
+    void TogglePause() {
+        auto& app = Application::GetInstance();
+        if (IsSettingUp(app.GetDeviceState())) {
+            return;  // Nothing would show the pause.
         }
-        display_->Pause(paused_);
-        Glow()->Show(paused_, false, night_);
+        bool paused = !app.IsPaused();
+        app.SetPaused(paused);
+        app.Schedule([this, paused]() {
+            Settings("pebbo", true).SetInt("paused", paused);
+            ForgetAttempts();
+            display_->Pause(paused);
+            Glow()->Show(paused, false, night_);
+        });
     }
 
     void CheckTouch() {
@@ -404,7 +456,7 @@ private:
                 return;
             }
             // A click pauses listening, the next one resumes it.
-            app.Schedule([this]() { TogglePause(); });
+            TogglePause();
         });
 
 #if CONFIG_USE_DEVICE_AEC
@@ -468,8 +520,9 @@ public:
         InitializeButtons();
         GetBacklight()->RestoreBrightness();
         touch_ = new TouchPanel(i2c_bus_);
-        paused_ = Settings("pebbo").GetInt("paused") != 0;
-        display_->StartPaused(paused_);
+        bool paused = Settings("pebbo").GetInt("paused") != 0;
+        Application::GetInstance().SetPaused(paused);
+        display_->StartPaused(paused);
         InitializeTimers();
     }
 

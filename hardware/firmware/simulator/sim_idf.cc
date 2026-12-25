@@ -247,7 +247,11 @@ struct TimerTask {
             }
             auto args = next->args;
             lock.unlock();
-            args.callback(args.arg);
+            if (std::string_view(args.name) == "pebbo_pulse") {
+                sim_pulse([&args] { args.callback(args.arg); });
+            } else {
+                args.callback(args.arg);
+            }
             lock.lock();
         }
     }
@@ -607,13 +611,14 @@ esp_err_t iot_button_delete(button_handle_t button) {
     delete button;
     return ESP_OK;
 }
+void sim_press(int event) {
+    if (boot_button != nullptr && boot_button->callbacks.contains(event)) {
+        auto [callback, data] = boot_button->callbacks[event];
+        callback(boot_button, data);
+    }
+}
 void sim_button(int event) {
-    sim_in_timer_task([event] {
-        if (boot_button != nullptr && boot_button->callbacks.contains(event)) {
-            auto [callback, data] = boot_button->callbacks[event];
-            callback(boot_button, data);
-        }
-    });
+    sim_in_timer_task([event] { sim_press(event); });
 }
 
 struct SimBus {
@@ -675,11 +680,7 @@ void BoxAudioCodec::EnableInput(bool enable) {
     sim_box.microphone_on = enable;
 }
 
-void BoxAudioCodec::EnableOutput(bool enable) {
-    AudioCodec::EnableOutput(enable);
-    std::lock_guard lock(sim_box.mutex);
-    sim_box.speaker_on = enable;
-}
+void BoxAudioCodec::EnableOutput(bool enable) { AudioCodec::EnableOutput(enable); }
 
 int BoxAudioCodec::Read(int16_t* samples, int count) {
     if (!input_enabled_) {
@@ -986,7 +987,6 @@ public:
         bool allowed = is_core(host, port);
         {
             std::lock_guard lock(sim_box.mutex);
-            sim_box.refused += allowed ? 0 : 1;
             allowed = allowed && sim_box.wifi;
         }
         socket_ = allowed ? sim_connect(host.c_str(), port) : -1;

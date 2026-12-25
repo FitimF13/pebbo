@@ -22,19 +22,18 @@ extern SimOptions sim_options;
 struct SimBox {
     std::mutex mutex;
     // Display.
-    std::string status, face, message, message_role, notification;
+    std::string status, face, message;
     bool panel_on = false;
     int backlight = 0;  // 0 to 1023.
     // Light, as the chain last showed it.
     std::vector<uint32_t> light;
     // Sound.
-    bool microphone_on = false, speaker_on = false, tone = false;
+    bool microphone_on = false, tone = false;
     long long heard = 0;   // Samples the firmware read from the microphone.
     long long played = 0;  // Samples it played,
     int peak = 0;          // and the loudest of them since the last look.
     // Network.
     bool wifi = true;
-    int refused = 0;  // Connection attempts to anything but the core.
     // Touch: a contact that was not read yet.
     bool touched = false;
 };
@@ -46,6 +45,9 @@ std::string sim_json(const std::string& text);
 // Runs in the task of the timers, as button and touch callbacks do.
 void sim_in_timer_task(std::function<void()> function);
 void sim_button(int event);
+void sim_press(int event);  // Only from that task.
+// Stands around the call of the board's timer that runs once a second.
+void sim_pulse(const std::function<void()>& pulse);
 void sim_wifi(bool on);
 // The setup page: someone enters the home network, and a server that the page did not ask for.
 void sim_wifi_setup(const std::string& server);

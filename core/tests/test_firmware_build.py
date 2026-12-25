@@ -160,11 +160,24 @@ def test_the_patch_leaves_no_way_to_choose_another_core() -> None:
         "if (!has_activation_code_ && !has_activation_challenge_) {",
     ]
     assert "+    config.show_ota_config = false;" in files["main/boards/common/wifi_board.cc"]
+    # The core hears "Hey Pebbo": the body has no wake word of its own.
+    settings = (FIRMWARE / "xiaozhi" / "sdkconfig.pebbo").read_text(encoding="utf-8")
+    assert "CONFIG_WAKE_WORD_DISABLED=y" in settings.splitlines()
     # What the board erases at start is written to the flash, not only forgotten until a restart.
     assert files["main/settings.cc"].count("+        dirty_ = true;") == 2
     socket = files["main/protocols/websocket_protocol.cc"]
     assert '-    std::string url = settings.GetString("url");' in socket
     assert "+    std::string url = CONFIG_OTA_URL;" in socket
+
+
+def test_only_a_refused_conversation_counts_as_a_refusal(
+    body: Callable[..., Callable[..., list[str]]],
+) -> None:
+    """The body asks to be paired again after some of these, so nothing else may count."""
+    run = body(f"http://{CORE}/xiaozhi/ota/")
+    asked = ["GET 101", "GET 403", "GET 500", "GET 503", "GET 404", "GET nothing", "POST 403", "GET 401"]
+    answers = [line for line in run(*(f"ask {each}" for each in asked)) if line != OPENS]
+    assert answers == [f"refusals {count}" for count in (0, 1, 1, 1, 1, 1, 1, 2)]
 
 
 def test_a_setting_without_effect_stops_the_build(builder: ModuleType) -> None:

@@ -80,7 +80,7 @@ index 8577324..5fa43fb 100644
  if(CONFIG_XIAOZHI_NETWORK_ETHERNET AND CONFIG_XIAOZHI_ETH_PHY_IP101)
      list(APPEND MAIN_PRIV_REQUIRES_EXTRA espressif__ip101)
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..921ee19 100644
+index 300a36c..05c468b 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -6,7 +6,6 @@
@@ -91,7 +91,23 @@ index 300a36c..921ee19 100644
  #include "settings.h"
  #include "system_info.h"
  #include "text_glyph_payload.h"
-@@ -212,8 +211,8 @@ void Application::Run() {
+@@ -61,7 +60,14 @@ Application::~Application() {
+     vEventGroupDelete(event_group_);
+ }
+ 
+-bool Application::SetDeviceState(DeviceState state) { return state_machine_.TransitionTo(state); }
++bool Application::SetDeviceState(DeviceState state) {
++    // Pebbo: every conversation passes through here, so none begins or goes on during a pause.
++    if (paused_ && (state == kDeviceStateConnecting || state == kDeviceStateListening ||
++                    state == kDeviceStateSpeaking)) {
++        state = kDeviceStateIdle;
++    }
++    return state_machine_.TransitionTo(state);
++}
+ 
+ void Application::Initialize() {
+     auto& board = Board::GetInstance();
+@@ -212,8 +218,8 @@ void Application::Run() {
                  StopNotification();
              }
              SetDeviceState(kDeviceStateIdle);
@@ -102,7 +118,17 @@ index 300a36c..921ee19 100644
          }
  
          if (bits & MAIN_EVENT_NETWORK_CONNECTED) {
-@@ -386,7 +385,8 @@ void Application::HandleActivationDoneEvent() {
+@@ -263,6 +269,9 @@ void Application::Run() {
+ 
+         if (bits & MAIN_EVENT_SEND_AUDIO) {
+             while (auto packet = audio_service_.PopPacketFromSendQueue()) {
++                if (paused_) {
++                    continue;  // Pebbo: recorded before the pause, but not sent any more.
++                }
+                 if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
+                     // Drop the remaining packets. Leaving them in the queue would
+                     // stall the Opus codec task (it waits for queue space), which in
+@@ -386,7 +395,8 @@ void Application::HandleActivationDoneEvent() {
      auto& board = Board::GetInstance();
      board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
  
@@ -112,7 +138,7 @@ index 300a36c..921ee19 100644
          Schedule([this]() {
              // Play the success sound to indicate the device is ready
              audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
-@@ -479,7 +479,8 @@ void Application::CheckAssetsVersion() {
+@@ -479,7 +489,8 @@ void Application::CheckAssetsVersion() {
  }
  
  void Application::CheckNewVersion() {
@@ -122,7 +148,7 @@ index 300a36c..921ee19 100644
      int retry_count = 0;
      int retry_delay = 10;  // Initial retry delay in seconds
  
-@@ -491,10 +492,6 @@ void Application::CheckNewVersion() {
+@@ -491,10 +502,6 @@ void Application::CheckNewVersion() {
          auto check = ota_->CheckVersion();
          if (!check) {
              retry_count++;
@@ -133,7 +159,7 @@ index 300a36c..921ee19 100644
  
              const auto& err = check.error();
              char error_message[160];
-@@ -513,17 +510,18 @@ void Application::CheckNewVersion() {
+@@ -513,17 +520,18 @@ void Application::CheckNewVersion() {
                  alert_message_length >= static_cast<int>(sizeof(buffer))) {
                  snprintf(buffer, sizeof(buffer), "%s", err.Message());
              }
@@ -156,7 +182,7 @@ index 300a36c..921ee19 100644
              continue;
          }
          retry_count = 0;
-@@ -574,14 +572,8 @@ void Application::InitializeProtocol() {
+@@ -574,14 +582,8 @@ void Application::InitializeProtocol() {
  
      display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
  
@@ -173,7 +199,7 @@ index 300a36c..921ee19 100644
  
      protocol_->OnConnected([this]() { DismissAlert(); });
  
-@@ -775,8 +767,17 @@ void Application::ShowActivationCode(const std::string& code, const std::string&
+@@ -775,8 +777,17 @@ void Application::ShowActivationCode(const std::string& code, const std::string&
           digit_sound{'6', Lang::Sounds::OGG_6}, digit_sound{'7', Lang::Sounds::OGG_7},
           digit_sound{'8', Lang::Sounds::OGG_8}, digit_sound{'9', Lang::Sounds::OGG_9}}};
  
@@ -192,10 +218,17 @@ index 300a36c..921ee19 100644
  
      for (const auto& digit : code) {
          auto it = std::find_if(digit_sounds.begin(), digit_sounds.end(),
-@@ -815,6 +816,17 @@ void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT
+@@ -815,6 +826,30 @@ void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT
  
  void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
  
++void Application::SetPaused(bool paused) {
++    paused_ = paused;
++    if (paused) {
++        EndConversation();
++    }
++}
++
 +void Application::EndConversation() {
 +    Schedule([this]() {
 +        if (protocol_) {
@@ -204,34 +237,95 @@ index 300a36c..921ee19 100644
 +        while (audio_service_.PopPacketFromSendQueue())
 +            ;
 +        audio_service_.ResetDecoder();
++        // Also if there was no channel yet: ContinueOpenAudioChannel() then opens none.
++        auto state = GetDeviceState();
++        if (state == kDeviceStateConnecting || state == kDeviceStateListening ||
++            state == kDeviceStateSpeaking) {
++            SetDeviceState(kDeviceStateIdle);
++        }
 +    });
 +}
 +
  void Application::HandleToggleChatEvent() {
      auto state = GetDeviceState();
  
+@@ -862,6 +897,10 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
+     if (GetDeviceState() != kDeviceStateConnecting) {
+         return;
+     }
++    if (paused_) {
++        SetDeviceState(kDeviceStateIdle);  // Pebbo: paused since then.
++        return;
++    }
+ 
+     // Switch to performance mode before connecting to reduce latency
+     auto& board = Board::GetInstance();
+@@ -933,7 +972,7 @@ void Application::HandleStopListeningEvent() {
+ }
+ 
+ void Application::HandleWakeWordDetectedEvent() {
+-    if (!protocol_) {
++    if (!protocol_ || paused_) {
+         return;
+     }
+ 
+@@ -998,6 +1037,10 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
+     if (GetDeviceState() != kDeviceStateConnecting) {
+         return;
+     }
++    if (paused_) {
++        SetDeviceState(kDeviceStateIdle);  // Pebbo: paused since then.
++        return;
++    }
+ 
+     // Switch to performance mode before connecting to reduce latency
+     auto& board = Board::GetInstance();
+@@ -1177,7 +1220,7 @@ void Application::HideStartupWakeWordHint() {
+ void Application::StartListeningAudio() {
+     // Runs in the main loop, either directly from HandleStateChangedEvent or
+     // deferred via MAIN_EVENT_PLAYBACK_DRAINED once the playback queue drains.
+-    if (GetDeviceState() != kDeviceStateListening) {
++    if (GetDeviceState() != kDeviceStateListening || paused_) {
+         return;
+     }
+ 
 diff --git a/main/application.h b/main/application.h
-index 866c2a7..31d036e 100644
+index 866c2a7..63e2dfd 100644
 --- a/main/application.h
 +++ b/main/application.h
-@@ -110,6 +110,12 @@ public:
+@@ -8,6 +8,7 @@
+ 
+ #include <string>
+ #include <mutex>
++#include <atomic>
+ #include <deque>
+ #include <memory>
+ #include <functional>
+@@ -110,6 +111,18 @@ public:
       */
      void StopListening();
  
 +    /**
-+     * Pebbo: end the conversation at once, whatever the device is doing in it (thread-safe).
-+     * No sound leaves the device after this until the next conversation.
++     * Pebbo: during a pause no conversation begins or goes on, whoever asks for it, and no
++     * recorded sound is sent. It counts from this call on (thread-safe).
++     */
++    void SetPaused(bool paused);
++    bool IsPaused() const { return paused_; }
++
++    /**
++     * Pebbo: end the conversation, whatever the device is doing in it (thread-safe).
 +     */
 +    void EndConversation();
 +
      void Reboot();
      void WakeWordInvoke(const std::string& wake_word);
      bool UpgradeFirmware(const std::string& url, const std::string& version = "");
-@@ -159,6 +165,7 @@ private:
+@@ -159,6 +172,8 @@ private:
      bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
      int clock_ticks_ = 0;
      TaskHandle_t activation_task_handle_ = nullptr;
 +    std::string announced_code_;  // Pebbo: the pairing code that was read out
++    std::atomic<bool> paused_ = false;  // Pebbo: see SetPaused()
  
  
      // Event handlers
@@ -296,10 +390,22 @@ index 253abfa..67fcded 100644
          return ESP_FAIL;
      }
 diff --git a/main/protocols/websocket_protocol.cc b/main/protocols/websocket_protocol.cc
-index 047805c..3f49a5b 100644
+index 047805c..3216eed 100644
 --- a/main/protocols/websocket_protocol.cc
 +++ b/main/protocols/websocket_protocol.cc
-@@ -78,7 +78,10 @@ void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
+@@ -14,7 +14,10 @@
+ 
+ WebsocketProtocol::WebsocketProtocol() { event_group_handle_ = xEventGroupCreate(); }
+ 
+-WebsocketProtocol::~WebsocketProtocol() { vEventGroupDelete(event_group_handle_); }
++WebsocketProtocol::~WebsocketProtocol() {
++    websocket_.reset();  // Pebbo: its end is still reported to the event group.
++    vEventGroupDelete(event_group_handle_);
++}
+ 
+ bool WebsocketProtocol::Start() {
+     // Only connect to server when audio channel is needed
+@@ -78,7 +81,10 @@ void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
  
  bool WebsocketProtocol::OpenAudioChannel() {
      Settings settings("websocket", false);
@@ -311,6 +417,54 @@ index 047805c..3f49a5b 100644
      std::string token = settings.GetString("token");
      int version = settings.GetInt("version");
      if (version != 0) {
+@@ -171,11 +177,14 @@ bool WebsocketProtocol::OpenAudioChannel() {
+ 
+     websocket_->OnDisconnected([this]() {
+         ESP_LOGI(TAG, "Websocket disconnected");
++        xEventGroupSetBits(event_group_handle_, WEBSOCKET_PROTOCOL_CLOSED_EVENT);
+         if (on_audio_channel_closed_ != nullptr) {
+             on_audio_channel_closed_();
+         }
+     });
+ 
++    xEventGroupClearBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT |
++                                                  WEBSOCKET_PROTOCOL_CLOSED_EVENT);
+     ESP_LOGI(TAG, "Connecting to websocket server: %s with version: %d", url.c_str(), version_);
+     if (auto connected = websocket_->Connect(url.c_str()); !connected) {
+         ESP_LOGE(TAG, "Failed to connect to websocket server: %s",
+@@ -190,13 +199,15 @@ bool WebsocketProtocol::OpenAudioChannel() {
+         return false;
+     }
+ 
+-    // Wait for server hello
+-    EventBits_t bits =
+-        xEventGroupWaitBits(event_group_handle_, WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT, pdTRUE,
+-                            pdFALSE, pdMS_TO_TICKS(10000));
++    // Wait for server hello. Pebbo: or for the core to hang up, for example because it is busy.
++    EventBits_t bits = xEventGroupWaitBits(
++        event_group_handle_,
++        WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT | WEBSOCKET_PROTOCOL_CLOSED_EVENT, pdTRUE, pdFALSE,
++        pdMS_TO_TICKS(10000));
+     if (!(bits & WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT)) {
+         ESP_LOGE(TAG, "Failed to receive server hello");
+-        SetError(Lang::Strings::SERVER_TIMEOUT);
++        SetError(bits & WEBSOCKET_PROTOCOL_CLOSED_EVENT ? Lang::Strings::SERVER_NOT_CONNECTED
++                                                        : Lang::Strings::SERVER_TIMEOUT);
+         return false;
+     }
+ 
+diff --git a/main/protocols/websocket_protocol.h b/main/protocols/websocket_protocol.h
+index 07acef8..330bf3b 100644
+--- a/main/protocols/websocket_protocol.h
++++ b/main/protocols/websocket_protocol.h
+@@ -9,6 +9,7 @@
+ #include <freertos/event_groups.h>
+ 
+ #define WEBSOCKET_PROTOCOL_SERVER_HELLO_EVENT (1 << 0)
++#define WEBSOCKET_PROTOCOL_CLOSED_EVENT (1 << 1)  // Pebbo
+ 
+ class WebsocketProtocol : public Protocol {
+ public:
 diff --git a/main/settings.cc b/main/settings.cc
 index 3b40622..aaaaf3d 100644
 --- a/main/settings.cc

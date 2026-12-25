@@ -20,8 +20,10 @@ public:
     // address at home is still not a server that anyone agreed to.
     static std::string CoreUrl() { return CONFIG_OTA_URL; }
 
-    // How often a connection to the core was made since the start.
-    static unsigned Connections();
+    // How often the core refused to open a conversation (401 or 403 instead of 101) since the
+    // start. It does that for a body that is not paired. Silence, another error or a conversation
+    // that it ends later does not count.
+    static unsigned Refusals();
 
     std::unique_ptr<Http> CreateHttp(int connect_id = -1) override;
     std::unique_ptr<Tcp> CreateTcp(int connect_id = -1) override;
