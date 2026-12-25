@@ -62,7 +62,7 @@ Rules are set in the control centre API. They are part of the owner's settings a
 ## Who approves
 
 - With `owner`, the owner approves: on their paired phone, or in the control centre.
-- With `confirm`, the person who asked confirms on their own paired phone, if they are the owner or an adult and the call uses their own permissions. Otherwise the owner approves: for children and colleagues, for someone without a paired phone, and for a call that runs with someone else's permissions.
+- With `confirm`, the person who asked confirms on their own paired phone, if they are the owner or an adult and the call uses their own permissions. Otherwise the owner approves: for children and colleagues, for someone without a paired phone that has [confirmed its pairing](phone.md#when-the-connection-breaks-off-while-pairing), and for a call that runs with someone else's permissions.
 - Only the person the request was meant for can approve it. The owner cannot confirm for an adult, but can turn the request down.
 - The person who asked, the intended approver and the owner can each end a waiting request. When the person who asked does it, the request counts as withdrawn, or as turned down if they were also the one to approve it.
 - Without an owner nobody can approve, and the call is refused.

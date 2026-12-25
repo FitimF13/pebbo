@@ -101,7 +101,7 @@ const DATA = {
     { id: 4, name: 'Test', board: 'esp-box-3', status: 'paired', online: false, last_seen_at: null },
     { id: 5, name: 'Test', board: 'esp-box-3', status: 'pending', online: false, last_seen_at: null },
   ],
-  '/phones': { phones: [{ id: 5, person_id: 1, name: LONG, created_at: 0, last_seen_at: null }], pairings: [{ id: 1, person_id: 1, seconds_left: 540 }, { id: 2, person_id: 1, seconds_left: 60 }], ended: [] },
+  '/phones': { phones: [{ id: 5, person_id: 1, name: LONG, created_at: 0, last_seen_at: null }], pairings: [{ id: 1, person_id: 1, seconds_left: 540 }, { id: 2, person_id: 1, seconds_left: 60 }], ended: [{ id: 3, person_id: 1, reason: 'unfinished' }] },
   '/integrations': [
     {
       id: 1,

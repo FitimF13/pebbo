@@ -143,7 +143,7 @@ class PhoneOut(BaseModel):
 class PhonesOut(BaseModel):
     phones: list[PhoneOut]
     pairings: list[PairingOut]
-    # The latest that ended since the core started. A phone never learns the reason.
+    # Those that ended in the last minutes, the latest one last. A phone never learns the reason.
     ended: list[EndedPairingOut]
 
 
@@ -311,8 +311,9 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
         )
         person = store.person(phone.person_id) if phone is not None else None
         if phone is None or person is None:
-            # The same whatever became of the code. Anyone on the home network can ask here, and
-            # must not learn whether a code exists or existed.
+            # The same answer whatever became of the code. Anyone on the home network can ask here,
+            # and must not be told whether a code exists or existed. How long the answer takes is
+            # not evened out: a wrong code is only written down while another one is open.
             raise HTTPException(
                 404, "Dieser Code stimmt nicht oder gilt nicht mehr. Erstelle im Kontrollzentrum einen neuen."
             )

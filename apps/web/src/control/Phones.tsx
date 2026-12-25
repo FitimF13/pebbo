@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { pairingLink, type NewPhonePairing, type PairingEnd, type PhonePairing } from '@pebbo/contracts';
+import { pairingLink, type EndedPhonePairing, type NewPhonePairing, type PairingEnd, type PhonePairing } from '@pebbo/contracts';
 import { useI18n } from '../i18n';
+import { Icon } from '../icons';
 import type { Person } from './api';
 import { seenText } from './Devices';
 import { focusIfLost } from '../focus';
@@ -8,12 +9,22 @@ import { ownerName } from './owner';
 import { phonesApi } from './phonesApi';
 import { QrCode } from './QrCode';
 import { useShell } from './shell';
-import { ActionButton, Badge, Entry, Field, Fill, FormCard, Panel, RemoveButton } from './ui';
+import { Badge, Entry, Field, Fill, FormCard, Panel, RemoveButton } from './ui';
 import { useResource } from './useResource';
 
 const REFRESH_MS = 3000;
 
 const minutes = (seconds: number) => Math.max(1, Math.ceil(seconds / 60));
+
+type End = Omit<EndedPhonePairing, 'reason'> & { reason: PairingEnd | 'gone' };
+
+const keyOf = (end: End) => `${end.id} ${end.reason}`;
+
+/** The ends worth a message: the latest of each person, without codes someone replaced on purpose elsewhere. */
+function worthSaying(ends: End[], shownHere: number | undefined): End[] {
+  const said = ends.filter((end) => end.reason !== 'replaced' || end.id === shownHere);
+  return said.filter((end, index) => !said.slice(index + 1).some((later) => later.person_id === end.person_id));
+}
 
 /** Pair phones with a code and a QR code, and remove paired phones. */
 export function Phones({ people }: { people: Person[] }) {
@@ -21,36 +32,62 @@ export function Phones({ people }: { people: Person[] }) {
   const phones = useResource(phonesApi.list, REFRESH_MS);
   /** The code this page shows. The core gives it out only once. */
   const [pairing, setPairing] = useState<NewPhonePairing>();
-  /** Why the last code shown here is over. The core says so, this page never works it out. */
-  const [ended, setEnded] = useState<PairingEnd | 'gone'>();
+  /** The number of the last code shown here, also when it is over. */
+  const [shownHere, setShownHere] = useState<number>();
+  /** The code shown here ended, and the core no longer knows why. */
+  const [gone, setGone] = useState<End>();
+  const [dismissed, setDismissed] = useState<string[]>([]);
   const [personId, setPersonId] = useState(people[0]?.id ?? 0);
-  const { announce } = useShell();
+  const { announce, holdFocus } = useShell();
   const personSelect = useRef<HTMLSelectElement>(null);
-  const wasShowing = useRef(false);
-  const showing = pairing !== undefined && ended === undefined;
+  const wasPairing = useRef(false);
 
   // The form is back in place of the code. The keyboard focus was on what is gone now.
   useEffect(() => {
-    if (wasShowing.current && !showing) focusIfLost(personSelect.current);
-    wasShowing.current = showing;
-  }, [showing]);
+    if (wasPairing.current && !pairing) focusIfLost(personSelect.current);
+    wasPairing.current = pairing !== undefined;
+  }, [pairing]);
 
   const { data, loadError } = phones;
   useEffect(() => {
     // Without news from the core, nothing is known about the code.
     if (!pairing || !data || loadError !== undefined || data.pairings.some((item) => item.id === pairing.id)) return;
-    const reason = data.ended.find((item) => item.id === pairing.id)?.reason;
-    // A code that was used can still turn out to be unfinished. After a restart, the core has
-    // forgotten the reason, and the one it gave before stays true.
-    setEnded((current) => reason ?? current ?? 'gone');
+    if (!data.ended.some((item) => item.id === pairing.id)) {
+      setGone({ id: pairing.id, person_id: pairing.person_id, reason: 'gone' });
+    }
+    setPairing(undefined);
   }, [pairing, data, loadError]);
 
-  // Said when it happens, not again when the language changes.
-  const said = useRef(ended);
+  const known = data && worthSaying(gone ? [...data.ended, gone] : data.ended, shownHere);
+  // The core names an end only for a while, so the messages go by themselves.
+  const ends = (known ?? []).filter((end) => !dismissed.includes(keyOf(end)) && people.some((person) => person.id === end.person_id));
+  const messages = [...new Set(ends.map((end) => end.reason))].map((reason) => {
+    const same = ends.filter((end) => end.reason === reason);
+    const names = same.map((end) => ownerName(people, end.person_id, t)).join(', ');
+    return { reason, names, keys: same.map(keyOf), text: t.phones.codeEnded[reason](names) };
+  });
+
+  // Said when it happens. What was over before this page was opened only stands there.
+  const said = useRef<Set<string>>(undefined);
   useEffect(() => {
-    if (ended && said.current !== ended) announce(t.phones.codeEnded[ended]);
-    said.current = ended;
-  }, [ended, announce, t]);
+    if (!data) return;
+    const before = said.current;
+    const fresh = messages.filter((message) => message.keys.some((key) => !before?.has(key)));
+    said.current = new Set([...(before ?? []), ...messages.flatMap((message) => message.keys)]);
+    if (before && fresh.length > 0) announce(fresh.map((message) => message.text).join(' '));
+  });
+
+  function endCode({ id, person_id }: PhonePairing) {
+    // Whoever ends a code here hears it once and needs no message about it.
+    setDismissed((before) => [...before, keyOf({ id, person_id, reason: 'cancelled' })]);
+    return phones.run(() => phonesApi.cancelPairing(id), t.phones.codeEnded.cancelled(ownerName(people, person_id, t)));
+  }
+
+  function dismiss(keys: string[]) {
+    const settleFocus = holdFocus();
+    setDismissed((before) => [...before, ...keys]);
+    settleFocus();
+  }
 
   async function createCode() {
     let created: NewPhonePairing | undefined;
@@ -60,7 +97,8 @@ export function Phones({ people }: { people: Person[] }) {
     // Shown only now that the list of open pairings knows it. Before, it would count as over.
     if (created) {
       setPairing(created);
-      setEnded(undefined);
+      setShownHere(created.id);
+      setGone(undefined);
     }
     return worked;
   }
@@ -99,10 +137,23 @@ export function Phones({ people }: { people: Person[] }) {
             <OpenCodes
               codes={data.pairings.filter((item) => item.id !== pairing?.id)}
               people={people}
-              onEnd={(id) => void phones.run(() => phonesApi.cancelPairing(id), t.phones.codeEnded.cancelled)}
+              onEnd={endCode}
             />
-            {ended && <p className={ended === 'used' ? 'message' : 'message message-notice'}>{t.phones.codeEnded[ended]}</p>}
-            {pairing && showing ? (
+            {messages.map(({ reason, names, keys, text }) => (
+              <div key={reason} className="message message-notice">
+                <Icon name="alert" />
+                <p>{text}</p>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={t.common.actionOn(t.common.dismiss, `${t.phones.endMessage}, ${names}`)}
+                  onClick={() => dismiss(keys)}
+                >
+                  <Icon name="close" />
+                </button>
+              </div>
+            ))}
+            {pairing ? (
               <OpenPairing
                 key={pairing.id}
                 pairing={pairing}
@@ -111,7 +162,7 @@ export function Phones({ people }: { people: Person[] }) {
                   loadError === undefined ? data.pairings.find((item) => item.id === pairing.id)?.seconds_left : undefined
                 }
                 // The code stays on the screen until the core has ended it.
-                onCancel={() => void phones.run(() => phonesApi.cancelPairing(pairing.id))}
+                onCancel={() => void endCode(pairing)}
               />
             ) : (
               <FormCard
@@ -142,7 +193,7 @@ export function Phones({ people }: { people: Person[] }) {
 interface OpenCodesProps {
   codes: PhonePairing[];
   people: Person[];
-  onEnd(id: number): void;
+  onEnd(code: PhonePairing): Promise<boolean>;
 }
 
 /** Codes that are still valid but not shown here, for example after the page was loaded again. */
@@ -157,7 +208,14 @@ function OpenCodes({ codes, people, onEnd }: OpenCodesProps) {
           <Entry
             key={code.id}
             title={t.phones.codeFor(person)}
-            actions={<ActionButton label={t.phones.endCode} item={person} onClick={() => onEnd(code.id)} />}
+            actions={
+              <RemoveButton
+                label={t.phones.endCode}
+                item={person}
+                question={t.phones.endCodeQuestion(person)}
+                onRemove={() => onEnd(code)}
+              />
+            }
           >
             <p className="entry-meta">
               {t.phones.validFor(minutes(code.seconds_left))} {t.phones.openHint}

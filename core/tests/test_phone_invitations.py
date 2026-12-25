@@ -230,6 +230,32 @@ def test_removing_a_person_ends_their_code(home: Home) -> None:
     assert home.open() == [] and home.pair(invitation["code"]).status_code == 404
 
 
+def test_trying_a_code_that_is_over_again_does_not_end_the_codes_of_others(home: Home) -> None:
+    # After a lost answer, someone taps "Pair" again and again with the code that is used up.
+    used, other = home.invite(home.sara), home.invite(home.alex)
+    use(home, used)
+    for _ in range(2 * phones.MAX_FAILED_ATTEMPTS):
+        assert home.pair(used["code"]).status_code == 404
+    assert home.open() == [other["id"]]
+    assert home.pair(other["code"]).status_code == 200
+
+
+def test_the_control_centre_hears_only_of_recent_ends(home: Home, clock: Clock) -> None:
+    invitation = home.invite(home.sara)
+    assert home.cancel(invitation["id"]) == 204
+    clock.is_set(24 * 3600)
+    assert home.reason(invitation["id"]) == "cancelled"
+    clock.passes(LIFE + 1)
+    assert home.listed()["ended"] == []
+
+
+def test_the_end_of_a_code_does_not_pass_to_the_next_person_with_that_number(home: Home) -> None:
+    home.cancel(home.invite(home.sara)["id"])
+    home.client.delete(f"/api/control/people/{home.sara}")
+    assert home.store.add_person("Tom", "adult").id == home.sara
+    assert home.listed()["ended"] == []
+
+
 # A pairing that breaks off --------------------------------------------------
 
 
@@ -249,8 +275,10 @@ def test_a_phone_that_never_got_its_access_does_not_stay_paired(
     assert home.me(token) == 401
     assert home.listed()["phones"] == [] and home.store.phones() == []
     assert home.pair(invitation["code"]).status_code == 404
-    if not restart:
-        assert home.reason(invitation["id"]) == "unfinished"
+    # A restarted core has forgotten the code, but not that a phone of this person is gone.
+    assert [(end["person_id"], end["reason"]) for end in home.listed()["ended"]] == [
+        (home.sara, "unfinished")
+    ]
 
 
 def test_the_first_request_with_its_access_completes_a_pairing(home: Home, clock: Clock) -> None:
@@ -259,9 +287,9 @@ def test_the_first_request_with_its_access_completes_a_pairing(home: Home, clock
     assert home.listed()["phones"][0]["last_seen_at"] is None  # Not confirmed yet.
 
     clock.passes(store_module.CONFIRM_SECONDS - 10)
-    assert home.me(token) == 200
-    clock.passes(30 * 24 * 3600)
     assert home.me(token) == 200 and home.reason(invitation["id"]) == "used"
+    clock.passes(30 * 24 * 3600)
+    assert home.me(token) == 200
     home.restart()
     clock.is_set(-3600)
     assert home.me(token) == 200 and len(home.listed()["phones"]) == 1

@@ -34,9 +34,11 @@ function mockPhones({ reachable = true } = {}) {
       return undefined;
     },
   });
-  function end(reason: PairingEnd) {
-    state.ended = [{ id: 11, person_id: 1, reason }];
-    state.pairings = state.pairings.filter((item) => item.id !== 11);
+  /** Like the core, which names the latest end last. */
+  function end(reason: PairingEnd, id = 11) {
+    const ending = [...state.pairings, ...state.ended].find((item) => item.id === id)!;
+    state.ended = [...state.ended.filter((item) => item.id !== id), { id, person_id: ending.person_id, reason }];
+    state.pairings = state.pairings.filter((item) => item.id !== id);
   }
   return Object.assign(core, { state, end });
 }
@@ -113,7 +115,7 @@ describe('a code that is over', () => {
       if (reason !== 'gone') core.state.ended = [...core.state.ended, { ...shown, reason }];
       await nextRefresh();
       expect(screen.queryByRole('group', { name: texts.phones.code })).toBeNull();
-      expect(screen.getAllByText(texts.phones.codeEnded[reason]).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(texts.phones.codeEnded[reason]('Alex')).length).toBeGreaterThan(0);
       expect(button(texts.phones.createCode)).toBeDefined();
       const created = core.calls.filter((call) => call.method === 'POST').length;
       await nextRefresh();
@@ -151,7 +153,7 @@ describe('a code that is over', () => {
     core.answers['/phones'] = answer;
     await nextRefresh();
     expect(codeShown()).toBe(false);
-    expect(screen.getAllByText(de.phones.codeEnded.restarted).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(de.phones.codeEnded.restarted('Alex')).length).toBeGreaterThan(0);
   });
 
   test('a phone that used it and was not heard from again is not paired', async () => {
@@ -162,20 +164,20 @@ describe('a code that is over', () => {
     core.end('used');
     core.state.phones.push({ id: 6, person_id: 1, name: 'Neues Handy', created_at: 2, last_seen_at: null });
     await nextRefresh();
-    expect(screen.getAllByText(de.phones.codeEnded.used).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(de.phones.codeEnded.used('Alex')).length).toBeGreaterThan(0);
     expect(screen.getByText('Neues Handy')).toBeDefined();
     expect(screen.getByText(de.phones.unconfirmed)).toBeDefined();
 
     core.end('unfinished');
     core.state.phones.pop();
     await nextRefresh();
-    expect(screen.getAllByText(de.phones.codeEnded.unfinished).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(de.phones.codeEnded.unfinished('Alex')).length).toBeGreaterThan(0);
     expect(screen.queryByText('Neues Handy')).toBeNull();
 
-    // The reason stays when the core has forgotten it.
+    // The message goes by itself when the core no longer names the end.
     core.state.ended = [];
     await nextRefresh();
-    expect(screen.queryByText(de.phones.codeEnded.gone)).toBeNull();
+    expect(document.querySelector('.panel .message')).toBeNull();
   });
 
   test('stays on the screen while the core could not end it', async () => {
@@ -199,9 +201,88 @@ test('after loading the page again, a code that is still open is named and can b
   expect(list.textContent).toContain('Code für Sara');
   expect(list.textContent).toContain('Gültig noch 2 Minuten.');
   expect(list.textContent).toContain('nur einmal');
-  press('Code beenden: Sara');
+  clickAndConfirm('Code beenden: Sara');
   await core.received('DELETE', '/phones/pairings/11');
   await waitFor(() => expect(screen.queryByRole('list', { name: 'Offene Kopplungscodes' })).toBeNull());
+});
+
+describe('what the core knows is said without the page that showed the code', () => {
+  test('a code that ends after the page was loaded again does not just vanish', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const core = mockPhones();
+    const first = renderPanel(<Phones people={people} />);
+    fireEvent.change(await screen.findByLabelText('Für'), { target: { value: '2' } });
+    await showCode();
+    first.unmount();
+    renderPanel(<Phones people={people} />);
+    await screen.findByRole('list', { name: 'Offene Kopplungscodes' });
+    core.end('locked');
+    await nextRefresh();
+    expect(screen.queryByRole('list', { name: 'Offene Kopplungscodes' })).toBeNull();
+    // On the page and in the notice that is read out.
+    expect(screen.getAllByText(/falsche Versuche.*Sara/)).toHaveLength(2);
+  });
+
+  test('a lost pairing is named also while a code for someone else is shown', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const core = mockPhones();
+    renderPanel(<Phones people={people} />);
+    fireEvent.change(await screen.findByLabelText('Für'), { target: { value: '2' } });
+    await showCode();
+    core.end('used');
+    core.state.phones.push({ id: 6, person_id: 2, name: 'Saras Handy', created_at: 2, last_seen_at: null });
+    await nextRefresh();
+    fireEvent.change(screen.getByLabelText('Für'), { target: { value: '1' } });
+    await showCode();
+    core.end('unfinished');
+    core.state.phones.pop();
+    await nextRefresh();
+    expect(codeShown()).toBe(true);
+    expect(screen.getAllByText(/Sara.*nicht gekoppelt/)).toHaveLength(2);
+  });
+
+  test('each reason is said once, and a message can be closed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const core = mockPhones();
+    core.state.ended = [{ id: 7, person_id: 2, reason: 'expired' }];
+    core.state.pairings = [{ id: 11, person_id: 1, seconds_left: 60 }, { id: 12, person_id: 2, seconds_left: 60 }];
+    renderPanel(<Phones people={people} />);
+    // What was over before stands there and is not read out.
+    expect(await screen.findAllByText(de.phones.codeEnded.expired('Sara'))).toHaveLength(1);
+    core.end('locked', 11);
+    core.end('locked', 12);
+    await nextRefresh();
+    expect(document.querySelectorAll('.panel .message')).toHaveLength(1);
+    expect(screen.getAllByText(de.phones.codeEnded.locked('Alex, Sara'))).toHaveLength(2);
+    press('Meldung schliessen: Ende des Kopplungscodes, Alex, Sara');
+    await nextRefresh();
+    expect(document.querySelector('.panel .message')).toBeNull();
+  });
+
+  test('a code replaced elsewhere is only news to the page that showed it', async () => {
+    const core = mockPhones();
+    core.state.ended = [{ id: 7, person_id: 2, reason: 'replaced' }];
+    core.state.pairings = [{ id: 11, person_id: 2, seconds_left: 60 }];
+    renderPanel(<Phones people={people} />);
+    await screen.findByRole('list', { name: 'Offene Kopplungscodes' });
+    expect(document.querySelector('.panel .message')).toBeNull();
+  });
+
+  test('after a restart nothing is left of a phone that had used the code but not confirmed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const core = mockPhones();
+    renderPanel(<Phones people={people} />);
+    fireEvent.change(await screen.findByLabelText('Für'), { target: { value: '2' } });
+    await showCode();
+    core.end('used');
+    await nextRefresh();
+    expect(screen.getAllByText(/Ein Handy hat den Kopplungscode.*benutzt\.$/).length).toBeGreaterThan(0);
+    // The core does not know the code any more, but it removed the phone and says so.
+    core.state.ended = [{ id: 99, person_id: 2, reason: 'unfinished' }];
+    await nextRefresh();
+    expect(screen.queryByText(/Ein Handy hat den Kopplungscode.*benutzt\.$/)).toBeNull();
+    expect(screen.getAllByText(/Sara.*nicht gekoppelt/)).toHaveLength(2);
+  });
 });
 
 test('removes a paired phone after asking', async () => {

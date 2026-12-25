@@ -77,7 +77,7 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
     // The field for a new token gets the focus too. It is empty then.
     ['integrations.token', integrations.newToken],
     // The focus goes back to such a button after "no".
-    ...[common.remove, common.delete, phones.unpair, instances.disconnect].map((action): [string, string] => [
+    ...[common.remove, common.delete, phones.unpair, phones.endCode, instances.disconnect].map((action): [string, string] => [
       `button.${action}`,
       `${actionOn(action, name)}, ${spoken.button}`,
     ]),
@@ -99,7 +99,7 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
         },
         calendar: calendarTexts,
         devices: { renamed: devices.renamed, paired: devices.paired, waiting: devices.waiting, question: devices.removeQuestion },
-        phones: { unpaired: phones.unpaired, over: phones.codeEnded, question: phones.unpairQuestion, code: phones.codeFor },
+        phones: { unpaired: phones.unpaired, over: phones.codeEnded, question: phones.unpairQuestion, endQuestion: phones.endCodeQuestion, code: phones.codeFor },
         integrations: {
           added: integrations.added,
           addedOnly: integrations.addedOnly,

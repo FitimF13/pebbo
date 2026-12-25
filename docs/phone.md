@@ -29,15 +29,15 @@ How it works:
 
 The core alone decides whether a code is valid and how long it still is (decision 163). The control centre shows the remaining time the core reports and asks again every three seconds. The clock of the browser or the phone plays no part.
 
-A code that is over never becomes valid again: not after a refresh, a lost connection or a restart, and not when the computer's clock is changed. The ten minutes are measured by the time that really passes. A clock set forward past the end can end a code early, a clock set back gives it no more time. If the core restarts, every open code ends, because the core cannot tell how long it was off.
+A code that is over never becomes valid again: not after a refresh, a lost connection or a restart, and not when the computer's clock is changed. The ten minutes are measured by the time that really passes. A clock set forward past the end can end a code early, a clock set back gives it no more time. There is one exception: if the computer sleeps and its clock is set back meanwhile, the time asleep may not count. The code then lasts longer, but never more than ten minutes in which the computer runs. If the core restarts, every open code ends, because the core cannot tell how long it was off.
 
-The control centre says in German or English why the code it showed is over, and has the form for a new one below. It never creates one by itself.
+The control centre says in German or English for whom a code was and why it is over, and has the form for a new one below. It never creates one by itself. The core names an end for ten minutes, so the message is there on every page of the control centre that is open or opened in that time, and goes by itself. It can be closed earlier. Only the latest end of each person is shown, and people with the same reason share one message.
 
 | Reason | Meaning |
 | --- | --- |
 | `used` | A phone used the code. |
 | `expired` | The ten minutes are over. |
-| `replaced` | There is a newer code for this person. |
+| `replaced` | There is a newer code for this person. Only the page that showed the earlier code says so. |
 | `locked` | Five wrong codes were entered. Every open code ended. |
 | `cancelled` | Someone ended it in the control centre. |
 | `restarted` | The core was restarted. |
@@ -45,13 +45,15 @@ The control centre says in German or English why the code it showed is over, and
 
 - **After loading the page again** the digits are gone, because the core gives them out only once. The control centre then names the person, the remaining time and **Code beenden** (**End code**).
 - **While the core does not answer** the code stays on the screen, with a note that it is not known whether it is still valid.
-- **The reasons** are kept in memory, the latest 50. After a restart the control centre can only say that an older code is no longer valid.
+- **The reasons** are kept in memory, at most the latest 50. After a restart the core names the codes that were open and the phones that had not confirmed their pairing. It no longer knows what ended before.
+- **Removing a person** ends their code as well, without a reason: there is nobody left to name.
+- **Trying a code again** that ended in the last ten minutes does not count as a wrong code, so someone who taps **Koppeln** several times after a lost answer does not end the codes of others. After that, or after a restart, it counts like any wrong code.
 
-The phone is told less: a code is wrong or no longer valid, in the same words whatever became of it. Before pairing, anyone on the home network can ask, and an exact reason would tell them that a code existed, or that someone is pairing a phone right now.
+The phone is told less: a code is wrong or no longer valid, in the same words whatever became of it, and no remaining time. Before pairing, anyone on the home network can ask, and an exact reason would tell them that a code existed, or that someone is pairing a phone right now. The core does not even out how long its answer takes, so someone who measures it exactly might still notice that a code is open. It does not help to guess the code.
 
 ### When the connection breaks off while pairing
 
-A pairing stands from the first request the phone makes with its token. The app makes it right after storing the token. Without it, the core removes the phone after two minutes, or when it restarts. Until then the control centre lists the phone as not confirmed yet.
+A pairing stands from the first request the phone makes with its token. The app makes it right after storing the token. Without it, the core removes the phone after two minutes, or when it restarts. Until then the control centre lists the phone as not confirmed yet, and the phone does not count as one to [confirm a request](approvals.md) on. If the core removes it, the control centre says for whom the pairing was not completed.
 
 | What got lost | What the app says | What is left |
 | --- | --- | --- |

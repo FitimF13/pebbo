@@ -199,11 +199,11 @@ def forget_voices_in(db: sqlite3.Connection) -> tuple[int, int]:
     return voices, db.execute("DELETE FROM voice_claims").rowcount
 
 
-def _claim_number() -> int:
-    """A number no earlier voice request, or pairing code, had.
+def _unused_number() -> int:
+    """A number that no earlier voice request and no earlier pairing code had.
 
-    A page or a late confirmation names a request only by its number, and SQLite would give the
-    number of a decided request to the next one. Drawn at random instead, as for approvals
+    A page or a late confirmation names them only by their number, and SQLite would give the
+    number of one that is over to the next one. Drawn at random instead, as for approvals
     (``pebbo.approvals.storage.new_id``), and small enough for JavaScript to read exactly.
     """
     return EARLIER_CLAIMS + secrets.randbelow(2**53 - EARLIER_CLAIMS)
@@ -241,10 +241,11 @@ class Store:
         # The voice requests rejected since the core started, with the person each one named.
         self._rejected_claims: dict[int, int | None] = {}
         self._memory_generations: dict[int, int] = {}
-        # Until when each open phone pairing lasts, and each phone that did not use its token yet
-        # with the pairing it came from, measured by ``steady``.
+        # Until when each open phone pairing lasts, measured by ``steady``.
         self._pairings_until: dict[int, float] = {}
-        self._unconfirmed_phones: dict[int, tuple[float, int]] = {}
+        # The phones that did not use their token yet.
+        self._unconfirmed_phones: dict[int, _Unconfirmed] = {}
+        # The latest pairings that ended, the last one at the end.
         self._ended_pairings: dict[int, EndedPairing] = {}
         # Before an introduction is transcribed we cannot know which name it will mention.
         self._people_revision = 0
@@ -358,6 +359,9 @@ class Store:
         with self._lock, self._db:
             self._delete_voice(person_id)
             self._db.execute("DELETE FROM people WHERE id = ?", (person_id,))
+            # The number can go to someone new, who has nothing to do with these.
+            for ended in [end for end in self._ended_pairings.values() if end.person_id == person_id]:
+                del self._ended_pairings[ended.id]
 
     def _person(self, row: sqlite3.Row) -> Person:
         """Call it with the lock held, so the row and the epoch belong together."""
@@ -438,7 +442,7 @@ class Store:
             if revision is not None and person is not None:
                 claimed_name = person.name
             claim = VoiceClaim(
-                _claim_number(), claimed_name.strip(), person.id if person else None, time.time()
+                _unused_number(), claimed_name.strip(), person.id if person else None, time.time()
             )
             self._db.execute(
                 "INSERT INTO voice_claims (id, claimed_name, person_id, embedding, created_at) "
@@ -942,11 +946,12 @@ class Store:
         until = steady() + expires_at - now
         with self._lock, self._db:
             self._end_overdue_pairings(now)
-            for row in self._db.execute("SELECT id FROM phone_pairings WHERE person_id = ?", (person_id,)):
-                self._end_pairing(row["id"], person_id, "replaced")
-            self._db.execute("DELETE FROM phone_pairings WHERE person_id = ?", (person_id,))
+            for row in self._db.execute(
+                "DELETE FROM phone_pairings WHERE person_id = ? RETURNING *", (person_id,)
+            ).fetchall():
+                self._end_pairing(row, "replaced")
             # A page names a pairing only by its number, so a number is not given out again.
-            number = _claim_number()
+            number = _unused_number()
             self._db.execute(
                 "INSERT INTO phone_pairings (id, person_id, code_hash, expires_at, created_at) "
                 "VALUES (?, ?, ?, ?, ?)",
@@ -971,9 +976,9 @@ class Store:
             ]
 
     def ended_phone_pairings(self) -> list[EndedPairing]:
-        """The latest pairings that ended since the core started, and why."""
+        """The pairings that ended in the last minutes, and why. The latest one is the last."""
         with self._lock:
-            return list(self._ended_pairings.values())
+            return self._recently_ended()
 
     def open_code_hashes(self, now: float | None = None) -> set[str]:
         now = time.time() if now is None else now
@@ -986,10 +991,10 @@ class Store:
         with self._lock, self._db:
             self._end_overdue_pairings(time.time())
             ended = self._db.execute(
-                "DELETE FROM phone_pairings WHERE id = ? RETURNING person_id", (pairing_id,)
+                "DELETE FROM phone_pairings WHERE id = ? RETURNING *", (pairing_id,)
             ).fetchall()
             for row in ended:
-                self._end_pairing(pairing_id, row["person_id"], "cancelled")
+                self._end_pairing(row, "cancelled")
         return bool(ended)
 
     def redeem_phone_pairing(
@@ -998,7 +1003,8 @@ class Store:
         """Exchange a pairing code once for a phone with its own token.
 
         A wrong code counts against every open pairing, and pairings with too many wrong
-        attempts end, so the six digits cannot be guessed.
+        attempts end, so the six digits cannot be guessed. A code that ended in the last minutes
+        is refused without counting: whoever tries it again after a lost answer guesses nothing.
 
         The phone has to use its token within ``CONFIRM_SECONDS`` (see ``touch_phone``). If the
         answer with the token got lost, nobody can, and the phone is removed again.
@@ -1010,12 +1016,14 @@ class Store:
                 "SELECT * FROM phone_pairings WHERE code_hash = ?", (code_hash,)
             ).fetchone()
             if row is None:
+                if any(ended.code_hash == code_hash for ended in self._recently_ended()):
+                    return None
                 self._db.execute("UPDATE phone_pairings SET failed_attempts = failed_attempts + 1")
                 for locked in self._db.execute(
-                    "DELETE FROM phone_pairings WHERE failed_attempts >= ? RETURNING id, person_id",
+                    "DELETE FROM phone_pairings WHERE failed_attempts >= ? RETURNING *",
                     (max_failed,),
                 ).fetchall():
-                    self._end_pairing(locked["id"], locked["person_id"], "locked")
+                    self._end_pairing(locked, "locked")
                 return None
             self._db.execute("DELETE FROM phone_pairings WHERE id = ?", (row["id"],))
             cursor = self._db.execute(
@@ -1024,17 +1032,24 @@ class Store:
                 (row["person_id"], name.strip() or "Handy", token_hash, now, now),
             )
             phone = self._db.execute("SELECT * FROM phones WHERE id = ?", (cursor.lastrowid,)).fetchone()
-            self._end_pairing(row["id"], row["person_id"], "used")
-            self._unconfirmed_phones[phone["id"]] = (steady() + CONFIRM_SECONDS, row["id"])
+            self._end_pairing(row, "used")
+            self._unconfirmed_phones[phone["id"]] = _Unconfirmed(steady() + CONFIRM_SECONDS, row["id"])
         return self._phone(phone)
 
-    def _end_pairing(self, pairing_id: int, person_id: int, reason: PairingEnd) -> None:
+    def _end_pairing(self, row: sqlite3.Row, reason: PairingEnd) -> None:
         """Remember why a pairing ended. The caller holds the lock and deletes the row."""
-        self._pairings_until.pop(pairing_id, None)
-        self._ended_pairings.pop(pairing_id, None)
-        self._ended_pairings[pairing_id] = EndedPairing(pairing_id, person_id, reason)
+        self._pairings_until.pop(row["id"], None)
+        self._remember_end(EndedPairing(row["id"], row["person_id"], reason, steady(), row["code_hash"]))
+
+    def _remember_end(self, ended: EndedPairing) -> None:
+        self._ended_pairings.pop(ended.id, None)
+        self._ended_pairings[ended.id] = ended
         while len(self._ended_pairings) > _ENDED_PAIRINGS_KEPT:
             del self._ended_pairings[next(iter(self._ended_pairings))]
+
+    def _recently_ended(self) -> list[EndedPairing]:
+        since = steady() - ENDED_KNOWN_SECONDS
+        return [ended for ended in self._ended_pairings.values() if ended.at > since]
 
     def _end_overdue_pairings(self, now: float) -> None:
         """End for good every pairing whose time is up. The caller holds the lock in a transaction.
@@ -1042,28 +1057,38 @@ class Store:
         Time is up when either the clock or the time that really passed says so. The clock also
         covers a computer that slept, during which the other measure can stand still.
         """
-        rows = self._db.execute("SELECT id, person_id, expires_at FROM phone_pairings").fetchall()
+        rows = self._db.execute("SELECT * FROM phone_pairings").fetchall()
         for row in rows:
             until = self._pairings_until.get(row["id"])
             if until is not None and until > steady() and row["expires_at"] > now:
                 continue
             self._db.execute("DELETE FROM phone_pairings WHERE id = ?", (row["id"],))
             from_before = until is None and row["expires_at"] > now
-            self._end_pairing(row["id"], row["person_id"], "restarted" if from_before else "expired")
+            self._end_pairing(row, "restarted" if from_before else "expired")
 
     def _end_unconfirmed_phones(self) -> None:
-        """Remove phones that never used their token in time. The caller holds the lock."""
+        """Remove phones that never used their token in time. The caller holds the lock.
+
+        After a restart these are all that did not use it before. Which pairing they came from is
+        forgotten then, so their end gets a number of its own.
+        """
         rows = self._db.execute("SELECT id, person_id FROM phones WHERE last_seen_at IS NULL").fetchall()
         for row in rows:
-            until, pairing_id = self._unconfirmed_phones.get(row["id"], (0.0, None))
-            if pairing_id is not None and until > steady():
+            waiting = self._unconfirmed_phones.get(row["id"])
+            if waiting is not None and waiting.until > steady():
                 continue
             self._db.execute("DELETE FROM phones WHERE id = ?", (row["id"],))
             self._unconfirmed_phones.pop(row["id"], None)
-            if pairing_id is not None:
-                self._end_pairing(pairing_id, row["person_id"], "unfinished")
+            pairing_id = waiting.pairing_id if waiting is not None else _unused_number()
+            used = self._ended_pairings.get(pairing_id)
+            self._remember_end(
+                EndedPairing(
+                    pairing_id, row["person_id"], "unfinished", steady(), used.code_hash if used else ""
+                )
+            )
 
     def phone_by_token_hash(self, token_hash: str) -> Phone | None:
+        """The phone with this token. One that did not use it in time is removed, not found."""
         if not token_hash:
             return None
         find = "SELECT * FROM phones WHERE token_hash = ?"
@@ -1075,6 +1100,10 @@ class Store:
         return self._phone(row) if row else None
 
     def phones(self) -> list[Phone]:
+        """All paired phones, also those that still have time to use their token for the first time.
+
+        Removes the ones whose time is up. ``last_seen_at`` is missing until a phone is confirmed.
+        """
         with self._lock, self._db:
             self._end_unconfirmed_phones()
             rows = self._db.execute("SELECT * FROM phones ORDER BY id").fetchall()
@@ -1178,6 +1207,8 @@ PairingEnd = Literal["used", "expired", "replaced", "locked", "cancelled", "rest
 # How long a phone has to use its token for the first time. The app does so at once, and offers to
 # try again if there is no answer.
 CONFIRM_SECONDS = 2 * 60
+# How long the control centre hears why a pairing ended, and a code that is over does not count as a guess.
+ENDED_KNOWN_SECONDS = 10 * 60
 _ENDED_PAIRINGS_KEPT = 50
 
 
@@ -1225,6 +1256,17 @@ class EndedPairing:
     id: int
     person_id: int
     reason: PairingEnd
+    # When it ended, by ``steady``.
+    at: float
+    code_hash: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class _Unconfirmed:
+    """A phone that did not use its token yet: until when it may, and the pairing it came from."""
+
+    until: float
+    pairing_id: int
 
 
 @dataclass(frozen=True)
