@@ -114,7 +114,6 @@ class Providers:
         # Guards the calls under way and the hosts let through for them. Taken before the store's lock.
         self._lock = threading.Lock()
         self._calls: dict[_Asked, None] = {}
-        self._hosts: set[str] = set()
 
     # Asking ------------------------------------------------------------------
 
@@ -214,7 +213,6 @@ class Providers:
                 consent, number, by_itself, wire.Call(consent.provider, consent.key, question, still_holds)
             )
             self._calls[asked] = None
-            self._hosts.add(consent.provider.host)
             netguard.allow((consent.provider.host,))
         return asked
 
@@ -261,10 +259,10 @@ class Providers:
         try:
             with self._lock:
                 self._calls.pop(asked, None)
-                if not self._calls:
-                    hosts, self._hosts = self._hosts - self._hosts_of_others(), set()
-                    if hosts:
-                        netguard.revoke(hosts)
+                host = asked.call.provider.host
+                in_use = any(other.call.provider.host == host for other in self._calls)
+                if not in_use and host not in self._hosts_of_others():
+                    netguard.revoke((host,))
         finally:
             self.book.finish(asked.number, seconds, outcome, status)
         logger.info("Asked the provider at {}: {} after {:.1f} s", asked.call.provider.host, outcome, seconds)
