@@ -51,7 +51,7 @@ The sentence decides this in the same way whether the action agent picks the `fo
 
 ## What "das" means
 
-Deciding takes a moment, and a later decision may be in before an earlier one. So every tool goes by the sentence and the turn it was chosen for, kept in `ToolContext`. `pebbo.voice.sentences` keeps the last 50 sentences of a conversation in the order they were said, each with the facts stored because of it. "Vergiss das" means the last fact before that sentence. Only right after the words that gave the fact it goes at once. If the person said anything else in between ("Merk dir, ich mag Kaffee." – "Wie wird das Wetter?" – "Vergiss das."), Pebbo names that fact and asks whether to forget it. That holds for a mere "Okay" or "Danke" too, because it can be the answer to something Pebbo offered meanwhile, and for something else said in the same turn after the fact.
+Deciding takes a moment, and a later decision may be in before an earlier one. So every tool goes by the sentence and the turn it was chosen for, kept in `ToolContext`. `pebbo.voice.sentences` keeps the last 50 sentences of a conversation in the order they were said, each with the facts stored because of it. "Vergiss das" means the last fact before that sentence. Only right after the words that gave the fact it goes at once. If the person said anything else in between ("Merk dir, ich mag Kaffee." – "Wie wird das Wetter?" – "Vergiss das."), Pebbo names that fact and asks whether to forget it. That holds for a mere "Okay" or "Danke" too, because it can be the answer to something Pebbo offered meanwhile, and for anything in the same turn that the fact does not say. Pebbo tells that by the words, because speech recognition may not write where a sentence ends ("Ich mag Kaffee wie wird das Wetter"). So it also asks if the fact was stored in other words than those that were said, or in another language.
 
 It is not even certain which fact to name, and Pebbo asks what is meant, if
 
@@ -74,5 +74,4 @@ Pebbo never waits for another decision.
 - Words are compared, not meanings. A request in English does not find a fact stored in German, unless it is the last one and the sentence only says "that".
 - The question can name a fact that was not meant, because it only goes by shared words. Then the answer is no.
 - Two things are deleted at once although they may be meant differently: "Ich trinke keinen Kaffee mehr" can be about this evening only, and two people or things with the same name are the same words. Pebbo's answer names what it deleted.
-- Whether a turn went on to something else after the fact is only seen if speech recognition wrote a full stop or question mark in between.
 - If one sentence asks to forget several things, only one question is open at a time. Pebbo asks about one of them, and the others need another request.

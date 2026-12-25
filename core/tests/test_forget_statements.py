@@ -67,7 +67,7 @@ class Talk:
         return results
 
     def correct(self, new: str, old: str) -> None:
-        (result,) = self.say("Das ist jetzt anders.", remember(new, old))
+        (result,) = self.say(f"Merk dir: {new}.", remember(new, old))
         assert result.outcome == "stored" and old not in self.facts
 
     def forget(self, text: str, what: str) -> ToolResult:
@@ -598,80 +598,104 @@ def test_das_alone_means_what_was_stored_last(text: str, what: str) -> None:
     assert talk.facts == {MILK}
 
 
-# (what Pebbo is told to remember, what is said before the request, the request)
+NO_SUGAR = "Drinks coffee without sugar"
+# (what Pebbo is told to remember, the fact it stores, what is said before the request, the request)
 SAID_BETWEEN = [
-    ("Merk dir, ich trinke Kaffee ohne Zucker.", "Wie wird das Wetter?", "Vergiss das."),
-    ("Merk dir, ich trinke Kaffee ohne Zucker.", "Ich fahre morgen nach Bern.", "Vergiss das bitte wieder."),
-    ("Remember that I take no sugar.", "What's the weather like?", "Forget that."),
-    ("Remember that I take no sugar.", "Tell me a joke.", "Forget what I said."),
+    ("Merk dir, ich trinke Kaffee ohne Zucker.", PLAIN, "Wie wird das Wetter?", "Vergiss das."),
+    (
+        "Merk dir, ich trinke Kaffee ohne Zucker.",
+        PLAIN,
+        "Ich fahre morgen nach Bern.",
+        "Vergiss das bitte wieder.",
+    ),
+    ("Remember that I drink coffee without sugar.", NO_SUGAR, "What's the weather like?", "Forget that."),
+    ("Remember that I drink coffee without sugar.", NO_SUGAR, "Tell me a joke.", "Forget what I said."),
     # Even this can be the answer to something Pebbo offered meanwhile.
-    ("Merk dir, ich trinke Kaffee ohne Zucker.", "Okay", "Vergiss das."),
+    ("Merk dir, ich trinke Kaffee ohne Zucker.", PLAIN, "Okay", "Vergiss das."),
 ]
 
 
-@pytest.mark.parametrize(("told", "between", "text"), SAID_BETWEEN)
-@pytest.mark.parametrize("what", ["das", PLAIN])
+@pytest.mark.parametrize(("told", "fact", "between", "text"), SAID_BETWEEN)
+@pytest.mark.parametrize("what", ["das", ""])
 @pytest.mark.parametrize("in_one_turn", [False, True])
 def test_after_something_else_was_said_das_is_asked_about(
-    told: str, between: str, text: str, what: str, in_one_turn: bool
+    told: str, fact: str, between: str, text: str, what: str, in_one_turn: bool
 ) -> None:
     talk = Talk(MILK)
     if in_one_turn and between != "Okay":
-        talk.say(f"{told} {between}", remember(PLAIN))
+        talk.say(f"{told} {between}", remember(fact))
     else:
-        talk.say(told, remember(PLAIN))
+        talk.say(told, remember(fact))
         talk.say(between)
-    result = talk.forget(text, what)
-    assert talk.facts == {MILK, PLAIN} and result.say == ask(PLAIN)
-    assert talk.yes(PLAIN).ok and talk.facts == {MILK}
+    result = talk.forget(text, what or fact)
+    assert talk.facts == {MILK, fact} and result.say == ask(fact)
+    assert talk.yes(fact).ok and talk.facts == {MILK}
 
 
 @pytest.mark.parametrize(
-    "told",
+    ("told", "fact"),
     [
-        "Ich trinke Kaffee ohne Zucker. Merk dir das bitte.",
-        "I take no sugar. Please remember that.",
-        "Hör mal. Ich trinke Kaffee ohne Zucker.",
+        ("Ich trinke Kaffee ohne Zucker. Merk dir das bitte.", PLAIN),
+        ("I drink coffee without sugar. Please remember that.", NO_SUGAR),
+        ("ich trinke kaffee ohne zucker merk dir das", PLAIN),
     ],
 )
-def test_a_turn_that_ends_with_the_fact_is_still_right_before_das(told: str) -> None:
+def test_a_turn_that_only_says_the_fact_is_still_right_before_das(told: str, fact: str) -> None:
     talk = Talk(MILK)
-    talk.say(told, remember(PLAIN))
+    talk.say(told, remember(fact))
     assert talk.forget("Vergiss das", "das").ok and talk.facts == {MILK}
 
 
-@pytest.mark.parametrize(("told", "between", "text"), SAID_BETWEEN)
+@pytest.mark.parametrize(
+    ("told", "fact"),
+    [
+        ("merk dir ich trinke kaffee ohne zucker wie wird das wetter", PLAIN),
+        ("ich trinke kaffee ohne zucker mach das licht aus", PLAIN),
+        ("Ich trinke Kaffee ohne Zucker, sag mir die Uhrzeit", PLAIN),
+        ("remember that I drink coffee without sugar what's the weather like", NO_SUGAR),
+        ("I drink coffee without sugar turn off the light", NO_SUGAR),
+        # Stored in other words, so it is not certain that nothing else was said.
+        ("Remember that I drink coffee without sugar.", PLAIN),
+    ],
+)
+def test_something_else_in_the_same_turn_is_noticed_without_punctuation(told: str, fact: str) -> None:
+    talk = Talk(MILK)
+    talk.say(told, remember(fact))
+    assert talk.forget("Vergiss das", "das").say == ask(fact) and talk.facts == {MILK, fact}
+
+
+@pytest.mark.parametrize(("told", "fact", "between", "text"), SAID_BETWEEN)
 @pytest.mark.parametrize("directly", [True, False])
 def test_a_spoken_das_goes_at_once_only_right_after_it(
-    decisions: Decisions, told: str, between: str, text: str, directly: bool
+    decisions: Decisions, told: str, fact: str, between: str, text: str, directly: bool
 ) -> None:
     async def play(room: Room) -> None:
-        await room.ask(room.sara.id, told, [remember(PLAIN)])
+        await room.ask(room.sara.id, told, [remember(fact)])
         if not directly:
             await room.ask(room.sara.id, between, [])
         (said,) = await room.ask(room.sara.id, text, [("forget", {"what": "das"})])
-        assert said == (f"Okay, vergessen: {PLAIN}." if directly else ask(PLAIN))
-        assert (PLAIN in room.facts(room.sara)) is not directly
+        assert said == (f"Okay, vergessen: {fact}." if directly else ask(fact))
+        assert (fact in room.facts(room.sara)) is not directly
         if not directly:
-            await room.agree_to_forget(room.sara.id, PLAIN)
-            assert PLAIN not in room.facts(room.sara)
+            await room.agree_to_forget(room.sara.id, fact)
+            assert fact not in room.facts(room.sara)
 
     scene(play, decisions)
 
 
-@pytest.mark.parametrize(("told", "between", "text"), SAID_BETWEEN)
+@pytest.mark.parametrize(("told", "fact", "between", "text"), SAID_BETWEEN)
 @pytest.mark.parametrize("directly", [True, False])
 def test_a_written_das_goes_at_once_only_right_after_it(
-    chat: Chat, told: str, between: str, text: str, directly: bool
+    chat: Chat, told: str, fact: str, between: str, text: str, directly: bool
 ) -> None:
-    chat.write(told, remember(PLAIN))
+    chat.write(told, remember(fact))
     if not directly:
         chat.write(between)
     chat.write(text, ("forget", {"what": "das"}))
     if not directly:
-        chat.agree_to_forget(PLAIN)
-    assert f"Okay, vergessen: {PLAIN}." in chat.said
-    assert PLAIN not in [m.text for m in chat.store.facts(chat.sara.id)]
+        chat.agree_to_forget(fact)
+    assert f"Okay, vergessen: {fact}." in chat.said
+    assert fact not in [m.text for m in chat.store.facts(chat.sara.id)]
 
 
 @pytest.mark.parametrize("what", ["das", PLAIN])

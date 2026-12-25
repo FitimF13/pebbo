@@ -1904,7 +1904,7 @@ def test_forget_the_last_one_cannot_take_a_newer_fact(deleted: bool) -> None:
 def test_removing_someone_else_keeps_the_last_fact_to_forget(decisions: Decisions) -> None:
     async def talk(room: Room) -> None:
         await room.ask(room.alex.id, TENNIS, [])
-        await room.ask(room.sara.id, COFFEE, REMEMBER)
+        await room.ask(room.sara.id, "Merk dir, ich trinke gern Pfefferminztee", REMEMBER)
         assert "Trinkt gern Pfefferminztee" in room.facts(room.sara)
         room.store.remove_person(room.alex.id)
         await room.ask(room.sara.id, "Vergiss das bitte wieder", [("forget", {"what": "zuletzt"})])
