@@ -120,6 +120,19 @@ const DATA = {
     { id: 1, name: LONG.slice(0, 40), base_url: URL_LONG, model: LONG, position: 0, reachable: true, active: true, removable: true },
     { id: 2, name: 'Test', base_url: 'http://192.0.2.7:11434/v1', model: 'test', position: 1, reachable: false, active: false, removable: true },
   ],
+  '/providers': [
+    {
+      id: 1,
+      name: LONG.slice(0, 40),
+      base_url: `https://${LONG.toLowerCase()}.example.test/v1`,
+      host: `${LONG.toLowerCase()}.example.test`,
+      model: LONG,
+      enabled: true,
+      consents: [{ person_id: 1, agreed_at: 0, daily_limit: 10, used_today: 3, locked: true }],
+      last_answer: { person_id: 1, host: LONG, at: 0, seconds: 1.4, outcome: 'answered', status: 200 },
+      last_error: { person_id: 1, host: LONG, at: 0, seconds: 12, outcome: 'refused', status: 401 },
+    },
+  ],
   '/instances': {
     name: LONG,
     address: URL_LONG,

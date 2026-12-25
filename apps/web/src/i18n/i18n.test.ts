@@ -50,7 +50,7 @@ test('both languages have every text with the same values', () => {
  * of a title, area or button.
  */
 function readOut(t: Messages, spoken: { title: string; area: string; button: string }, name: string): [string, string][] {
-  const { claims, people, memories, reminders, routines, calendar, devices, phones, integrations, compute, instances } = t;
+  const { claims, people, memories, reminders, routines, calendar, devices, phones, integrations, compute, providers, instances } = t;
   const { actionOn, ...common } = t.common;
   const { syncedCount, hint: _, ...calendarTexts } = calendar;
   const { list: __, hint: ___, voiceKnown: ____, ...peopleTexts } = people;
@@ -58,6 +58,8 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
     claims: claims.label,
     bodies: devices.title,
     phones: phones.title,
+    providers: providers.title,
+    providerLog: providers.log,
     sources: calendar.sources,
     approvals: instances.approvals,
     handoffs: instances.handoffs,
@@ -108,6 +110,15 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
           question: integrations.removeQuestion,
         },
         compute: { added: compute.added, movedUp: compute.movedUp, addressSaved: compute.addressSaved, question: compute.removeQuestion },
+        providers: {
+          turnedOn: providers.turnedOn,
+          turnedOff: providers.turnedOff,
+          withdrawn: providers.withdrawn,
+          question: providers.removeQuestion,
+          added: providers.added,
+          previewReady: providers.previewReady,
+          agreed: providers.agreed,
+        },
         instances: { ...instances, empty: '', list: '' },
       },
       name,
