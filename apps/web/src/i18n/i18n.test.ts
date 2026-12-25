@@ -107,7 +107,7 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
           stillNotConnected: integrations.stillNotConnected,
           question: integrations.removeQuestion,
         },
-        compute: { added: compute.added, movedUp: compute.movedUp, question: compute.removeQuestion },
+        compute: { added: compute.added, movedUp: compute.movedUp, addressSaved: compute.addressSaved, question: compute.removeQuestion },
         instances: { ...instances, empty: '', list: '' },
       },
       name,

@@ -222,10 +222,12 @@ def _doctor(arguments: argparse.Namespace, data_dir: Path) -> int:
     from pebbo.setup.home import managed_home_stack
 
     invalid = settings.invalid_variables(os.environ)
-    for variable in invalid:  # Reported, and set aside so the other checks can still run.
+    for variable in invalid:  # Reported, and set aside so the configuration can be read at all.
         del os.environ[variable]
     if not restored.is_work_directory(data_dir):
-        with contextlib.suppress(settings.SettingsError):  # The doctor reports it and uses the defaults.
+        # The doctor reports unusable settings. It then checks nothing that depends on a setting,
+        # so the defaults that are left here stand in for nothing the owner configured.
+        with contextlib.suppress(settings.SettingsError):
             settings.apply(settings.load(data_dir).values, os.environ)
     report = run_doctor(data_dir, os.environ, list(invalid.values()), managed_home_stack())
     print(report.as_json() if arguments.json else report.as_text())
@@ -409,6 +411,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     from pebbo import restored, settings
     from pebbo.setup.home import SetupError
+    from pebbo.setup.install import DATABASE, after_refusal
     from pebbo.setup.report import redact
     from pebbo.store import default_data_dir
 
@@ -422,7 +425,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _secrets(arguments, data_dir)
         if arguments.command == "backup":
             return _backup(arguments, data_dir)
-        database = data_dir / "pebbo.sqlite3"
+        database = data_dir / DATABASE
         new_place = not data_dir.exists()
         standing = restored.standing(database)
         # Even checking web_dist can reach another computer. Recover before loading any old settings.
@@ -434,13 +437,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 1
         if standing != "free":
             raise SetupError(restored.why_not(standing))
+        # Read before this directory becomes the usual one, so what a refusal advises still names it.
+        stored = settings.load(data_dir).values if not new_place else {}
         os.environ["PEBBO_DATA_DIR"] = str(data_dir)
         if new_place:
             taken = "The data directory appeared during startup. Run 'pebbo doctor' first."
             if data_dir.exists():
                 raise SetupError(taken)
         else:
-            settings.apply(settings.load(data_dir).values, os.environ)
+            settings.apply(stored, os.environ)
         _check_configuration()
         if new_place:
             # A restore cannot replace a directory. Claim the name before any download or startup
@@ -455,7 +460,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ) from None
         return _serve() if arguments.command == "serve" else _download_models()
     except (settings.SettingsError, SetupError) as error:
-        problems, code = getattr(error, "problems", [str(error)]), 2
+        problems, code = list(getattr(error, "problems", [str(error)])), 2
+        if isinstance(error, settings.SettingsError):
+            call = getattr(arguments, "set", ()), getattr(arguments, "unset", ())
+            preview = bool(getattr(arguments, "dry_run", False))
+            advice = after_refusal(error, data_dir, *call, preview=preview)
+            if advice not in str(error):  # Some problems already say it, and there may be none.
+                problems.append(advice)
     except Exception as error:
         if arguments.command not in ("setup", "doctor", "secrets", "backup"):
             raise

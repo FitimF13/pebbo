@@ -123,6 +123,10 @@ const KNOWN = new Map<string, Translation>([
     'Diesen Rechner gibt es nicht oder er lässt sich nicht entfernen.',
     'This computer does not exist or cannot be removed.',
   ),
+  same(
+    'Diesen Rechner gibt es nicht oder seine Adresse steht in den Einstellungen.',
+    'This computer does not exist, or its address is in the settings.',
+  ),
   // Two instances
   same('Diese Instanz ist nicht verbunden.', 'This instance is not connected.'),
   same('Dieser Code ist ungültig oder abgelaufen.', 'This code is invalid or has expired.'),
