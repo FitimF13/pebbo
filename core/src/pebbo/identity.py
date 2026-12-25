@@ -792,8 +792,8 @@ def confirm_change(database: Path, code: str, now: float | None = None) -> Ident
         # the key that the first one could not remove, or say that it is still there.
         _sweep(directory)
         # One for both steps, because the database stays locked meanwhile.
-        patience = files.Patience()
-        request = _claim(directory, patience)
+        wait = files.FileWait()
+        request = _claim(directory, wait)
         try:
             expected, seen = str(request["code"]), str(request["seen"])
             expires_at = float(request["expires_at"])
@@ -822,9 +822,9 @@ def confirm_change(database: Path, code: str, now: float | None = None) -> Ident
             failed: IdentityError | None = None
             try:
                 if seen != "none":
-                    files.replace(temporary, target, patience)
+                    files.replace(temporary, target, wait)
                 else:
-                    files.give_name(temporary, target, patience)
+                    files.give_name(temporary, target, wait)
             except FileExistsError:
                 failed = ChangeRefused("The identity changed after the request. Request the change again.")
             except OSError:
@@ -906,7 +906,7 @@ def _hashed(code: str) -> str:
     return hashlib.sha256(code.strip().lower().encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _claim(directory: Path, patience: files.Patience) -> dict[str, Any]:
+def _claim(directory: Path, wait: files.FileWait) -> dict[str, Any]:
     """Take the open request out of the directory, so that it can be used by one attempt only.
 
     Raises:
@@ -917,7 +917,7 @@ def _claim(directory: Path, patience: files.Patience) -> dict[str, Any]:
     """
     claimed = directory / f".claimed-{secrets.token_hex(8)}"
     try:
-        files.rename(directory / CHANGE_FILE, claimed, patience)
+        files.rename(directory / CHANGE_FILE, claimed, wait)
     except FileNotFoundError:
         raise ChangeRefused("No change of the identity was requested.") from None
     except OSError:

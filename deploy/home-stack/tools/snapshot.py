@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import json
 import os
 import re
@@ -196,7 +197,10 @@ def create(root: Path, name: str) -> Path:
                 archive.add(root / directory, arcname=directory, filter=_kept)
         _require_source(root)
         os.chmod(partial, 0o600)
-        move(partial, target, time.monotonic() + MOVE_SECONDS)
+        try:
+            move(partial, target, time.monotonic() + MOVE_SECONDS)
+        except FileExistsError:
+            raise SnapshotError(f"The snapshot {name} exists already.") from None
     finally:
         partial.unlink(missing_ok=True)
     return target
@@ -222,19 +226,23 @@ def move(source: Path, target: Path, until: float) -> None:
 
     On a disk of Windows neither a file that another program has open, such as a virus scanner, nor
     a directory with such a file in it can be moved. That mostly lasts for a moment, right after the
-    files were written. A refused move changes nothing. One that is still refused at the end raises,
-    and so does one whose target appeared meanwhile.
+    files were written. A refused move changes nothing. One that is still refused at the end raises.
+
+    Something that is already in the target's place is not replaced: every attempt looks first, and
+    raises ``FileExistsError``. The system itself would replace a file. So one that appears in the
+    instant between that look and the move is lost. Only one command at a time works in the stack's
+    folder, so none of Pebbo's own does that.
     """
     while True:
+        if os.path.lexists(target):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(target))
         try:
             os.replace(source, target)
             return
         except PermissionError:
             if time.monotonic() >= until:
                 raise
-            time.sleep(_MOVE_PAUSE)
-            if os.path.lexists(target):
-                raise
+        time.sleep(_MOVE_PAUSE)
 
 
 def restore(root: Path, name: str, stamp: str) -> list[str]:

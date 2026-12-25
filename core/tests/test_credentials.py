@@ -1455,7 +1455,7 @@ def test_a_copy_that_fails_or_is_stopped_is_removed_or_named(
             raise PermissionError
         unlink(self, missing_ok=missing_ok)
 
-    monkeypatch.setattr(os, "rename", fail)
+    monkeypatch.setattr("pebbo.files.give_name", fail)
     if not removable:
         monkeypatch.setattr(Path, "unlink", refuse)
     report = credentials.run("migrate", data_dir)
@@ -1484,7 +1484,7 @@ def test_the_migration_clears_earlier_calendar_errors_only_with_a_copy(
     code, preview = run("secrets", "migrate", "--dry-run")
     assert code == 0 and "calendar_errors" in [item["id"] for item in preview["items"]]
     with monkeypatch.context() as broken:
-        broken.setattr(os, "rename", lambda *_: (_ for _ in ()).throw(OSError()))
+        broken.setattr("pebbo.files.give_name", lambda *_: (_ for _ in ()).throw(OSError()))
         assert run("secrets", "migrate")[0] == 1
     assert errors(database) == [quoted]
 

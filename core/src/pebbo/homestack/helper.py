@@ -76,24 +76,24 @@ def withdraw(directory: Path) -> list[Permit]:
     Raises:
         OSError: A permit cannot be taken back, so its container may still begin.
     """
-    patience = files.Patience()
+    wait = files.FileWait()
     for permit in left(directory):
         if permit.begun:
             continue
         path = permit.path
         try:
             # Refused on Windows for a moment while a folder of the same name is being removed.
-            files.patiently(partial(taken_by(path).mkdir, mode=0o700), patience)
+            files.retry(partial(taken_by(path).mkdir, mode=0o700), wait)
         except FileExistsError:
             continue  # Its container began, or an earlier command was ended right here.
         with contextlib.suppress(OSError):  # As long as the folder is there, nothing can begin.
-            files.patiently(partial(remove, path), patience)
+            files.retry(partial(remove, path), wait)
     return left(directory)
 
 
 def clear(permits: list[Permit]) -> None:
     """Remove the permits of containers that are known to have ended."""
-    patience = files.Patience()
+    wait = files.FileWait()
     for permit in permits:
         with contextlib.suppress(OSError):
-            files.patiently(partial(remove, permit.path), patience)
+            files.retry(partial(remove, permit.path), wait)

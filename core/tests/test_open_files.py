@@ -11,10 +11,9 @@ import errno
 import io
 import os
 import sys
-import threading
 import time
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,17 +21,20 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from test_backup import clean_process, data_dir, database, items, password_file, target, text
+from clients import local_client
+from test_backup import PASSWORD, clean_process, data_dir, database, items, password_file, target, text
 from test_credentials import legacy_instance, protected_instance
 from test_homestack_files import _changed_stack, _stack
 from test_identity import give_identity, new_instance
 from test_restore import Cli, cli, home_network, inside, into
 
 from pebbo import files, identity, runtime, settings, vault
+from pebbo.app import create_app
 from pebbo.homestack import helper, layout, stack
 from pebbo.homestack.container import snapshot
 from pebbo.homestack.layout import Settings
-from pebbo.setup import backup, credentials
+from pebbo.setup import backup, credentials, restore
+from pebbo.setup.report import Report
 from pebbo.store import Store
 
 # The fixtures of the backup and restore tests.
@@ -113,7 +115,7 @@ class Place:
     leaves: tuple[str, ...] = ()
     # What a failed attempt uses up on purpose.
     uses: tuple[str, ...] = ()
-    limit: float = files.WAIT_SECONDS
+    limit: float = files.FILE_WAIT_SECONDS
 
 
 def save_settings(root: Path) -> Place:
@@ -284,6 +286,53 @@ def finish_download(root: Path) -> Place:
     )
 
 
+class Failed(Exception):
+    """A command that reports its failure instead of raising it."""
+
+
+def succeeded(report: Report) -> None:
+    if not report.ok:
+        raise Failed(" ".join(item.message for item in report.items))
+
+
+def as_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give a backup and a restored folder their names the way Windows needs it, on every system."""
+    monkeypatch.setattr(backup, "sys", SimpleNamespace(platform="win32", stdin=sys.stdin))
+
+
+def backed_up(root: Path) -> tuple[Path, Path]:
+    """An instance, and the file with the password of its backups."""
+    protected_instance(root / "instance" / "pebbo.sqlite3")
+    secret = root / "password.txt"
+    secret.write_text(PASSWORD, encoding="utf-8")
+    return root / "instance", secret
+
+
+def finish_backup(root: Path) -> Place:
+    instance, secret = backed_up(root)
+    file = root / "synthetic.backup"
+    return Place(
+        file.name,
+        lambda: succeeded(backup.create(instance, file, {}, secret)),
+        lambda: backup.verify(instance, file, secret).ok,
+        Failed,
+        r"could not be read or written \(PermissionError\)",
+    )
+
+
+def publish_restore(root: Path) -> Place:
+    instance, secret = backed_up(root)
+    file = root / "synthetic.backup"
+    succeeded(backup.create(instance, file, {}, secret))
+    return Place(
+        "restored",
+        lambda: succeeded(restore.restore(file, root / "restored", secret)),
+        lambda: vault.load_keyring(root / "restored" / "keys") is not None,
+        Failed,
+        r"could not be read or written \(PermissionError\)",
+    )
+
+
 PLACES = [
     save_settings,
     rotate_key,
@@ -299,6 +348,8 @@ PLACES = [
     copy_database,
     archive_home,
     finish_download,
+    finish_backup,
+    publish_restore,
 ]
 
 
@@ -307,6 +358,7 @@ def place(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(urllib.request, "urlopen", lambda *_, **__: io.BytesIO(b"synthetic"))
     fixed = SimpleNamespace(gmtime=time.gmtime, strftime=lambda *_: STAMP, time=time.time)
     monkeypatch.setattr(credentials, "time", fixed)
+    as_on_windows(monkeypatch)
     build: Callable[[Path], Place] = request.param
     (tmp_path / "work").mkdir()
     return build(tmp_path / "work")
@@ -444,7 +496,7 @@ def test_the_steps_of_one_identity_change_share_one_limit(
     refuse(identity.IDENTITY_FILE, FOR_GOOD)
     with pytest.raises(identity.IdentityError, match="as it was"):
         identity.confirm_change(database, change.code)
-    assert files.WAIT_SECONDS <= sum(clock.waits) < files.WAIT_SECONDS + 0.3 < 5
+    assert files.FILE_WAIT_SECONDS <= sum(clock.waits) < files.FILE_WAIT_SECONDS + 0.3 < 5
     assert identity.load(database) == before
 
 
@@ -461,7 +513,7 @@ def test_the_steps_of_a_migration_share_one_limit(
     refuse(f"pebbo-{STAMP}-{credentials.BEFORE_ENCRYPTION}.sqlite3", 3.0)
     refuse(vault.KEY_FILE, FOR_GOOD)
     assert not credentials.run("migrate", data_dir).ok
-    assert files.WAIT_SECONDS <= sum(clock.waits) < files.WAIT_SECONDS + 0.3
+    assert files.FILE_WAIT_SECONDS <= sum(clock.waits) < files.FILE_WAIT_SECONDS + 0.3
     assert vault.load_keyring(data_dir / "keys") is None
 
 
@@ -475,8 +527,8 @@ def test_the_files_of_the_home_stack_share_one_limit(
         refuse(name, 1.0)
     with pytest.raises(PermissionError):
         layout.write(tmp_path / "home-stack", Settings(), STAMP)
-    assert len(names) > files.WAIT_SECONDS
-    assert files.WAIT_SECONDS <= sum(clock.waits) < files.WAIT_SECONDS + 0.3
+    assert len(names) > files.FILE_WAIT_SECONDS
+    assert files.FILE_WAIT_SECONDS <= sum(clock.waits) < files.FILE_WAIT_SECONDS + 0.3
 
 
 def test_a_permit_is_taken_back_after_a_wait(
@@ -508,9 +560,28 @@ def test_a_snapshot_never_replaces_one_that_appeared_during_the_wait(
     other = tmp_path / "backups" / "synthetic.tar.gz"
     refuse(other.name, 0.05)  # The next attempt would succeed.
     clock.meanwhile = lambda: other.write_bytes(b"of someone else")
-    with pytest.raises(PermissionError):
+    with pytest.raises(snapshot.SnapshotError, match="exists already"):
         snapshot.create(tmp_path, "synthetic")
+    assert len(clock.waits) == 1
     assert tree(tmp_path / "backups") == {other.name: b"of someone else"}
+
+
+def test_a_snapshot_never_replaces_one_that_appeared_while_it_was_written(
+    tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stack(tmp_path)
+    other = tmp_path / "backups" / "synthetic.tar.gz"
+    require = snapshot._require_source
+
+    def late(root: Path) -> None:
+        require(root)
+        if other.parent.exists():  # The second look, after the archive was written.
+            other.write_bytes(b"of someone else")
+
+    monkeypatch.setattr(snapshot, "_require_source", late)
+    with pytest.raises(snapshot.SnapshotError, match="exists already"):
+        snapshot.create(tmp_path, "synthetic")
+    assert not clock.waits and tree(tmp_path / "backups") == {other.name: b"of someone else"}
 
 
 def test_a_foreign_copy_with_the_same_name_is_not_deleted(
@@ -527,6 +598,127 @@ def test_a_foreign_copy_with_the_same_name_is_not_deleted(
         credentials.snapshot(tmp_path / "pebbo.sqlite3", "synthetic")
     assert len(clock.waits) == 1
     assert tree(tmp_path / "backups") == {name: b"of someone else"}
+
+
+def as_elsewhere(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Names as on other systems: a file gets a second one, and a rename replaces what is there."""
+    monkeypatch.setattr("pebbo.files.sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(os, "rename", os.replace)
+
+
+def undeletable(monkeypatch: pytest.MonkeyPatch, part: str) -> None:
+    unlink = Path.unlink
+
+    def refused(self: Path, missing_ok: bool = False) -> None:
+        if part in self.name and self.exists():
+            raise PermissionError(errno.EACCES, "synthetic")
+        unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", refused)
+
+
+def test_a_foreign_copy_that_appears_during_the_copying_is_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy_instance(tmp_path / "pebbo.sqlite3")
+    as_elsewhere(monkeypatch)
+    reserve = credentials._reserve
+    names: list[Path] = []
+
+    def overtaken(*arguments: Any) -> tuple[Path, Path]:
+        goal, unfinished = reserve(*arguments)
+        goal.write_bytes(b"of someone else")
+        names.append(goal)
+        return goal, unfinished
+
+    monkeypatch.setattr(credentials, "_reserve", overtaken)
+    with pytest.raises(vault.VaultError, match="Nothing was changed"):
+        credentials.snapshot(tmp_path / "pebbo.sqlite3", "synthetic")
+    assert tree(tmp_path / "backups") == {names[0].name: b"of someone else"}
+
+
+def test_a_copy_whose_first_name_stays_is_complete_and_the_name_is_reported(
+    data_dir: Path, database: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy_instance(database)
+    as_elsewhere(monkeypatch)
+    undeletable(monkeypatch, credentials.UNFINISHED)
+    report = credentials.run("migrate", data_dir)
+    assert report.ok
+    [left] = (data_dir / "backups").glob(f"*{credentials.UNFINISHED}")
+    assert left.with_name(left.name.removesuffix(credentials.UNFINISHED)).exists()
+    [said] = [item for item in report.items if item.id == "unfinished"]
+    assert said.status == "warning" and str(left) in said.message
+
+
+@pytest.mark.parametrize("build", [rotate_key, install_key])
+def test_a_key_file_that_can_neither_be_placed_nor_removed_is_named(
+    tmp_path: Path,
+    clock: Clock,
+    refuse: Callable[[str, float], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    build: Callable[[Path], Place],
+) -> None:
+    """Both fail together while another program has the new file open."""
+    place = build(tmp_path)
+    before = tree(tmp_path)
+    refuse(vault.KEY_FILE, FOR_GOOD)
+    undeletable(monkeypatch, ".keyring-")
+    with pytest.raises(vault.VaultError, match="could not be saved") as failed:
+        place.work()
+    [left] = (tmp_path / "keys").glob(".keyring-*")
+    assert f"keys/{left.name}" in str(failed.value) and str(tmp_path) not in str(failed.value)
+    assert {name: data for name, data in tree(tmp_path).items() if name != f"keys/{left.name}"} == before
+
+
+def test_a_key_in_place_whose_first_name_stays_is_reported_and_used_next_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    as_elsewhere(monkeypatch)
+    with monkeypatch.context() as held_open:
+        undeletable(held_open, ".keyring-")
+        with pytest.raises(vault.VaultError, match="is in place") as failed:
+            vault.create_keyring(tmp_path / "keys")
+    [left] = (tmp_path / "keys").glob(".keyring-*")
+    assert f"keys/{left.name}" in str(failed.value)
+    assert vault.create_keyring(tmp_path / "keys") == vault.load_keyring(tmp_path / "keys")
+
+
+def test_a_migration_without_its_key_still_names_the_copy_with_the_credentials(
+    data_dir: Path,
+    database: Path,
+    clock: Clock,
+    refuse: Callable[[str, float], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    legacy_instance(database)
+    refuse(vault.KEY_FILE, FOR_GOOD)
+    undeletable(monkeypatch, ".keyring-")
+    report = credentials.run("migrate", data_dir)
+    [copy] = (data_dir / "backups").iterdir()
+    [left] = (data_dir / "keys").iterdir()
+    assert not report.ok and any("unencrypted" in note and str(copy) in note for note in report.notes)
+    assert [item.status for item in report.items if left.name in item.message] == ["failed"]
+
+
+def test_the_control_centre_says_that_a_credential_was_not_stored(
+    tmp_path: Path,
+    clock: Clock,
+    refuse: Callable[[str, float], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with closing(Store(tmp_path / "pebbo.sqlite3")) as store:
+        client = local_client(create_app(store=store))
+        refuse(vault.KEY_FILE, FOR_GOOD)
+        undeletable(monkeypatch, ".keyring-")
+        body: Mapping[str, str] = {
+            "name": "Test",
+            "url": "http://127.0.0.1:9/mcp",
+            "token": "synthetic-only",
+        }
+        answer = client.post("/api/control/integrations", json=body)
+        assert (answer.status_code, answer.json()["detail"]) == (409, vault.NOT_STORED)
+        assert not clock.waits and not store.mcp_servers()
 
 
 @pytest.mark.parametrize("stopped", ["rotate_key", "replace_identity"])
@@ -550,15 +742,18 @@ def test_a_command_stopped_during_the_wait_leaves_no_second_key(
 
 
 @contextlib.contextmanager
-def held(path: Path, seconds: float) -> Iterator[None]:
-    """Really keep a file open for reading, as a virus scanner does, and close it after a while."""
-    opened = path.open("rb")
-    closing_later = threading.Timer(seconds, opened.close)
-    closing_later.start()
-    try:
+def held(path: Path) -> Iterator[None]:
+    """Really keep a file open for reading, as a virus scanner does. Pebbo's first wait closes it."""
+    with path.open("rb") as opened, pytest.MonkeyPatch.context() as patch:
+        waits: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            opened.close()
+            waits.append(seconds)
+
+        patch.setattr(files, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
         yield
-    finally:
-        closing_later.join()
+        assert opened.closed == bool(waits)
 
 
 @windows
@@ -566,7 +761,7 @@ def test_a_file_that_is_really_open_is_replaced_once_it_is_closed(tmp_path: Path
     source, goal = tmp_path / "new", tmp_path / "goal"
     source.write_bytes(b"new")
     goal.write_bytes(b"earlier")
-    with held(goal, 0.5):
+    with held(goal):
         with pytest.raises(PermissionError):
             os.replace(source, goal)
         files.replace(source, goal)
@@ -578,7 +773,7 @@ def test_a_really_open_source_does_not_hide_that_the_name_is_taken(tmp_path: Pat
     source, taken = tmp_path / "new", tmp_path / "taken"
     source.write_bytes(b"new")
     taken.write_bytes(b"of someone else")
-    with held(source, 0.5):
+    with held(source):
         with pytest.raises(PermissionError):
             os.rename(source, taken)
         for move in (files.rename, files.give_name):
@@ -605,7 +800,7 @@ def test_a_restore_waits_for_a_program_that_reads_what_was_restored(
     publish = backup.rename_new
 
     def looked_at(work: Path, goal: Path) -> None:
-        with held(work / name, 0.5):
+        with held(work / name):
             publish(work, goal)
 
     monkeypatch.setattr(backup, "rename_new", looked_at)
@@ -622,10 +817,33 @@ def test_a_backup_waits_for_a_program_that_reads_the_unfinished_file(
     give_name = backup._give_name
 
     def looked_at(unfinished: Path, goal: Path) -> bool:
-        with held(unfinished, 0.5):
+        with held(unfinished):
             return give_name(unfinished, goal)
 
     monkeypatch.setattr(backup, "_give_name", looked_at)
     code, report = cli("create", target, "--data-dir", data_dir)
     assert code == 0, text(report)
     assert list(target.parent.iterdir()) == [target]
+
+
+@windows
+def test_a_new_key_file_that_is_really_open_all_the_time_is_named(
+    tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place = rotate_key(tmp_path)
+    before = tree(tmp_path)
+    write = vault._temporary
+    with contextlib.ExitStack() as scanner:
+
+        def looked_at(key_dir: Path, keyring: vault.Keyring) -> Path:
+            path = write(key_dir, keyring)
+            scanner.enter_context(path.open("rb"))
+            return path
+
+        monkeypatch.setattr(vault, "_temporary", looked_at)
+        with pytest.raises(vault.VaultError, match="could not be saved") as failed:
+            place.work()
+    [left] = (tmp_path / "keys").glob(".keyring-*")
+    assert left.name in str(failed.value) and sum(clock.waits) >= files.FILE_WAIT_SECONDS
+    left.unlink()
+    assert tree(tmp_path) == before

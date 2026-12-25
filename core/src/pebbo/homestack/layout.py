@@ -450,22 +450,22 @@ def _prepare(path: Path, text: str, mode: int) -> Path:
     return partial
 
 
-def _write(path: Path, text: str, mode: int, patience: files.Patience) -> None:
+def _write(path: Path, text: str, mode: int, wait: files.FileWait) -> None:
     prepared = _prepare(path, text, mode)
     try:
-        files.replace(prepared, path, patience)
+        files.replace(prepared, path, wait)
     finally:
         prepared.unlink(missing_ok=True)
 
 
-def _put(directory: Path, name: str, prepared: Path, stamp: str, patience: files.Patience) -> None:
+def _put(directory: Path, name: str, prepared: Path, stamp: str, wait: files.FileWait) -> None:
     """Put a prepared file in its place and keep the one it replaces."""
     target = directory / name
     if target.exists():
         kept = directory / REPLACED / stamp / name
         kept.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(target, kept)
-    files.replace(prepared, target, patience)
+    files.replace(prepared, target, wait)
 
 
 def renew_snapshot_tool(directory: Path, stamp: Callable[[], str]) -> None:
@@ -477,7 +477,7 @@ def renew_snapshot_tool(directory: Path, stamp: Callable[[], str]) -> None:
     if _content(directory / SNAPSHOT_TOOL) != text:
         prepared = _prepare(directory / SNAPSHOT_TOOL, text, 0o644)
         try:
-            _put(directory, SNAPSHOT_TOOL, prepared, f"{stamp()}-tool", files.Patience())
+            _put(directory, SNAPSHOT_TOOL, prepared, f"{stamp()}-tool", files.FileWait())
         finally:
             prepared.unlink(missing_ok=True)
 
@@ -514,20 +514,20 @@ def write(directory: Path, settings: Settings, stamp: str, *, data: bool = True)
     texts = managed_files(settings)
     prepared: dict[str, Path] = {}
     # One for all files: another command waits for the lock of the installation meanwhile.
-    patience = files.Patience()
+    wait = files.FileWait()
     try:
         for name in managed:
             # Read by the containers' unprivileged user.
             prepared[name] = _prepare(directory / name, texts[name], 0o644)
         # The compose file last: it names the scripts, so they are there before it changes.
         for name in sorted(managed, key=lambda name: name == COMPOSE_FILE):
-            _put(directory, name, prepared[name], stamp, patience)
+            _put(directory, name, prepared[name], stamp, wait)
             del prepared[name]
     finally:
         for partial in prepared.values():
             partial.unlink(missing_ok=True)
     for name in seeded:
-        _write(directory / name, seeded_files()[name], 0o644, patience)
+        _write(directory / name, seeded_files()[name], 0o644, wait)
     return [*managed, *seeded]
 
 
@@ -608,9 +608,9 @@ def render(directory: Path, settings: Settings) -> list[str]:
                 raise ValueError(refused)
             if (directory / HOME_ASSISTANT / ".HA_VERSION").exists():
                 raise ValueError(refused)
-        texts, patience = {**managed_files(settings), **seeded_files()}, files.Patience()
+        texts, wait = {**managed_files(settings), **seeded_files()}, files.FileWait()
         for name, text in texts.items():
-            _write(directory / name, text, 0o644, patience)
+            _write(directory / name, text, 0o644, wait)
         return list(texts)
     finally:
         held.release()
