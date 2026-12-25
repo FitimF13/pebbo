@@ -41,6 +41,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+import component_files  # noqa: E402
 from build_firmware import BOARD, BOARD_CODE, COMMIT, OVERLAY  # noqa: E402
 
 PATCH = OVERLAY / "pebbo.patch"
@@ -57,7 +58,6 @@ FIRMWARE = """
 """.split()
 # The components with code that the simulator compiles.
 COMPONENTS = ("78/esp-ml307", "espressif/cjson")
-CODE = {".c", ".cc", ".cpp", ".h", ".hpp"}
 NETWORK = ("http_client.cc", "network_error.cc", "web_socket.cc")
 INCLUDES = """
     . audio audio/demuxer audio/engines audio/wake_words boards boards/common display display/lvgl_display led notify protocols
@@ -131,20 +131,7 @@ def check_components(source: Path) -> None:
     copied = source / "dependencies.lock"
     if not copied.is_file() or copied.read_text(encoding="utf-8") != lock:
         raise SystemExit(f"{copied} is not the dependencies.lock of this repository.")
-    for name in COMPONENTS:
-        folder = source / "managed_components" / name.replace("/", "__")
-        wanted = re.search(rf"^  {re.escape(name)}:\n    component_hash: (\w+)$", lock, re.MULTILINE)
-        stated = folder / ".component_hash"
-        if wanted is None or not stated.is_file() or stated.read_text(encoding="utf-8").strip() != wanted[1]:
-            raise SystemExit(f"{folder} is not the version of {name} in dependencies.lock.")
-        # The list that came with the component.
-        listed = json.loads((folder / "CHECKSUMS.json").read_text(encoding="utf-8"))["files"]
-        expected = {entry["path"]: entry["hash"] for entry in listed}
-        code = {path.relative_to(folder).as_posix(): path for path in folder.rglob("*") if path.suffix in CODE}
-        if code.keys() != {file for file in expected if Path(file).suffix in CODE} or any(
-            digest(path.read_bytes()) != expected[file] for file, path in code.items()
-        ):
-            raise SystemExit(f"The files of {name} in {folder} are not those of the package.")
+    component_files.check(source / "managed_components", OVERLAY, only=COMPONENTS)
 
 
 def write_if_new(path: Path, text: str) -> None:

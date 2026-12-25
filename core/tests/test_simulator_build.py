@@ -1,7 +1,6 @@
 """What the build of the body simulator accepts and when it compiles again. Without a compiler."""
 
 import hashlib
-import json
 import os
 import re
 import subprocess
@@ -245,7 +244,10 @@ def prepared(simulator: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: P
     monkeypatch.setattr(simulator, "OVERLAY", overlay)
     monkeypatch.setattr(simulator, "COMPONENTS", (COMPONENT,))
 
-    lock = f"dependencies:\n  {COMPONENT}:\n    component_hash: {'a' * 64}\n    version: 1.0.0\n"
+    code = hashlib.sha256(b"int tcp;\n").hexdigest()
+    checksum = hashlib.sha256(f"src/tcp.cc{code}".encode()).hexdigest()
+    lock = f"dependencies:\n  {COMPONENT}:\n    component_hash: {checksum}\n    version: 1.0.0\n"
+    write(overlay / "not_in_lock.json", "{}")
     write(overlay / "dependencies.lock", lock)
     write(source / "dependencies.lock", lock)
     write(source / "main" / "idf_component.yml", "of the overlay\n")
@@ -254,10 +256,8 @@ def prepared(simulator: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: P
     write(source / simulator.BOARD / "pebbo_board.cc", "of the overlay\n")
     write(source / "build" / "result.txt")
     component = source / "managed_components" / "synthetic__network"
-    write(component / ".component_hash", "a" * 64)
+    write(component / ".component_hash", checksum)
     write(component / "src" / "tcp.cc", "int tcp;\n")
-    listed = [{"path": "src/tcp.cc", "hash": hashlib.sha256(b"int tcp;\n").hexdigest()}]
-    write(component / "CHECKSUMS.json", json.dumps({"files": listed}))
     simulator.check_source(source)  # As it should be.
     return source
 
