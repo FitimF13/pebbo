@@ -206,6 +206,7 @@ export const en: Strings = {
       rejected: 'Pebbo did not accept your answer. It set nothing off.',
       unknown:
         'No answer came from Pebbo. I do not know whether your decision arrived, and I am not sending it again. As soon as Pebbo answers, you see here what became of it.',
+      waiting: 'The request is still waiting. You can decide now.',
       earlier:
         'This second answer does not count. I do not know yet whether your first one set anything off. As soon as Pebbo answers, you see here what became of it.',
     },

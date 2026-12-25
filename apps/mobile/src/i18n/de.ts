@@ -151,7 +151,7 @@ export const de = {
     deny: 'Ablehnen',
     withdraw: 'Zurückziehen',
     sending: 'Wird gesendet …',
-    /** On a request whose decision got no answer. */
+    /** On a request with a decision nobody knows the end of. */
     checking: 'Ich frage Pebbo zuerst, ob deine Entscheidung angekommen ist.',
     confirm: { approve: 'Wirklich freigeben?', deny: 'Wirklich ablehnen?', withdraw: 'Anfrage zurückziehen?' },
     /** What a device action does. The device's own name comes from the home. */
@@ -218,6 +218,8 @@ export const de = {
       rejected: 'Pebbo hat deine Antwort nicht angenommen. Sie hat nichts ausgelöst.',
       unknown:
         'Von Pebbo kam keine Antwort. Ich weiss nicht, ob deine Entscheidung angekommen ist, und sende sie nicht nochmals. Sobald Pebbo antwortet, siehst du hier den Stand.',
+      /** The list has answered since, and the request is still open. */
+      waiting: 'Die Anfrage wartet noch. Du kannst jetzt entscheiden.',
       /** Refused after an earlier decision about the same request got no answer. */
       earlier:
         'Diese zweite Antwort zählt nicht. Ob deine erste etwas ausgelöst hat, weiss ich noch nicht. Sobald Pebbo antwortet, siehst du hier den Stand.',

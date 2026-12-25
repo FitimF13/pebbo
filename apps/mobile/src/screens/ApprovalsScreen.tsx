@@ -13,22 +13,24 @@ import { useTheme } from '../theme';
 /** How long the buttons rest after something on the screen has moved. */
 const REST_MS = 700;
 
-/** True right after `layout` changed, so a tap meant for what was there before reaches nothing. */
+/** True right after `layout` changed, also back to what it was, so a tap meant for what was there before reaches nothing. */
 function useMoving(layout: string): boolean {
-  const [settled, setSettled] = useState(layout);
+  const [seen, setSeen] = useState({ layout, moving: true });
+  if (seen.layout !== layout) setSeen({ layout, moving: true });
   useEffect(() => {
-    const timer = setTimeout(() => setSettled(layout), REST_MS);
+    const timer = setTimeout(() => setSeen({ layout, moving: false }), REST_MS);
     return () => clearTimeout(timer);
   }, [layout]);
-  return settled !== layout;
+  return seen.moving || seen.layout !== layout;
 }
 
 export function ApprovalsScreen() {
   const strings = useStrings();
   const texts = strings.approvals;
-  const { list, error, refresh, loading, deciding, unsure, outcome, dismiss } = useApprovals();
+  const { list, error, refresh, loading, deciding, locked, outcome, dismiss } = useApprovals();
+  // Everything that makes a line or a card appear or disappear.
   const moving = useMoving(
-    [error, outcome?.approval.id, outcome?.refused, ...(list ?? []).map(({ id, status }) => `${id} ${status}`)].join(),
+    [error, outcome?.approval.id, outcome?.refused, ...locked, ...(list ?? []).map(({ id, status }) => `${id} ${status}`)].join(),
   );
 
   const firstClosed = list?.findIndex((approval) => !isOpen(approval));
@@ -52,7 +54,7 @@ export function ApprovalsScreen() {
         <View style={styles.entry}>
           {index === firstClosed && <SectionTitle>{texts.closed}</SectionTitle>}
           {isOpen(approval) ? (
-            <Waiting approval={approval} resting={moving || deciding !== undefined || unsure.has(approval.id)} />
+            <Waiting approval={approval} resting={moving || deciding !== undefined || locked.has(approval.id)} />
           ) : (
             <Closed approval={approval} />
           )}
@@ -67,7 +69,7 @@ function Waiting({ approval, resting }: { approval: AppApproval; resting: boolea
   const theme = useTheme();
   const { strings, due } = useLocalisation();
   const { person } = useSession();
-  const { decide, deciding, unsure } = useApprovals();
+  const { decide, deciding, locked } = useApprovals();
   const texts = strings.approvals;
   const action = actionOf(approval, texts);
   const reason = reasonOf(approval, texts);
@@ -98,9 +100,12 @@ function Waiting({ approval, resting }: { approval: AppApproval; resting: boolea
         <Row key={index} label={label} value={value} />
       ))}
       {approval.arguments === null && <Muted>{texts.hidden}</Muted>}
-      {approval.status === 'executing' && <Muted>{stateOf(approval, texts)}</Muted>}
+      {approval.status === 'executing' ? (
+        <Muted>{stateOf(approval, texts)}</Muted>
+      ) : (
+        locked.has(approval.id) && <Muted>{texts.checking}</Muted>
+      )}
       {busy && <Muted>{texts.sending}</Muted>}
-      {unsure.has(approval.id) && <Muted>{texts.checking}</Muted>}
       {approval.can_approve && (
         <NativeButton
           wide

@@ -24,19 +24,21 @@ const VERBS: Record<string, [Verb, Verb, Verb]> = {
  * What happens to one device. Any server can give a tool one of these names, but the core lists
  * devices only for actions it judged by them, so without a device there is no plain word.
  */
-function verbFor(tool: string, { domain }: ApprovalTarget, texts: Texts): string | undefined {
+function verbOf(tool: string, { domain }: ApprovalTarget): Verb | undefined {
   const intent = /(?:^|_)(hass[a-z]+)$/i.exec(tool)?.[1]?.toLowerCase();
   const verbs = intent === undefined ? undefined : VERBS[intent];
-  if (!verbs) return undefined;
-  return texts.verbs[verbs[domain === 'lock' ? 1 : domain === 'cover' || domain === 'valve' ? 2 : 0]];
+  return verbs?.[domain === 'lock' ? 1 : domain === 'cover' || domain === 'valve' ? 2 : 0];
 }
+
+/** Whether nobody can tell what the request sets off: no device is named, or no plain word fits. */
+export const isObscure = ({ tool, targets: [target] }: AppApproval) => !target || !verbOf(tool, target);
 
 /** The whole request in a few words, as a title and in every sentence about it. */
 export function actionOf({ tool, targets }: AppApproval, texts: Texts): string {
   const [target, ...others] = targets;
-  const verb = target && verbFor(tool, target, texts);
+  const verb = target && verbOf(tool, target);
   if (!target || !verb) return texts.use(tool);
-  return others.length > 0 ? texts.devices(targets.length) : texts.action(target.name, verb);
+  return others.length > 0 ? texts.devices(targets.length) : texts.action(target.name, texts.verbs[verb]);
 }
 
 export interface Detail {
@@ -46,10 +48,13 @@ export interface Detail {
 
 /** Every device the request reaches, with its room and what happens to it. None is left out. */
 export function devicesOf({ tool, targets }: AppApproval, texts: Texts): Detail[] {
-  return targets.map((target) => ({
-    label: verbFor(tool, target, texts) ?? texts.device,
-    value: target.area ? `${target.name} (${target.area})` : target.name,
-  }));
+  return targets.map((target) => {
+    const verb = verbOf(tool, target);
+    return {
+      label: verb ? texts.verbs[verb] : texts.device,
+      value: target.area ? `${target.name} (${target.area})` : target.name,
+    };
+  });
 }
 
 /** The call as the core stored it, word for word. */
@@ -88,9 +93,6 @@ export function reasonOf({ reason }: AppApproval, texts: Texts): string | undefi
   const known = Object.hasOwn(REASONS, reason) ? REASONS[reason] : undefined;
   return known && texts.reasons[known];
 }
-
-/** Whether nobody can tell from the action's words what it sets off. */
-export const isObscure = (approval: AppApproval, texts: Texts) => actionOf(approval, texts) === texts.use(approval.tool);
 
 export function originOf({ origin }: AppApproval, texts: Texts): string | undefined {
   const kind = origin.split(':')[0] ?? '';

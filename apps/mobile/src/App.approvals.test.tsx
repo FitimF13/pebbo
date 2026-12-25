@@ -194,7 +194,10 @@ describe('deciding', () => {
     ['a number the core cannot read', 422, 'rejected'],
   ] as const)('says when the request is %s', async (_, status, reason) => {
     const { pebbo } = await openApprovals(approval(7));
-    pebbo.decision = () => Response.json({ detail: 'Eine Meldung vom Core.' }, { status });
+    pebbo.decision = () => {
+      if (status === 404) pebbo.approvals = [];
+      return Response.json({ detail: 'Eine Meldung vom Core.' }, { status });
+    };
     await tapOnceFree(APPROVE);
     await answerDialog('Freigeben');
     expect(await result()).toBe(`${OPEN}. ${de.approvals.refused[reason]}`);
@@ -244,12 +247,17 @@ describe('an answer that is lost', () => {
     await tapOnceFree(APPROVE);
     const before = questions();
     await answerDialog('Freigeben');
-    expect(await result()).toBe(`${OPEN}. ${de.approvals.refused.unknown}`);
     // It asks for the state instead of sending the decision again.
     await waitFor(() => expect(questions()).toBe(before + 1));
     await askAgain();
     expect(pebbo.decided).toHaveLength(1);
-    expect(await result()).toBe(`${OPEN}. ${de.approvals.refused.unknown}`);
+    // The list has answered, so nothing promises an answer any more.
+    expect(await result()).toBe(`${OPEN}. ${de.approvals.refused.waiting}`);
+    expect(announced).toEqual([`${OPEN}. ${de.approvals.refused.unknown}`, `${OPEN}. ${de.approvals.refused.waiting}`]);
+    // The first decision can still take effect.
+    pebbo.carryOut(7, true);
+    await askAgain();
+    expect(await result()).toBe(`${OPEN}. Freigegeben und ausgeführt.`);
   });
 
   test('is made up for by the next list that knows', async () => {
@@ -308,6 +316,42 @@ describe('an answer that is lost', () => {
     expect(pebbo.decided.map(([id]) => id)).toEqual([7, 8, 7]);
   });
 
+  test('a late list that frees the request moves the buttons, so they all rest again', async () => {
+    const { pebbo } = await openApprovals(approval(7), approval(8, LAMP));
+    const gate = later();
+    await tapOnceFree(APPROVE);
+    pebbo.decision = () => {
+      pebbo.gate = gate.promise;
+      return Promise.reject(new TypeError('Network request failed'));
+    };
+    await answerDialog('Freigeben');
+    await settle();
+    // Without the message only the line on the card moves.
+    fireEvent.click(button('OK'));
+    await rested();
+    const other = 'Freigeben: Tor schliessen';
+    expect([taken(APPROVE), taken(other)]).toEqual([false, true]);
+    await gate.arrive();
+    await settle();
+    expect(screen.queryByText(de.approvals.checking)).toBeNull();
+    expect([taken(APPROVE), taken(other)]).toEqual([false, false]);
+    await rested();
+    expect([taken(APPROVE), taken(other)]).toEqual([true, true]);
+  });
+
+  test('while the call runs, the card says only that', async () => {
+    const { pebbo } = await openApprovals(approval(7));
+    pebbo.decision = () => {
+      pebbo.approvals = [approval(7, { status: 'executing', can_approve: false, can_deny: false })];
+      return Promise.reject(new TypeError('Network request failed'));
+    };
+    await tapOnceFree(APPROVE);
+    await answerDialog('Freigeben');
+    expect(await screen.findByText(de.approvals.states.executing)).toBeDefined();
+    expect(screen.queryByText(de.approvals.checking)).toBeNull();
+    expect(await result()).toBe(`${OPEN}. ${de.approvals.refused.unknown}`);
+  });
+
   test('a refusal after it names what the list says, not that nothing was set off', async () => {
     const { pebbo } = await openApprovals(approval(7));
     // The core still works on the first decision, so its list shows the request as waiting.
@@ -321,7 +365,12 @@ describe('an answer that is lost', () => {
     nothingDenied();
   });
 
-  test.each([409, 404, 403])('a refusal after it (%d) without a list leaves it open', async (status) => {
+  test.each([
+    [409, 'earlier'],
+    // One of the people was removed while the second yes ran, so that one may have done it.
+    [404, 'missing'],
+    [403, 'earlier'],
+  ] as const)('a refusal after it (%d) without a list leaves it open', async (status, said) => {
     const { pebbo } = await openApprovals(approval(7));
     await loseAnswer(pebbo, false);
     await tapOnceFree(APPROVE);
@@ -332,7 +381,8 @@ describe('an answer that is lost', () => {
     };
     await answerDialog('Freigeben');
     await settle();
-    expect(screen.getAllByRole('alert')[0]?.textContent).toBe(`${OPEN}. ${de.approvals.refused.earlier}`);
+    expect(screen.getAllByRole('alert')[0]?.textContent).toBe(`${OPEN}. ${de.approvals.refused[said]}`);
+    expect(announced.some((text) => /zweite Antwort zählt nicht/.test(text))).toBe(said === 'earlier');
     await rested();
     expect(taken(APPROVE)).toBe(false);
     pebbo.lists = true;

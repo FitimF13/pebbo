@@ -38,8 +38,8 @@ interface Approvals {
   decide(approval: AppApproval, approve: boolean): void;
   /** The request whose decision is on its way. */
   deciding: number | undefined;
-  /** Requests whose decision got no answer. They take no other one until a list shows that they still wait. */
-  unsure: ReadonlySet<number>;
+  /** Requests with a decision nobody knows the end of. They take no other one until a list shows that they still wait. */
+  locked: ReadonlySet<number>;
   outcome: Outcome | undefined;
   dismiss(): void;
 }
@@ -64,6 +64,9 @@ export const isOwn = ({ requester, approver }: AppApproval, personId: number) =>
 export const outcomeText = ({ approval, refused }: Outcome, texts: Strings['approvals']) =>
   refused ? texts.refused[refused] : stateOf(approval, texts);
 
+/** After these a list can still tell what became of the request. */
+const OPEN_ENDED = new Set<Outcome['refused']>(['unknown', 'missing', 'earlier', 'waiting']);
+
 /** Only an answer of the core says that a decision did not count. Everything else leaves it open. */
 function refusalOf(error: unknown): NonNullable<Outcome['refused']> {
   const status = error instanceof ApiError ? error.status : 0;
@@ -81,18 +84,18 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<ErrorCode>();
   const [outcome, setOutcome] = useState<Outcome>();
   const [deciding, setDeciding] = useState<number>();
-  const [unsure, setUnsure] = useState<ReadonlySet<number>>(new Set());
+  const [locked, setLocked] = useState<ReadonlySet<number>>(new Set());
   const known = useRef<AppApproval[] | undefined>(undefined);
-  /** The request on the screen whose end the next list has to tell. */
-  const unanswered = useRef<AppApproval | undefined>(undefined);
-  /** Every request with a decision that got no answer. However it ends, that decision may have done it. */
+  /** What the screen says about a decision nobody knows the end of, until a list tells more. */
+  const awaiting = useRef<Outcome | undefined>(undefined);
+  /** Every request that ever had such a decision. However it ends, that decision may have done it. */
   const doubted = useRef(new Set<number>());
   const sent = useRef(0);
 
   const conclude = useCallback(
     (next: Outcome) => {
       const texts = strings.current.approvals;
-      unanswered.current = next.refused === 'unknown' || next.refused === 'earlier' ? next.approval : undefined;
+      awaiting.current = next.refused && OPEN_ENDED.has(next.refused) ? next : undefined;
       setOutcome(next);
       announce(`${actionOf(next.approval, texts)}. ${outcomeText(next, texts)}`);
     },
@@ -114,10 +117,12 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
         announce(`${texts.title(fresh.length)}: ${fresh.map((approval) => actionOf(approval, texts)).join(', ')}`);
       }
-      const asked = unanswered.current;
-      const now = asked && next.find(({ id }) => id === asked.id);
-      if (now && !isOpen(now)) conclude({ approval: now });
-      if (asked && !now) conclude({ approval: asked, refused: 'missing' });
+      const said = awaiting.current;
+      if (!said) return;
+      const now = next.find(({ id }) => id === said.approval.id);
+      if (now && !isOpen(now)) return conclude({ approval: now });
+      const refused = !now ? 'missing' : now.status === 'pending' ? 'waiting' : undefined;
+      if (refused && refused !== said.refused) conclude({ approval: now ?? said.approval, refused });
     },
     [announce, conclude, strings],
   );
@@ -129,7 +134,7 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
         const next = await client.approvals();
         if (!counts()) return;
         // Only what the core answers now frees a request, never the list as this phone keeps it.
-        setUnsure((ids) => new Set([...ids].filter((id) => next.find((other) => other.id === id)?.status !== 'pending')));
+        setLocked((ids) => new Set([...ids].filter((id) => next.find((other) => other.id === id)?.status !== 'pending')));
         accept(next);
       } catch (cause) {
         const code = handle(cause);
@@ -164,17 +169,19 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
       sent.current += 1;
       setDeciding(approval.id);
       setOutcome(undefined);
-      unanswered.current = undefined;
+      awaiting.current = undefined;
       let next: Outcome;
       try {
         next = { approval: await client.decide(approval.id, approve) };
       } catch (cause) {
         handle(cause);
         const refused = refusalOf(cause);
-        next = refused === 'unknown' ? { approval, refused } : refuse(approval, refused);
-        if (refused === 'unknown') doubted.current.add(approval.id);
+        // The core also answers 404 if one of the people was removed while the call ran.
+        const unknown = refused === 'unknown' || refused === 'missing';
+        next = unknown ? { approval, refused } : refuse(approval, refused);
+        if (unknown) doubted.current.add(approval.id);
         // Also after a refusal that leaves the first decision open.
-        if (doubted.current.has(approval.id)) setUnsure((ids) => new Set(ids).add(approval.id));
+        if (doubted.current.has(approval.id)) setLocked((ids) => new Set(ids).add(approval.id));
       }
       // If the phone is being unpaired, this is only shown: it may stay paired after all.
       // A list that was asked for before may still show the request as waiting.
@@ -203,7 +210,7 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
         ...inShort(approval, texts).map(({ label, value }) => `${label}: ${value}`),
         ...(approval.arguments === null ? [texts.hidden] : []),
         `${texts.asker}: ${approval.requester.name || texts.gone}`,
-        ...(reason && isObscure(approval, texts) ? [reason] : []),
+        ...(reason && isObscure(approval) ? [reason] : []),
       ];
       Alert.alert(texts.confirm[kind], lines.join('\n'), [
         { text: common.cancel, style: 'cancel' },
@@ -220,7 +227,7 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
   );
 
   const dismiss = useCallback(() => {
-    unanswered.current = undefined;
+    awaiting.current = undefined;
     setOutcome(undefined);
   }, []);
 
@@ -233,11 +240,11 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
       loading,
       decide,
       deciding,
-      unsure,
+      locked,
       outcome,
       dismiss,
     }),
-    [list, error, refresh, loading, decide, deciding, unsure, outcome, dismiss],
+    [list, error, refresh, loading, decide, deciding, locked, outcome, dismiss],
   );
   return <ApprovalsContext.Provider value={value}>{children}</ApprovalsContext.Provider>;
 }
