@@ -364,6 +364,8 @@ class Stage:
         # It is not done with a text with one of these in it before the event is set.
         self.slow: dict[str, asyncio.Event] = {}
         self.queued: set[str] = set()
+        # The running conversation, as the core started it.
+        self.conversing: asyncio.Task[None] | None = None
         self.started: set[str] = set()
         # What the conversation model was given, once for each answer.
         self.seen: list[str] = []
@@ -689,7 +691,7 @@ class Stage:
                 allowed=self.allowed,
             )
 
-        task = asyncio.create_task(converse())
+        self.conversing = task = asyncio.create_task(converse())
         await ready.wait()
         await asyncio.sleep(0.3)
         await self._transport.handlers["on_client_connected"](None, None)

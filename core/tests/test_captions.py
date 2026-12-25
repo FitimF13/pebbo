@@ -752,7 +752,41 @@ def test_an_announcement_fades_for_the_other_conversation_even_if_ending_its_own
                             patch.setattr(assistant.PersonalContext, "end_conversation", fail)
                 # The desk's conversation has ended all the same, and the announcement with it.
                 await kitchen.until(lambda: kitchen.spoken._private_until < math.inf)
+                others = private_speech_for(kitchen.store)
+                await kitchen.until(lambda: list(others._listening) == [kitchen.spoken])
                 await kitchen.faded()
+
+    asyncio.run(run())
+
+
+def test_an_announcement_fades_for_the_other_conversation_if_its_own_is_cancelled_and_ending_it_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nobody saw the client disconnect, so the conversation ends itself and only there it fails."""
+
+    def fail(*_arguments: object) -> None:
+        raise RuntimeError("a synthetic failure")
+
+    async def run() -> None:
+        with fake_ollama(lambda _kind, _body: {}) as ollama:
+            kitchen = Stage(ollama, wake=False)
+            async with kitchen.running(monkeypatch):
+                desk = Stage(ollama, wake=False, beside=kitchen)
+                async with desk.running(monkeypatch):
+                    await reminded(desk, 6.0)
+                    assert kitchen.spoken._private_until == math.inf
+                    with monkeypatch.context() as patch:
+                        patch.setattr(assistant.PersonalContext, "end_conversation", fail)
+                        assert desk.conversing is not None
+                        desk.conversing.cancel()
+                        await asyncio.wait({desk.conversing}, timeout=10)
+                        assert desk.conversing.done()
+                        with pytest.raises(RuntimeError, match="synthetic"):
+                            desk.conversing.result()
+                    # The announcement ends by itself. That the conversation has left the others
+                    # is what would be missing if leaving waited for the step that failed.
+                    assert kitchen.spoken._private_until < math.inf
+                    assert list(private_speech_for(kitchen.store)._listening) == [kitchen.spoken]
 
     asyncio.run(run())
 
