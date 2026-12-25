@@ -6,19 +6,18 @@ Pebbo has no command words. The action agent reads the conversation and may pick
 
 ## When a fact is deleted
 
-A deleted fact cannot be brought back, and comparing words never tells for sure what someone means. So Pebbo deletes a fact at once only if it is certain which one is meant. Otherwise it names the one fact that fits best and asks: "Soll ich «Hat einen Hund und eine Katze» vergessen?" Only a yes to that question deletes it (decision 167).
+A deleted fact cannot be brought back, and comparing words never tells for sure what someone means. So Pebbo deletes a fact at once only if the request itself names it in full. Otherwise it names the one fact that fits best and asks: "Soll ich «Hat einen Hund und eine Katze» vergessen?" Only a yes to that question deletes it (decision 167).
 
 **At once**, also if the action agent names another fact:
 
 | The sentence | What goes |
 | --- | --- |
-| names one fact in full: "Vergiss, dass ich Kaffee trinke", "Ich trinke Kaffee. Vergiss das.", "Ich trinke keinen Kaffee mehr" | "Trinkt Kaffee" |
-| says nothing but "Vergiss das" or "Forget what I said" | the last fact the person gave, if they said nothing else in between and it is [certain](#what-das-means) |
+| names one fact in full: "Vergiss, dass ich Kaffee trinke", "Forget that I drink coffee", "Ich trinke keinen Kaffee mehr" | the fact it names, such as "Trinkt Kaffee" |
 | "Vergiss alles über mich" | the facts, one after the other |
 
-In full means the same words in the same order, with nothing left over on either side. Only articles, "ich", "mein" and "dass" may be missing, the verb after "ich" has the ending of the fact, and in "dass ich Kaffee trinke" it comes last. After "keinen ... mehr" or "no longer" that denial is left out, and because such a sentence asks for nothing, Pebbo does ask if the action agent took it for one about another fact. A number, a small word such as "gern" or "heute", a name or a comma that differs is enough for a question. A tool call without a sentence, which no conversation makes, deletes only the fact whose very text it gives, or the last one.
+In full means the same words in the same order, with nothing left over on either side. Only articles, "ich", "mein" and "dass" may be missing, the verb after "ich" has the ending of the fact, and in "dass ich Kaffee trinke" it comes last. After "keinen ... mehr" or "no longer" that denial is left out, and because such a sentence asks for nothing, Pebbo does ask if the action agent took it for one about another fact. A number, a small word such as "gern" or "heute", a name or a comma that differs is enough for a question. A tool call without a sentence, which no conversation makes, deletes only the fact whose very text it gives.
 
-**Asked first** is everything else that leads to a fact: a topic ("das mit dem Hund"), a fact or a sentence that says more than the other, similar words, another order, a name with an ending, something said beside "Vergiss das", and "Vergiss das" itself once the person has said something else since the fact.
+**Asked first** is everything else that leads to a fact: a topic ("das mit dem Hund"), a fact or a sentence that says more than the other, similar words, another order, a name with an ending, and every request that only says "das", "es", "that" or "it", also right after the fact ("Merk dir, ich mag Kaffee." – "Vergiss das.") or in the same sentence ("Ich trinke Kaffee. Vergiss das.").
 
 **Nothing is deleted or asked**
 
@@ -32,8 +31,9 @@ In full means the same words in the same order, with nothing left over on either
 The question is kept like the one before saving or deleting a [routine](routines.md): one at a time, for this person, in this conversation, about this entry as it read when Pebbo named it, for ten minutes, and in memory only.
 
 - A yes is read a second time, with exactly this entry. Only if that finds a clear yes, and the entry still reads the same, is it deleted.
-- After a no, Pebbo says "Okay, das bleibt." If the answer is unclear or could not be checked, nothing is deleted and Pebbo asks again. "Vergiss es" on its own is no yes, because it may mean "never mind".
-- "Nein, das mit der Katze" is a new request, and Pebbo asks about that fact.
+- After a no, Pebbo says "Okay, das bleibt." If the answer is unclear or could not be checked, nothing is deleted and Pebbo asks again. "Vergiss es" or "Vergiss das" on its own is no yes, because it may mean "never mind".
+- "Nein, das mit der Katze" is a new request, and Pebbo asks about that fact. The one it had asked about stays, whatever the action agent and the second reading make of the answer.
+- With a goodbye in the same sentence ("Vergiss, dass ich Kaffee trinke, tschüss") the request says more than the fact, and nobody is left to say yes. Pebbo does not ask then. It says that it has forgotten nothing and still needed a yes.
 - A yes from another person, a guest, another phone or an uncertain voice, after a restart, after the end of the conversation or after the person's voice was deleted deletes nothing.
 - Once something else was said, if the question was interrupted, or in a voice conversation if it was not spoken to its end, Pebbo asks once more before a yes counts.
 
@@ -51,7 +51,7 @@ The sentence decides this in the same way whether the action agent picks the `fo
 
 ## What "das" means
 
-Deciding takes a moment, and a later decision may be in before an earlier one. So every tool goes by the sentence and the turn it was chosen for, kept in `ToolContext`. `pebbo.voice.sentences` keeps the last 50 sentences of a conversation in the order they were said, each with the facts stored because of it. "Vergiss das" means the last fact before that sentence. Only right after the words that gave the fact it goes at once. If the person said anything else in between ("Merk dir, ich mag Kaffee." – "Wie wird das Wetter?" – "Vergiss das."), Pebbo names that fact and asks whether to forget it. That holds for a mere "Okay" or "Danke" too, because it can be the answer to something Pebbo offered meanwhile, and for anything in the same turn that the fact does not say. Pebbo tells that by the words, because speech recognition may not write where a sentence ends ("Ich mag Kaffee wie wird das Wetter"). So it also asks if the fact was stored in other words than those that were said, or in another language.
+Deciding takes a moment, and a later decision may be in before an earlier one. So every tool goes by the sentence and the turn it was chosen for, kept in `ToolContext`. `pebbo.voice.sentences` keeps the last 50 sentences of a conversation in the order they were said, each with the facts stored because of it. "Vergiss das" leads to the last fact before that sentence, or to the one that stands in front of it in the same sentence. Pebbo names that fact and always asks, because "das" can mean something else: what Pebbo just offered ("Soll ich dir einen Timer stellen?" – "Nein danke, vergiss es."), a reminder it just gave, or only what was added to the fact last.
 
 It is not even certain which fact to name, and Pebbo asks what is meant, if
 

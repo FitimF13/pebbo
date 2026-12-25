@@ -122,10 +122,8 @@ def forget(text: str, what: str, facts: list[str], last: str = "") -> tuple[set[
 def after_a_yes(
     text: str, fact: str, facts: list[str], last: str = "", what: str = ""
 ) -> tuple[set[str], bool]:
-    """The same, but if Pebbo asks whether to forget this fact, nothing is gone yet, and the answer is yes."""
-    left, quoted, asked = after(text, what or fact, facts, last)
-    if not asked:
-        return left, quoted
+    """The same after a yes. Before it Pebbo has asked about this very fact, and nothing is gone yet."""
+    left, _quoted, asked = after(text, what or fact, facts, last)
     assert (left, asked) == (set(facts), f"Soll ich «{fact}» vergessen?"), text
     return after(text, what or fact, facts, last, yes=fact)[:2]
 
@@ -267,19 +265,20 @@ def test_what_is_not_clearly_a_correction_keeps_the_fact(text: str, fact: str) -
 
 
 @pytest.mark.parametrize(
-    ("text", "fact"),
+    ("text", "fact", "at_once"),
     [
-        ("Verschieb den Termin und vergiss das mit dem Kaffee.", COFFEE),
-        ("lösch die erinnerung und vergiss dass ich angst vor dem zahnarzt habe", DENTIST),
-        ("cancel the reminder and forget that i am afraid of the dentist", AFRAID),
-        ("Vergiss, dass ich Tennis spiele, und mach das Licht aus.", TENNIS),
-        ("Lösch den Wecker und merk dir nicht, dass ich Tennis spiele.", TENNIS),
-        ("Leon spielt keine Musik mehr.", "Leon spielt Musik"),
-        ("Lass das Licht an und vergiss das mit dem Kaffee.", COFFEE),
+        ("Verschieb den Termin und vergiss das mit dem Kaffee.", COFFEE, False),
+        ("lösch die erinnerung und vergiss dass ich angst vor dem zahnarzt habe", DENTIST, False),
+        ("cancel the reminder and forget that i am afraid of the dentist", AFRAID, False),
+        ("Vergiss, dass ich Tennis spiele, und mach das Licht aus.", TENNIS, False),
+        ("Lösch den Wecker und merk dir nicht, dass ich Tennis spiele.", TENNIS, False),
+        ("Leon spielt keine Musik mehr.", "Leon spielt Musik", True),
+        ("Lass das Licht an und vergiss das mit dem Kaffee.", COFFEE, False),
     ],
 )
-def test_clear_requests_and_corrections_still_delete(text: str, fact: str) -> None:
-    assert after_a_yes(text, fact, [fact, OTHER]) == ({OTHER}, False)
+def test_clear_requests_and_corrections_still_delete(text: str, fact: str, at_once: bool) -> None:
+    delete = forget if at_once else after_a_yes
+    assert delete(text, fact, [fact, OTHER]) == ({OTHER}, False)
 
 
 @pytest.mark.parametrize(
@@ -353,34 +352,42 @@ def test_without_a_request_to_forget_nothing_is_lost(text: str, fact: str) -> No
 
 
 @pytest.mark.parametrize(
-    ("text", "fact"),
+    ("text", "fact", "at_once"),
     [
-        ("Forget my music teacher's phone number", "Music teacher's phone number is 123"),
-        ("Please forget my alarm system access code", "Alarm system access code is on the fridge"),
-        ("Forget what I said about my light bulb allergy", "Has a light bulb allergy"),
-        ("Get rid of my address", "Address is Lake Road 1"),
-        ("Das mit dem Kaffee war gelogen", COFFEE),
-        ("Das mit dem Kaffee stimmt nicht", COFFEE),
-        ("What I said about the coffee is not true", DRINKS),
-        ("Nein, das mit dem Kaffee kann weg", COFFEE),
-        ("Merk dir das mit dem Kaffee nicht", COFFEE),
-        ("Ich will, dass du das mit dem Kaffee vergisst", COFFEE),
-        ("Kannst du das mit dem Kaffee wieder vergessen", COFFEE),
-        ("Ich spiele kein Tennis mehr", TENNIS),
-        ("Tennis spiele ich nicht mehr", TENNIS),
-        ("I don't play tennis anymore", PLAYS),
-        ("Ich rauche nicht mehr", "Raucht"),
-        ("Ich koche nicht mehr gern", "Kocht gern"),
-        ("Ich singe nicht mehr im Chor", "Singt im Chor"),
-        ("Ich kann nicht mehr Klavier spielen", "Kann Klavier spielen"),
-        ("Ich habe kein Auto mehr", "Hat ein Auto"),
-        ("I'm no longer working on a novel", "Is working on a novel"),
+        ("Forget my music teacher's phone number", "Music teacher's phone number is 123", False),
+        ("Please forget my alarm system access code", "Alarm system access code is on the fridge", False),
+        ("Forget what I said about my light bulb allergy", "Has a light bulb allergy", False),
+        ("Get rid of my address", "Address is Lake Road 1", False),
+        ("Das mit dem Kaffee war gelogen", COFFEE, False),
+        ("Das mit dem Kaffee stimmt nicht", COFFEE, False),
+        ("What I said about the coffee is not true", DRINKS, False),
+        ("Nein, das mit dem Kaffee kann weg", COFFEE, False),
+        ("Merk dir das mit dem Kaffee nicht", COFFEE, False),
+        ("Ich will, dass du das mit dem Kaffee vergisst", COFFEE, False),
+        ("Kannst du das mit dem Kaffee wieder vergessen", COFFEE, False),
+        ("Ich spiele kein Tennis mehr", TENNIS, True),
+        ("Tennis spiele ich nicht mehr", TENNIS, False),
+        ("I don't play tennis anymore", PLAYS, True),
+        ("Ich rauche nicht mehr", "Raucht", True),
+        ("Ich koche nicht mehr gern", "Kocht gern", False),
+        ("Ich singe nicht mehr im Chor", "Singt im Chor", True),
+        ("Ich kann nicht mehr Klavier spielen", "Kann Klavier spielen", False),
+        ("Ich habe kein Auto mehr", "Hat ein Auto", True),
+        ("I'm no longer working on a novel", "Is working on a novel", True),
     ],
 )
-def test_a_reason_in_the_sentence_deletes_only_the_fact_it_is_about(text: str, fact: str) -> None:
+def test_a_reason_in_the_sentence_deletes_only_the_fact_it_is_about(
+    text: str, fact: str, at_once: bool
+) -> None:
+    # What goes at once is gone without a yes. Of the rest Pebbo has to ask about exactly this fact.
+    delete = forget if at_once else after_a_yes
     for said_as in (text, f"{text}.", text.lower().replace(",", "")):
-        assert after_a_yes(said_as, fact, [fact, OTHER]) == ({OTHER}, False), said_as
-        assert after_a_yes(said_as, fact, [OTHER, fact], fact, "zuletzt") == ({OTHER}, False), said_as
+        assert delete(said_as, fact, [fact, OTHER]) == ({OTHER}, False), said_as
+        facts = [OTHER, fact]
+        if at_once:
+            assert forget(said_as, "zuletzt", facts, fact) == ({OTHER}, False), said_as
+        else:
+            assert after_a_yes(said_as, fact, facts, fact, "zuletzt") == ({OTHER}, False), said_as
         # The agent names another fact, the last one is another, or there is none about this.
         for what, last in ((OTHER, ""), (OTHER, OTHER), ("zuletzt", OTHER)):
             assert forget(said_as, what, [fact, OTHER], last)[0] == {fact, OTHER}, (said_as, what, last)
@@ -390,7 +397,7 @@ def test_a_reason_in_the_sentence_deletes_only_the_fact_it_is_about(text: str, f
 @pytest.mark.parametrize("text", ["Vergiss das", "Vergiss das wieder.", "forget that", "Forget what I said."])
 def test_a_bare_request_to_forget_means_the_last_fact(text: str) -> None:
     for what in ("das", "zuletzt", OTHER):
-        assert forget(text, what, [TENNIS, OTHER], OTHER) == ({TENNIS}, False)
+        assert after_a_yes(text, OTHER, [TENNIS, OTHER], OTHER, what) == ({TENNIS}, False)
         assert forget(text, what, [TENNIS, OTHER])[0] == {TENNIS, OTHER}
     assert forget(text, TENNIS, [TENNIS, OTHER], OTHER)[0] == {TENNIS, OTHER}
 

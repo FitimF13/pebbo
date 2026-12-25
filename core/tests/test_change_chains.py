@@ -266,7 +266,8 @@ def test_a_forgotten_fact_stays_protected_after_another_one_was_replaced(
         assert gone == [CINNAMON, HONEY]
         # So both agree on what "the last one" is.
         again = await room.ask(room.alex.id, FORGET_IT, [("forget", {"what": "zuletzt"})])
-        assert again == [f"Okay, vergessen: {MILK}."]
+        assert again == [f"Soll ich «{MILK}» vergessen?"]
+        await room.agree_to_forget(room.alex.id, MILK)
         assert sorted(room.facts(room.alex)) == sorted([NO_CINNAMON, SWEET])
 
     scene(talk, decisions)
@@ -293,8 +294,10 @@ def test_the_last_one_after_a_correction_is_the_corrected_fact_or_nothing(
         if order == "as said":
             for gate in (coffee, correction, request):
                 await carried_out(gate, done)
+            assert f"Soll ich «{PLAIN}» vergessen?" in await room.acted()
+            assert room.facts(room.alex) == [PLAIN, PLAYS]
+            await room.agree_to_forget(room.alex.id, PLAIN)
             assert room.facts(room.alex) == [PLAYS]
-            assert f"Okay, vergessen: {PLAIN}." in await room.acted()
         else:
             await carried_out(request, done)
             assert room.facts(room.alex) == [PLAYS], "said before the coffee, and not meant"

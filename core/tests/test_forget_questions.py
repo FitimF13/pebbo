@@ -135,6 +135,20 @@ def test_naming_another_entry_is_a_new_request(home: Home, sara: Person, what: s
     assert known(home.store, sara) == {dog}
 
 
+def test_another_entry_that_is_named_wins_over_the_agent_and_the_second_look(
+    home: Home, sara: Person
+) -> None:
+    dog = "Hat einen Hund"
+    know(home.store, sara, CAT, dog)
+    phone = home.phone(sara)
+    assert phone.says(THE_DOG, forget(dog)) == f"Soll ich «{dog}» vergessen?"
+    # Both are wrong: the agent names the entry it was asked about, and the second look sees a yes.
+    assert phone.says("Nein, das mit der Katze", forget(dog)) == f"Soll ich «{CAT}» vergessen?"
+    assert known(home.store, sara) == {CAT, dog}
+    phone.says("Ja", forget(CAT))
+    assert known(home.store, sara) == {dog}
+
+
 def test_a_whole_new_request_does_not_count_as_a_yes(home: Home, sara: Person, phone: Phone) -> None:
     # The agent still names the entry it was asked about, and the second look agrees to anything.
     assert phone.says("Vergiss das mit dem Tee", forget()) == f"Soll ich «{TEA}» vergessen?"
@@ -253,6 +267,33 @@ def test_a_spoken_no_keeps_it(play: Callable[[Scene], None]) -> None:
         await _asked(room)
         assert await room.says(room.sara.id, "Nein, lass das", forget(), consent="ablehnung") == KEPT
         assert known(room.store, room.sara) == {TEA, BOTH}
+
+    play(scene)
+
+
+def test_a_spoken_never_mind_is_no_yes(play: Callable[[Scene], None]) -> None:
+    async def scene(room: VoiceRoom) -> None:
+        await _asked(room)
+        for text in ("Vergiss es", "Vergiss das", "Forget it"):
+            assert await room.says(room.sara.id, text, forget()) == f"{NOT_CLEAR} {ASK}", text
+        assert known(room.store, room.sara) == {TEA, BOTH}
+        assert await room.says(room.sara.id, YES, forget()) == GONE
+
+    play(scene)
+
+
+def test_another_entry_that_is_spoken_wins_over_the_agent_and_the_second_look(
+    play: Callable[[Scene], None],
+) -> None:
+    dog = "Hat einen Hund"
+
+    async def scene(room: VoiceRoom) -> None:
+        know(room.store, room.sara, CAT, dog)
+        assert (await room.says(room.sara.id, THE_DOG, forget(dog))).endswith(f"«{dog}» vergessen?")
+        said = await room.says(room.sara.id, "Nein, das mit der Katze", forget(dog))
+        assert said == f"Soll ich «{CAT}» vergessen?" and known(room.store, room.sara) == {CAT, dog}
+        assert await room.says(room.sara.id, YES, forget(CAT)) == f"Okay, vergessen: {CAT}."
+        assert known(room.store, room.sara) == {dog}
 
     play(scene)
 

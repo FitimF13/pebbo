@@ -2,9 +2,12 @@
 
 A deleted fact is gone, and shared words never tell for sure which one is meant. So this knows nothing
 about similar words. It only finds the same words in the same order, with none left over on either side:
-"Vergiss, dass ich Kaffee trinke", "Ich trinke Kaffee. Vergiss das." and "Ich trinke keinen Kaffee mehr"
-all name "Trinkt Kaffee". Articles, "ich" and "mein" may be missing, and the verb after "ich" has another
-ending. A number, a name, a small word or a comma that differs makes it another statement, and Pebbo asks.
+"Vergiss, dass ich Kaffee trinke" and "Ich trinke keinen Kaffee mehr" both name "Trinkt Kaffee". Articles,
+"ich" and "mein" may be missing, and the verb after "ich" has another ending. A number, a name, a small word
+or a comma that differs makes it another statement, and Pebbo asks.
+
+"Ich trinke Kaffee. Vergiss das." names it as well, but "das" can mean something else. So that only tells
+which fact to ask about.
 """
 
 from __future__ import annotations
@@ -54,6 +57,11 @@ def says_exactly(sentence: str, fact: str) -> bool:
     if verb_last:  # "dass Simone Tee trinkt"
         return any(_same([*words[:i], words[-1], *words[i:-1]], stored) for i in range(1, len(words)))
     return _same(words, stored)
+
+
+def refers_back(sentence: str) -> bool:
+    """Whether the request itself only says "das" or "it" for what stands before it."""
+    return _THEN_FORGET_IT.fullmatch(_plain(sentence)) is not None
 
 
 def _plain(text: str) -> str:

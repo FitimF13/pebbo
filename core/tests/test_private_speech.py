@@ -91,6 +91,32 @@ def test_a_reminder_while_pebbo_acts_is_played_whole_and_delays_nothing_else(pla
     play(scene)
 
 
+def test_das_after_a_reminder_is_asked_about(play: Play) -> None:
+    """It may mean the reminder, which no model knows of, and not the fact stored before it."""
+    fact, forget = "Mag Kaffee", ("forget", {"what": "das"})
+
+    def facts(stage: Stage) -> list[str]:
+        return [memory.text for memory in stage.store.facts(stage.sara.id)]
+
+    async def scene(stage: Stage) -> None:
+        stage.does(("remember", {"text": fact, "explicit": False}))
+        await stage.say(stage.sara.id, "Hey Pebbo, ich mag Kaffee.")
+        await stage.silence()
+        assert facts(stage) == [fact]
+        assert await (await reminded(stage)) == "played"
+        await stage.silence()
+        stage.does(forget)
+        await stage.say(stage.sara.id, "Vergiss das")
+        await stage.silence()
+        assert facts(stage) == [fact] and stage.played[-1] == f"Soll ich «{fact}» vergessen?"
+        stage.does(forget)
+        await stage.say(stage.sara.id, "Ja, vergiss den Eintrag")
+        await stage.silence()
+        assert facts(stage) == [] and stage.played[-1] == f"Okay, vergessen: {fact}."
+
+    play(scene)
+
+
 def test_a_reminder_waits_for_an_answer_and_is_asked_about_again_before_its_first_sound(play: Play) -> None:
     async def scene(stage: Stage) -> None:
         stage.does(LIGHT)

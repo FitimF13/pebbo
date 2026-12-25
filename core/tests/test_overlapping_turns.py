@@ -29,7 +29,7 @@ from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import RoutineRequest
 from pebbo.routines.talk import READ_AGAIN
 from pebbo.routines.tools import question_about, routine_text
-from pebbo.store import WITHDRAWN_SUMMARY
+from pebbo.store import WITHDRAWN_SUMMARY, Person
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import ALREADY_REPLACED, ASK_FIRST, NOTHING_FORGOTTEN, ONE_AT_A_TIME
 from pebbo.tools.registry import Consent, ToolContext
@@ -106,13 +106,13 @@ async def begin(
     return deciding
 
 
-async def agree(room: Room, slow: Slow, fact: str) -> list[str]:
-    """Sara says yes after Pebbo has asked to its end whether to forget this fact."""
+async def agree(room: Room, slow: Slow, fact: str, who: Person | None = None) -> list[str]:
+    """Sara, or ``who``, says yes after Pebbo has asked to its end whether to forget this fact."""
     slow.scripts[YES] = (forget(fact), None)
     await room.acted()
     await room.answer(f"Soll ich «{fact}» vergessen?")
     room.gate.heard(room.gate._turn)
-    await say(room, room.sara.id, YES, 4.0)
+    await say(room, (who or room.sara).id, YES, 4.0)
     return await room.acted()
 
 
@@ -267,6 +267,10 @@ def test_the_last_memory_is_the_last_one_before_the_sentence(slow: Slow) -> None
             await asyncio.sleep(0.01)
         deciding.set()
         await room.personal.wait_for_decisions()
+        question = room.state.routines.question
+        assert question is not None and question.text == "Mag Kaffee"
+        assert {"Mag Tee", "Mag Kaffee"} <= set(room.facts(room.sara))
+        await agree_in_the_end(room, slow, "Mag Kaffee")
 
     room = scene(play, slow)
     assert "Mag Tee" in room.facts(room.sara) and "Mag Kaffee" not in room.facts(room.sara)
@@ -310,10 +314,13 @@ def test_what_is_still_being_remembered_never_costs_an_older_memory(
         for event in (tea, last) if first == "remember" else (last, tea):
             await decided(slow, event)
         said.extend(await room.acted())
+        if clear:
+            assert said == ["Soll ich «Mag Tee» vergessen?"] and "Mag Tee" in room.facts(room.sara)
+            said[:] = await agree(room, slow, "Mag Tee")
 
-    room = scene(play, slow)
     # Named by the agent, the older fact is all it could see. The sentence only says "das".
     clear = first == "remember" and what != OLD
+    room = scene(play, slow)
     assert set(room.facts(room.sara)) == {DENTIST, *([OLD] if older else []), *([] if clear else ["Mag Tee"])}
     if clear:
         assert said == ["Okay, vergessen: Mag Tee."]
@@ -368,6 +375,10 @@ def test_a_named_fact_is_forgotten_while_something_else_is_remembered(slow: Slow
     assert set(room.facts(room.sara)) == {DENTIST, "Mag Tee", "Trinkt Tee mit Milch"}
 
 
+# What names the fact itself in full, or everything, so Pebbo forgets it without asking.
+NAMED = ("Vergiss, dass ich Kaffee mag.", "Ich mag keinen Kaffee mehr.", "Vergiss alles über mich.")
+
+
 @pytest.mark.parametrize(
     ("text", "what", "gone"),
     [
@@ -406,9 +417,9 @@ def test_a_bare_request_to_forget_never_costs_an_older_memory(
         slow.scripts[text] = (forget(what), None)
         await say(room, room.sara.id, text)
         said.extend(await room.acted())
-        if said == [f"Soll ich «{gone}» vergessen?"]:
-            assert gone in room.facts(room.sara)
-            said[:] = await agree(room, slow, OLD)
+        if gone and text not in NAMED:
+            assert said == [f"Soll ich «{gone}» vergessen?"] and gone in room.facts(room.sara)
+            said[:] = await agree(room, slow, gone)
 
     room = scene(play, slow)
     assert set(room.facts(room.sara)) == {DENTIST, OLD, "Mag Tee"} - {gone}
@@ -761,6 +772,10 @@ def test_two_quick_requests_to_forget_delete_one_memory(slow: Slow, reverse: boo
         ]
         for event in reversed(events) if reverse else events:
             await decided(slow, event)
+        # Both are about the last fact. The second one came too early to be a yes to the question.
+        await room.personal.wait_for_decisions()
+        assert {OLD, "Mag Tee"} <= set(room.facts(room.sara))
+        await agree_in_the_end(room, slow, "Mag Tee")
 
     room = scene(play, slow)
     assert OLD in room.facts(room.sara) and "Mag Tee" not in room.facts(room.sara)

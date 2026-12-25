@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from itertools import count
 
 from pebbo.store import Memory
-from pebbo.voice.forgetting import Request, says_only
+from pebbo.voice.forgetting import Request
 
 # How many sentences of a conversation are kept. Whoever says "das" means something said just before.
 _KEPT = 50
@@ -75,17 +75,6 @@ class Sentence:
             if sentence.memories:
                 return sentence.memories[-1], True
         return None, True
-
-    def right_after_storing(self) -> bool:
-        """Whether nothing else was said since the words that had Pebbo store the last memory.
-
-        Not even "Okay": it may answer something Pebbo offered meanwhile, and "das" is that then. The same
-        turn can go on to something else as well, so it may say nothing that the memory does not.
-        """
-        before = self._before()
-        if not before or not before[-1].memories:
-            return False
-        return says_only(before[-1].text, before[-1].memories[-1].text)
 
     def may_mean_newer(self, person_id: int, target: Memory, request: Request) -> bool:
         """Whether this sentence may be about something that the action agent could not see yet.

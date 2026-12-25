@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from pipecat.frames.frames import STTMetadataFrame
-from test_overlapping_turns import FORGET_IT, OLD, Slow, begin, forget, remember, say, slow
+from test_overlapping_turns import FORGET_IT, OLD, Slow, agree, begin, forget, remember, say, slow
 from test_turn_order import WINDOW, LiveRoom, asks_again, ends, live, patient
 from test_turn_speakers import (
     DENTIST,
@@ -181,6 +181,8 @@ def test_an_open_sentence_of_a_deleted_voice_is_nobodys_in_the_next_conversation
         await say(room, now.id, FORGET_IT)
         tea.set()
         await room.personal.wait_for_decisions()
+        assert room.facts(now) == [OLD] and f"Soll ich «{OLD}» vergessen?" in await room.acted()
+        await agree(room, slow, OLD, now)
         assert room.facts(now) == []
 
     scene(talk, slow)

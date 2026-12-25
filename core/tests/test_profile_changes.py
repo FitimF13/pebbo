@@ -1875,9 +1875,10 @@ def test_forget_the_last_one_respects_edits_before_the_request(
     before = store.facts(room.alex.id)
     result = asyncio.run(registry.call("forget", {"what": "zuletzt"}, asking))
     if change == "edited before":
-        assert result.ok and result.data == {"text": "Mag Tee"} and not store.facts(room.alex.id)
+        assert result.say == "Soll ich «Mag Tee» vergessen?"
     else:
-        assert not result.ok and store.facts(room.alex.id) == before
+        assert not result.ok and result.outcome != "asked"
+    assert store.facts(room.alex.id) == before
 
 
 @pytest.mark.parametrize("deleted", [False, True])
@@ -1897,8 +1898,11 @@ def test_forget_the_last_one_cannot_take_a_newer_fact(deleted: bool) -> None:
     new = remember("Spielt Tennis")
     assert (old.id == new.id) is deleted
     result = asyncio.run(registry.call("forget", {"what": "zuletzt"}, asking))
-    assert result.ok is not deleted
-    assert room.store.facts(room.sara.id) == [new]
+    if deleted:
+        assert not result.ok and result.outcome != "asked"
+    else:
+        assert result.say == "Soll ich «Mag Kaffee» vergessen?"
+    assert room.store.facts(room.sara.id) == ([new] if deleted else [new, old])
 
 
 def test_removing_someone_else_keeps_the_last_fact_to_forget(decisions: Decisions) -> None:
@@ -1907,7 +1911,9 @@ def test_removing_someone_else_keeps_the_last_fact_to_forget(decisions: Decision
         await room.ask(room.sara.id, "Merk dir, ich trinke gern Pfefferminztee", REMEMBER)
         assert "Trinkt gern Pfefferminztee" in room.facts(room.sara)
         room.store.remove_person(room.alex.id)
-        await room.ask(room.sara.id, "Vergiss das bitte wieder", [("forget", {"what": "zuletzt"})])
+        said = await room.ask(room.sara.id, "Vergiss das bitte wieder", [("forget", {"what": "zuletzt"})])
+        assert said == ["Soll ich «Trinkt gern Pfefferminztee» vergessen?"]
+        await room.agree_to_forget(room.sara.id, "Trinkt gern Pfefferminztee")
         assert "Trinkt gern Pfefferminztee" not in room.facts(room.sara)
 
     scene(talk, decisions)

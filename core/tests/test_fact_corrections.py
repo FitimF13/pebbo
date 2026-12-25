@@ -654,9 +654,10 @@ def test_forgetting_the_last_fact_after_a_correction_spares_what_came_later(stor
     created = runner.created()
     assert len(created) == 2 and sorted(created, key=lambda m: m.id) == store.facts(alex.id)[::-1]
 
-    assert runner.call("forget", "Vergiss das", what="zuletzt").outcome == "deleted"
+    assert runner.call("forget", "Vergiss das", what="zuletzt").outcome == "asked"
+    assert agree_to_forget(runner, "Tochter Mia hat am 13. Mai Geburtstag").outcome == "deleted"
     later = store.add_memory(alex.id, "fact", UNRELATED, source="control centre")
-    runner.call("forget", "Vergiss das", what="zuletzt")
+    assert runner.call("forget", "Vergiss das", what="zuletzt").outcome != "asked"
 
     assert later in store.facts(alex.id)
 

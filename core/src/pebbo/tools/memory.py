@@ -43,7 +43,7 @@ from pebbo.voice.forgetting import (
     says_only_that,
     subject_words,
 )
-from pebbo.voice.named_fact import says_exactly
+from pebbo.voice.named_fact import refers_back, says_exactly
 from pebbo.voice.summary import withdraw_outdated
 
 # From here on (0 to 1) two different texts are almost the same: what differs may be a typing error
@@ -403,7 +403,7 @@ def _nothing_forgotten(what: str, *more: str) -> ToolResult:
 
 
 async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
-    """Forget a fact at once if it is certain which one is meant, otherwise ask about it (decision 167)."""
+    """Forget a fact at once if the request names it in full, otherwise ask about it (decision 167)."""
     person = speaker(context)
     what = text_argument(arguments, "what")
     store, sentence = context.store, context.utterance
@@ -463,12 +463,11 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             last not in (None, target) if bare else not content_words(target.text) & subject_words(what)
         )
         at_once = (
-            ([target] == in_full and not doubted)
-            or (target == last and says_only_that(sentence) and context.sentence.right_after_storing())
+            ([target] == in_full and not doubted and not refers_back(sentence))
             or (request.everything and means_everything(sentence))
             if sentence
             # Without a sentence the caller decided, for example an approval. It has to name the very fact.
-            else bare or same_fact(target.text, what)
+            else same_fact(target.text, what)
         )
         return _forget_now(context, person, target) if at_once else _ask_to_forget(context, target)
     except LookupError:
@@ -548,7 +547,8 @@ async def _answered(
         return ToolResult("Okay, das bleibt.", ok=False, outcome="kept")
     if consent == "unsure":
         return _unsure_yes(context)
-    if consent == "change" and other is not None:
+    if other is not None:
+        # Even if the agent names the entry that was asked about, and the second look takes this for a yes.
         return _ask_to_forget(context, other)
     if consent != "given" or (read_request(context.utterance).asks and not _agrees(context.utterance)):
         return _ask_to_forget(context, fact, ANSWER_NOT_CHECKED if consent == "failed" else NOT_CLEAR)
@@ -678,8 +678,8 @@ def register_memory_tools(registry: ToolRegistry) -> None:
             name="forget",
             description=(
                 "Löscht etwas Gemerktes der sprechenden Person: wenn sie das möchte, oder wenn ein "
-                "bekannter Eintrag nicht mehr stimmt. Pebbo fragt zuerst, wenn nicht sicher ist, welcher "
-                "gemeint ist."
+                "bekannter Eintrag nicht mehr stimmt. Pebbo fragt zuerst, ausser der Satz nennt den "
+                "ganzen Eintrag."
             ),
             parameters={
                 "type": "object",

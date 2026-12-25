@@ -21,7 +21,6 @@ from pebbo.store import QUOTED_SUMMARY, WITHDRAWN_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext
 from pebbo.voice.forgetting import content_words
-from pebbo.voice.named_fact import says_exactly
 from pebbo.voice.session import ConversationState
 from pebbo.voice.summary import keep_summary, summarize
 
@@ -56,6 +55,8 @@ class Chat:
         self.calls: list[Call] = []
         # What Pebbo answered last, with what it did.
         self.said = ""
+        # What the model answers.
+        self.answer = "Gern!"
         self.ollama = ollama
         ollama.brain = self._think
         model = ChatModel(f"{ollama.url}/v1", "test", "test")
@@ -70,7 +71,7 @@ class Chat:
     def _think(self, kind: Kind, _body: dict[str, Any]) -> dict[str, Any]:
         if kind == "consent":
             return verdict("zustimmung")
-        return tool_calls(*(self.calls or [("nothing", {})])) if kind == "decide" else words("Gern!")
+        return tool_calls(*(self.calls or [("nothing", {})])) if kind == "decide" else words(self.answer)
 
     def write(self, text: str, *calls: Call) -> str:
         """Write a message, let the action agent choose ``calls``, and return what the model knew."""
@@ -386,33 +387,40 @@ def test_the_fact_itself_must_be_what_the_sentence_asks_to_forget(chat: Chat, te
 
 
 @pytest.mark.parametrize(
-    ("text", "what", "gone"),
+    ("text", "what", "gone", "at_once"),
     [
-        ("Vergiss das mit dem Kaffee, aber nicht das mit dem Zahnarzt.", COFFEE_FACT, COFFEE_FACT),
+        ("Vergiss das mit dem Kaffee, aber nicht das mit dem Zahnarzt.", COFFEE_FACT, COFFEE_FACT, False),
         (
             "Lösch die Erinnerung an den Zahnarzt und vergiss das mit dem Kaffee.",
             "Trinkt Kaffee, hat Angst vor dem Zahnarzt",
             COFFEE_FACT,
+            False,
         ),
-        ("Mach das Licht aus und vergiss meine Kaffeevorliebe.", COFFEE_FACT, COFFEE_FACT),
+        ("Mach das Licht aus und vergiss meine Kaffeevorliebe.", COFFEE_FACT, COFFEE_FACT, False),
         (
             "Lösch die Erinnerung, ich war schon beim Zahnarzt, und vergiss das mit dem Kaffee.",
             COFFEE_FACT,
             COFFEE_FACT,
+            False,
         ),
-        ("Ich habe Angst vor dem Zahnarzt. Vergiss das bitte wieder.", DENTIST, DENTIST),
-        ("Vergiss, dass ich krank bin und Angst vor dem Zahnarzt habe.", DENTIST, DENTIST),
-        ("Forget the coffee, but not the dentist.", ENGLISH_COFFEE, ENGLISH_COFFEE),
-        ("Turn off the light and forget that I drink coffee with sugar.", ENGLISH_COFFEE, ENGLISH_COFFEE),
-        ("Turn off the light and forget what I said about the Kaffee.", COFFEE_FACT, COFFEE_FACT),
-        ("Lösch den Timer und vergiss meine Zahnarztangst.", DENTIST, DENTIST),
-        ("Delete the timer and forget my coffees.", ENGLISH_COFFEE, ENGLISH_COFFEE),
-        ("Vergiss, dass ich Angst vor dem Zahnarzt habe.", DENTIST, DENTIST),
-        ("Das von heute morgen mit dem Kaffee soll weg.", COFFEE_FACT, COFFEE_FACT),
+        ("Ich habe Angst vor dem Zahnarzt. Vergiss das bitte wieder.", DENTIST, DENTIST, False),
+        ("Vergiss, dass ich krank bin und Angst vor dem Zahnarzt habe.", DENTIST, DENTIST, False),
+        ("Forget the coffee, but not the dentist.", ENGLISH_COFFEE, ENGLISH_COFFEE, False),
+        (
+            "Turn off the light and forget that I drink coffee with sugar.",
+            ENGLISH_COFFEE,
+            ENGLISH_COFFEE,
+            False,
+        ),
+        ("Turn off the light and forget what I said about the Kaffee.", COFFEE_FACT, COFFEE_FACT, False),
+        ("Lösch den Timer und vergiss meine Zahnarztangst.", DENTIST, DENTIST, False),
+        ("Delete the timer and forget my coffees.", ENGLISH_COFFEE, ENGLISH_COFFEE, False),
+        ("Vergiss, dass ich Angst vor dem Zahnarzt habe.", DENTIST, DENTIST, True),
+        ("Das von heute morgen mit dem Kaffee soll weg.", COFFEE_FACT, COFFEE_FACT, False),
     ],
 )
 def test_what_is_asked_for_is_forgotten_next_to_other_requests(
-    chat: Chat, text: str, what: str, gone: str
+    chat: Chat, text: str, what: str, gone: str, at_once: bool
 ) -> None:
     facts = {DENTIST, COFFEE_FACT, ENGLISH_DENTIST}
     if gone == ENGLISH_COFFEE:
@@ -420,7 +428,7 @@ def test_what_is_asked_for_is_forgotten_next_to_other_requests(
     for fact in sorted(facts):
         chat.store.add_memory(chat.sara.id, "fact", fact)
     chat.write(text, ("forget", {"what": what}))
-    if not says_exactly(text, gone):
+    if not at_once:
         chat.agree_to_forget(gone)
     assert {m.text for m in chat.store.facts(chat.sara.id)} == facts - {gone}
 
@@ -441,7 +449,7 @@ def test_the_last_memory_goes_only_if_the_sentence_means_it(chat: Chat, text: st
     chat.store.add_memory(chat.sara.id, "fact", DENTIST)
     chat.write("Merk dir das.", ("remember", {"text": COFFEE_FACT, "explicit": True}))
     chat.write(text, ("forget", {"what": "zuletzt"}))
-    if gone and text != "Vergiss das bitte wieder.":
+    if gone:
         chat.agree_to_forget(COFFEE_FACT)
     assert {m.text for m in chat.store.facts(chat.sara.id)} == {DENTIST} | (set() if gone else {COFFEE_FACT})
 
@@ -465,22 +473,27 @@ def test_a_fact_that_only_partly_fits_is_not_deleted(chat: Chat) -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "what", "fact"),
+    ("text", "what", "fact", "at_once"),
     [
-        ("Lösch den Timer, die Erinnerung und alles über mich.", "Zahnarzt", DENTIST),
-        ("Lösch die Erinnerung und die Adresse von Tom.", "Adresse von Tom", "Tom hat die Adresse Seeweg 1"),
-        ("Vergiss meine Abneigung gegen laute Musik.", "laute Musik", "Mag keine laute Musik"),
-        ("Forget my alarm code.", "alarm code", "The alarm code is on the fridge"),
-        ("Vergiss, dass ich Angst vor dem Zahnarzt habe.", "Angst vor dem Zahnarzt", DENTIST),
+        ("Lösch den Timer, die Erinnerung und alles über mich.", "Zahnarzt", DENTIST, False),
+        (
+            "Lösch die Erinnerung und die Adresse von Tom.",
+            "Adresse von Tom",
+            "Tom hat die Adresse Seeweg 1",
+            False,
+        ),
+        ("Vergiss meine Abneigung gegen laute Musik.", "laute Musik", "Mag keine laute Musik", False),
+        ("Forget my alarm code.", "alarm code", "The alarm code is on the fridge", False),
+        ("Vergiss, dass ich Angst vor dem Zahnarzt habe.", "Angst vor dem Zahnarzt", DENTIST, True),
     ],
 )
 def test_an_explicit_request_to_forget_still_deletes_the_fact(
-    chat: Chat, text: str, what: str, fact: str
+    chat: Chat, text: str, what: str, fact: str, at_once: bool
 ) -> None:
     for person in (chat.sara, chat.alex):
         chat.store.add_memory(person.id, "fact", fact)
     assert FOOTBALL not in chat.write(text, ("forget", {"what": what}))
-    if not says_exactly(text, fact):
+    if not at_once:
         chat.agree_to_forget(fact)
     assert chat.store.facts(chat.sara.id) == []
     assert [m.text for m in chat.store.facts(chat.alex.id)] == [fact]

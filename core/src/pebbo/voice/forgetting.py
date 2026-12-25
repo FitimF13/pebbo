@@ -324,7 +324,7 @@ _SUBORDINATE = _words("dass ob wenn weil warum wieso wann")
 _CAN_YOU = re.compile(r"(?:kannst|könntest|willst|würdest) du|(?:can|could|will|would) you")
 # How many places are tried for that, so a long text cannot make the check slow.
 _PLACES = 6
-# The parts of "I no longer ..." that say nothing about the subject. Everything else must be in the fact.
+# The parts of "I no longer ..." that say nothing about the subject.
 _NO_LONGER = re.compile(r"\bmehr\b|\banymore\b|\bany more$|\bno longer\b")
 # Not "keiner": "spielt keiner mehr Tennis" is about other people.
 _NO = re.compile(r"nicht|kein(?:e|en|em|es)?|not|no")
@@ -1299,16 +1299,6 @@ def _inflected(first: str, second: str) -> bool:
     """Whether two words only differ in their ending. "Tennis" and "Tischtennis" do not."""
     stem = sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], zip(first, second, strict=False)))
     return first == second or (stem >= 3 and first[stem:] in _ENDINGS and second[stem:] in _ENDINGS)
-
-
-def says_only(text: str, fact: str) -> bool:
-    """Whether words that had a fact remembered say nothing that it does not: "Merk dir bitte, ich mag Tee".
-
-    Speech recognition may not write where a sentence ends, so "ich mag Tee wie wird das Wetter" has to be
-    told apart by its words. Words it does not know, also those of another language, count as something else.
-    """
-    told = " ".join(word for word in _tokens(text) if word not in _ONLY_ASKS)
-    return "?" not in text and content_words(told) <= content_words(fact)
 
 
 def says_only_that(text: str) -> bool:
