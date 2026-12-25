@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Literal
-
-import pytest
-
-from pebbo.voice import assistant
 
 # What Pebbo asks the model for: which tools to use, whether a person really wants something, a
 # routine in Pebbo's format, or an answer.
@@ -56,34 +53,50 @@ Brain = Callable[[Kind, dict[str, Any]], dict[str, Any]]
 
 
 @dataclass
+class Visit:
+    """How far one connection to the stand-in got, in seconds since it was accepted."""
+
+    accepted: float = field(default_factory=time.monotonic)
+    read: float | None = None
+    answered: float | None = None
+
+    def __str__(self) -> str:
+        steps = [("read", self.read), ("answered", self.answered)]
+        return ", ".join(f"{step} {'never' if at is None else f'after {at:.2f} s'}" for step, at in steps)
+
+
+@dataclass
 class FakeOllama:
     url: str
     brain: Brain
     requests: list[tuple[Kind, dict[str, Any]]] = field(default_factory=list)
+    visits: list[Visit] = field(default_factory=list)
 
     def asked(self, kind: Kind) -> list[dict[str, Any]]:
         """The requests of one kind, oldest first."""
         return [body for sent, body in self.requests if sent == kind]
 
-
-@contextmanager
-def _time_for_the_stand_in() -> Iterator[None]:
-    """The limits for a real model run in real time, and a busy computer can stand still that long.
-
-    A test about a model that is too late sets its own limit within :func:`fake_ollama`, and takes it
-    back there.
-    """
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(assistant, "_DECISION_TIMEOUT_SECONDS", 60.0)
-        patch.setattr(assistant, "_CONSENT_TIMEOUT_SECONDS", 60.0)
-        yield
+    def slow_visits(self) -> str:
+        """For a failed test: was a request that got no answer in time stuck here, or did it never arrive?"""
+        slow = [
+            f"connection {number}: {visit}"
+            for number, visit in enumerate(self.visits, start=1)
+            if visit.answered is None or visit.answered > 1
+        ]
+        return "\n".join([f"The stand-in for the model accepted {len(self.visits)} connections.", *slow])
 
 
 @contextmanager
 def fake_ollama(brain: Brain) -> Iterator[FakeOllama]:
     class Handler(BaseHTTPRequestHandler):
+        def setup(self) -> None:
+            self.visit = Visit()
+            ollama.visits.append(self.visit)
+            super().setup()
+
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.visit.read = time.monotonic() - self.visit.accepted
             kind = kind_of(body)
             ollama.requests.append((kind, body))
             try:
@@ -95,6 +108,7 @@ def fake_ollama(brain: Brain) -> Iterator[FakeOllama]:
             self.send_header("Content-Length", str(len(payload.encode())))
             self.end_headers()
             self.wfile.write(payload.encode())
+            self.visit.answered = time.monotonic() - self.visit.accepted
 
         def log_message(self, *_args: Any) -> None:
             pass
@@ -104,8 +118,10 @@ def fake_ollama(brain: Brain) -> Iterator[FakeOllama]:
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     try:
-        with _time_for_the_stand_in():
-            yield ollama
+        yield ollama
+    except BaseException as error:
+        error.add_note(ollama.slow_visits())
+        raise
     finally:
         server.shutdown()
         server.server_close()
