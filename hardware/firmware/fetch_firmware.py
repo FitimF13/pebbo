@@ -49,7 +49,7 @@ STORAGE = "https://components-file.espressif.com"
 ARCHIVE_BYTES = 400 * 2**20
 UNPACKED_BYTES = 800 * 2**20
 UNPACKED_FILES = 20_000
-# What tarfile may read besides the content: for one entry, and for all of them. It keeps it all.
+# What tarfile may read besides the content: for one entry, and for all of them.
 HEADER_BYTES = 2**20
 HEADERS_BYTES = 40 * 2**20
 LIST_BYTES = 20 * 2**20
@@ -134,6 +134,7 @@ def unpack(archive: IO[bytes], folder: Path) -> None:
     size = headers = number = 0
     with Unzipped(fileobj=archive) as unzipped, tarfile.open(fileobj=unzipped, mode="r:") as tar:
         while entry := tar.next():
+            tar.members.clear()  # Each would keep its own copy of the headers for all entries.
             headers += HEADER_BYTES - unzipped.left
             unzipped.left = HEADER_BYTES
             if headers > HEADERS_BYTES:

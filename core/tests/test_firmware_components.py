@@ -14,6 +14,7 @@ import sys
 import tarfile
 import threading
 import time
+import tracemalloc
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -754,6 +755,14 @@ def comment(size: int, number: int = 0) -> bytes:
     return start + b"x" * (size - len(start) - 1) + b"\n"
 
 
+def sparse(more: int) -> bytes:
+    """A file with holes, and as many further blocks that say where they are."""
+    first = bytearray(header(tarfile.GNUTYPE_SPARSE, 0, "./src/one.c"))
+    first[482] = 1  # Another block follows.
+    first[148:156] = b"%06o\0 " % (sum(first[:148] + b" " * 8 + first[156:]))
+    return bytes(first) + (bytes(504) + b"\1" + bytes(7)) * more + bytes(512)
+
+
 def blocks(*parts: bytes) -> bytes:
     """An archive written block by block, so that no version of tarfile decides what is in it."""
     return gzip.compress(b"".join(parts) + bytes(1024))
@@ -767,6 +776,7 @@ LONG_HEADERS = {
     "a long name": blocks(header(tarfile.GNUTYPE_LONGNAME, 2**21), b"x" * 2**21, FILE),
     "a long target": blocks(header(tarfile.GNUTYPE_LONGLINK, 2**21), b"x" * 2**21, FILE),
     "several for one entry": blocks(*[header(tarfile.XHDTYPE, SMALL), comment(SMALL)] * 5, FILE),
+    "of a file with holes": blocks(sparse(2**12)),
     "of a later entry": blocks(FILE, header(tarfile.XHDTYPE, 2**21), comment(2**21), FILE),
 }
 
@@ -799,7 +809,7 @@ def test_a_header_that_would_fill_the_memory_is_not_read(
 def test_the_headers_of_all_entries_together_are_limited(
     fetcher: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """tarfile keeps the headers of every entry until the end."""
+    """tarfile keeps the headers for all entries until the end."""
     folder = header(tarfile.DIRTYPE, 0, "./src")
     entries = [
         part
@@ -810,6 +820,21 @@ def test_the_headers_of_all_entries_together_are_limited(
     monkeypatch.setattr(fetcher, "HEADERS_BYTES", 2**20)
     with pytest.raises(fetcher.Refused, match="headers that are too long"):
         fetcher.unpack(io.BytesIO(blocks(*entries)), tmp_path / "too much")
+
+
+def test_headers_for_all_entries_do_not_fill_the_memory_with_copies(
+    fetcher: ModuleType, tmp_path: Path
+) -> None:
+    words = b"".join(b"10 %05x=\n" % number for number in range(2**15))
+    words += b"\0" * (-len(words) % 512)
+    folder = header(tarfile.DIRTYPE, 0, "./src")
+    packed = blocks(header(tarfile.XGLTYPE, len(words)), words, *[folder] * 60)
+    tracemalloc.start()
+    try:
+        fetcher.unpack(io.BytesIO(packed), tmp_path / "component")
+        assert tracemalloc.get_traced_memory()[1] < 30 * 2**20
+    finally:
+        tracemalloc.stop()
 
 
 def test_a_size_below_zero_does_not_make_room_for_more(fetcher: ModuleType, tmp_path: Path) -> None:
