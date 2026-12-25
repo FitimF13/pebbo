@@ -151,7 +151,9 @@ def test_das_does_not_reach_back_beyond_a_deleted_voice(decisions: Decisions, ho
         assert await room.ask(now.id, FORGET_IT, forget(what), 4.0) == [NOT_CLEAR]
         assert room.store.facts(now.id) == before and OLD in room.facts(room.sara)
         # Named in a new sentence, it is a request of its own.
-        await room.ask(now.id, "Vergiss das mit dem Kaffee", forget(OLD), 4.0)
+        said = await room.ask(now.id, "Vergiss das mit dem Kaffee", forget(OLD), 4.0)
+        assert said == [f"Soll ich «{OLD}» vergessen?"]
+        await room.agree_to_forget(now.id, OLD)
         assert room.facts(now) == [] and OLD in room.facts(room.sara)
 
     scene(talk, decisions)
@@ -188,6 +190,7 @@ def test_an_open_sentence_of_a_deleted_voice_is_nobodys_in_the_next_conversation
 
 
 NEW = "Trinkt Kaffee ohne Zucker"
+ONLY_A_TOPIC = "Vergiss das mit dem Kaffee"
 CORRECT: Actions = [("remember", {"text": NEW, "explicit": True, "replaces": COFFEE})]
 
 
@@ -195,7 +198,9 @@ CORRECT: Actions = [("remember", {"text": NEW, "explicit": True, "replaces": COF
 @pytest.mark.parametrize(
     ("text", "actions"),
     [
-        ("Vergiss das mit dem Kaffee", forget(COFFEE)),
+        ("Vergiss, dass ich Kaffee mit Zucker trinke", forget(COFFEE)),
+        # Pebbo would ask which fact is meant, but nobody is there to say yes.
+        (ONLY_A_TOPIC, forget(COFFEE)),
         ("Ich trinke Kaffee jetzt ohne Zucker", CORRECT),
     ],
 )
@@ -217,7 +222,9 @@ def test_a_request_from_before_the_end_counts_only_for_its_person_and_what_there
         await room.personal.wait_for_decisions()
         turn = room.state.turns[-1]
         assert not turn.forgets and not turn.corrected
-        assert set(room.facts(room.sara)) == {DENTIST, tea.text, *([NEW] if actions is CORRECT else [])}
+        left = [NEW] if actions is CORRECT else [COFFEE] if text == ONLY_A_TOPIC else []
+        assert set(room.facts(room.sara)) == {DENTIST, tea.text, *left}
+        assert room.state.routines.question is None
         # A correction takes only the quotes along that repeat the old fact.
         assert set(room.quotes(room.sara)) == {later, *([SEASIDE] if actions is CORRECT else [])}
         assert kept(room, room.alex) == alex

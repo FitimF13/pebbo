@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 from test_change_chains import LITTLE, MILK, MUCH, NAMING, PLAYS, SPICED, corrections, shown
 from test_late_requests import COFFEE, QUOTE, back, keep, kept
-from test_overlapping_turns import FORGET_IT, Slow, begin, decided, forget, remember, say, slow
+from test_overlapping_turns import FORGET_IT, Slow, agree, begin, decided, forget, remember, say, slow
 from test_profile_changes import CINNAMON, HONEY, NO_CINNAMON, PLAIN, SWEET, fact
 from test_turn_speakers import DENTIST, SEASIDE, TENNIS, Actions, Room, scene
 from withdrawals import WAYS
@@ -105,15 +105,16 @@ def test_a_fact_and_its_correction_from_before_the_end_leave_the_correction(slow
 
 @pytest.mark.parametrize("order", ["as said", "request first"])
 def test_an_explicit_request_and_a_correction_from_before_the_end(slow: Slow, order: str) -> None:
-    """ "Ohne Zucker" and then "Vergiss das mit dem Kaffee". In the order they were said the coffee
-    is gone. The other way round the request cannot know what the open sentence stores, so Pebbo
-    asks. Either way the quotes of then are given up, and those of the next conversation stay."""
+    """ "Ohne Zucker" and then "Vergiss, dass ich Kaffee ohne Zucker trinke". In the order they were said
+    the coffee is gone. The other way round the request cannot know what the open sentence stores, so it
+    stays. Either way the quotes of then are given up, and those of the next conversation stay."""
 
     async def talk(room: Room) -> None:
         keep(room, room.sara)
         text, actions = corrections("what it was shown")[0]
         correction = await begin(room, slow, room.sara.id, text, actions)
-        request = await begin(room, slow, room.sara.id, "Vergiss das mit dem Kaffee", forget(COFFEE))
+        text = "Vergiss, dass ich Kaffee ohne Zucker trinke"
+        request = await begin(room, slow, room.sara.id, text, forget(COFFEE))
         room.end()
         await say(room, room.alex.id, TENNIS)
         next_conversation(room)
@@ -132,13 +133,14 @@ def test_an_explicit_request_and_a_correction_from_before_the_end(slow: Slow, or
 
 def test_the_last_one_from_before_the_end_deletes_nothing(slow: Slow) -> None:
     """Whether "das" still means the same after the end is not sure. Nothing older, nothing of the
-    same conversation and nothing newer goes. A request that names the fact does work."""
+    same conversation and nothing newer goes. A request that names the fact in full does work."""
 
     async def talk(room: Room) -> None:
         await remember(room, slow, room.sara.id, PLAYS)
         coffee = await begin(room, slow, room.sara.id, "Ich trinke meinen Kaffee mit Zucker", [fact(SWEET)])
         request = await begin(room, slow, room.sara.id, FORGET_IT, forget("zuletzt"))
-        named = await begin(room, slow, room.sara.id, "Vergiss das mit dem Kaffee", forget(SWEET))
+        text = "Vergiss, dass ich Kaffee mit Zucker trinke"
+        named = await begin(room, slow, room.sara.id, text, forget(SWEET))
         room.end()
         await say(room, room.alex.id, TENNIS)
         next_conversation(room)
@@ -173,7 +175,8 @@ def test_a_bare_request_decided_after_the_end_keeps_the_fact_and_says_nothing(sl
         assert SEASIDE not in room.quotes(room.sara)
         slow.scripts["Vergiss das mit dem Tee"] = (forget("Mag Tee"), None)
         await say(room, room.sara.id, "Vergiss das mit dem Tee", 4.0)
-        assert await room.acted() == ["Okay, vergessen: Mag Tee."]
+        assert await room.acted() == ["Soll ich «Mag Tee» vergessen?"]
+        assert await agree(room, slow, "Mag Tee") == ["Okay, vergessen: Mag Tee."]
         assert room.facts(room.sara) == [DENTIST]
 
     scene(talk, slow)

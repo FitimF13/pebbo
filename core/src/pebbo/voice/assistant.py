@@ -41,7 +41,7 @@ from pebbo.briefing import personal_lines
 from pebbo.calendars.storage import CalendarView, calendar_book
 from pebbo.providers.foreign import Foreign, only_agrees
 from pebbo.routines.model import ROUTINE_TOOLS
-from pebbo.routines.talk import RoutineTalk
+from pebbo.routines.talk import OpenQuestion, RoutineTalk
 from pebbo.routines.tools import one_step
 from pebbo.store import QUOTED_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
@@ -130,6 +130,11 @@ PARTLY_UNDONE = (
 NO_YES_ANY_MORE = (
     "Für die Routine bräuchte ich noch dein Ja, aber du hast dich schon verabschiedet. An ihr habe ich "
     "nichts geändert. Sag es mir beim nächsten Mal noch einmal."
+)
+# The same for the question whether to forget a fact.
+NOT_FORGOTTEN_ANY_MORE = (
+    "Vergessen habe ich nichts: Dafür bräuchte ich noch dein Ja, aber du hast dich schon verabschiedet. "
+    "Sag es mir beim nächsten Mal noch einmal."
 )
 # Tools that do something without a second look. What one of them did is not undone with the rest.
 _DONE_AT_ONCE = frozenset(
@@ -554,6 +559,20 @@ class ActionGate(FrameProcessor):
             await self._say_after()
 
 
+def still_asked(
+    results: Sequence[tuple[str, ToolResult]], question: OpenQuestion | None
+) -> list[tuple[str, ToolResult]]:
+    """The results without a question about a fact that a later call of the decision made pointless.
+
+    Only the question that is open is put to the person.
+    """
+    fact = question.fact.id if question is not None and question.fact is not None else None
+    return [
+        (name, replace(result, say="") if result.data.get("fact", fact) != fact else result)
+        for name, result in results
+    ]
+
+
 class ActionAgent:
     """Decides after a sentence which tools to use, and runs them with the registry's permissions.
 
@@ -777,13 +796,14 @@ class ActionAgent:
             settle(chosen[index + 1 :])
             if talk.question is not None and talk.question is not before and self._leaving():
                 talk.unheard()
-                result = replace(result, say=NO_YES_ANY_MORE)
+                forgets = talk.question.kind == "forget"
+                result = replace(result, say=NOT_FORGOTTEN_ANY_MORE if forgets else NO_YES_ANY_MORE)
             if talk.ended and name in ROUTINE_TOOLS:
                 # Whoever speaks next must not hear what a conversation that ended meanwhile was
                 # about. What was done stays noted as done.
                 result = ToolResult(ok=result.ok, outcome=result.outcome)
             results.append((name, result))
-        return results
+        return still_asked(results, talk.question)
 
     async def _consent(
         self, person: Person | None, messages: list[dict[str, Any]], action: str, allowed: Callable[[], bool]

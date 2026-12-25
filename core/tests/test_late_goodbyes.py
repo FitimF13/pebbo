@@ -23,6 +23,7 @@ from test_timers import (
 from voice_stage import Stage
 
 from pebbo.store import QUOTED_SUMMARY, Person
+from pebbo.voice.assistant import NOT_FORGOTTEN_ANY_MORE
 
 __all__ = ["play", "play_with_wake_phrase"]  # Fixtures.
 
@@ -30,7 +31,6 @@ pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
 COFFEE, MILK = "Trinkt Kaffee mit Zucker", "Trinkt Kaffee mit Milch"
 QUOTE = "Sara sagte: «Ich trinke Kaffee mit Zucker.»"
-GONE = f"Okay, vergessen: {COFFEE}."
 FORGET = ("forget", {"what": COFFEE})
 BYE = "Vergiss, dass ich Kaffee mit Zucker trinke, tschüss"
 
@@ -51,7 +51,7 @@ def quotes(stage: Stage, person: Person) -> list[str]:
     return [memory.text for memory in stored]
 
 
-def test_what_is_to_be_forgotten_with_a_goodbye_is_gone_before_pebbo_sleeps(
+def test_who_has_said_goodbye_hears_that_nothing_is_forgotten_without_a_yes(
     play_with_wake_phrase: Play,
 ) -> None:
     async def scene(stage: Stage, local: Noted, time: Time) -> None:
@@ -63,8 +63,10 @@ def test_what_is_to_be_forgotten_with_a_goodbye_is_gone_before_pebbo_sleeps(
         release()
         await acted(stage)
         await stage.until(lambda: stage.state.conversation == conversation + 1)
-        assert facts(stage) == {MILK} and quotes(stage, stage.sara) == []
-        assert spoken(stage) == f"Tschüss! {GONE} Timer gestellt: 5 Minuten."
+        # The sentence says more than the fact, so Pebbo would ask, but nobody is there to say yes.
+        assert facts(stage) == {MILK, COFFEE} and quotes(stage, stage.sara) == []
+        assert spoken(stage) == f"Tschüss! {NOT_FORGOTTEN_ANY_MORE} Timer gestellt: 5 Minuten."
+        assert stage.state.routines.question is None
         # Nothing of that conversation is still open in the next one.
         assert stage.state.sentences == [] and local.status() == [(300, 300.0)]
 
@@ -90,8 +92,10 @@ def test_forgetting_that_outlasts_the_goodbye_leaves_the_next_conversation_alone
         stage.store.add_memory(stage.sara.id, "summary", later, source=QUOTED_SUMMARY)
         release()
         await acted(stage)
-        # It was surely hers and names the fact, so it counts, but only for what there was then.
-        assert facts(stage) == {MILK} and quotes(stage, stage.sara) == [later]
+        # It was surely hers, so it counts, but only for the quotes there were then. Whether to forget the
+        # fact Pebbo would have to ask, and nobody is left (test_late_requests has one named in full).
+        assert facts(stage) == {MILK, COFFEE} and quotes(stage, stage.sara) == [later]
+        assert stage.state.routines.question is None
         assert still_open.settled is not None and spoken(stage) == "Tschüss!"
 
     play_with_wake_phrase(scene)

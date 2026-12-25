@@ -18,6 +18,7 @@ from test_turn_speakers import (
     NO_SERVER,
     SEASIDE,
     TEA,
+    YES,
     Actions,
     Decisions,
     Room,
@@ -26,10 +27,11 @@ from test_turn_speakers import (
 
 from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import RoutineRequest
+from pebbo.routines.talk import READ_AGAIN
 from pebbo.routines.tools import question_about, routine_text
 from pebbo.store import WITHDRAWN_SUMMARY
 from pebbo.tools import builtin_tools
-from pebbo.tools.memory import ALREADY_REPLACED, ASK_FIRST, NOT_STORED_SO, NOTHING_FORGOTTEN, ONE_AT_A_TIME
+from pebbo.tools.memory import ALREADY_REPLACED, ASK_FIRST, NOTHING_FORGOTTEN, ONE_AT_A_TIME
 from pebbo.tools.registry import Consent, ToolContext
 from pebbo.voice import sentences
 from pebbo.voice.assistant import ActionAgent
@@ -104,6 +106,26 @@ async def begin(
     return deciding
 
 
+async def agree(room: Room, slow: Slow, fact: str) -> list[str]:
+    """Sara says yes after Pebbo has asked to its end whether to forget this fact."""
+    slow.scripts[YES] = (forget(fact), None)
+    await room.acted()
+    await room.answer(f"Soll ich «{fact}» vergessen?")
+    room.gate.heard(room.gate._turn)
+    await say(room, room.sara.id, YES, 4.0)
+    return await room.acted()
+
+
+async def agree_in_the_end(room: Room, slow: Slow, fact: str) -> None:
+    """The same if something else was said since. Pebbo may not have got to its question then, and asks
+    once more before a yes counts."""
+    said = await agree(room, slow, fact)
+    if said == [f"{READ_AGAIN} Soll ich «{fact}» vergessen?"]:
+        assert fact in room.facts(room.sara)
+        said = await agree(room, slow, fact)
+    assert said == [f"Okay, vergessen: {fact}."]
+
+
 async def meanwhile(room: Room, what: str) -> None:
     """What happens before the decision about Sara's sentence is in."""
     if what == "thanks":
@@ -176,9 +198,18 @@ def test_what_is_said_next_does_not_stop_a_request_to_forget(slow: Slow, text: s
         deciding.set()
         await room.personal.wait_for_decisions()
 
+        # Only the first sentence names the fact in full. After the others Pebbo asks, if it still can.
+        question = room.state.routines.question
+        asks_first, over = not text.startswith("Vergiss, dass"), then in ("end", "next conversation")
+        assert (AFRAID in room.facts(room.sara)) is asks_first and (question is None) is (
+            not asks_first or over
+        )
+        if question is not None:
+            await agree_in_the_end(room, slow, AFRAID)
+        assert (AFRAID in room.facts(room.sara)) is (asks_first and over)
+
     room = scene(play, slow)
-    assert AFRAID not in room.facts(room.sara) and AFRAID in room.facts(room.alex)
-    assert SEASIDE in withdrawn(room)
+    assert AFRAID in room.facts(room.alex) and SEASIDE in withdrawn(room)
 
 
 def test_a_late_decision_counts_for_its_own_turn_in_the_summary(slow: Slow) -> None:
@@ -320,8 +351,11 @@ def test_a_named_fact_is_forgotten_while_something_else_is_remembered(slow: Slow
         tea = await begin(room, slow, room.sara.id, KEEP_TEA, TEA_FACT)
         text = "Vergiss das mit dem Kaffee."
         await decided(slow, await begin(room, slow, room.sara.id, text, forget(OLD)))
-        assert OLD not in room.facts(room.sara)
+        question = room.state.routines.question
+        assert question is not None and question.text == OLD, "it waits for nothing"
         await decided(slow, tea)
+        await agree_in_the_end(room, slow, OLD)
+        assert OLD not in room.facts(room.sara)
         # The same words also fit what is being remembered: then it is not clear.
         milk = "Merk dir, dass ich Tee mit Milch trinke."
         stored: Actions = [("remember", {"text": "Trinkt Tee mit Milch", "explicit": True})]
@@ -372,6 +406,9 @@ def test_a_bare_request_to_forget_never_costs_an_older_memory(
         slow.scripts[text] = (forget(what), None)
         await say(room, room.sara.id, text)
         said.extend(await room.acted())
+        if said == [f"Soll ich «{gone}» vergessen?"]:
+            assert gone in room.facts(room.sara)
+            said[:] = await agree(room, slow, OLD)
 
     room = scene(play, slow)
     assert set(room.facts(room.sara)) == {DENTIST, OLD, "Mag Tee"} - {gone}
@@ -426,6 +463,8 @@ def test_what_could_not_be_remembered_counts_until_something_else_is(
         slow.scripts["Vergiss das mit dem Kaffee."] = (forget(OLD), None)
         await say(room, room.sara.id, "Vergiss das mit dem Kaffee.")
         await room.personal.wait_for_decisions()
+        assert OLD in room.facts(room.sara)
+        await agree(room, slow, OLD)
 
     room = scene(play, slow)
     assert OLD not in room.facts(room.sara)
@@ -448,6 +487,15 @@ async def asks(room: Room, slow: Slow, text: str, what: str) -> list[str]:
     slow.scripts[text] = (forget(what), None)
     await say(room, room.sara.id, text, 4.0)
     return await room.acted()
+
+
+async def forgets(room: Room, slow: Slow, text: str, fact: str) -> list[str]:
+    """The same, with a yes if Pebbo asks whether this fact is meant."""
+    said = await asks(room, slow, text, fact)
+    if said == [f"Soll ich «{fact}» vergessen?"]:
+        assert fact in room.facts(room.sara)
+        said = await agree(room, slow, fact)
+    return said
 
 
 @pytest.mark.parametrize("who", ["sara", "alex", "unsure"])
@@ -476,7 +524,7 @@ def test_a_named_fact_is_forgotten_after_something_similar_could_not_be_remember
             MILKY,
             0.8 if who == "unsure" else 2.0,
         )
-        said = await asks(room, slow, text, OLD)
+        said = await forgets(room, slow, text, OLD)
         assert said == [f"Okay, vergessen: {OLD}." if gone else f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}"]
         assert (OLD in room.facts(room.sara)) is not gone
 
@@ -490,7 +538,7 @@ def test_of_two_facts_that_fit_the_named_one_is_forgotten_after_a_failure(slow: 
         for fact in (OLD, black):
             await remember(room, slow, room.sara.id, fact)
         await fails(room, slow, room.sara.id, MILKY)
-        assert await asks(room, slow, "Vergiss das mit dem schwarzen Kaffee.", black) == [
+        assert await forgets(room, slow, "Vergiss das mit dem schwarzen Kaffee.", black) == [
             f"Okay, vergessen: {black}."
         ]
         assert OLD in room.facts(room.sara)
@@ -506,7 +554,7 @@ def test_what_was_lost_is_not_replaced_by_a_fact_that_fits_less(slow: Slow) -> N
         await fails(room, slow, room.sara.id, MILKY)
         said = await asks(room, slow, "Vergiss das mit dem Kaffee mit Milch.", OLD)
         assert said == [f"{NOTHING_FORGOTTEN} {ASK_FIRST}"] and OLD in room.facts(room.sara)
-        assert await asks(room, slow, ABOUT_COFFEE, OLD) == [f"Okay, vergessen: {OLD}."]
+        assert await forgets(room, slow, ABOUT_COFFEE, OLD) == [f"Okay, vergessen: {OLD}."]
 
     scene(play, slow)
 
@@ -597,7 +645,7 @@ def test_after_a_failure_the_words_of_the_request_decide_which_one_is_meant(
         await remember(room, slow, room.sara.id, fact)
         await fails(room, slow, room.sara.id, lost)
         for _ in range(1 if gone else 2):  # Repeating it makes nothing clearer.
-            said = await asks(room, slow, text, fact)
+            said = await forgets(room, slow, text, fact)
             assert said == [f"Okay, vergessen: {fact}." if gone else f"{NOTHING_FORGOTTEN} {ASK_FIRST}"]
         assert (fact in room.facts(room.sara)) is not gone
 
@@ -625,7 +673,7 @@ def test_a_statement_still_being_stored_is_not_said_to_be_missing(slow: Slow, co
         storing.set()
         said = await room.acted()
         assert f"{NOTHING_FORGOTTEN} {ASK_FIRST}" in said
-        assert not {ALREADY_REPLACED, NOT_STORED_SO} & set(said)
+        assert ALREADY_REPLACED not in said
 
     scene(play, slow)
 
@@ -638,7 +686,7 @@ def test_what_was_lost_counts_until_something_else_was_stored(slow: Slow) -> Non
         await fails(room, slow, room.sara.id, "Merk dir, dass mein Fussballtraining am Dienstag ist.")
         assert await asks(room, slow, text, "Spielt Fussball") == [f"{NOTHING_FORGOTTEN} {ASK_FIRST}"]
         await remember(room, slow, room.sara.id, "Mag Tee")
-        assert await asks(room, slow, text, "Spielt Fussball") == ["Okay, vergessen: Spielt Fussball."]
+        assert await forgets(room, slow, text, "Spielt Fussball") == ["Okay, vergessen: Spielt Fussball."]
 
     scene(play, slow)
 
@@ -663,7 +711,7 @@ def test_a_request_to_forget_that_failed_can_be_repeated(slow: Slow) -> None:
         for fact in (OLD, "Mag Tee"):
             await remember(room, slow, room.sara.id, fact)
         await fails(room, slow, room.sara.id, text)
-        assert await asks(room, slow, text, OLD) == [f"Okay, vergessen: {OLD}."]
+        assert await forgets(room, slow, text, OLD) == [f"Okay, vergessen: {OLD}."]
 
     scene(play, slow)
 
@@ -688,7 +736,11 @@ def test_a_sentence_that_failed_after_storing_something_still_counts(slow: Slow,
             await decided(slow, storing)
         assert milk in room.facts(room.sara) and room.state.sentences[-2].failed
         await decided(slow, request)
-        assert set(room.facts(room.sara)) == {DENTIST, milk, *([] if seen else [OLD])}
+        assert set(room.facts(room.sara)) == {DENTIST, milk, OLD}
+        assert (room.state.routines.question is not None) is seen
+        if seen:
+            await agree(room, slow, OLD)
+            assert set(room.facts(room.sara)) == {DENTIST, milk}
 
     scene(play, slow)
 

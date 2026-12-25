@@ -15,7 +15,7 @@ import pytest
 from pebbo.store import QUOTED_SUMMARY, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import NOTHING_FORGOTTEN, ONE_AT_A_TIME
-from pebbo.tools.registry import ToolContext
+from pebbo.tools.registry import Consent, ToolContext
 from pebbo.voice import sentences
 from pebbo.voice.session import ConversationState
 
@@ -101,6 +101,10 @@ ENGLISH_WISHES = [
 _loop: asyncio.Runner
 
 
+async def agrees(_action: str) -> Consent:
+    return "given"
+
+
 @pytest.fixture(autouse=True, scope="module")
 def one_event_loop() -> Iterator[None]:
     """One for all: a new one for each of the many thousand calls uses up the sockets of the computer."""
@@ -111,9 +115,29 @@ def one_event_loop() -> Iterator[None]:
 
 def forget(text: str, what: str, facts: list[str], last: str = "") -> tuple[set[str], bool]:
     """Which facts are left after the sentence, and whether quotes are still used."""
+    left, quoted, _asked = after(text, what, facts, last)
+    return left, quoted
+
+
+def after_a_yes(
+    text: str, fact: str, facts: list[str], last: str = "", what: str = ""
+) -> tuple[set[str], bool]:
+    """The same, but if Pebbo asks whether to forget this fact, nothing is gone yet, and the answer is yes."""
+    left, quoted, asked = after(text, what or fact, facts, last)
+    if not asked:
+        return left, quoted
+    assert (left, asked) == (set(facts), f"Soll ich «{fact}» vergessen?"), text
+    return after(text, what or fact, facts, last, yes=fact)[:2]
+
+
+def after(
+    text: str, what: str, facts: list[str], last: str = "", *, yes: str = ""
+) -> tuple[set[str], bool, str]:
+    """What is left after the sentence and a yes to forget ``yes``, whether quotes are still used, and what
+    Pebbo asked."""
     store = Store(":memory:")
     sara = store.add_person("Sara", "owner")
-    state = ConversationState(store, recognizer=None)
+    state = ConversationState(store, recognizer=None, person=sara, by_phone=True)
     for fact in facts:
         memory = store.add_memory(sara.id, "fact", fact)
         if fact == last:
@@ -122,9 +146,14 @@ def forget(text: str, what: str, facts: list[str], last: str = "") -> tuple[set[
             before.settle()
     store.add_memory(sara.id, "summary", "Sara sagte: «Hallo»", source=QUOTED_SUMMARY)
     context = ToolContext(store, sara, state, utterance=text)
-    _loop.run(builtin_tools().call("forget", {"what": what}, context))
+    result = _loop.run(builtin_tools().call("forget", {"what": what}, context))
+    if yes:
+        context = ToolContext(store, sara, state, utterance="Ja")
+        context.consent = agrees
+        _loop.run(builtin_tools().call("forget", {"what": yes}, context))
     left = {memory.text for memory in store.facts(sara.id)}
-    return left, bool(store.memories(sara.id, kind="summary", source=QUOTED_SUMMARY))
+    quoted = bool(store.memories(sara.id, kind="summary", source=QUOTED_SUMMARY))
+    return left, quoted, result.say if result.outcome == "asked" else ""
 
 
 def said(requests: list[str], joined: list[str], what: str) -> list[str]:
@@ -163,7 +192,7 @@ def test_a_lasting_correction_deletes_only_its_fact(
     for text in said(requests, joined, correction):
         if text.lower().startswith(f"{correction} n".lower()) or f"{correction} take".lower() in text.lower():
             continue  # Without punctuation "... Nimm die Milch" does not say where the list begins.
-        assert forget(text, fact, facts) == ({OTHER}, False), text
+        assert after_a_yes(text, fact, facts) == ({OTHER}, False), text
         assert forget(text, OTHER, facts, OTHER)[0] == set(facts), text
         assert forget(text, "zuletzt", facts, OTHER)[0] == set(facts), text
 
@@ -195,7 +224,7 @@ def test_a_request_to_forget_next_to_it_deletes_what_it_names(
 ) -> None:
     facts = [fact, DENTIST, OTHER]
     for text in said(requests, joined, wish):
-        assert forget(text, fact, facts) == ({DENTIST, OTHER}, False), text
+        assert after_a_yes(text, fact, facts) == ({DENTIST, OTHER}, False), text
         assert forget(text, OTHER, facts, OTHER)[0] == set(facts), text
         assert forget(text, "zuletzt", facts, OTHER)[0] == set(facts), text
 
@@ -250,7 +279,7 @@ def test_what_is_not_clearly_a_correction_keeps_the_fact(text: str, fact: str) -
     ],
 )
 def test_clear_requests_and_corrections_still_delete(text: str, fact: str) -> None:
-    assert forget(text, fact, [fact, OTHER]) == ({OTHER}, False)
+    assert after_a_yes(text, fact, [fact, OTHER]) == ({OTHER}, False)
 
 
 @pytest.mark.parametrize(
@@ -350,8 +379,8 @@ def test_without_a_request_to_forget_nothing_is_lost(text: str, fact: str) -> No
 )
 def test_a_reason_in_the_sentence_deletes_only_the_fact_it_is_about(text: str, fact: str) -> None:
     for said_as in (text, f"{text}.", text.lower().replace(",", "")):
-        assert forget(said_as, fact, [fact, OTHER]) == ({OTHER}, False), said_as
-        assert forget(said_as, "zuletzt", [OTHER, fact], fact) == ({OTHER}, False), said_as
+        assert after_a_yes(said_as, fact, [fact, OTHER]) == ({OTHER}, False), said_as
+        assert after_a_yes(said_as, fact, [OTHER, fact], fact, "zuletzt") == ({OTHER}, False), said_as
         # The agent names another fact, the last one is another, or there is none about this.
         for what, last in ((OTHER, ""), (OTHER, OTHER), ("zuletzt", OTHER)):
             assert forget(said_as, what, [fact, OTHER], last)[0] == {fact, OTHER}, (said_as, what, last)

@@ -14,7 +14,7 @@ from pebbo.store import Memory, MemoryChanged, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.corrections import only_numbers_differ, same_text
 from pebbo.tools.memory import ALMOST_SAME, Settled, memory_text, same_fact, settle, similarity
-from pebbo.tools.registry import GUEST_UNKNOWN, ToolContext, ToolResult
+from pebbo.tools.registry import GUEST_UNKNOWN, Consent, ToolContext, ToolResult
 from pebbo.voice import assistant
 from pebbo.voice.session import ConversationState
 
@@ -73,6 +73,24 @@ class Decision:
 
     def forget(self, what: str) -> ToolResult:
         return asyncio.run(self.registry.call("forget", {"what": what}, self.context))
+
+
+def agree_to_forget(runner: Runner, fact: str) -> ToolResult:
+    """Say yes after Pebbo has asked to its end whether to forget this fact, in a sentence of its own."""
+
+    async def given(_action: str) -> Consent:
+        return "given"
+
+    person, state = runner.state.person, runner.state
+    assert person is not None and [m.text for m in runner.store.facts(person.id)].count(fact) == 1
+    state.routines.heard()
+    state.by_phone = True  # Nobody else can be speaking.
+    context = ToolContext(runner.store, person, state, utterance="Ja, vergiss den Eintrag", consent=given)
+    return asyncio.run(runner.registry.call("forget", {"what": fact}, context))
+
+
+def asked(fact: str) -> str:
+    return f"Soll ich «{fact}» vergessen?"
 
 
 def texts(store: Store, person_id: int) -> list[str]:
@@ -1762,12 +1780,17 @@ def test_forgetting_what_the_same_decision_corrects_never_deletes_the_new_fact(
 
     results = in_order(Decision(runner, said), calls if first == "remember" else calls[::-1])
 
-    # The old fact is gone either way, and Pebbo says what happened, as one change if it was one.
+    results = assistant.still_asked(results, runner.state.routines.question)
+    if not named and almost_same(old, new):
+        # Without a name for it, a fact that is almost the same stays (decision 148) until a yes.
+        assert texts(store, alex.id) == sorted([neighbour, old, new])
+        assert sorted(assistant.confirmation_sentences(results)) == sorted([beside(new), asked(old)])
+        assert agree_to_forget(runner, old).say == f"Okay, vergessen: {old}."
+    else:
+        # Pebbo says what happened as one change. Whether to forget the old fact is no question any more.
+        assert assistant.confirmation_sentences(results) == [changed(new)]
     assert texts(store, alex.id) == sorted([neighbour, new])
-    apart = not named and first == "remember" and almost_same(old, new)
-    # Without a name for it, a fact that is almost the same stays (decision 148) until it is forgotten.
-    said_so = [beside(new), f"Okay, vergessen: {old}."] if apart else [changed(new)]
-    assert assistant.confirmation_sentences(results) == said_so
+    assert runner.state.routines.question is None
 
 
 @pytest.mark.parametrize(("old", "new", "neighbour", "said"), FORGET_AND_CORRECT)
@@ -1809,8 +1832,12 @@ def test_only_its_very_text_forgets_a_fact_of_the_same_decision(store: Store, wh
     _stored, (_name, result) = in_order(decision, calls)
 
     exact = same_fact(what, PLAIN)
-    assert (result.outcome == "deleted") == exact
-    assert texts(store, alex.id) == ([MILK] if exact else sorted([MILK, PLAIN]))
+    # Whatever Pebbo asks about, nothing is gone, and what was just remembered is no guess.
+    assert result.say == asked(PLAIN if exact else MILK)
+    assert texts(store, alex.id) == sorted([MILK, PLAIN])
+    if exact:
+        assert agree_to_forget(runner, PLAIN).outcome == "deleted"
+        assert texts(store, alex.id) == [MILK]
 
 
 @pytest.mark.parametrize("what", ["das", "zuletzt"])
@@ -1844,8 +1871,10 @@ def test_another_request_to_forget_beside_a_correction_is_still_carried_out(stor
     ]
     results = in_order(decision, calls)
 
+    assert assistant.confirmation_sentences(results) == [changed(PLAIN), asked(UNRELATED)]
+    assert texts(store, alex.id) == sorted([PLAIN, MILK, UNRELATED])
+    assert agree_to_forget(runner, UNRELATED).say == f"Okay, vergessen: {UNRELATED}."
     assert texts(store, alex.id) == sorted([PLAIN, MILK])
-    assert assistant.confirmation_sentences(results) == [changed(PLAIN), f"Okay, vergessen: {UNRELATED}."]
 
 
 def test_an_old_fact_that_someone_stored_again_is_not_taken_for_gone(store: Store) -> None:
@@ -1917,7 +1946,14 @@ def test_the_app_chat_names_each_effect_as_it_happened(
     reply = client.post("/api/app/chat", json={"text": "Ohne Zucker, und vergiss die Gitarre"}, headers=phone)
 
     assert reply.status_code == 200
-    assert reply.json()["actions"] == [beside(new), f"Okay, vergessen: {UNRELATED}."]
+    assert reply.json()["actions"] == [beside(new)] and reply.json()["answer"] == asked(UNRELATED)
+    assert texts(store, alex.id) == sorted([old, new, UNRELATED])
+
+    monkeypatch.setattr(assistant, "check_consent", lambda *_arguments, **_options: "given")
+    model.actions.append([("forget", {"what": UNRELATED})])
+    reply = client.post("/api/app/chat", json={"text": "Ja"}, headers=phone)
+
+    assert reply.json()["actions"] == [f"Okay, vergessen: {UNRELATED}."]
     assert texts(store, alex.id) == sorted([old, new])
 
 

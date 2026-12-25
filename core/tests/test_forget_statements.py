@@ -1,12 +1,13 @@
-"""A request to forget a whole statement deletes no fact that says the opposite (decision 167).
+"""Pebbo forgets a fact at once only if it is certain which one is meant (decision 167).
 
-"Vergiss, dass ich Kaffee mit Zucker trinke" shares every word but one with "Trinkt Kaffee ohne
-Zucker", which is what a correction left in its place. Synthetic data, no model.
+Everything else is a question about the one fact that fits best, and only a yes to it deletes that fact
+(``test_forget_questions``). Synthetic data, no model.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 from typing import Any
 
@@ -16,10 +17,10 @@ from test_turn_speakers import Decisions, Room, decisions, scene
 
 from pebbo.store import QUOTED_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
-from pebbo.tools.memory import ALREADY_REPLACED, ASK_FIRST, NOT_STORED_SO, ONE_AT_A_TIME
-from pebbo.tools.registry import ToolContext, ToolResult
+from pebbo.tools.memory import ALREADY_REPLACED
+from pebbo.tools.registry import Consent, ToolContext, ToolResult
 from pebbo.voice import sentences
-from pebbo.voice.forgetting import read_request
+from pebbo.voice.named_fact import says_exactly
 from pebbo.voice.session import ConversationState
 
 __all__ = ["chat", "decisions"]  # Fixtures.
@@ -38,12 +39,22 @@ class Talk:
         self.store.add_memory(self.sara.id, "summary", "Sara sagte: «Hallo»", source=QUOTED_SUMMARY)
         self.state = ConversationState(self.store, recognizer=None)
         self.tools = builtin_tools()
+        # What the second look at the next sentence finds, and what it was asked about.
+        self.consent: Consent = "given"
+        self.looked_at: list[str] = []
+
+    async def _look_again(self, action: str) -> Consent:
+        self.looked_at.append(action)
+        return self.consent
 
     def say(self, text: str, *calls: tuple[str, dict[str, Any]]) -> list[ToolResult]:
         said = sentences.begin(self.state.sentences, text, self.sara.id)
+        self.state.person, self.state.by_phone = self.sara, True
+        asked = self.state.routines.question
         context = ToolContext(
             self.store, self.sara, self.state, origin="voice", utterance=text, sentence=said
         )
+        context.consent = self._look_again
         context.facts_at_decision = self.store.facts(self.sara.id)
         context.remembers = [arguments["text"] for name, arguments in calls if name == "remember"]
 
@@ -52,6 +63,7 @@ class Talk:
 
         results = asyncio.run(run())
         said.settle()
+        self.state.routines.moved_on(asked)
         return results
 
     def correct(self, new: str, old: str) -> None:
@@ -62,6 +74,9 @@ class Talk:
         (result,) = self.say(text, ("forget", {"what": what}))
         return result
 
+    def yes(self, fact: str) -> ToolResult:
+        return self.forget("Ja", fact)
+
     @property
     def facts(self) -> set[str]:
         return {memory.text for memory in self.store.facts(self.sara.id)}
@@ -69,6 +84,10 @@ class Talk:
     @property
     def quoted(self) -> bool:
         return bool(self.store.memories(self.sara.id, kind="summary", source=QUOTED_SUMMARY))
+
+
+def ask(fact: str) -> str:
+    return f"Soll ich «{fact}» vergessen?"
 
 
 def remember(text: str, replaces: str = "") -> tuple[str, dict[str, Any]]:
@@ -111,121 +130,7 @@ CORRECTED = [
     ("Drinks coffee", "Drinks no coffee", "Forget that I drink coffee"),
 ]
 
-
-@pytest.mark.parametrize(("old", "new", "request_text"), CORRECTED)
-@pytest.mark.parametrize("named", ["the old fact", "the new fact", "das"])
-def test_what_was_corrected_before_is_not_taken_for_what_took_its_place(
-    old: str, new: str, request_text: str, named: str
-) -> None:
-    talk = Talk(old)
-    talk.correct(new, old)
-    what = {"the old fact": old, "the new fact": new, "das": "das"}[named]
-
-    result = talk.forget(request_text, what)
-
-    assert talk.facts == {new}
-    assert (result.ok, result.say) == (False, ALREADY_REPLACED)
-    # Whoever asks to forget something hears nothing more of it from an old quote either.
-    assert not talk.quoted
-
-
-@pytest.mark.parametrize(("old", "new", "request_text"), CORRECTED)
-@pytest.mark.parametrize("named", ["the old fact", "the new fact"])
-def test_a_fact_that_says_the_opposite_stays_without_a_correction_before(
-    old: str, new: str, request_text: str, named: str
-) -> None:
-    # As after a restart: only the new fact is known, and nothing of the conversation.
-    talk = Talk(new)
-
-    result = talk.forget(request_text, old if named == "the old fact" else new)
-
-    assert talk.facts == {new}
-    assert (result.ok, result.say) == (False, NOT_STORED_SO)
-    assert not talk.quoted
-
-
-@pytest.mark.parametrize(("old", "_new", "request_text"), CORRECTED)
-def test_the_statement_itself_is_still_forgotten(old: str, _new: str, request_text: str) -> None:
-    talk = Talk(old)
-    assert talk.forget(request_text, old).say == f"Okay, vergessen: {old}."
-    assert talk.facts == set()
-
-
-@pytest.mark.parametrize("what", [SWEET, PLAIN, "Kaffee", "das"])
-def test_a_similar_fact_does_not_go_instead(what: str) -> None:
-    talk = Talk(MILK, SWEET)
-    talk.correct(PLAIN, SWEET)
-    talk.forget("Vergiss, dass ich Kaffee mit Zucker trinke", what)
-    assert talk.facts == {MILK, PLAIN}
-
-
-@pytest.mark.parametrize(
-    ("old", "new", "request_text"),
-    [
-        ("Wohnt in Bern", "Wohnt in Basel", "Vergiss, dass ich in Bern wohne"),
-        ("Mag Tee", "Mag Kakao", "Vergiss das mit dem Tee"),
-        ("Lives in Bern", "Lives in Basel", "Forget that I live in Bern"),
-        (
-            "Trinkt Kaffee mit viel Zucker",
-            "Trinkt Kaffee mit wenig Zucker",
-            "Vergiss, dass ich Kaffee mit viel Zucker trinke",
-        ),
-    ],
-)
-@pytest.mark.parametrize("named", ["the old fact", "the new fact"])
-def test_other_words_that_were_replaced_in_the_conversation_do_not_mean_the_new_fact(
-    old: str, new: str, request_text: str, named: str
-) -> None:
-    talk = Talk(old)
-    talk.correct(new, old)
-    result = talk.forget(request_text, old if named == "the old fact" else new)
-    assert talk.facts == {new} and result.say == ALREADY_REPLACED
-
-
-@pytest.mark.parametrize("corrected", [True, False])
-@pytest.mark.parametrize(
-    ("text", "what"),
-    [
-        # Only what it is about, not what is true of it.
-        ("Vergiss das mit dem Kaffee", "Kaffee"),
-        ("Vergiss das mit dem Kaffee", PLAIN),
-        ("Vergiss das mit dem Zucker", "Zucker"),
-        ("Vergiss, was ich über Zucker gesagt habe", "Zucker"),
-        ("Vergiss, was ich über den Kaffee gesagt habe", PLAIN),
-        ("Forget what I said about the Kaffee", PLAIN),
-        # The fact in its own words, and inflected.
-        ("Vergiss, dass ich Kaffee ohne Zucker trinke", PLAIN),
-        # Less than the fact says, and no more.
-        ("Vergiss, dass ich Kaffee trinke", PLAIN),
-    ],
-)
-def test_what_does_not_say_the_opposite_is_still_forgotten(text: str, what: str, corrected: bool) -> None:
-    talk = Talk(SWEET if corrected else PLAIN)
-    if corrected:
-        talk.correct(PLAIN, SWEET)
-    assert talk.forget(text, what).say == f"Okay, vergessen: {PLAIN}."
-    assert talk.facts == set()
-
-
-@pytest.mark.parametrize("text", ["Vergiss das", "Vergiss das bitte wieder.", "Forget that"])
-@pytest.mark.parametrize("what", ["das", PLAIN])
-def test_das_right_after_a_correction_means_the_new_fact(text: str, what: str) -> None:
-    talk = Talk(SWEET)
-    talk.correct(PLAIN, SWEET)
-    assert talk.forget(text, what).say == f"Okay, vergessen: {PLAIN}."
-
-
-@pytest.mark.parametrize("first", ["remember", "forget"])
-def test_a_correction_in_the_same_sentence_still_works(first: str) -> None:
-    talk = Talk(MILK, SWEET)
-    calls = [remember(PLAIN, SWEET), ("forget", {"what": SWEET})]
-    talk.say(
-        "Vergiss, dass ich Kaffee mit Zucker trinke, ich trinke ihn ohne Zucker.",
-        *(calls if first == "remember" else calls[::-1]),
-    )
-    assert talk.facts == {MILK, PLAIN}
-
-
+# Ways to ask for the same.
 ASKED = [
     "vergiss dass ich kaffee mit zucker trinke",
     "Vergiss meinen Kaffee mit Zucker",
@@ -236,63 +141,6 @@ ASKED = [
     "Ich will, dass du vergisst, dass ich Kaffee mit Zucker trinke",
     "Ich trinke Kaffee mit Zucker, das kannst du vergessen",
 ]
-
-
-@pytest.mark.parametrize(
-    ("text", "fact", "gone"),
-    [
-        # What is said besides is what holds now, not what is to be forgotten.
-        ("Vergiss das mit dem Kaffee, ich trinke ihn ohne Zucker.", SWEET, True),
-        ("Ich trinke Kaffee mit Zucker. Vergiss das.", SWEET, True),
-        ("Ich trinke Kaffee mit Zucker. Vergiss das.", PLAIN, False),
-        # Each part of a list is about its own fact.
-        ("Vergiss, dass ich Kaffee mit Zucker und Tee ohne Zucker trinke", "Trinkt Tee ohne Zucker", True),
-        ("Vergiss, dass ich Kaffee mit Zucker und Tee ohne Zucker trinke", PLAIN, False),
-        # The same thing said in another way.
-        ("Vergiss, dass ich nie Kaffee trinke", "Trinkt keinen Kaffee", True),
-        ("Vergiss, dass ich Kaffee nicht mit Zucker trinke", PLAIN, True),
-        ("Vergiss, dass ich nicht nur Tee trinke", "Trinkt Tee", True),
-        ("Forget that I don't like dogs", "Does not like dogs", True),
-        ("Forget that I drink coffee with no sugar", "Drinks coffee without sugar", True),
-        # A "nicht" of one half does not reach the other, but one before "oder" does.
-        ("Vergiss, dass ich Tee, aber keinen Kaffee trinke", "Trinkt Tee, aber keinen Kaffee", True),
-        ("Vergiss, dass ich Kaffee trinke", "Trinkt Tee, aber keinen Kaffee", False),
-        ("Vergiss, dass ich Fisch esse", "Isst kein Fleisch oder Fisch", False),
-        # Numbers: one of two, none, the same ones of other things, and one of them as a word.
-        ("Vergiss, dass ich um 8 und um 20 Uhr Ibuprofen nehme", "Nimmt um 8 und um 20 Uhr Ibuprofen", True),
-        ("Vergiss, dass ich um 8 Uhr Ibuprofen nehme", "Nimmt um 8 und um 20 Uhr Ibuprofen", False),
-        ("Vergiss, dass ich Ibuprofen nehme", "Nimmt um 8 Uhr Ibuprofen", True),
-        ("Vergiss, dass ich um 8 Uhr 2 Tabletten nehme", "Nimmt um 2 Uhr 8 Tabletten", False),
-        ("Vergiss, dass ich um neun Uhr Ibuprofen nehme", "Nimmt um 8 Uhr Ibuprofen", False),
-        ("Vergiss, dass ich um 9 Uhr Ibuprofen nehme", "Nimmt um acht Uhr Ibuprofen", False),
-        ("Vergiss, dass ich Katzen habe", "Hat 2 Katzen", True),
-        ("Vergiss das mit dem Termin um 8 Uhr", "Hat um 9 Uhr einen Termin", False),
-        ("Vergiss, dass es im Keller -5 Grad hat", "Der Keller hat 5 Grad", False),
-        ("Vergiss, dass mein Sohn 8 Jahre alt ist", "Sohn Tim ist 9 Jahre alt", False),
-        ("Vergiss, dass wir am 12. Mai in die Ferien fahren", "Fährt am 12. Mai in die Ferien", True),
-        ("Vergiss, dass wir am 12. Mai in die Ferien fahren", "Fährt am 14. Mai in die Ferien", False),
-        ("Ich habe Ferien bis am 12. Vergiss das mit dem Kaffee.", SWEET, True),
-        # Other ways to ask, also without punctuation.
-        *((text, fact, fact == SWEET) for fact in (SWEET, PLAIN) for text in ASKED),
-        ("Forget that Tom drinks coffee with sugar", "Tom drinks coffee without sugar", False),
-        ("Forget what I said about coffee with sugar", "Drinks coffee without sugar", False),
-        ("Don't remember that I play tennis", "Plays tennis", True),
-        ("Don't remember that I play tennis", "Does not play tennis", False),
-        ("Vergiss das mit der Katze und mit dem Hund", "Hat keinen Hund", True),
-        ("Vergiss, dass ich in Bern wohne", "Wohnt nicht in Bern", False),
-    ],
-)
-def test_which_statements_contradict_a_fact(text: str, fact: str, gone: bool) -> None:
-    talk = Talk(fact)
-    talk.forget(text, fact)
-    assert talk.facts == (set() if gone else {fact})
-
-
-@pytest.mark.parametrize("text", ["", "Vergiss alles über mich", "Vergiss das mit dem Kaffee"])
-def test_a_request_without_a_statement_contradicts_nothing(text: str) -> None:
-    request = read_request(text)
-    assert not any(request.contradicts(fact) for fact in (SWEET, PLAIN, "Trinkt keinen Kaffee"))
-
 
 # (what is stored, a request to forget something else in its place)
 OTHER_WORDS = [
@@ -405,48 +253,7 @@ OTHER_WORDS = [
     ("Tom likes tea and coffee", "Forget Tom likes tea"),
 ]
 
-
-@pytest.mark.parametrize(("fact", "text"), OTHER_WORDS)
-@pytest.mark.parametrize("named", ["the fact", "the request", "das"])
-def test_a_fact_that_says_something_else_stays(fact: str, text: str, named: str) -> None:
-    talk = Talk()
-    talk.say("Merk dir das.", remember(fact))
-    result = talk.forget(text, {"the fact": fact, "the request": text, "das": "das"}[named])
-    assert talk.facts == {fact}
-    assert not result.ok and "vergessen:" not in result.say
-    assert not talk.quoted
-
-
-@pytest.mark.parametrize("restart", [False, True])
-@pytest.mark.parametrize(
-    ("old", "new", "text"),
-    [
-        ("Wohnt in Bern", "Wohnt in Basel", "Vergiss, dass ich in Bern wohne"),
-        ("Schwester heisst Lea", "Schwester heisst Mia", "Vergiss, dass meine Schwester Lea heisst"),
-        ("Lives in Bern", "Lives in Basel", "Forget that I live in Bern"),
-        ("Hat Angst vor Hunden", "Hat einen Hund", "Vergiss, dass ich Angst vor Hunden habe"),
-    ],
-)
-def test_a_correction_from_an_earlier_conversation_stays(
-    tmp_path: Path, old: str, new: str, text: str, restart: bool
-) -> None:
-    talk = Talk(old, path=tmp_path / "pebbo.db")
-    talk.correct(new, old)
-    if restart:
-        talk.store.close()
-        talk = Talk(path=tmp_path / "pebbo.db")
-    else:
-        talk.state.reset()
-
-    result = talk.forget(text, new)
-
-    assert talk.facts == {new} and result.say == f"{NOT_STORED_SO} {ASK_FIRST}"
-    # In the words of the stored fact it works.
-    assert talk.forget(f"{text.split(' that ')[0].split(',')[0]}: {new}", new).ok
-    talk.store.close()
-
-
-# (what was stored last, a request that means something else, one that means it). The agent names the fact.
+# (what was stored last, a request that means something else, one that means it)
 OTHER_FACTS = [
     ("Wohnt in Basel", "Vergiss, dass ich in Bern wohne.", "Vergiss, dass ich in Basel wohne."),
     ("Hat einen Hund", "Vergiss, dass ich Angst vor Hunden habe.", "Vergiss, dass ich einen Hund habe."),
@@ -512,24 +319,374 @@ OTHER_FACTS = [
     ),
 ]
 
+# (what is stored, a request that means it in other words, only names a topic, or means something else)
+NOT_IN_FULL = [
+    ("Trinkt Kaffee mit Zucker", "Vergiss, dass ich Kaffee trinke"),
+    ("Hat einen Hund namens Rex", "Vergiss, dass ich einen Hund habe"),
+    ("Wohnt in Basel", "Vergiss, dass ich in Basel wohne, ich ziehe nämlich um"),
+    ("Plays tennis", "Forget that I play tennis and turn off the light"),
+    ("Isst gern Fisch am Freitag", "Vergiss, dass ich gern Fisch esse"),
+    ("Fährt mit dem Zug zur Arbeit", "Vergiss, dass ich mit dem Zug fahre"),
+    ("Liest abends Krimis", "Vergiss, dass ich Krimis lese"),
+    ("Trinkt morgens Tee", "Vergiss, dass ich Tee trinke"),
+    ("Sammelt alte Briefmarken", "Vergiss, dass ich Briefmarken sammle"),
+    ("Fürchtet sich vor Hunden", "Vergiss, dass ich mich vor Hunden fürchte"),
+    ("Hilft Tom im Garten", "Vergiss, dass ich Tom helfe"),
+    ("Trägt eine Brille zum Lesen", "Vergiss, dass ich eine Brille trage"),
+    ("Hat einen Hund", "Vergiss, dass ich einen Hund und eine Katze habe"),
+    ("Hat eine Katze", "Vergiss, dass ich einen Hund und eine Katze habe"),
+    ("Trinkt Tee", "Vergiss, dass ich Kaffee, Tee und Milch trinke"),
+    ("Hat Angst vor Hunden", "Vergiss, dass ich krank bin und Angst vor Hunden habe"),
+    ("Isst gern Nüsse", "Vergiss, dass ich gern Nüsse esse"),
+    ("Nimmt um 8 Uhr Ibuprofen", "Vergiss, dass ich um 8 Uhr Ibuprofen nehme"),
+    ("Has a peanut allergy", "Forget my peanut allergy"),
+    ("Hat einen Hund und eine Katze", "Vergiss, dass ich eine Katze habe und dass ich einen Hund habe"),
+    ("Hat Angst vor grossen Hunden", "Vergiss, dass ich vor Hunden Angst habe"),
+    ("Geburtstag ist am 12. Mai", "Vergiss, dass ich am 12. Mai Geburtstag habe"),
+    ("War in den Ferien", "Vergiss, dass wir in den Ferien waren"),
+    ("Alarm code is 4711", "Forget my alarm code"),
+    ("Tom likes black tea", "Forget Tom likes tea"),
+    ("Schwester heisst Mia", "Vergiss, wie meine Schwester heisst"),
+    ("Schwester heisst Mia", "Vergiss das mit meiner Schwester und Lea"),
+    ("Trinkt Kaffee ohne Zucker", "Vergiss, dass ich dir von meinem Kaffee erzählt habe"),
+    ("Trinkt Kaffee ohne Zucker", "Forget that I told you about the Kaffee"),
+    ("Mag Tennis", "Vergiss, dass ich gern Tennis spiele"),
+    ("Loves dogs", "Forget that I like dogs"),
+    ("Trinkt Kaffee ohne Zucker", "Vergiss, dass ich jeden Tag Kaffee trinke"),
+    ("Trinkt Kaffee", "Vergiss, dass ich Kaffee mit Zucker trinke"),
+    ("Tochter Mia spielt Fussball", "Vergiss, dass meine Tochter Mia und mein Sohn Tim Fussball spielen"),
+    ("Wohnt in Bern", "Vergiss, dass ich in Bern, Basel und Wien wohne"),
+    ("Spielt Fussball", "Vergiss, dass ich gern Fussball spiele"),
+    ("Isst gern Nüsse", "Vergiss, dass ich gern eine Nuss esse"),
+    ("Mag Kaffee ohne Zucker", "Vergiss, dass ich Kaffee ohne Zucker trinke"),
+    ("Trinkt Kaffee ohne Zucker", "Vergiss dass ich Kaffe ohne Zuker trinke"),
+    ("Ist allergisch gegen Nüsse", "Vergiss, dass ich eine Allergie gegen Nüsse habe"),
+    ("Bruder heisst Martin", "Vergiss das mit Martina"),
+    ("Schwester heisst Martina", "Vergiss das mit Martin"),
+    ("Mag den Nachbarn", "Vergiss das mit der Nachbarin"),
+    ("Bruder heisst Martin", "Vergiss das mit Martin"),
+    ("Mag den Nachbarn", "Vergiss das mit den Nachbarn"),
+    ("Spielt Fussball", "Vergiss das mit dem Fussballtraining"),
+    ("Hat am Dienstag Fussballtraining", "Vergiss das mit dem Fussball"),
+    ("Schwester heisst Simone", "Vergiss das mit Simon"),
+    ("Bruder heisst Jan", "Forget what I said about Jane"),
+    ("Mag Reisen", "Vergiss das mit Reis"),
+    ("Hat am Dienstag Fussballtraining", "Vergiss das mit Fussball"),
+    ("Hat einen Hund", "Vergiss das mit den Hunden"),
+    ("Hat einen Hund", "Vergiss das mit dem kleinen Hund"),
+    ("Hat einen Hund", "Vergiss meine Angst vor Hunden"),
+    ("Hat eine Katze", "Vergiss meine Angst vor dem Hund und der Katze"),
+    ("Zahnarzt heisst Meier", "Vergiss den Termin beim Zahnarzt"),
+    ("Mag Milch", "Vergiss das mit dem Kaffee mit Milch"),
+    ("Trinkt Kaffee", "Vergiss das mit dem Kaffee mit Milch"),
+    ("Hat Angst vor Hunden", "Vergiss meine Angst vor Hunden"),
+    ("Hat am Montag einen Termin beim Zahnarzt", "Vergiss den Termin beim Zahnarzt"),
+    ("Hat eine Katze", "Vergiss das mit dem Hund und der Katze"),
+    ("Schwester heisst Mia", "Vergiss den Geburtstag meiner Schwester"),
+    ("Schwester hat am 3. Mai Geburtstag", "Vergiss den Geburtstag meiner Schwester"),
+    ("Sister is called Mia", "Forget my sister's birthday"),
+    ("Sister's birthday is on May 3", "Forget my sister's birthday"),
+    ("Hat Schmerzen in der Schulter", "Vergiss das mit der Schule"),
+    ("Chefin heisst Müller", "Vergiss das mit dem Müll"),
+    ("Raucht", "Vergiss das mit dem Rauchen"),
+    ("Hat einen Hund und eine Katze", "Vergiss das mit dem Hund"),
+    ("Has a dog and a cat", "Forget about my dog"),
+    ("Hat einen Hund und eine Katze", "Vergiss das mit dem Hund und der Katze"),
+    ("Trinkt Tee und Kaffee", "Vergiss das mit dem Tee und dem Kaffee"),
+    ("Adresse ist Seeweg 1, 3000 Bern", "Vergiss meine Adresse"),
+    ("Tom's address is Seeweg 1, Bern", "Forget Tom's address"),
+    ("Hund ist alt und Katze ist jung", "Vergiss das mit dem Hund"),
+    ("Hund und Katze sind alt", "Vergiss das mit der Katze"),
+    ("Mag keine laute Musik", "Vergiss meine Abneigung gegen laute Musik"),
+    ("Telefonnummer ist 4711", "Vergiss meine Adresse in Bern und meine Telefonnummer"),
+    ("Hat einen Hund", "Vergiss alles über meinen Hund"),
+    ("Hat einen Hund", "Vergiss die Sache mit dem Hund"),
+    ("Trinkt Kaffee mit Zucker", "Vergiss das mit dem Kaffee, ich trinke ihn ohne Zucker."),
+    ("Trinkt Kaffee ohne Zucker", "Ich trinke Kaffee mit Zucker. Vergiss das."),
+    ("Trinkt Tee ohne Zucker", "Vergiss, dass ich Kaffee mit Zucker und Tee ohne Zucker trinke"),
+    ("Trinkt Kaffee ohne Zucker", "Vergiss, dass ich Kaffee mit Zucker und Tee ohne Zucker trinke"),
+    ("Trinkt keinen Kaffee", "Vergiss, dass ich nie Kaffee trinke"),
+    ("Trinkt Kaffee ohne Zucker", "Vergiss, dass ich Kaffee nicht mit Zucker trinke"),
+    ("Trinkt Tee", "Vergiss, dass ich nicht nur Tee trinke"),
+    ("Does not like dogs", "Forget that I don't like dogs"),
+    ("Drinks coffee without sugar", "Forget that I drink coffee with no sugar"),
+    ("Trinkt Tee, aber keinen Kaffee", "Vergiss, dass ich Kaffee trinke"),
+    ("Isst kein Fleisch oder Fisch", "Vergiss, dass ich Fisch esse"),
+    ("Nimmt um 8 und um 20 Uhr Ibuprofen", "Vergiss, dass ich um 8 und um 20 Uhr Ibuprofen nehme"),
+    ("Nimmt um 8 und um 20 Uhr Ibuprofen", "Vergiss, dass ich um 8 Uhr Ibuprofen nehme"),
+    ("Nimmt um 8 Uhr Ibuprofen", "Vergiss, dass ich Ibuprofen nehme"),
+    ("Nimmt um 2 Uhr 8 Tabletten", "Vergiss, dass ich um 8 Uhr 2 Tabletten nehme"),
+    ("Nimmt um 8 Uhr Ibuprofen", "Vergiss, dass ich um neun Uhr Ibuprofen nehme"),
+    ("Nimmt um acht Uhr Ibuprofen", "Vergiss, dass ich um 9 Uhr Ibuprofen nehme"),
+    ("Hat 2 Katzen", "Vergiss, dass ich Katzen habe"),
+    ("Hat um 9 Uhr einen Termin", "Vergiss das mit dem Termin um 8 Uhr"),
+    ("Der Keller hat 5 Grad", "Vergiss, dass es im Keller -5 Grad hat"),
+    ("Sohn Tim ist 9 Jahre alt", "Vergiss, dass mein Sohn 8 Jahre alt ist"),
+    ("Fährt am 12. Mai in die Ferien", "Vergiss, dass wir am 12. Mai in die Ferien fahren"),
+    ("Fährt am 14. Mai in die Ferien", "Vergiss, dass wir am 12. Mai in die Ferien fahren"),
+    ("Trinkt Kaffee mit Zucker", "Ich habe Ferien bis am 12. Vergiss das mit dem Kaffee."),
+    ("Trinkt Kaffee mit Zucker", "Vergiss meinen Kaffee mit Zucker"),
+    ("Trinkt Kaffee mit Zucker", "Das mit dem Kaffee mit Zucker soll weg"),
+    ("Trinkt Kaffee mit Zucker", "Dass ich Kaffee mit Zucker trinke, kannst du vergessen"),
+    ("Trinkt Kaffee mit Zucker", "Merk dir nicht, dass ich Kaffee mit Zucker trinke"),
+    ("Trinkt Kaffee mit Zucker", "Ich will, dass du vergisst, dass ich Kaffee mit Zucker trinke"),
+    ("Trinkt Kaffee mit Zucker", "Ich trinke Kaffee mit Zucker, das kannst du vergessen"),
+    ("Trinkt Kaffee ohne Zucker", "vergiss dass ich kaffee mit zucker trinke"),
+    ("Trinkt Kaffee ohne Zucker", "Vergiss meinen Kaffee mit Zucker"),
+    ("Trinkt Kaffee ohne Zucker", "Das mit dem Kaffee mit Zucker soll weg"),
+    ("Trinkt Kaffee ohne Zucker", "Dass ich Kaffee mit Zucker trinke, kannst du vergessen"),
+    ("Trinkt Kaffee ohne Zucker", "Lösch bitte, dass ich Kaffee mit Zucker trinke"),
+    ("Trinkt Kaffee ohne Zucker", "Merk dir nicht, dass ich Kaffee mit Zucker trinke"),
+    ("Trinkt Kaffee ohne Zucker", "Ich will, dass du vergisst, dass ich Kaffee mit Zucker trinke"),
+    ("Trinkt Kaffee ohne Zucker", "Ich trinke Kaffee mit Zucker, das kannst du vergessen"),
+    ("Tom drinks coffee without sugar", "Forget that Tom drinks coffee with sugar"),
+    ("Drinks coffee without sugar", "Forget what I said about coffee with sugar"),
+    ("Plays tennis", "Don't remember that I play tennis"),
+    ("Does not play tennis", "Don't remember that I play tennis"),
+    ("Hat keinen Hund", "Vergiss das mit der Katze und mit dem Hund"),
+    ("Wohnt nicht in Bern", "Vergiss, dass ich in Bern wohne"),
+    ("Trinkt Kaffee ohne Zucker", "Vergiss das mit dem Kaffee"),
+    ("Trinkt Kaffee ohne Zucker", "Vergiss das mit dem Zucker"),
+    ("Trinkt Kaffee ohne Zucker", "Vergiss, was ich über Zucker gesagt habe"),
+    ("Trinkt Kaffee ohne Zucker", "Vergiss, was ich über den Kaffee gesagt habe"),
+    ("Trinkt Kaffee ohne Zucker", "Forget what I said about the Kaffee"),
+    ("Trinkt Kaffee ohne Zucker", "Vergiss, dass ich Kaffee trinke"),
+    ("Hat einen Hund", "Nein, falsch. Vergiss das."),
+    ("Hat einen Hund", "Tut mir leid, vergiss das."),
+    ("Hat einen Hund", "Das stimmt nicht. Vergiss das."),
+    ("Hat einen Hund", "Das war ein Witz. Vergiss das."),
+    ("Hat einen Hund", "Es war gelogen, vergiss das."),
+    ("Hat einen Hund", "Das ist falsch, vergiss das bitte."),
+    ("Hat einen Hund", "Vergiss das, das war ein Witz."),
+    ("Hat einen Hund", "Vergiss das, ich habe mich versprochen."),
+    ("Hat einen Hund", "Ich habe mich versprochen. Vergiss das."),
+    ("Hat einen Hund", "Vergiss das, ich war müde."),
+    ("Hat einen Hund", "That was a joke. Forget that."),
+    ("Hat einen Hund", "It's wrong, forget that."),
+    ("Hat einen Hund", "Forget that, I was wrong."),
+]
+
+# (what is stored, a sentence that names it in full)
+IN_FULL = [
+    ("Arbeitet als Lehrer", "Vergiss, dass ich als Lehrer arbeite"),
+    ("Hat einen Hund und eine Katze", "Vergiss, dass ich einen Hund und eine Katze habe"),
+    ("Arbeitet im Garten", "Vergiss, dass ich im Garten arbeite"),
+    ("Simone trinkt Tee", "Vergiss, dass Simone Tee trinkt"),
+    ("Watches crime series", "Forget that I watch crime series"),
+    ("Studies law", "Forget that I study law"),
+    ("Trinkt Kaffee mit Zucker", "Ich trinke Kaffee mit Zucker. Vergiss das."),
+    ("Trinkt Tee, aber keinen Kaffee", "Vergiss, dass ich Tee, aber keinen Kaffee trinke"),
+    ("Trinkt Kaffee mit Zucker", "vergiss dass ich kaffee mit zucker trinke"),
+    ("Trinkt Kaffee mit Zucker", "Lösch bitte, dass ich Kaffee mit Zucker trinke"),
+    ("Trinkt Kaffee ohne Zucker", "Vergiss, dass ich Kaffee ohne Zucker trinke"),
+    ("Hat einen Hund", "Ich habe einen Hund. Vergiss das."),
+    ("Hat einen Hund", "Vergiss: Hat einen Hund."),
+    ("Trinkt Kaffee", "Vergiss, dass ich Kaffee trinke"),
+    ("Trinkt Kaffee", "Ich trinke Kaffee. Vergiss das bitte wieder."),
+    ("Trinkt Kaffee", "Ich trinke keinen Kaffee mehr."),
+    ("Trinkt keinen Kaffee", "Vergiss, dass ich keinen Kaffee trinke"),
+    ("Trinkt um 8:30 Uhr Tee", "Vergiss, dass ich um 8:30 Uhr Tee trinke"),
+    ("Hat eine Katze", "Ich habe keine Katze mehr"),
+    ("Wohnt in Bern", "Ich wohne nicht mehr in Bern."),
+    ("Schwester heisst Mia", "Vergiss, dass meine Schwester Mia heisst"),
+    ("Bruder heisst Tim", "Mein Bruder heisst Tim. Vergiss das wieder."),
+    ("Ist allergisch gegen Nüsse", "Kannst du bitte vergessen, dass ich allergisch gegen Nüsse bin?"),
+    ("Drinks coffee", "Forget that I drink coffee"),
+    ("Drinks coffee", "I drink coffee. Forget that."),
+    ("Drinks coffee", "I don't drink coffee anymore"),
+    ("Lives in Bern", "I no longer live in Bern."),
+    ("Is vegan", "I'm not vegan any more."),
+    ("Tom lives in Bern", "Forget Tom lives in Bern."),
+]
+
+# (what is stored, a sentence with nearly the same words that means something else or may do so)
+NEARLY = [
+    ("Mag Katzen lieber als Hunde", "Vergiss, dass ich Hunde lieber als Katzen mag"),
+    ("Hat einen Hund verloren", "Vergiss, dass ich einen Hund habe"),
+    ("Spielt Tennis", "Vergiss, dass ich gleich Tennis spiele"),
+    ("Spielt Tennis", "Vergiss, dass ich jetzt Tennis spiele"),
+    ("Spielt Tennis", "Vergiss, dass ich wieder Tennis spiele"),
+    ("Tom mag Tee", "Vergiss Toms Geburtstag"),
+    ("Simone mag Tee", "Vergiss das mit dem Simon"),
+    ("Jens mag Tee", "Vergiss das mit Jen"),
+    ("Hat einen Hund", "Ich mag Tee. Vergiss das."),
+    ("Mag die See", "Vergiss, dass ich den See mag"),
+    ("Mag Tom", "Vergiss, dass Tom mag"),
+    ("Mag Tee nicht, Kaffee", "Vergiss, dass ich Tee, nicht Kaffee mag"),
+    ("Trinkt keinen Kaffee", "Ich trinke keinen Kaffee mehr"),
+    ("Trinkt Kaffee", "Ich trinke nicht mehr Kaffee"),
+    ("Trinkt Kaffee", "Ich trinke heute keinen Kaffee mehr"),
+    ("Trinkt Kaffee", "Trinke ich Kaffee? Vergiss das."),
+    ("Trinkt Kaffee", "Ich trinke Kaffee"),
+    ("Trinkt Kaffee", "Vergiss nicht, dass ich Kaffee trinke"),
+    ("Drinks coffee", "I don't drink any more coffee"),
+    ("Wohnt in Bern", "Wir wohnen in Bern. Vergiss das."),
+    ("Arbeitet als Lehrer", "Ich arbeite nicht mehr als Lehrer"),
+    # No more than small words, and still more than "das".
+    ("Hat einen Hund", "Vergiss das mit ihm"),
+    ("Hat einen Hund", "Vergiss das von gestern"),
+    ("Hat einen Hund", "Vergiss, dass ich nie da bin"),
+    ("Hat einen Hund", "Vergiss alles"),
+    ("Hat einen Hund", "Vergiss alles über Tom"),
+    ("Hat einen Hund", "Vergiss das, das wäre alles."),
+]
+
+NEVER_AT_ONCE = list(
+    dict.fromkeys(
+        [
+            *((new, text) for _old, new, text in CORRECTED),
+            *((fact, text) for fact in (MILK, PLAIN) for text in ASKED),
+            *OTHER_WORDS,
+            *((fact, other) for fact, other, _same in OTHER_FACTS),
+            *NOT_IN_FULL,
+            *NEARLY,
+        ]
+    )
+)
+
+
+@pytest.mark.parametrize(("fact", "text"), NEVER_AT_ONCE)
+@pytest.mark.parametrize("named", ["the fact", "the request", "das"])
+@pytest.mark.parametrize("just_stored", [True, False])
+def test_nothing_goes_at_once_unless_the_sentence_names_it_in_full(
+    fact: str, text: str, named: str, just_stored: bool
+) -> None:
+    talk = Talk() if just_stored else Talk(fact)
+    if just_stored:
+        talk.say("Merk dir das.", remember(fact))
+    result = talk.forget(text, {"the fact": fact, "the request": text, "das": "das"}[named])
+    assert talk.facts == {fact} and not talk.looked_at
+    assert not result.ok and "Okay, vergessen" not in result.say
+    if result.outcome == "asked":
+        # The question names the entry as it is stored, and a yes means exactly that one.
+        assert result.say == ask(fact)
+        assert talk.yes(fact).say == f"Okay, vergessen: {fact}."
+        assert talk.looked_at == [f"den Eintrag «{fact}» für immer vergessen"] and talk.facts == set()
+
+
+NO_LONGER = re.compile(r"\b(?:mehr|anymore|any more|no longer)\b", re.IGNORECASE)
+
+
+@pytest.mark.parametrize(("fact", "text"), IN_FULL)
+@pytest.mark.parametrize("named", ["the fact", "the request", "another fact", "das"])
+def test_a_fact_that_is_named_in_full_goes_at_once(fact: str, text: str, named: str) -> None:
+    other = "Spielt am Montag Geige"
+    talk = Talk(fact, other)
+    what = {"the fact": fact, "the request": text, "another fact": other, "das": "das"}[named]
+    if named == "another fact" and NO_LONGER.search(text):
+        # This is no request, and the agent took it for one about something else. One of them is wrong.
+        assert talk.forget(text, what).say == ask(fact) and talk.facts == {fact, other}
+        return
+    assert talk.forget(text, what).say == f"Okay, vergessen: {fact}."
+    assert talk.facts == {other} and not talk.looked_at
+
+
+@pytest.mark.parametrize(("fact", "text"), [*IN_FULL, *((fact, same) for fact, _o, same in OTHER_FACTS)])
+def test_what_names_one_fact_in_full_names_no_other(fact: str, text: str) -> None:
+    others = {f for f, _text in (*NEVER_AT_ONCE, *IN_FULL)} - {fact}
+    assert not [other for other in others if says_exactly(text, other)]
+
+
+@pytest.mark.parametrize(
+    "text", ["Vergiss das", "Vergiss das bitte wieder.", "Forget that", "Nein, vergiss das."]
+)
+@pytest.mark.parametrize("what", ["das", PLAIN])
+def test_das_alone_means_what_was_stored_last(text: str, what: str) -> None:
+    talk = Talk(SWEET, MILK)
+    talk.correct(PLAIN, SWEET)
+    assert talk.forget(text, what).say == f"Okay, vergessen: {PLAIN}."
+    assert talk.facts == {MILK}
+
+
+@pytest.mark.parametrize("what", ["das", PLAIN])
+def test_das_alone_means_nothing_if_nothing_was_stored_before(what: str) -> None:
+    talk = Talk(PLAIN)
+    assert not talk.forget("Vergiss das", what).ok
+    assert talk.facts == {PLAIN} and talk.state.routines.question is None
+
+
+@pytest.mark.parametrize("text", ["Vergiss alles über mich.", "Forget everything you know about me."])
+def test_everything_goes_one_after_the_other(text: str) -> None:
+    talk = Talk(PLAIN, "Hat einen Hund")
+    results = talk.say(text, ("forget", {"what": PLAIN}), ("forget", {"what": "Hat einen Hund"}))
+    assert [result.outcome for result in results] == ["deleted", "deleted"] and talk.facts == set()
+
+
+@pytest.mark.parametrize(("old", "new", "text"), CORRECTED)
+@pytest.mark.parametrize("named", ["the old fact", "the new fact", "das"])
+def test_what_was_corrected_before_is_not_taken_for_what_took_its_place(
+    old: str, new: str, text: str, named: str
+) -> None:
+    talk = Talk(old)
+    talk.correct(new, old)
+    result = talk.forget(text, {"the old fact": old, "the new fact": new, "das": "das"}[named])
+    assert talk.facts == {new} and not result.ok
+    if says_exactly(text, old):
+        assert result.say == ALREADY_REPLACED
+    # Whoever asks to forget something hears nothing more of it from an old quote either.
+    assert not talk.quoted
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize(("fact", "other", "same"), OTHER_FACTS)
+def test_it_is_the_same_in_a_later_conversation(
+    tmp_path: Path, fact: str, other: str, same: str, restart: bool
+) -> None:
+    talk = Talk(path=tmp_path / "pebbo.db")
+    talk.say("Merk dir das.", remember(fact))
+    if restart:
+        talk.store.close()
+        talk = Talk(path=tmp_path / "pebbo.db")
+    else:
+        talk.state.reset()
+    assert not talk.forget(other, fact).ok and not talk.forget(other, "das").ok
+    # "Das" alone means nothing any more. The words of the fact still do.
+    result = talk.forget(same, fact)
+    assert result.outcome == ("deleted" if says_exactly(same, fact) else result.outcome)
+    assert talk.facts == (set() if result.ok else {fact})
+    talk.store.close()
+
+
+@pytest.mark.parametrize("first", ["remember", "forget"])
+def test_a_correction_in_the_same_sentence_still_works(first: str) -> None:
+    talk = Talk(MILK, SWEET)
+    calls = [remember(PLAIN, SWEET), ("forget", {"what": SWEET})]
+    talk.say(
+        "Vergiss, dass ich Kaffee mit Zucker trinke, ich trinke ihn ohne Zucker.",
+        *(calls if first == "remember" else calls[::-1]),
+    )
+    assert talk.facts == {MILK, PLAIN}
+    # There is nothing left to ask about.
+    assert talk.state.routines.question is None
+
+
+def test_the_best_fact_is_named_whatever_the_agent_chose() -> None:
+    talk = Talk("Wohnt in Basel", "Wohnt in Bern", "Hat einen Hund")
+    assert talk.forget("Vergiss, dass ich gern in Bern wohne", "Wohnt in Basel").say == ask("Wohnt in Bern")
+    assert talk.forget("Vergiss das mit meinem Hund", "Wohnt in Basel").say == ask("Hat einen Hund")
+    assert talk.forget("Vergiss, dass ich in Bern wohne", "Wohnt in Basel").ok
+    assert talk.facts == {"Wohnt in Basel", "Hat einen Hund"}
+
 
 @pytest.mark.parametrize(("fact", "other", "same"), OTHER_FACTS)
-def test_a_spoken_request_about_something_else_deletes_nothing(
+def test_a_spoken_request_goes_at_once_or_is_asked_about(
     decisions: Decisions, fact: str, other: str, same: str
 ) -> None:
     async def play(room: Room) -> None:
         await room.ask(room.sara.id, "Merk dir das.", [remember(fact)])
         calls = [("forget", {"what": fact})]
         (said,) = await room.ask(room.sara.id, other, calls)
-        assert said.endswith((ASK_FIRST, ONE_AT_A_TIME)) and fact in room.facts(room.sara)
+        assert "Okay, vergessen" not in said and fact in room.facts(room.sara)
         await room.ask(room.sara.id, "Merk dir das.", [remember(fact)])
-        assert await room.ask(room.sara.id, same, calls) == [f"Okay, vergessen: {fact}."]
+        (said,) = await room.ask(room.sara.id, same, calls)
+        assert said in (ask(fact), f"Okay, vergessen: {fact}.")
+        assert (fact in room.facts(room.sara)) is (said == ask(fact))
 
     scene(play, decisions)
 
 
 @pytest.mark.parametrize(("fact", "other", "same"), OTHER_FACTS)
-def test_a_written_request_about_something_else_deletes_nothing(
+def test_a_written_request_goes_at_once_or_is_asked_about(
     chat: Chat, fact: str, other: str, same: str
 ) -> None:
     def facts() -> list[str]:
@@ -541,195 +698,6 @@ def test_a_written_request_about_something_else_deletes_nothing(
     assert facts() == [fact]
     chat.write("Merk dir das.", remember(fact))
     chat.write(same, call)
+    if facts():
+        chat.write("Ja", call)
     assert facts() == []
-
-
-@pytest.mark.parametrize("restart", [False, True])
-@pytest.mark.parametrize(("fact", "other", "_same"), OTHER_FACTS)
-def test_nothing_else_is_deleted_in_a_later_conversation(
-    tmp_path: Path, fact: str, other: str, _same: str, restart: bool
-) -> None:
-    talk = Talk(path=tmp_path / "pebbo.db")
-    talk.say("Merk dir das.", remember(fact))
-    if restart:
-        talk.store.close()
-        talk = Talk(path=tmp_path / "pebbo.db")
-    else:
-        talk.state.reset()
-    assert not talk.forget(other, fact).ok and not talk.forget(other, "das").ok
-    assert talk.facts == {fact}
-    talk.store.close()
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Vergiss das.",
-        "Forget that.",
-        "Nein, falsch. Vergiss das.",
-        "Tut mir leid, vergiss das.",
-        # What is said about it, or why, is not what is to be forgotten.
-        "Das stimmt nicht. Vergiss das.",
-        "Das war ein Witz. Vergiss das.",
-        "Es war gelogen, vergiss das.",
-        "Das ist falsch, vergiss das bitte.",
-        "Vergiss das, das war ein Witz.",
-        "Vergiss das, ich habe mich versprochen.",
-        "Ich habe mich versprochen. Vergiss das.",
-        "Vergiss das, ich war müde.",
-        "That was a joke. Forget that.",
-        "It's wrong, forget that.",
-        "Forget that, I was wrong.",
-        # The fact itself.
-        "Ich habe einen Hund. Vergiss das.",
-        "Vergiss: Hat einen Hund.",
-    ],
-)
-@pytest.mark.parametrize("what", ["das", "Hat einen Hund"])
-def test_das_still_means_what_was_stored_last(text: str, what: str) -> None:
-    talk = Talk()
-    talk.say("Ich habe einen Hund.", remember("Hat einen Hund"))
-    assert talk.forget(text, what).say == "Okay, vergessen: Hat einen Hund."
-
-
-@pytest.mark.parametrize(
-    ("fact", "text"),
-    [
-        # Only the fact says more.
-        ("Trinkt Kaffee mit Zucker", "Vergiss, dass ich Kaffee trinke"),
-        ("Hat einen Hund namens Rex", "Vergiss, dass ich einen Hund habe"),
-        ("Wohnt in Basel", "Vergiss, dass ich in Basel wohne, ich ziehe nämlich um"),
-        # What goes on after it is another request.
-        ("Plays tennis", "Forget that I play tennis and turn off the light"),
-        # The same words in another form, also of verbs that change their vowel.
-        ("Isst gern Fisch am Freitag", "Vergiss, dass ich gern Fisch esse"),
-        ("Fährt mit dem Zug zur Arbeit", "Vergiss, dass ich mit dem Zug fahre"),
-        ("Liest abends Krimis", "Vergiss, dass ich Krimis lese"),
-        ("Trinkt morgens Tee", "Vergiss, dass ich Tee trinke"),
-        ("Arbeitet als Lehrer", "Vergiss, dass ich als Lehrer arbeite"),
-        ("Sammelt alte Briefmarken", "Vergiss, dass ich Briefmarken sammle"),
-        ("Fürchtet sich vor Hunden", "Vergiss, dass ich mich vor Hunden fürchte"),
-        ("Hilft Tom im Garten", "Vergiss, dass ich Tom helfe"),
-        ("Trägt eine Brille zum Lesen", "Vergiss, dass ich eine Brille trage"),
-        # Several things at once.
-        ("Hat einen Hund", "Vergiss, dass ich einen Hund und eine Katze habe"),
-        ("Hat eine Katze", "Vergiss, dass ich einen Hund und eine Katze habe"),
-        ("Trinkt Tee", "Vergiss, dass ich Kaffee, Tee und Milch trinke"),
-        ("Hat Angst vor Hunden", "Vergiss, dass ich krank bin und Angst vor Hunden habe"),
-        ("Isst gern Nüsse", "Vergiss, dass ich gern Nüsse esse"),
-        ("Nimmt um 8 Uhr Ibuprofen", "Vergiss, dass ich um 8 Uhr Ibuprofen nehme"),
-        ("Has a peanut allergy", "Forget my peanut allergy"),
-        ("Hat einen Hund und eine Katze", "Vergiss, dass ich einen Hund und eine Katze habe"),
-        ("Hat einen Hund und eine Katze", "Vergiss, dass ich eine Katze habe und dass ich einen Hund habe"),
-        ("Hat Angst vor grossen Hunden", "Vergiss, dass ich vor Hunden Angst habe"),
-        ("Arbeitet im Garten", "Vergiss, dass ich im Garten arbeite"),
-        ("Simone trinkt Tee", "Vergiss, dass Simone Tee trinkt"),
-        ("Watches crime series", "Forget that I watch crime series"),
-        ("Geburtstag ist am 12. Mai", "Vergiss, dass ich am 12. Mai Geburtstag habe"),
-        ("Studies law", "Forget that I study law"),
-        ("War in den Ferien", "Vergiss, dass wir in den Ferien waren"),
-        ("Alarm code is 4711", "Forget my alarm code"),
-        ("Tom likes black tea", "Forget Tom likes tea"),
-        # A subject is no statement.
-        ("Schwester heisst Mia", "Vergiss, wie meine Schwester heisst"),
-        ("Schwester heisst Mia", "Vergiss das mit meiner Schwester und Lea"),
-        ("Trinkt Kaffee ohne Zucker", "Vergiss, dass ich dir von meinem Kaffee erzählt habe"),
-        ("Trinkt Kaffee ohne Zucker", "Forget that I told you about the Kaffee"),
-    ],
-)
-def test_a_statement_about_the_same_is_still_forgotten(fact: str, text: str) -> None:
-    talk = Talk(fact)
-    assert talk.forget(text, fact).say == f"Okay, vergessen: {fact}."
-
-
-@pytest.mark.parametrize(
-    ("fact", "text"),
-    [
-        ("Mag Tennis", "Vergiss, dass ich gern Tennis spiele"),
-        ("Loves dogs", "Forget that I like dogs"),
-        ("Trinkt Kaffee ohne Zucker", "Vergiss, dass ich jeden Tag Kaffee trinke"),
-        ("Trinkt Kaffee", "Vergiss, dass ich Kaffee mit Zucker trinke"),
-        # What several people or places have in common may be more than what one of them does.
-        ("Tochter Mia spielt Fussball", "Vergiss, dass meine Tochter Mia und mein Sohn Tim Fussball spielen"),
-        ("Wohnt in Bern", "Vergiss, dass ich in Bern, Basel und Wien wohne"),
-        ("Spielt Fussball", "Vergiss, dass ich gern Fussball spiele"),
-        ("Isst gern Nüsse", "Vergiss, dass ich gern eine Nuss esse"),
-        ("Mag Kaffee ohne Zucker", "Vergiss, dass ich Kaffee ohne Zucker trinke"),
-        # As speech recognition may write it: that could be another word or name just as well.
-        ("Trinkt Kaffee ohne Zucker", "Vergiss dass ich Kaffe ohne Zuker trinke"),
-        ("Ist allergisch gegen Nüsse", "Vergiss, dass ich eine Allergie gegen Nüsse habe"),
-    ],
-)
-def test_a_paraphrase_is_asked_about(fact: str, text: str) -> None:
-    """The price of the rule: whether other words mean the same is not known."""
-    talk = Talk(fact)
-    assert talk.forget(text, fact).say == f"{NOT_STORED_SO} {ASK_FIRST}"
-    assert talk.facts == {fact}
-
-
-def test_a_wrongly_named_fact_does_not_lead_to_a_wrong_answer() -> None:
-    talk = Talk("Wohnt in Basel", "Wohnt in Bern")
-    result = talk.forget("Vergiss, dass ich in Bern wohne", "Wohnt in Basel")
-    # What was meant is stored, so Pebbo does not say that it is not. It asks to hear it again.
-    assert talk.facts == {"Wohnt in Basel", "Wohnt in Bern"} and NOT_STORED_SO not in result.say
-    assert talk.forget("Vergiss, dass ich in Bern wohne", "Wohnort Bern").ok
-    assert talk.facts == {"Wohnt in Basel"}
-
-
-@pytest.mark.parametrize(
-    ("fact", "text", "gone"),
-    [
-        # Only alike.
-        ("Bruder heisst Martin", "Vergiss das mit Martina", False),
-        ("Schwester heisst Martina", "Vergiss das mit Martin", False),
-        ("Mag den Nachbarn", "Vergiss das mit der Nachbarin", False),
-        # The word itself, inflected or as a part of another one.
-        ("Bruder heisst Martin", "Vergiss das mit Martin", True),
-        ("Mag den Nachbarn", "Vergiss das mit den Nachbarn", True),
-        ("Spielt Fussball", "Vergiss das mit dem Fussballtraining", True),
-        ("Hat am Dienstag Fussballtraining", "Vergiss das mit dem Fussball", True),
-        # Without "der" or "mein" it may be a name, and only the same word counts.
-        ("Schwester heisst Simone", "Vergiss das mit Simon", False),
-        ("Bruder heisst Jan", "Forget what I said about Jane", False),
-        ("Mag Reisen", "Vergiss das mit Reis", False),
-        ("Hat am Dienstag Fussballtraining", "Vergiss das mit Fussball", True),
-        ("Hat einen Hund", "Vergiss das mit den Hunden", True),
-        ("Hat einen Hund", "Vergiss das mit dem kleinen Hund", True),
-        # What it is about, and not what comes after "vor" or "beim".
-        ("Hat einen Hund", "Vergiss meine Angst vor Hunden", False),
-        ("Hat eine Katze", "Vergiss meine Angst vor dem Hund und der Katze", False),
-        ("Zahnarzt heisst Meier", "Vergiss den Termin beim Zahnarzt", False),
-        ("Mag Milch", "Vergiss das mit dem Kaffee mit Milch", False),
-        ("Trinkt Kaffee", "Vergiss das mit dem Kaffee mit Milch", True),
-        ("Hat Angst vor Hunden", "Vergiss meine Angst vor Hunden", True),
-        ("Hat am Montag einen Termin beim Zahnarzt", "Vergiss den Termin beim Zahnarzt", True),
-        ("Hat eine Katze", "Vergiss das mit dem Hund und der Katze", True),
-        ("Schwester heisst Mia", "Vergiss den Geburtstag meiner Schwester", False),
-        ("Schwester hat am 3. Mai Geburtstag", "Vergiss den Geburtstag meiner Schwester", True),
-        ("Sister is called Mia", "Forget my sister's birthday", False),
-        ("Sister's birthday is on May 3", "Forget my sister's birthday", True),
-        # The whole word, not what is left of it without its ending.
-        ("Hat Schmerzen in der Schulter", "Vergiss das mit der Schule", False),
-        ("Chefin heisst Müller", "Vergiss das mit dem Müll", False),
-        ("Raucht", "Vergiss das mit dem Rauchen", True),
-        # The fact lists more than the topic, unless it is all about that.
-        ("Hat einen Hund und eine Katze", "Vergiss das mit dem Hund", False),
-        ("Has a dog and a cat", "Forget about my dog", False),
-        ("Hat einen Hund und eine Katze", "Vergiss das mit dem Hund und der Katze", True),
-        ("Trinkt Tee und Kaffee", "Vergiss das mit dem Tee und dem Kaffee", True),
-        ("Adresse ist Seeweg 1, 3000 Bern", "Vergiss meine Adresse", True),
-        ("Tom's address is Seeweg 1, Bern", "Forget Tom's address", True),
-        ("Hund ist alt und Katze ist jung", "Vergiss das mit dem Hund", False),
-        ("Hund und Katze sind alt", "Vergiss das mit der Katze", False),
-        # A topic that only comes with a feeling about it is another topic.
-        ("Mag keine laute Musik", "Vergiss meine Abneigung gegen laute Musik", False),
-        ("Telefonnummer ist 4711", "Vergiss meine Adresse in Bern und meine Telefonnummer", True),
-        ("Hat einen Hund", "Vergiss alles über meinen Hund", True),
-        ("Hat einen Hund", "Vergiss die Sache mit dem Hund", True),
-    ],
-)
-def test_a_topic_needs_more_than_a_similar_word(fact: str, text: str, gone: bool) -> None:
-    talk = Talk(fact)
-    result = talk.forget(text, fact)
-    assert result.ok is gone and (gone or ASK_FIRST in result.say)
-    assert talk.facts == (set() if gone else {fact})

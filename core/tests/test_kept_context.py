@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from clients import local_client
-from fake_ollama import Call, FakeOllama, Kind, fake_ollama, tool_calls, words
+from fake_ollama import Call, FakeOllama, Kind, fake_ollama, tool_calls, verdict, words
 from test_turn_speakers import GUEST, Room, scene
 
 from pebbo.app import create_app
@@ -21,6 +21,7 @@ from pebbo.store import QUOTED_SUMMARY, WITHDRAWN_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext
 from pebbo.voice.forgetting import content_words
+from pebbo.voice.named_fact import says_exactly
 from pebbo.voice.session import ConversationState
 from pebbo.voice.summary import keep_summary, summarize
 
@@ -53,6 +54,8 @@ class Chat:
         self.sara = self.store.add_person("Sara", "owner")
         self.alex = self.store.add_person("Alex", "adult")
         self.calls: list[Call] = []
+        # What Pebbo answered last, with what it did.
+        self.said = ""
         self.ollama = ollama
         ollama.brain = self._think
         model = ChatModel(f"{ollama.url}/v1", "test", "test")
@@ -65,6 +68,8 @@ class Chat:
             quote(self.store, person, SAILING)
 
     def _think(self, kind: Kind, _body: dict[str, Any]) -> dict[str, Any]:
+        if kind == "consent":
+            return verdict("zustimmung")
         return tool_calls(*(self.calls or [("nothing", {})])) if kind == "decide" else words("Gern!")
 
     def write(self, text: str, *calls: Call) -> str:
@@ -72,7 +77,14 @@ class Chat:
         self.calls = list(calls)
         reply = self.client.post("/api/app/chat", json={"text": text}, headers=self.headers)
         assert reply.status_code == 200
+        self.said = " ".join([reply.json()["answer"], *reply.json()["actions"]])
         return str(self.ollama.asked("answer")[-1]["messages"][0]["content"])
+
+    def agree_to_forget(self, fact: str) -> None:
+        """Pebbo has asked whether to forget exactly this fact, and nothing is gone yet. Say yes."""
+        assert f"Soll ich «{fact}» vergessen?" in self.said
+        assert fact in {m.text for m in self.store.facts(self.sara.id)}
+        self.write("Ja", ("forget", {"what": fact}))
 
 
 @pytest.fixture
@@ -242,6 +254,7 @@ def test_of_two_requests_only_the_one_to_forget_deletes_a_fact(chat: Chat, text:
         chat.store.add_memory(person.id, "fact", DENTIST)
         chat.store.add_memory(person.id, "fact", coffee)
     chat.write(text, DENTIST_REMINDER, ("forget", {"what": "das mit dem Kaffee"}))
+    chat.agree_to_forget(coffee)
     assert [m.text for m in chat.store.facts(chat.sara.id)] == [DENTIST]
     assert {m.text for m in chat.store.facts(chat.alex.id)} == {DENTIST, coffee}
     assert used(chat.store, chat.sara) == "" and FOOTBALL in used(chat.store, chat.alex)
@@ -293,6 +306,7 @@ def test_a_negated_reason_next_to_a_reminder_costs_nothing(chat: Chat, text: str
 def test_a_correction_still_deletes_the_fact(chat: Chat, text: str, fact: str) -> None:
     chat.store.add_memory(chat.sara.id, "fact", fact)
     chat.write(text, ("forget", {"what": fact}))
+    chat.agree_to_forget(fact)
     assert chat.store.facts(chat.sara.id) == [] and used(chat.store, chat.sara) == ""
 
 
@@ -406,6 +420,8 @@ def test_what_is_asked_for_is_forgotten_next_to_other_requests(
     for fact in sorted(facts):
         chat.store.add_memory(chat.sara.id, "fact", fact)
     chat.write(text, ("forget", {"what": what}))
+    if not says_exactly(text, gone):
+        chat.agree_to_forget(gone)
     assert {m.text for m in chat.store.facts(chat.sara.id)} == facts - {gone}
 
 
@@ -425,6 +441,8 @@ def test_the_last_memory_goes_only_if_the_sentence_means_it(chat: Chat, text: st
     chat.store.add_memory(chat.sara.id, "fact", DENTIST)
     chat.write("Merk dir das.", ("remember", {"text": COFFEE_FACT, "explicit": True}))
     chat.write(text, ("forget", {"what": "zuletzt"}))
+    if gone and text != "Vergiss das bitte wieder.":
+        chat.agree_to_forget(COFFEE_FACT)
     assert {m.text for m in chat.store.facts(chat.sara.id)} == {DENTIST} | (set() if gone else {COFFEE_FACT})
 
 
@@ -438,8 +456,10 @@ def test_a_fact_that_only_partly_fits_is_not_deleted(chat: Chat) -> None:
     # Another fact fits the sentence better.
     dogs = chat.store.add_memory(chat.sara.id, "fact", "Hat Angst vor Hunden")
     text = "Vergiss, dass ich Angst vor Hunden habe."
+    # It says that fact in full, so that one goes, and not the one the agent chose.
     chat.write(text, ("forget", {"what": partly[0]}))
-    assert {m.text for m in chat.store.facts(chat.sara.id)} == {*partly, dogs.text}
+    assert {m.text for m in chat.store.facts(chat.sara.id)} == set(partly)
+    chat.store.add_memory(chat.sara.id, "fact", dogs.text)
     chat.write(text, ("forget", {"what": "Angst vor Hunden"}))
     assert {m.text for m in chat.store.facts(chat.sara.id)} == set(partly)
 
@@ -449,7 +469,7 @@ def test_a_fact_that_only_partly_fits_is_not_deleted(chat: Chat) -> None:
     [
         ("Lösch den Timer, die Erinnerung und alles über mich.", "Zahnarzt", DENTIST),
         ("Lösch die Erinnerung und die Adresse von Tom.", "Adresse von Tom", "Tom hat die Adresse Seeweg 1"),
-        ("Vergiss das mit der lauten Musik.", "laute Musik", "Mag keine laute Musik"),
+        ("Vergiss meine Abneigung gegen laute Musik.", "laute Musik", "Mag keine laute Musik"),
         ("Forget my alarm code.", "alarm code", "The alarm code is on the fridge"),
         ("Vergiss, dass ich Angst vor dem Zahnarzt habe.", "Angst vor dem Zahnarzt", DENTIST),
     ],
@@ -460,6 +480,8 @@ def test_an_explicit_request_to_forget_still_deletes_the_fact(
     for person in (chat.sara, chat.alex):
         chat.store.add_memory(person.id, "fact", fact)
     assert FOOTBALL not in chat.write(text, ("forget", {"what": what}))
+    if not says_exactly(text, fact):
+        chat.agree_to_forget(fact)
     assert chat.store.facts(chat.sara.id) == []
     assert [m.text for m in chat.store.facts(chat.alex.id)] == [fact]
     # The quotes are only marked, and no longer used, also without the tool.
@@ -610,6 +632,9 @@ def test_forgetting_needs_more_than_a_filler_word_in_common() -> None:
         tools = builtin_tools()
         for what in ("das mit dem Auto", "das", "den Termin"):
             assert (await tools.call("forget", {"what": what}, context)).outcome == "missing"
-        assert (await tools.call("forget", {"what": "das mit dem Hund"}, context)).outcome == "deleted"
+        # The caller has to name the very fact if there is no sentence and nobody to ask.
+        assert (await tools.call("forget", {"what": "das mit dem Hund"}, context)).outcome == "asked"
+        what = "Geht mit dem Hund in den Wald"
+        assert (await tools.call("forget", {"what": what}, context)).outcome == "deleted"
 
     scene(play)

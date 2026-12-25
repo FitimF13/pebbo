@@ -101,7 +101,9 @@ def test_remember_forget_and_duplicates(store: Store) -> None:
         "Spielt Gitarre": "learned",
     }
     assert runner.call("forget", what="zuletzt").say == "Okay, vergessen: Spielt Gitarre."
-    assert runner.call("forget", what="Kaffee").outcome == "deleted"
+    assert runner.call("forget", what="Kaffee").say == "Soll ich «Mag Kaffee ohne Zucker» vergessen?"
+    # Without a sentence the caller answers for it, so the very text of the fact is enough.
+    assert runner.call("forget", what="Mag Kaffee ohne Zucker").outcome == "deleted"
     assert runner.call("forget", what="Tennis").say == "Dazu hatte ich nichts gespeichert."
 
 

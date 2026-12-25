@@ -1,9 +1,12 @@
-"""What one conversation is saying about routines: the open question and the routine meant by "sie".
+"""What one conversation waits for an answer to, and the routine meant by "sie".
+
+Pebbo asks whether to save or delete a routine, and whether to forget a fact when it is not certain which
+one is meant (decision 167). There is one open question at a time, and a new one takes its place.
 
 A yes is only worth something as the answer to a question. Pebbo keeps the question it asked in
 the conversation it asked it in, one voice conversation or the chat of one phone, and in memory
 only. So a "ja" on another phone, by another person, after a restart, ten minutes later or after
-talking about something else saves nothing. In the last case Pebbo reads the routine again, and
+talking about something else saves and deletes nothing. In the last case Pebbo asks once more, and
 also when it was cut off, because then nobody knows what was heard. In a voice conversation a
 question counts only once it was played to its end, so one that was never heard is never answered.
 """
@@ -12,17 +15,26 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-# How long a question about a routine waits for its answer.
+if TYPE_CHECKING:
+    from pebbo.store import Memory
+    from pebbo.tools.registry import Consent, ToolContext
+
+# How long a question waits for its answer.
 OPEN_SECONDS = 10 * 60
+# What Pebbo says when an answer was no yes.
+UNSURE = "Ich bin nicht sicher, wer das gesagt hat, deshalb habe ich nichts geändert."
+NOT_CLEAR = "Das war für mich kein klares Ja."
+ANSWER_NOT_CHECKED = "Deine Antwort konnte ich gerade nicht prüfen, geändert ist nichts."
+READ_AGAIN = "Zur Sicherheit noch einmal:"
 
 
 @dataclass
 class OpenQuestion:
-    """Pebbo asked whether to save a draft or to delete a routine."""
+    """Pebbo asked whether to save a draft, to delete a routine or to forget a fact."""
 
-    kind: Literal["save", "delete"]
+    kind: Literal["save", "delete", "forget"]
     routine_id: int
     person_id: int
     name: str
@@ -38,6 +50,12 @@ class OpenQuestion:
     # Whether it was the last thing Pebbo asked, and in a voice conversation was heard. Only then
     # a yes counts without reading it again.
     direct: bool = True
+    # The fact to forget, as it was when Pebbo named it. Then nothing above is about a routine.
+    fact: Memory | None = None
+
+
+def question_to_forget(fact: Memory, person_id: int) -> OpenQuestion:
+    return OpenQuestion("forget", 0, person_id, "", fact.text, version="", uid="", fact=fact)
 
 
 @dataclass
@@ -67,8 +85,25 @@ class RoutineTalk:
             question = self.question = None
         return question if question is not None and question.person_id == person_id else None
 
+    def about_routine(self, person_id: int | None) -> OpenQuestion | None:
+        """The question about a routine this person still may answer, if any."""
+        question = self.open(person_id)
+        return question if question is not None and question.kind != "forget" else None
+
+    def to_forget(self, person_id: int | None) -> OpenQuestion | None:
+        """The question about forgetting a fact this person still may answer, if any."""
+        question = self.open(person_id)
+        return question if question is not None and question.kind == "forget" else None
+
+    def waits(self) -> OpenQuestion | None:
+        """The question a yes would answer right now, whoever it was put to."""
+        question = self.question
+        if question is None or not question.direct or time.time() - question.asked_at > OPEN_SECONDS:
+            return None
+        return question
+
     def ask(self, question: OpenQuestion) -> None:
-        self.question, self.last = question, question.uid
+        self.question, self.last = question, question.uid or self.last
         if self.aloud:
             question.direct, self.unspoken = False, question
 
@@ -77,6 +112,11 @@ class RoutineTalk:
         if self.unspoken is not None and self.unspoken is self.question:
             self.unspoken.direct = True
         self.unspoken = None
+
+    def no_longer_known(self, fact: Memory) -> None:
+        """A fact was replaced or forgotten, so whether to forget it is no question any more."""
+        if self.question is not None and self.question.fact == fact:
+            self.question = self.unspoken = None
 
     def moved_on(self, before: OpenQuestion | None) -> None:
         """A turn ended. The question asked before it is no longer what a bare yes answers."""
@@ -114,10 +154,15 @@ class RoutineTalk:
 
     def unsure_block(self) -> str:
         """What the action agent learns in a turn that is nobody's for sure: that a question
-        waits for a yes. Neither whose it is nor what the routine does."""
-        question = self.question
-        if question is None or not question.direct or time.time() - question.asked_at > OPEN_SECONDS:
+        waits for a yes. Neither whose it is nor what the routine or the fact says."""
+        question = self.waits()
+        if question is None:
             return ""
+        if question.kind == "forget":
+            return (
+                "Pebbo hat gerade gefragt, ob es einen gemerkten Eintrag vergessen soll. Stimmt der Gast zu, "
+                "rufe forget mit 'zuletzt' auf, sonst nichts davon."
+            )
         doing = "löschen" if question.kind == "delete" else "speichern"
         return (
             f"Pebbo hat gerade gefragt, ob es eine Routine {doing} soll. Stimmt der Gast zu, rufe "
@@ -129,6 +174,12 @@ class RoutineTalk:
         question = self.open(person_id)
         if question is None:
             return ""
+        if question.kind == "forget":
+            return (
+                f"Pebbo hat gefragt, ob es den Eintrag «{question.text}» vergessen soll. Stimmt {name} zu, "
+                f"rufe forget mit genau diesem Text auf. Meint {name} einen anderen Eintrag, rufe forget mit "
+                "dessen Text auf, sonst nichts davon."
+            )
         if question.kind == "delete":
             return (
                 f"Pebbo hat gefragt, ob es die Routine «{question.name}» löschen soll. Stimmt {name} zu, "
@@ -146,3 +197,37 @@ class RoutineTalk:
                 "dem Entwurf schaltest du jetzt nicht.",
             ]
         )
+
+
+def talk_of(context: ToolContext) -> RoutineTalk:
+    """What this conversation waits for. Without a conversation nothing is kept."""
+    return context.talk if isinstance(context.talk, RoutineTalk) else RoutineTalk()
+
+
+async def agreed(context: ToolContext, action: str) -> Consent | Literal["unsure", "cut off", "not heard"]:
+    """The second look at the person's sentence. Without one, nothing counts as agreed.
+
+    Even a clear yes does not count if nobody knows for sure who said it, or if someone spoke
+    again while Pebbo was still thinking. Someone who is speaking right now is heard out first.
+    Afterwards ``context.person`` is up to date, because
+    their role may have changed since they were asked.
+    """
+    if context.consent is None or context.person is None:
+        return "unclear"
+    talk, person_id = talk_of(context), context.person.id
+    cuts = talk.cuts
+    consent = await context.consent(action)
+    if talk.cuts != cuts or not context.stands():
+        return "cut off"
+    if consent != "given":
+        return consent
+    halted = await context.halted()
+    if halted is not None:
+        return "not heard" if halted.say else "cut off"
+    person = context.store.person(person_id)
+    if person is None:
+        return "cut off"
+    if context.state is None or not context.state.surely(person_id):
+        return "unsure"
+    context.person = person
+    return "given"

@@ -282,6 +282,8 @@ class ToolContext:
                 next(_MOMENTS), self._taken_up, self.person.id, self.person.voice_epoch, stored, old, named
             )
             self._changes.append(change)
+            if old is not None and self.talk is not None:
+                self.talk.no_longer_known(old)
 
     def _own_changes(self) -> list[MemoryChange]:
         """What the memory tools did since this sentence was taken up that it may build on.

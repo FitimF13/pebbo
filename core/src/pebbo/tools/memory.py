@@ -3,16 +3,47 @@
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Sequence
+from dataclasses import replace
 from difflib import SequenceMatcher
 from typing import Any, NamedTuple
 
 from loguru import logger
 
+from pebbo.routines.talk import (
+    ANSWER_NOT_CHECKED,
+    NOT_CLEAR,
+    READ_AGAIN,
+    UNSURE,
+    OpenQuestion,
+    agreed,
+    question_to_forget,
+    talk_of,
+)
 from pebbo.store import Memory, MemoryChanged, Person, Store
 from pebbo.tools.corrections import only_numbers_differ, same_text
-from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, passive, speaker, text_argument
-from pebbo.voice.forgetting import Request, content_words, read_request, subject_words
+from pebbo.tools.registry import (
+    CUT_OFF,
+    NOT_HEARD,
+    VOICE_UNSURE,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+    passive,
+    speaker,
+    text_argument,
+)
+from pebbo.voice.forgetting import (
+    Request,
+    content_words,
+    means_everything,
+    read_request,
+    says_only_that,
+    subject_words,
+)
+from pebbo.voice.named_fact import says_exactly
 from pebbo.voice.summary import withdraw_outdated
 
 # From here on (0 to 1) two different texts are almost the same: what differs may be a typing error
@@ -24,13 +55,11 @@ SAME_TOPIC = 0.8
 NOTHING_FORGOTTEN = "Aus deinem Gedächtnis habe ich nichts gelöscht."
 # Added when the person did ask, but it is not sure enough that this fact was meant.
 ONE_AT_A_TIME = "Sag mir bitte in einem eigenen Satz, was ich vergessen soll."
-# Added when the same words do not help: an earlier sentence may be meant that was not stored (yet), or a
-# fact in other words.
+# Added when an earlier sentence may be meant that was not stored (yet), so the same words do not help.
 ASK_FIRST = "Frag mich, was ich über dich weiss, und sag mir dann mit diesen Worten, was ich vergessen soll."
 # Said when the sentence asks to forget a statement that was corrected in this conversation.
 ALREADY_REPLACED = "Das habe ich in diesem Gespräch schon ersetzt."
-# Said when it asks to forget a statement, and what is stored about it says something else.
-NOT_STORED_SO = "Das habe ich so nicht gespeichert."
+FACT_CHANGED = "Der Eintrag hat sich inzwischen geändert."
 # Said when a stored fact may no longer hold, but it is not clear that it does or which one. It is
 # just as true when the person meant no correction, and beside what else happened in the turn.
 UNCLEAR_OLD_FACT = "Dafür habe ich keinen bisherigen Eintrag geändert."
@@ -39,6 +68,8 @@ _MEMORY_SUBJECT = re.compile(
     r"^\s*(?:die person|der nutzer|die nutzerin|der benutzer|die benutzerin|der user|die userin)\s+",
     re.IGNORECASE,
 )
+# What Pebbo asks to say in full is about its question: "Ja, vergiss den Eintrag."
+_THIS_ENTRY = re.compile(r"\b(?:den|diesen) Eintrag\b", re.IGNORECASE)
 _NAME = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)?")
 _LAST = {"", "das", "zuletzt", "letzte", "das letzte", "das gerade", "eben"}
 # How people introduce themselves. Without such words a name is about someone else.
@@ -303,7 +334,7 @@ def _variant(facts: list[Memory], new: str) -> Memory | None:
     return max(variants, key=lambda m: similarity(m.text, new), default=None)
 
 
-def _to_delete(
+def _meant(
     request: Request,
     what: str,
     facts: list[Memory],
@@ -312,68 +343,47 @@ def _to_delete(
     gone: Sequence[Memory] = (),
     remembers: Sequence[str] = (),
 ) -> Memory | None:
-    """The stored fact that ``what`` means, or ``last`` if it is still stored as it was, if the
-    sentence allows deleting exactly that one.
+    """The one stored fact the sentence most likely means, or ``last`` if it can be that one.
 
-    The agent sees all facts and may name the wrong one, or more than was asked for. So the fact
-    itself is held against the sentence: if the sentence says what is to be forgotten, the fact must
-    be about that, and about nothing that belongs to another request or is to be kept.
+    The agent sees all facts and may name the wrong one. So the fact is held against the sentence: if
+    the sentence says what is to be forgotten, the fact must be about that, and about nothing that is to
+    be kept. The words of the sentence come first, then what the agent named. That is only a choice of
+    what to ask about: what goes at once is decided in :func:`forget`.
 
     ``gone`` are facts that the same decision has already corrected. They can still be the ones that
     are meant, and of two that fit equally they are. ``remembers`` is what it remembers, stored by
-    now or not. None of that is meant, and no fact that fits the words less well goes in its place.
-    The same holds for a fact that says the opposite of what is to be forgotten, or something else in
-    its place (decision 167).
+    now or not. None of that is meant.
     """
-    facts = [m for m in (*gone, *facts) if request.permits(m.text)]
+    facts = [m for m in (*gone, *facts) if request.permits(m.text) and not request.protects(m.text)]
+    facts = [m for m in facts if not _said(m, remembers)]
     about = [m for m in facts if request.covers(m.text)]
-    named_in_sentence = request.names_topic and not request.everything
-    fitting = about if about or named_in_sentence else facts
-    candidates = [m for m in fitting if not (_said(m, remembers) or request.contradicts(m.text))]
-    if last is not None:
-        best = last if last in candidates else None
-    else:
-        named = subject_words(what)
-        candidates = [
-            m for m in candidates if content_words(m.text) & named or similarity(m.text, what) >= ALMOST_SAME
-        ]
-        best = max(
-            candidates,
-            key=lambda m: (
-                same_fact(m.text, what),
-                len(content_words(m.text) & named),
-                m in gone,
-                not request.differs(m.text),
-                similarity(m.text, what),
-            ),
-            default=None,
-        )
-        shared = len(content_words(best.text) & named) if best is not None else 0
-        if any(len(content_words(text) & named) > shared for text in remembers):
-            return None
-    if best is None or request.differs(best.text):
-        # If the agent named the wrong one, the choice of another would be a guess.
-        return None
-    covered = request.covers(best.text)
-    if request.protects(best.text) or any(covered < request.covers(m.text) for m in about):
-        return None
-    return best
+    fitting = about if about or (request.names_topic and not request.everything) else facts
+    if last in fitting or (last is not None and not about):
+        return last if last in fitting else None
+    named = subject_words(what)
+    alike = [m for m in fitting if content_words(m.text) & named or similarity(m.text, what) >= ALMOST_SAME]
+    return max(
+        alike or about,
+        key=lambda m: (
+            len(request.covers(m.text)),
+            same_fact(m.text, what),
+            len(content_words(m.text) & named),
+            m in gone,
+            similarity(m.text, what),
+        ),
+        default=None,
+    )
 
 
-def _says_otherwise(request: Request, fact: Memory) -> bool:
-    return request.contradicts(fact.text) or request.differs(fact.text)
-
-
-def _was_replaced(request: Request, replaced: Sequence[Memory], target: Memory | None) -> bool:
+def _was_replaced(sentence: str, request: Request, replaced: Sequence[Memory], target: Memory | None) -> bool:
     """Whether the sentence means a fact that was corrected before it rather than ``target``.
 
     The words the agent chose do not count here. It only sees what stands now.
     """
     rival = request.covers(target.text) if target is not None else frozenset[str]()
     return any(
-        rival < request.covers(old.text)
-        and request.means(old.text)
-        and not (_says_otherwise(request, old) or request.protects(old.text))
+        says_exactly(sentence, old.text)
+        or (rival < request.covers(old.text) and request.means(old.text) and not request.protects(old.text))
         for old in replaced
     )
 
@@ -393,60 +403,52 @@ def _nothing_forgotten(what: str, *more: str) -> ToolResult:
 
 
 async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+    """Forget a fact at once if it is certain which one is meant, otherwise ask about it (decision 167)."""
     person = speaker(context)
     what = text_argument(arguments, "what")
-    store = context.store
-    request = read_request(context.utterance)
+    store, sentence = context.store, context.utterance
+    request = read_request(sentence)
+    # A newer fact may also match the words. Only what this decision was made about counts. A
+    # fact someone else changed since stays in view, so that no other one is taken in its place.
+    view = context.facts_in_view()
+    facts = view[0] if view is not None else store.facts(person.id)
+    question = talk_of(context).to_forget(person.id)
     try:
         if request.gives_up_quotes:
             _withdraw_quotes(context, person)
+        if question is not None and sentence and _answers(question, request, sentence, what):
+            return await _answered(context, question, what, facts)
         if not request.allows_deleting(what):
             # The agent took "Sag die Erinnerung ab" or "Danke" for this tool. A deleted fact is gone, so
             # the sentence itself has the last word.
             unclear = request.asks or request.unclear
             return _nothing_forgotten(what, *([ONE_AT_A_TIME] if unclear else []))
-        # A newer fact may also match the words. Only what this decision was made about counts. A
-        # fact someone else changed since stays in view, so that no other one is taken in its place.
-        view = context.facts_in_view()
-        facts = view[0] if view is not None else store.facts(person.id)
         # What the same decision remembers is not to be forgotten, unless the call gives its very text.
         remembers = [text for text in context.remembers if not same_fact(text, what)]
         standing = [fact.text for fact in facts]
         gone, before = ([m for m in some if not _said(m, standing)] for some in context.replaced())
         last, certain = context.last_stored()
         bare = what.lower() in _LAST or not subject_words(what)
-        if bare:
+        in_full = [m for m in (*gone, *facts) if says_exactly(sentence, m.text) and not _said(m, remembers)]
+        if len(in_full) == 1:
+            target: Memory | None = in_full[0]
+        elif bare and (last is None or last in gone) and not request.names_topic:
             # Without a memory before it there is nothing "das gerade" could mean, whatever facts contain.
-            if last is None or last in gone:
-                target = last
-            else:
-                target = _to_delete(request, what, facts, last, gone=gone, remembers=remembers)
+            target = last
         else:
-            target = _to_delete(request, what, facts, gone=gone, remembers=remembers)
-            if target is not None and not request.means(target.text):
-                # The sentence only says "das". The agent may have picked any fact for it.
-                certain = certain and target == last
-            else:
-                certain = target is None or not context.sentence.may_mean_newer(person.id, target, request)
-        others = (
-            [m for m in facts if _says_otherwise(request, m)]
-            if target is None and not request.is_bare
-            else []
-        )
-        meant = any(request.means(m.text) and m not in others for m in facts)
-        if any(context.sentence.may_mean_newer(person.id, m, request) for m in others):
-            # What is meant may still be stored, or was lost. It is too early to say that it is not there.
-            return _nothing_forgotten(what, ASK_FIRST)
-        if target not in gone and _was_replaced(request, before, target):
-            return ToolResult(ALREADY_REPLACED, ok=False, outcome="missing", data={"what": what})
-        if others and not meant:
-            # Other words may still mean the same: "spiele gern Tennis" and "Mag Tennis".
-            unsure = not any(request.contradicts(m.text) for m in others)
-            say = f"{NOT_STORED_SO} {ASK_FIRST}" if unsure else NOT_STORED_SO
+            target = _meant(request, what, facts, last if bare else None, gone=gone, remembers=remembers)
+        if target is not None and (target in in_full or request.means(target.text)):
+            certain = not context.sentence.may_mean_newer(person.id, target, request)
+        elif target is not None:
+            # The sentence only says "das". The agent may have picked any fact for it.
+            certain = certain and target == last
+        else:
+            certain = certain or not bare
+        if target not in gone and target not in in_full and _was_replaced(sentence, request, before, target):
+            say = f"{NOTHING_FORGOTTEN} {ASK_FIRST}" if not certain else ALREADY_REPLACED
             return ToolResult(say, ok=False, outcome="missing", data={"what": what})
         if target is None or not certain:
-            alike = target is None and any(request.resembles(m.text) for m in facts)
-            if alike or (target is not None and request.means(target.text)):
+            if target is not None and (target in in_full or request.means(target.text)):
                 return _nothing_forgotten(what, ASK_FIRST)
             if not certain or any(bare or content_words(m.text) & subject_words(what) for m in facts):
                 return _nothing_forgotten(what, ONE_AT_A_TIME)
@@ -455,15 +457,123 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             # The correction in the same decision was this very request. It has said so itself.
             _withdraw_quotes(context, person)
             return ToolResult(outcome="replaced", data={"what": what})
-        if not store.forget_memory(target, epoch=person.voice_epoch):
-            return ToolResult("Der Eintrag hat sich inzwischen geändert.", ok=False, outcome="changed")
-        _withdraw_quotes(context, person)
+        # "Ich trinke keinen Kaffee mehr" does not ask for anything. If the agent then names something
+        # else, one of the two is mistaken.
+        doubted = not request.asks and (
+            last not in (None, target) if bare else not content_words(target.text) & subject_words(what)
+        )
+        at_once = (
+            ([target] == in_full and not doubted)
+            or (target == last and says_only_that(sentence))
+            or (request.everything and means_everything(sentence))
+            if sentence
+            # Without a sentence the caller decided, for example an approval. It has to name the very fact.
+            else bare or same_fact(target.text, what)
+        )
+        return _forget_now(context, person, target) if at_once else _ask_to_forget(context, target)
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
+
+
+def _forget_now(context: ToolContext, person: Person, fact: Memory) -> ToolResult:
+    """Delete this very fact. Raises ``LookupError`` if the voice of ``person`` was deleted since."""
+    if not context.store.forget_memory(fact, epoch=person.voice_epoch):
+        return ToolResult(FACT_CHANGED, ok=False, outcome="changed")
+    _withdraw_quotes(context, person)
     # A following remember may correct the very fact that was just removed. Only a deletion of
     # the conversation's own changes what a decision takes for known.
-    context.note_change(removed=[target])
-    return ToolResult(f"Okay, vergessen: {target.text}.", outcome="deleted", data={"text": target.text})
+    context.note_change(removed=[fact])
+    return ToolResult(f"Okay, vergessen: {fact.text}.", outcome="deleted", data={"text": fact.text})
+
+
+def _ask_to_forget(context: ToolContext, fact: Memory, why: str = "") -> ToolResult:
+    """Name the fact and ask. Only a yes to this question deletes it, see :func:`_answered`."""
+    talk = talk_of(context)
+    if talk.ended:
+        return ToolResult(ok=False, outcome=CUT_OFF)
+    talk.ask(question_to_forget(fact, speaker(context).id))
+    ask = f"Soll ich «{fact.text}» vergessen?"
+    return ToolResult(f"{why} {ask}".strip(), ok=False, outcome="asked", data={"fact": fact.id})
+
+
+def _answers(question: OpenQuestion, request: Request, sentence: str, what: str) -> bool:
+    """Whether the sentence answers Pebbo's question instead of asking to forget something else.
+
+    "Vergiss das mit dem Hund" is a new request, and "Ich trinke keinen Kaffee mehr" as well. "Ja, vergiss
+    das" is an answer, and so is a bare "Vergiss es" right after the question, though not a yes.
+    """
+    if not request.allows_deleting(what):
+        return True
+    topic = read_request(_THIS_ENTRY.sub("das", sentence)) if request.names_topic else request
+    if topic.names_topic and not request.covers(question.text):
+        return False
+    return request.asks and (_agrees(sentence) or (question.direct and says_only_that(sentence)))
+
+
+def _agrees(sentence: str) -> bool:
+    # Imported here: the module of the providers reads the wording of routines, which use the tools.
+    from pebbo.providers.foreign import only_agrees
+
+    return only_agrees(sentence)
+
+
+async def _answered(
+    context: ToolContext, question: OpenQuestion, what: str, facts: Sequence[Memory]
+) -> ToolResult:
+    """The person's answer to whether to forget a fact. Like ``confirm_routine``, only a yes that the
+    second look confirms counts, and only for the entry that was named, while it still reads the same.
+    """
+    person, talk, fact = speaker(context), talk_of(context), question.fact
+    if fact is None or context.store.memory_by_id(fact.id) != fact:
+        talk.question = None
+        return ToolResult(FACT_CHANGED, ok=False, outcome="changed")
+    other = _rather(context.utterance, fact, facts)
+    if other is not None and not same_fact(what, fact.text):
+        return _ask_to_forget(context, other)
+    if any(same_fact(m.text, what) for m in facts if m != fact):
+        # The agent took the answer for one about another fact.
+        return _ask_to_forget(context, fact, NOT_CLEAR)
+    if not question.direct:
+        return _ask_to_forget(context, fact, READ_AGAIN)
+    consent = await agreed(context, f"den Eintrag «{fact.text}» für immer vergessen")
+    if consent == "cut off":
+        return ToolResult(ok=False, outcome=CUT_OFF)
+    if consent == "not heard":
+        return ToolResult(NOT_HEARD, ok=False, outcome="not heard")
+    if talk.question is not question or consent == "question":
+        # The conversation model answers a question. The fact stays.
+        return ToolResult(ok=False, outcome="unconfirmed")
+    if consent == "refused":
+        talk.question = None
+        return ToolResult("Okay, das bleibt.", ok=False, outcome="kept")
+    if consent == "unsure":
+        return _unsure_yes(context)
+    if consent == "change" and other is not None:
+        return _ask_to_forget(context, other)
+    if consent != "given" or (read_request(context.utterance).asks and not _agrees(context.utterance)):
+        return _ask_to_forget(context, fact, ANSWER_NOT_CHECKED if consent == "failed" else NOT_CLEAR)
+    talk.question = None
+    return _forget_now(context, person, fact)
+
+
+def _rather(sentence: str, asked: Memory, facts: Sequence[Memory]) -> Memory | None:
+    """The fact an answer such as "Nein, das mit der Katze" names rather than the one asked about."""
+    said = content_words(sentence)
+    others = [m for m in facts if len(content_words(m.text) & said) > len(content_words(asked.text) & said)]
+    return max(others, key=lambda m: len(content_words(m.text) & said), default=None)
+
+
+def _unsure_yes(context: ToolContext) -> ToolResult:
+    """A yes in a voice that is nobody's for sure (decision 151): nothing is forgotten, the question
+    stays open, and nothing about the fact is said again."""
+    talk = talk_of(context)
+    question = talk.waits()
+    if question is None or question.kind != "forget":
+        return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
+    talk.ask(replace(question, asked_at=time.time()))
+    return ToolResult(
+        f"{UNSURE} Sag bitte im ganzen Satz: Ja, vergiss den Eintrag.", ok=False, outcome="unsure"
+    )
 
 
 def claim_voice(context: ToolContext, name: str) -> ToolResult:
@@ -568,7 +678,8 @@ def register_memory_tools(registry: ToolRegistry) -> None:
             name="forget",
             description=(
                 "Löscht etwas Gemerktes der sprechenden Person: wenn sie das möchte, oder wenn ein "
-                "bekannter Eintrag nicht mehr stimmt."
+                "bekannter Eintrag nicht mehr stimmt. Pebbo fragt zuerst, wenn nicht sicher ist, welcher "
+                "gemeint ist."
             ),
             parameters={
                 "type": "object",
@@ -581,6 +692,7 @@ def register_memory_tools(registry: ToolRegistry) -> None:
                 "required": ["what"],
             },
             run=forget,
+            unsure=_unsure_yes,
         )
     )
     registry.register(
