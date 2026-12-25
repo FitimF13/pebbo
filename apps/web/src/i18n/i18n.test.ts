@@ -50,7 +50,7 @@ test('both languages have every text with the same values', () => {
  * of a title, area or button.
  */
 function readOut(t: Messages, spoken: { title: string; area: string; button: string }, name: string): [string, string][] {
-  const { claims, people, memories, reminders, routines, calendar, devices, phones, integrations, compute, providers, instances } = t;
+  const { claims, people, memories, reminders, routines, calendar, devices, phones, integrations, compute, providers, instances, approvals } = t;
   const { actionOn, ...common } = t.common;
   const { syncedCount, hint: _, ...calendarTexts } = calendar;
   const { list: __, hint: ___, voiceKnown: ____, ...peopleTexts } = people;
@@ -108,6 +108,20 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
           nowConnected: integrations.nowConnected,
           stillNotConnected: integrations.stillNotConnected,
           question: integrations.removeQuestion,
+        },
+        approvals: {
+          // Always a number, never a name.
+          waiting: [approvals.waiting(1), approvals.waiting(7)],
+          waitingUnknown: approvals.waitingUnknown,
+          results: approvals.results,
+          invalid: approvals.invalid,
+          details: approvals.details(approvals.name(7, '07:30')),
+          // Notices and errors about one request begin with its number.
+          named: [...Object.values(approvals.results), ...Object.values(approvals.invalid)].map((text) => `${approvals.name(7, '07:30')}: ${text}`),
+          problems: [approvals.unclear, approvals.vanished, approvals.gone].map((text) => `${approvals.name(7, '07:30')}: ${text}`),
+          // On the page as a status, or on the buttons of the request.
+          status: [approvals.once, approvals.sending, approvals.timeUp, approvals.outdated, approvals.denyOnly, approvals.noRight, approvals.gone, approvals.stillOpen, approvals.notTaken],
+          buttons: [approvals.approve, approvals.deny, approvals.renew, approvals.close],
         },
         compute: { added: compute.added, movedUp: compute.movedUp, addressSaved: compute.addressSaved, question: compute.removeQuestion },
         providers: {

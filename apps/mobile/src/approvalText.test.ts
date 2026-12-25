@@ -74,12 +74,18 @@ describe('what became of it', () => {
     ['pairing', /von dem die Anfrage kam/],
     ['routine', /Die Routine wurde seit der Anfrage geändert, pausiert oder gelöscht/],
     ['voice', /Eine Stimme, auf der die Anfrage beruhte, wurde in Pebbo gelöscht/],
+    ['not approvable', /lässt sich nicht im Voraus freigeben/],
     ['', /hat sich etwas geändert/],
     ['a reason of a later version', /hat sich etwas geändert/],
     ['toString', /hat sich etwas geändert/],
   ])('invalid because of "%s"', (outcome, text) => {
     expect(stateOf(request({ status: 'invalid', outcome }), de.approvals)).toMatch(text);
     expect(stateOf(request({ status: 'invalid', outcome }), de.approvals)).toMatch(/Es ist nichts passiert/);
+  });
+
+  test('the end of a routine does not promise that the step asks again', () => {
+    expect(de.approvals.invalid.routine).toMatch(/passiert\. Läuft sie später wieder, hängt es von ihrer Freigabe ab, ob der Schritt erneut fragt\.$/);
+    expect(en.approvals.invalid.routine).toMatch(/happened\. If it runs again later, its approval decides whether the step asks again\.$/);
   });
 
   test('a request from a body that was removed does not speak of a phone', () => {

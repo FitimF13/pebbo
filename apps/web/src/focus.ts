@@ -1,4 +1,5 @@
 /** Keeps the keyboard focus close to where someone was working when what they used disappears. */
+import { useLayoutEffect, useRef, type FocusEvent } from 'react';
 
 export const SECTION_TITLE_ID = 'section-title';
 
@@ -16,6 +17,30 @@ export function focusIfLost(element: HTMLElement | null): void {
 function isLost(): boolean {
   const active = document.activeElement;
   return !active || active === document.body || active.closest('dialog:not([open])') !== null;
+}
+
+/**
+ * For controls that go by themselves, such as when a time runs out. Give the result to an element
+ * around them, or to the control itself. `move` puts the focus elsewhere once the control that had
+ * it is gone, and only then: whoever has left it before is not moved.
+ */
+export function useFocusOfGone(move: () => void) {
+  const focused = useRef<Element | null>(null);
+  // React reports no blur when it removes the control.
+  useLayoutEffect(() => {
+    if (!focused.current || focused.current.isConnected) return;
+    focused.current = null;
+    if (isLost()) move();
+  });
+  return {
+    onFocus: (event: FocusEvent) => {
+      focused.current = event.target;
+    },
+    onBlur: (event: FocusEvent) => {
+      // Going to another window is a blur as well, but the control keeps the focus of the page.
+      if (document.activeElement !== event.target) focused.current = null;
+    },
+  };
 }
 
 /** Puts the focus on an entry or an area, which are not controls and only take it this way. */

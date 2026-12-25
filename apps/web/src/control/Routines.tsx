@@ -1,7 +1,10 @@
+import type { AppApproval } from '@pebbo/contracts';
 import { useState } from 'react';
 import { useI18n, type Messages } from '../i18n';
 import { Icon } from '../icons';
+import { addressOf } from '../route';
 import type { Person } from './api';
+import { isOpen } from './approvalsApi';
 import { ownerName } from './owner';
 import { daysOf, routinesApi, type Routine, type RoutineRun, type RoutineStep } from './routinesApi';
 import { ActionButton, Badge, CoreText, Entry, FaceNote, Panel, RemoveButton, type Tone } from './ui';
@@ -23,8 +26,11 @@ function statusOf(routine: Routine, t: Messages): { text: string; tone: Tone } {
     : { text: t.routines.status.draft, tone: 'plain' };
 }
 
-/** Routines taught by talking to Pebbo: pause, resume, approve, try, delete and the run log. */
-export function Routines({ people }: { people: Person[] }) {
+/**
+ * Routines taught by talking to Pebbo: pause, resume, approve, try, delete and the run log.
+ * Without `approvals` nobody knows whether a held step still waits for a decision.
+ */
+export function Routines({ people, approvals }: { people: Person[]; approvals?: AppApproval[] | undefined }) {
   const { t } = useI18n();
   const resource = useResource(readRoutines, REFRESH_MS);
   return (
@@ -46,6 +52,7 @@ export function Routines({ people }: { people: Person[] }) {
                   owner={ownerName(people, routine.person_id, t)}
                   runs={runs.filter((run) => run.routine_id === routine.id).slice(0, SHOWN_RUNS)}
                   run={resource.run}
+                  approvals={approvals}
                 />
               ))}
             </ul>
@@ -57,7 +64,15 @@ export function Routines({ people }: { people: Person[] }) {
   );
 }
 
-function RoutineEntry({ routine, owner, runs, run }: { routine: Routine; owner: string; runs: RoutineRun[]; run: Run }) {
+interface RoutineProps {
+  routine: Routine;
+  owner: string;
+  runs: RoutineRun[];
+  run: Run;
+  approvals: AppApproval[] | undefined;
+}
+
+function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
   const { t, format } = useI18n();
   const [open, setOpen] = useState(false);
   const [answer, setAnswer] = useState<string>();
@@ -122,8 +137,33 @@ function RoutineEntry({ routine, owner, runs, run }: { routine: Routine; owner: 
           <CoreText>{answer}</CoreText>
         </p>
       )}
+      {open && runs.some((entry) => entry.actions.some((step) => step.outcome === 'held')) && <HeldStep routine={routine} approvals={approvals} />}
       {open && <RunLog runs={runs} />}
     </Entry>
+  );
+}
+
+/**
+ * What is known about the requests of a routine with held steps. The core stores neither which
+ * request belongs to a step nor in the run what came of it, so this claims neither.
+ */
+function HeldStep({ routine, approvals }: { routine: Routine; approvals: AppApproval[] | undefined }) {
+  const { t } = useI18n();
+  const now = Date.now() / 1000;
+  // An older request belongs to a deleted routine that had the same number.
+  const requests = approvals?.filter((request) => request.origin === `routine:${routine.id}` && request.created_at >= routine.created_at);
+  const waiting = requests?.filter((request) => isOpen(request, now)) ?? [];
+  const ran = (...states: AppApproval['status'][]) => requests?.some(({ status }) => states.includes(status));
+  const known = [
+    ...(waiting.some((request) => request.can_approve) ? [t.routines.heldOpen] : waiting.length > 0 ? [t.routines.heldOther] : []),
+    ...(ran('executing') ? [t.routines.heldRunning] : []),
+    ...(ran('done', 'failed') ? [t.routines.heldApproved] : []),
+  ];
+  const text = !requests ? t.routines.heldUnknown : known.length > 0 ? known.join(' ') : t.routines.heldClosed;
+  return (
+    <p className="answer">
+      {t.routines.held} {text} <a href={addressOf('approvals')}>{t.routines.toApprovals}</a>
+    </p>
   );
 }
 
