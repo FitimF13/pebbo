@@ -76,6 +76,7 @@ from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.models import HeardFrame
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
+from pebbo.voice.speech_order import _SPEECH
 from pebbo.voice.turn_end import TranscriptTurnStopStrategy
 
 Announcer = Callable[[str, Callable[[], bool]], Awaitable[Said]]
@@ -469,17 +470,24 @@ class Stage:
             await self._microphone.queue_frame(frame)
             await asyncio.sleep(max(0.0, began + (at + piece) / _RATE - time.monotonic()))
 
-    async def start_speaking(self) -> None:
-        await self._hears(VADUserStartedSpeakingFrame(timestamp=self.clock.now()))
+    async def start_speaking(self) -> int:
+        """Someone begins to speak. Returns the number by which a transcript names this speech."""
+        started = VADUserStartedSpeakingFrame(timestamp=self.clock.now())
+        await self._hears(started)
+        return started.id
 
     async def stop_speaking(self, who: int, seconds: float = 2.0) -> None:
         samples = np.full(int(SAMPLE_RATE * seconds), who * 3277, dtype=np.int16)
         await self._hears(InputAudioRawFrame(samples.tobytes(), SAMPLE_RATE, 1))
         await self._hears(VADUserStoppedSpeakingFrame(timestamp=self.clock.now()))
 
-    async def transcript(self, text: str, *, last: bool = True) -> None:
-        """What speech recognition made of the speech. Not ``last`` if there is more speech by now."""
-        await self._hears(HeardFrame(text, "", "now", finalized=last))
+    async def transcript(self, text: str, *, last: bool = True, of: int | None = None) -> None:
+        """What speech recognition made of the speech. Not ``last`` if there is more speech by now.
+        Pebbo's own also says which speech it is ``of``."""
+        frame = HeardFrame(text, "", "now", finalized=last)
+        if of is not None:
+            frame.metadata[_SPEECH] = of
+        await self._hears(frame)
 
     async def say(self, who: int, text: str, seconds: float = 2.0) -> None:
         await self.start_speaking()

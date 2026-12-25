@@ -363,7 +363,7 @@ async def run_conversation(
             user_turn_strategies_params=UserTurnStrategiesParams(start_mode=StrategyMode.ALL),
         ),
     )
-    check_order(user_aggregator, state)
+    check_order(user_aggregator, state, interruptions.expect)
 
     personal = PersonalContext(
         state,

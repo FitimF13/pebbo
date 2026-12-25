@@ -49,6 +49,7 @@ from voice_stage import LIGHT, Stage
 from pebbo.voice import models
 from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy
 from pebbo.voice.models import SharedWhisperSTTService
+from pebbo.voice.speaker_tap import JOIN_SECONDS
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
@@ -352,6 +353,33 @@ def test_the_next_piece_overtakes_a_transcript_that_was_marked_as_the_last(
         assert flags == [True, True]
         assert ear.heard.transcripts() == [(OPENING, False), (second, True)]
         assert not stage.spoken.private_awaited
+        assert "awake" not in wakes(stage, since)
+        assert captions_of(stage, since) == [] and stage.seen == [] and stage.turns() == []
+
+    request.getfixturevalue("asleep" if sleeps else "awake")(scene)
+
+
+@pytest.mark.parametrize("sleeps", [False, True], ids=["awake", "asleep"])
+def test_a_transcript_that_comes_after_a_long_silence_is_known_by_its_speech(
+    request: pytest.FixtureRequest, sleeps: bool
+) -> None:
+    async def scene(ear: Ear) -> None:
+        stage, whisper = ear.stage, ear.whisper
+        since = len(stage.sent)
+        whisper.hold(CALL_IN_THE_ECHO)
+        said = await reminded(stage, 6.0)
+        await ear.says(GUEST, CALL_IN_THE_ECHO)
+        assert await said == "lost"
+        await ear.got("begins", "ends")
+        # The next speech begins after the pause that ends the comparison for what is said later.
+        stage.clock.stop()
+        await stage.clock.advance(JOIN_SECONDS + 0.1)
+        await stage.records(whisper.noise(), silence())
+        await ear.got("begins", "ends", "begins", "ends")
+        assert not stage.spoken.private_awaited
+        whisper.go_on(CALL_IN_THE_ECHO)
+        await ear.got("begins", "ends", "begins", "ends", (CALL_IN_THE_ECHO, False))
+        await stage.silence()
         assert "awake" not in wakes(stage, since)
         assert captions_of(stage, since) == [] and stage.seen == [] and stage.turns() == []
 

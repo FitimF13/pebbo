@@ -42,6 +42,7 @@ from pebbo.voice.backchannel import (
 from pebbo.voice.elsewhere import PrivateSpeech
 from pebbo.voice.models import SharedWhisperSTTService
 from pebbo.voice.speaker_tap import JOIN_SECONDS
+from pebbo.voice.speech_order import _SPEECH
 
 # Said to one person, and another one said to someone else.
 PRIVATE = "Sara, ich soll dich erinnern: Zimtstern Vorrat auffüllen."
@@ -110,17 +111,24 @@ class Room:
         self.when.at(at)
         asyncio.run(self.strategy.process_frame(frame))
 
-    def begins(self, at: float) -> None:
-        """The voice detection reports that someone speaks."""
-        self._hears(VADUserStartedSpeakingFrame(), at)
+    def begins(self, at: float) -> int:
+        """The voice detection reports that someone speaks. Returns how speech recognition names
+        this speech: it gets a frame of its own, made right after the one that comes here."""
+        here, there = VADUserStartedSpeakingFrame(), VADUserStartedSpeakingFrame()
+        self._hears(here, at)
+        return there.id
 
     def ends(self, at: float) -> None:
         self._hears(VADUserStoppedSpeakingFrame(), at)
 
-    def understood(self, text: str, at: float, *, last: bool = True) -> str:
-        """Speech recognition delivers a transcript. Not ``last`` if there is more speech by now."""
+    def understood(self, text: str, at: float, *, last: bool = True, **names: int | None) -> str:
+        """Speech recognition delivers a transcript. Not ``last`` if there is more speech by now.
+        With ``of`` it names its speech, or says with None that it does not know it."""
         self._did.clear()
-        self._hears(TranscriptionFrame(text, "", "now", finalized=last), at)
+        frame = TranscriptionFrame(text, "", "now", finalized=last)
+        if "of" in names:
+            frame.metadata[_SPEECH] = names["of"]
+        self._hears(frame, at)
         for outcome in (TURN, GIVEN_UP, ECHO):
             if outcome in self._did:
                 return outcome
@@ -390,6 +398,91 @@ def test_a_transcript_called_the_last_while_someone_speaks_again_does_not_end_th
     assert room.spoken.private_awaited
     assert room.understood(PIECE, OVER + FADES + 2.0) == ECHO
     assert not room.spoken.private_awaited
+
+
+# A transcript that comes after a long silence ------------------------------------------
+
+
+@pytest.mark.parametrize("silence", [JOIN_SECONDS - 0.1, JOIN_SECONDS + 0.1])
+@pytest.mark.parametrize("over_it", [False, True], ids=["after the announcement", "into the announcement"])
+def test_an_echo_is_known_by_its_own_speech_however_long_the_silence_after_it(
+    monkeypatch: pytest.MonkeyPatch, silence: float, over_it: bool
+) -> None:
+    when = Seconds(monkeypatch)
+    room = Room(when)
+    if over_it:
+        echo = room.begins(BEGAN - 0.5)
+    when.at(BEGAN)
+    room.spoken.add_private(PRIVATE)
+    when.at(OVER)
+    room.spoken.private_over()
+    if not over_it:
+        echo = room.begins(OVER + 0.5)
+    room.ends(OVER + 0.9)
+    begins = OVER + 0.9 + silence
+    later = room.begins(begins)
+    assert room.understood(PIECE, begins + 0.1, last=False, of=echo) == ECHO
+    room.ends(begins + 1.0)
+    # What is said after the long silence is somebody's. After a shorter one it is still compared.
+    after = TURN if silence > JOIN_SECONDS else GIVEN_UP
+    assert room.understood(WITH_ITS_WORD, begins + 1.2, of=later) == after
+
+
+def test_two_pieces_of_an_echo_and_a_noise_are_told_from_the_speech_after_a_long_silence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _when, room = announced(monkeypatch)
+    first = room.begins(OVER + 0.2)
+    room.ends(OVER + 0.4)
+    room.begins(OVER + 0.6)  # A noise, which never gets a transcript.
+    room.ends(OVER + 0.7)
+    second = room.begins(OVER + 0.9)
+    room.ends(OVER + 1.1)
+    begins = OVER + 1.1 + JOIN_SECONDS + 0.1
+    later = room.begins(begins)
+    room.ends(begins + 1.0)
+    assert room.understood(PIECE, begins + 1.1, last=False, of=first) == ECHO
+    assert room.understood(REST, begins + 1.2, last=False, of=second) == ECHO
+    assert room.understood(WITH_ITS_WORD, begins + 1.3, of=later) == TURN
+
+
+def test_a_noise_without_a_transcript_does_not_hold_the_announcement_for_later_speech(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    when, room = announced(monkeypatch)
+    room.begins(OVER + 0.5)
+    room.ends(OVER + 0.9)
+    # Long after it another announcement begins. Speech over that one is not compared with the first.
+    begins = OVER + 0.9 + JOIN_SECONDS + 0.1
+    over_both = room.begins(begins)
+    room.ends(begins + 0.5)
+    when.at(begins + 1.0)
+    room.spoken.add_private(OTHER)
+    over_other = room.begins(begins + 1.1)
+    room.ends(begins + 1.5)
+    assert room.understood(WITH_ITS_WORD, begins + 1.6, last=False, of=over_both) == TURN
+    assert room.understood(WITH_ITS_WORD, begins + 1.7, of=over_other) == TURN
+    # Its own transcript settled everything before it.
+    assert [piece.start < over_other for piece in room.strategy._pieces] == [True]
+
+
+def test_words_of_speech_nobody_knows_are_compared_with_every_announcement_still_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _when, room = announced(monkeypatch)
+    room.begins(OVER + 0.5)
+    room.ends(OVER + 0.9)
+    begins = OVER + 0.9 + JOIN_SECONDS + 0.1
+    room.begins(begins)
+    assert room.understood(PIECE, begins + 0.1, last=False, of=None) == ECHO
+
+
+def test_the_speech_that_waits_for_a_transcript_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    _when, room = announced(monkeypatch)
+    for noise in range(400):
+        room.begins(OVER + noise)
+        room.ends(OVER + noise + 0.5)
+    assert len(room.strategy._pieces) == backchannel._PIECES_AT_MOST
 
 
 # A second announcement ----------------------------------------------------------------

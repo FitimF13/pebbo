@@ -445,6 +445,36 @@ def test_a_piece_that_was_understood_keeps_the_rest_of_a_late_echo_out(play: Pla
     play(scene)
 
 
+@pytest.mark.parametrize("silence", [JOIN_SECONDS - 0.1, JOIN_SECONDS + 0.1])
+def test_an_echo_whose_transcript_comes_after_a_long_silence_never_becomes_text(
+    play: Play, silence: float
+) -> None:
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+        stage.clock.stop()
+        said = await reminded(stage, 0.3)
+        assert await said == "played"
+        await stage.clock.advance(0.5)
+        echo = await stage.start_speaking()
+        await stage.stop_speaking(GUEST)
+        # Speech recognition is slow. Someone speaks again before it is done with the echo.
+        await stage.clock.advance(silence)
+        request = await stage.start_speaking()
+        await stage.transcript("Zimtstern Vorrat auffüllen", last=False, of=echo)
+        await stage.settle()
+        nothing_private_so_far(stage)
+        assert captions_of(stage, since) == [] and len(stage.seen) == 1 and stage.played == []
+        # What they say is an ordinary request.
+        stage.answer = ANSWER
+        await stage.stop_speaking(stage.sara.id)
+        await stage.transcript(ASKED, of=request)
+        await stage.until(lambda: ANSWER in stage.played)
+        await stage.silence()
+        assert captions_of(stage, since) == [("heard", ASKED), ("says", ANSWER)]
+
+    play(scene)
+
+
 def test_what_someone_says_over_an_announcement_without_its_words_is_an_ordinary_turn(play: Play) -> None:
     async def scene(stage: Stage) -> None:
         since = len(stage.sent)

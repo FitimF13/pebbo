@@ -18,6 +18,7 @@ import re
 import time
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -34,6 +35,7 @@ from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnS
 
 from pebbo.voice.floor import Floor
 from pebbo.voice.speaker_tap import JOIN_SECONDS
+from pebbo.voice.speech_order import names_speech, speech_of
 from pebbo.voice.wake import SLEEP_WORDS, is_sleep_command
 
 BACKCHANNELS = frozenset(
@@ -104,6 +106,10 @@ _PRIVATE_FADES_SECONDS = 1.5
 # that speech ended, so the time counts anew from there. It never counts beyond this long after
 # the announcement: from then on whoever says one of its words is heard (decision 123).
 PRIVATE_GONE_SECONDS = 3.0
+# How many pieces of speech are remembered while their transcripts are still to come. A transcript
+# settles its own piece and every one before it, so only a noise that nobody ever follows with a
+# word adds to them. Speech recognition that is this far behind is of no use to anyone.
+_PIECES_AT_MOST = 256
 # Every word that can be a stop when it is heard together with a private announcement.
 _ANY_STOP = STOP_WORDS | SLEEP_WORDS | HOLD_WORDS
 
@@ -182,6 +188,48 @@ def classify(text: str, recent_bot_words: set[str] | None = None) -> Utterance:
     return Utterance.BACKCHANNEL
 
 
+@dataclass(frozen=True)
+class Told:
+    """The words of a private announcement: all of them in order, and those only it can have
+    brought into a transcript."""
+
+    private: tuple[str, ...]
+    telling: frozenset[str]
+
+    def overheard(self, text: str) -> Overheard | None:
+        """What a transcript of speech over the announcement is. None if it holds nothing of it."""
+        said = [word for word in words(text) if word not in BACKCHANNELS]
+        content = [word for word in said if word not in _ANY_STOP]
+        if not content or is_hold_command(text):
+            return None
+        telling = not self.telling.isdisjoint(content)
+        own = sum(word in self.private for word in content)
+        if not telling and own / len(content) < _ECHO_SHARE:
+            return None
+        foreign = [word for word in content if word not in self.private and word not in _COMMON]
+        stops = len(said) > len(content)
+        # An announcement can hold a stop word itself. Then only its very wording is an echo.
+        if not foreign and (not stops or (telling and self._quotes(said))):
+            return Overheard.ECHO
+        if stops or LONE_STOP_WORDS.issuperset(foreign):
+            return Overheard.STOP
+        return Overheard.UNCLEAR
+
+    def _quotes(self, said: list[str]) -> bool:
+        private = [word for word in self.private if word not in BACKCHANNELS]
+        return any(private[at : at + len(said)] == said for at in range(len(private)))
+
+
+@dataclass
+class _Piece:
+    """A stretch of speech whose transcript is still to come."""
+
+    # The number of the frame that reported its start.
+    start: int
+    # The private announcement it may hold an echo of.
+    told: Told | None
+
+
 class SpokenTextMemory:
     """Remembers what Pebbo said recently, to recognise its own voice as echo."""
 
@@ -242,28 +290,13 @@ class SpokenTextMemory:
         if not self.private and not self.private_awaited:
             self._private, self._telling = [], set()
 
+    def told(self) -> Told:
+        """The words of the private announcement, for speech that may be its echo."""
+        return Told(tuple(self._private), frozenset(self._telling))
+
     def overheard(self, text: str) -> Overheard | None:
         """What a transcript of speech over a private announcement is. None if it holds nothing of it."""
-        said = [word for word in words(text) if word not in BACKCHANNELS]
-        content = [word for word in said if word not in _ANY_STOP]
-        if not content or is_hold_command(text):
-            return None
-        telling = not self._telling.isdisjoint(content)
-        own = sum(word in self._private for word in content)
-        if not telling and own / len(content) < _ECHO_SHARE:
-            return None
-        foreign = [word for word in content if word not in self._private and word not in _COMMON]
-        stops = len(said) > len(content)
-        # An announcement can hold a stop word itself. Then only its very wording is an echo.
-        if not foreign and (not stops or (telling and self._quotes_private(said))):
-            return Overheard.ECHO
-        if stops or LONE_STOP_WORDS.issuperset(foreign):
-            return Overheard.STOP
-        return Overheard.UNCLEAR
-
-    def _quotes_private(self, said: list[str]) -> bool:
-        private = [word for word in self._private if word not in BACKCHANNELS]
-        return any(private[at : at + len(said)] == said for at in range(len(private)))
+        return self.told().overheard(text)
 
     def recent_words(self) -> set[str]:
         self._forget(time.monotonic())
@@ -301,6 +334,8 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
     conversation. If it holds nothing else it is Pebbo's echo and changes nothing. With a stop word
     that is not the announcement's own, it stops Pebbo. Anything else is unclear: Pebbo gives up what
     it was doing, and does nothing for the next turn either, because a part of it may be missing.
+    A transcript that names its speech (``pebbo.voice.speech_order``) is compared with what was said
+    during that very speech, however late it comes and whoever has spoken since.
 
     ``ends_speech`` is for a conversation without the wake phrase:
     the wake strategy, which otherwise interrupts Pebbo on "Stopp", is not there. In such a
@@ -339,6 +374,10 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         # is speaking, and when the last speech began and ended.
         self._word_dropped = self._speaking = False
         self._speech_began = self._speech_ended = 0.0
+        # The speech whose transcripts are still to come, oldest first, and the announcements the
+        # transcript that is handled now may hold an echo of, by the speech it is of.
+        self._pieces: deque[_Piece] = deque(maxlen=_PIECES_AT_MOST)
+        self._told: list[Told] = []
 
     @property
     def _over_private(self) -> bool:
@@ -378,19 +417,24 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
                 self._word_dropped = self._over_private = False
             self._over_private = self._over_private or self._spoken.private
             self._spoken.forget_private()
+            self._pieces.append(_Piece(frame.id, self._spoken.told() if self._spoken.private else None))
             self._speaking = True
             self._floor.speech_started()
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
             self._speaking = False
             self._speech_ended = time.monotonic()
             # An announcement can also have begun while the person was already speaking.
-            self._over_private = self._over_private or self._spoken.private_since(self._speech_began)
+            if self._spoken.private_since(self._speech_began):
+                self._over_private = True
+                if self._pieces:
+                    self._pieces[-1].told = self._spoken.told()
             self._floor.speech_stopped()
         elif isinstance(frame, TranscriptionFrame) and not isinstance(frame, InterimTranscriptionFrame):
             # Speech recognition marks the transcript of the newest speech, and the mark was checked
             # against the newest start (``pebbo.voice.speech_order``). Both learn of a new piece a
             # moment after this strategy does, so words that cross its beginning can still carry it.
             self._latest = frame.finalized and not self._speaking
+            self.expect(frame)
             try:
                 if self._on_words is not None:
                     self._on_words(frame.text, self._latest)
@@ -401,9 +445,32 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
                 if self._latest:
                     self._over_private = False
 
+    def expect(self, frame: TranscriptionFrame) -> None:
+        """This transcript is handled next, here and by the strategies before this one.
+
+        If it names its speech, that speech is compared with the announcement it was heard over,
+        also after a silence that ended the comparison for everything said since.
+        """
+        self._told = []
+        if not names_speech(frame):
+            return
+        speech, pieces = speech_of(frame), self._pieces
+        # Voice detection reports a start in two frames: first the one that comes here, then the
+        # one speech recognition gets. So the speech is the last one that began by that number.
+        # Transcripts come in the order of the speech: what is before it never gets one any more.
+        while speech is not None and len(pieces) > 1 and pieces[1].start <= speech:
+            pieces.popleft()
+        known = speech is not None and bool(pieces) and pieces[0].start <= speech
+        # If nobody knows which speech it is, it may be any that is still open.
+        candidates = [pieces[0]] if known else pieces
+        self._told = [piece.told for piece in candidates if piece.told is not None]
+
     def overheard(self, text: str) -> Overheard | None:
         """What a transcript is that holds words of the private announcement someone spoke over."""
-        return self._spoken.overheard(text) if self._over_private else None
+        heard = self._spoken.overheard(text) if self._over_private else None
+        for told in self._told:
+            heard = heard or told.overheard(text)
+        return heard
 
     def changes_nothing(self, text: str) -> bool:
         """Whether a transcript that comes while Pebbo is busy is neither a stop nor a sentence, but
