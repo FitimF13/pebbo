@@ -654,9 +654,9 @@ def test_days_in_a_field_of_another_kind_are_never_dropped(
 @pytest.mark.parametrize(
     "extra",
     [
-        {"date": "2027-02-01"},
+        {"colour": "blau"},
         {"every": 1},
-        {"season": "Sommer"},
+        {"place": "Sommerhaus"},
         {"once": False},
         {"repeat": "täglich"},
     ],

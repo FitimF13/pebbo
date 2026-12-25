@@ -112,8 +112,7 @@ _FILLERS = {
 def routine_text(routine: Routine, store: Store, person: Person | None) -> str:
     """A routine read back in German, addressed to ``person``."""
     text = describe(routine.trigger, routine.conditions, routine.actions, routine.report, store, person)
-    limited = describe_limits(routine.cooldown_minutes, routine.daily_limit, routine.named_limits)
-    return " ".join(filter(None, [text, limited]))
+    return " ".join(filter(None, [text, describe_limits(_agreed_limits(routine))]))
 
 
 def shown_version(routine: Routine, text: str) -> str:
@@ -302,7 +301,7 @@ def _parts(routine: Routine) -> dict[str, Any]:
 
 
 def _agreed_limits(routine: Routine) -> dict[str, int]:
-    """The limits a routine was read back with."""
+    """The limits a routine is read back with: those that someone named or that are not the usual ones."""
     return {
         name: value
         for name, value, usual in (

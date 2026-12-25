@@ -1,9 +1,10 @@
-"""How people and models write limits: small numbers as words, intervals, exceptions and gaps.
+"""How people and models write days, numbers and limits: intervals, exceptions and gaps.
 
 A routine knows days of the week, a gap between runs and a daily limit. It knows no intervals
-("every second Monday") and no holidays or dates (decision 165). A model that is asked for one still
-writes it somewhere. :func:`limit_in` recognises it there by the name of the field and by its words.
-A field that merely mentions such a thing is ordinary text: "Licht für die Feiertage" limits nothing.
+("every second Monday") and no holidays, dates or seasons (decision 165). A model that is asked for one
+still writes it somewhere. :func:`limit_in` recognises it there by the name of the field and by its words.
+The words of the calendar are lists. What makes a limit of them is the form: "nicht an ...", "nur im ...",
+"bis ...". A field that merely mentions one is ordinary text: "Licht für die Feiertage" limits nothing.
 
 The patterns see folded text: small letters, no umlauts, and spaces for underscores and hyphens.
 """
@@ -11,44 +12,110 @@ The patterns see folded text: small letters, no umlauts, and spaces for undersco
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+from collections.abc import Iterable
+from typing import Any, Literal, NamedTuple
 
-# What a field limits. "gap" is an interval of minutes or hours, which a gap between runs may hold.
-Limit = Literal["interval", "gap", "exception", "other exception", "cooldown", "daily limit"]
+# Where a text stands. "when" can only say when a routine runs, so there a mere "Feiertage" is a limit.
+# "speech" is a name or what Pebbo says it does. There only a whole phrase is one.
+Place = Literal["when", "field", "speech"]
 
-_NUMBERS = {
+
+class Limit(NamedTuple):
+    """What a field limits.
+
+    A "gap" is an interval of minutes or hours, which a gap between runs may hold. "times a day" asks
+    for several runs, a "daily limit" only allows them.
+    """
+
+    kind: Literal[
+        "interval", "weekly", "gap", "cooldown", "times a day", "daily limit", "exception", "other exception"
+    ]
+    # Minutes of a gap, otherwise runs a day or a week. ``None`` if that is not certain.
+    number: int | None = None
+
+
+DAY_NAMES = {
+    name: day
+    for day, names in enumerate(
+        (
+            ("mo", "montag", "montags", "mon", "monday", "mondays"),
+            ("di", "dienstag", "dienstags", "tue", "tues", "tuesday", "tuesdays"),
+            ("mi", "mittwoch", "mittwochs", "wed", "weds", "wednesday", "wednesdays"),
+            ("do", "donnerstag", "donnerstags", "thu", "thur", "thurs", "thursday", "thursdays"),
+            ("fr", "freitag", "freitags", "fri", "friday", "fridays"),
+            ("sa", "samstag", "samstags", "sonnabend", "sonnabends", "sat", "saturday", "saturdays"),
+            ("so", "sonntag", "sonntags", "sun", "sunday", "sundays"),
+        )
+    )
+    for name in names
+}
+WORKDAYS = (
+    "werktag", "werktags", "werktage", "werktagen", "wochentag", "wochentags", "wochentage",
+    "wochentagen", "arbeitstag", "arbeitstags", "arbeitstage", "arbeitstagen", "mo-fr",
+    "montag bis freitag", "weekday", "weekdays", "workday", "workdays", "mon-fri", "monday to friday",
+)  # fmt: skip
+NUMBERS = {
     1: "ein eins eine einen one",
     2: "zwei zwo two",
     3: "drei three",
     4: "vier four",
-    5: "fuenf five",
+    5: "fünf fuenf five",
     6: "sechs six",
     7: "sieben seven",
     8: "acht eight",
     9: "neun nine",
     10: "zehn ten",
     11: "elf eleven",
-    12: "zwoelf twelve",
-    15: "fuenfzehn fifteen",
+    12: "zwölf zwoelf twelve",
+    15: "fünfzehn fuenfzehn fifteen",
     20: "zwanzig twenty",
     30: "dreissig thirty",
     60: "sechzig sixty",
 }
-_WORDS = {word: number for number, words in _NUMBERS.items() for word in words.split()}
+
+
+def split_words(name: str) -> str:
+    """The words of a name: ``intervalWeeks`` becomes "interval Weeks"."""
+    return re.sub(r"(?<=[a-zäöü])(?=[A-Z])", " ", name)
+
+
+def fold(text: str) -> str:
+    """Text as the patterns here expect it. "Ferien-Ordner" becomes one word, "Sonn- und" does not."""
+    text = split_words(
+        re.sub(r"(?<=[a-zäöü])-[A-ZÄÖÜ](?=[a-zäöü])", lambda m: m[0][1].lower(), text)
+    ).casefold()
+    for umlaut, letters in (("ä", "ae"), ("ö", "oe"), ("ü", "ue")):
+        text = text.replace(umlaut, letters)
+    return " ".join(re.sub(r"[_\-–\"'’«»„“”!?]", " ", text).split())
+
+
+def _any(words: Iterable[str]) -> str:
+    return "|".join(sorted(words, key=len, reverse=True))
+
+
+# Numbers ----------------------------------------------------------------------
+
+_WORDS = {fold(word): number for number, words in NUMBERS.items() for word in words.split()}
 _ONCE = {"once": 1, "twice": 2, "thrice": 3}
-_NUMBER = rf"(?:[0-9]{{1,6}}|{'|'.join(sorted(_WORDS, key=len, reverse=True))})"
+_NUMBER = rf"(?:[0-9]{{1,6}}|{_any(_WORDS)})"
 _PER_DAY = r"(?:(?:am|pro|je|a|per|each|every) (?:tag|day)|taeglich|daily)"
-_TIMES = rf"(?:(?P<number>{_NUMBER})(?: ?(?:mal|x|times?))?|(?P<once>{'|'.join(_ONCE)}))"
-_AT_MOST = r"(?:hoechstens|maximal|max\.?|nur|at most|up to|only)"
+_PER_WEEK = (
+    r"(?:(?:in der|die|pro|je|jede|a|per|each|every) (?:einzelne |single )?(?:woche|week)"
+    r"|woechentlich|weekly)"
+)
+_AT_MOST = r"(?:hoechstens|maximal|max(?:imum)?\.?|limit|nur|at most|up to|only)"
+_TIMES = rf"(?:(?P<number>{_NUMBER})(?P<times> ?(?:mal|x|times?))?|(?P<once>{_any(_ONCE)}))"
 _LETTER = re.compile(r"[^\W\d_]")
 _DAILY_LIMIT = re.compile(rf"(?:{_AT_MOST} )?{_TIMES}(?: {_PER_DAY})?")
+_RUNS = rf"(?P<most>\b{_AT_MOST} )?(?<![:.0-9])\b{_TIMES}(?P<days> (?:tage?n?|days?))?"
+_A_DAY = re.compile(rf"{_RUNS} {_PER_DAY}\b")
+_A_WEEK = re.compile(rf"{_RUNS} {_PER_WEEK}\b")
 
-_SEVERAL = "|".join(word for word, number in _WORDS.items() if number > 1)
+# Intervals --------------------------------------------------------------------
+
+_SEVERAL = _any(word for word, number in _WORDS.items() if number > 1)
 _MANY = rf"(?:[2-9]|[1-9][0-9]+|paar|few|couple of|{_SEVERAL})"
-_DAY = (
-    r"(?:(?:mon|diens|donners|frei|sams|sonn)tage?s?|mittwochs?|sonnabende?s?|wochentage?|werktage?"
-    r"|(?:mon|tues|wednes|thurs|fri|satur|sun|week)days?|mo|di|mi|do|fr|sa|so|mon|tue|wed|thu|fri|sat|sun)"
-)
+_DAY = rf"(?:(?:{_any(fold(name) for name in (*DAY_NAMES, *WORKDAYS))})(?:(?<=tag)en?)?)"
 _UNIT = (
     rf"(?:{_DAY}|tage?n?|wochen?|wochenenden?|monate?n?|jahre?n?|quartale?|abende?|morgen|naechte?|nacht|mal"
     r"|days?|weeks?|weekends?|fortnights?|months?|years?|quarters?|evenings?|mornings?|nights?|times?)\b"
@@ -65,7 +132,7 @@ _INTERVAL = re.compile(
     rf"{_EVERY} {_MANY} {_UNIT}|{_EVERY} {_ORDINALS} {_UNIT}"
     rf"|{_EVERY} (?:1 |one |einen? )?(?:monate?s?|jahre?s?|quartal|months?|years?|quarters?)\b"
     rf"|\b{_ORDINALS} {_DAY} {_OF_THE_MONTH}|\b(?:am|on the) {_ORDINAL} {_OF_THE_MONTH}"
-    r"|\b(?:einmal|zweimal|once|twice) (?:im|pro|a|per) (?:monat|jahr|month|year)\b"
+    r"|(?:mal|x|times|once|twice) (?:im|pro|a|per) (?:monat|jahr|month|year)\b"
     rf"|\b(?:abstand von|interval of) {_MANY} {_UNIT}"
     r"|\b(?:un)?geraden? (?:kalender)?wochen?\b|\b(?:odd|even|alternate|alternating) (?:calendar )?weeks?\b"
     r"|\b(?:monatlich|vierteljaehrlich|halbjaehrlich|jaehrlich|monthly|quarterly|yearly|annually)\b"
@@ -75,6 +142,9 @@ _INTERVAL = re.compile(
     r"|\b(?:bi ?weekly|bi ?monthly|fortnightly)\b|\binterval ?= ?(?:[2-9]|[1-9][0-9])"
     r"|\b(?:day|weekday|week|tag|wochentag) of (?:the )?(?:month|year)\b"
 )
+_EVERY_WEEK = re.compile(
+    rf"{_EVERY} (?:1 |one |einen? |einzelne |single )?(?:woche|week)\b|\b(?:woechentlich|weekly)\b"
+)
 _GAP = re.compile(
     rf"{_EVERY} (?:{_NUMBER} |halbe |half (?:an )?|{_ORDINAL} )?{_SHORT}"
     r"|\b(?:halb)?stuendlich\b|\b(?:half )?hourly\b|\bminuetlich\b"
@@ -83,44 +153,92 @@ _COOLDOWN = re.compile(
     rf"\b(?:{_NUMBER}|an) {_SHORT} (?:pause|abstand|dazwischen|apart|between)\b"
     rf"|\b(?:pause|abstand|gap) (?:von|of) {_NUMBER} {_SHORT}"
 )
-_SOME_DAILY_LIMIT = re.compile(
-    rf"\b(?:{_AT_MOST} {_NUMBER}|{_NUMBER} ?(?:mal|x|times?)|{'|'.join(_ONCE)}) {_PER_DAY}\b"
+_AT_LEAST = re.compile(r"\b(?:mindestens|at least)\b")
+_LENGTH = re.compile(
+    rf"\b(?P<number>{_NUMBER}|halbe|half(?: an)?|an|every|each|jede|pro|per) (?P<unit>stunde|hour|min)"
 )
+
+# Holidays, dates and seasons --------------------------------------------------
 
 _FREE_DAY = (
-    r"(?:(?:schul|sommer|winter|herbst|fruehlings)?ferien\w*|feiertag\w*|urlaub\w*|weihnacht\w*"
-    r"|ostern|neujahr|silvester|holidays?|vacations?|christmas|easter)\b"
+    r"(?:\w*(?:ferien|feiertag|urlaub|brueckentag)(?:s|en?|tage?n?|zeit|wochen?)?"
+    r"|weihnacht(?:en|stage?n?)|heilig ?abend|silvester|neujahr(?:stage?n?)?|karfreitag"
+    r"|christi himmelfahrt|(?<=\ban )auffahrt|(?:oster|pfingst)(?:n|en|sonntag|montag|tage?n?)"
+    r"|holidays?|vacations?|christmas|easter|new year)\b"
 )
 _MONTH = (
-    r"(?:januar|februar|maerz|april|mai|juni|juli|august|september|oktober|november|dezember"
-    r"|january|february|march|may|june|july|october|december)\b"
+    r"(?:januar|februar|maerz|april|mai|jun[ie]|jul[iy]|august|september|o[kc]tober|november|de[zc]ember"
+    r"|january|february|march|may)\b"
 )
-_DATE = r"(?:[0-9]{4} [0-9]{2} [0-9]{2}\b|[0-9]{1,2}\. ?[0-9]{1,2}\.)"
-_NOT = (
-    r"\b(?:nicht|keine?[nrsm]?|ausser|ohne|ausgenommen|not|no|never|nie|except|excluding|exclude|unless|skip)"
+_SEASON = r"(?:fruehling|fruehjahr|sommer|herbst|winter|spring|summer|autumn)s?(?:zeit|monate?n?|halbjahr)?\b"
+_DAY_NUMBER = r"(?:0?[1-9]|[12][0-9]|3[01])"
+_DAY_ENDING = r"(?:\.|st|nd|rd|th)?"
+_MONTH_NUMBER = r"(?:0?[1-9]|1[0-2])"
+_DATE_MONTH = rf"(?:{_MONTH}|(?:jan|feb|mar|apr|jun|jul|aug|sept?|o[kc]t|nov|de[zc])\b\.?)"
+_ON_THE = r"(?:(?<=\bam )|(?<=\bdem )|(?<=\bden ))"
+_DATE = (
+    rf"(?:\b[0-9]{{4}} [0-9]{{2}} [0-9]{{2}}(?![0-9])|\b{_DAY_NUMBER}\. ?{_MONTH_NUMBER}\."
+    rf"|{_ON_THE}{_DAY_NUMBER}\.{_MONTH_NUMBER}\b|\b{_DAY_NUMBER}/{_MONTH_NUMBER}/[0-9]{{2,4}}\b"
+    rf"|\b(?:{_DAY_NUMBER}{_DAY_ENDING}(?: und| bis| and| to|,) )?"
+    rf"{_DAY_NUMBER}{_DAY_ENDING}(?: of)? ?{_DATE_MONTH}"
+    rf"|{_ON_THE}\w+te[nrsm]? {_MONTH}"
+    rf"|\b{_DATE_MONTH} {_DAY_NUMBER}(?:st|nd|rd|th)?\b(?![:.]?[0-9]| ?(?:uhr|am|pm)\b))"
 )
+_OUTSIDE_WEEK = rf"(?:{_FREE_DAY}|{_DATE}|{_MONTH}|{_SEASON})"
+
+_WITHOUT = r"\b(?:ausser|ausgenommen|except|excluding|exclude|skip|unless)"
+_NOT = r"\b(?:nicht|nie|keine?[nrsm]?|not|no|never|don t|nur|only)"
+_ON = r"(?:an|am|in|im|on|at|zu|during|waehrend|ueber|over)"
 _BETWEEN = (
-    rf"(?: (?:an|am|in|im|on|at|for|during|waehrend|den|der|die|dem|the|public|national|bank|school|all|allen"
-    rf"|gesetzlichen|und|oder|and|or|sonn|{_DAY}))*"
+    rf"(?: (?:{_ON}|for|den|der|die|dem|the|public|national|bank|school|all|allen|gesetzlichen|und|oder"
+    rf"|and|or|sonn|anfang|mitte|ende|monate?n?|months?|{_DAY}))*"
+)
+# Up to three words may stand between, as in "Kein Licht an Feiertagen". "Nicht vergessen ..." is no limit.
+_NOT_ON = rf"{_NOT}(?: (?!vergessen|forget)\w+){{0,3}} {_ON}{_BETWEEN} {_OUTSIDE_WEEK}"
+_NOT_AFTER = (
+    r"(?:ausgenommen|ausnehmen|auslassen|ueberspringen|excluded|only|no|nein|nicht|nie|not|never|exclude|skip|except)\b"
+    r"(?! vergessen)"
 )
 _EXCEPTION = re.compile(
-    rf"{_NOT}{_BETWEEN} (?:{_FREE_DAY}|{_DATE})"
-    rf"|\b(?:ausser|ausgenommen|except|excluding){_BETWEEN} {_MONTH}"
-    rf"|\b{_FREE_DAY} (?:ausgenommen|ausnehmen|auslassen|excluded|no|nein|nicht|exclude|skip|except)\b"
-    rf"|\b(?:nur|only) (?:an|in|am|on|during|waehrend){_BETWEEN} {_FREE_DAY}"
+    rf"{_NOT_ON}|{_WITHOUT}{_BETWEEN} {_OUTSIDE_WEEK}"
+    rf"|(?:{_NOT}|\b(?:ohne|every|jede[nrsm]?)){_BETWEEN} (?:{_FREE_DAY}|{_DATE})"
+    rf"|\b{_OUTSIDE_WEEK} {_NOT_AFTER}|^{_ON}{_BETWEEN} {_OUTSIDE_WEEK}$"
+    # A period. "Noch zehn Tage bis Weihnachten" is none.
+    rf"|(?<!tage )(?<!days )\b(?:ab|bis|until|till|starting|through){_BETWEEN} {_OUTSIDE_WEEK}"
+    rf"|\b(?:from|von|vom){_BETWEEN} {_OUTSIDE_WEEK} (?:to|bis)\b"
+    rf"|\b(?:between|zwischen){_BETWEEN} {_OUTSIDE_WEEK}"
+)
+_SAID_EXCEPTION = re.compile(
+    rf"{_NOT_ON}|{_WITHOUT} {_ON}{_BETWEEN} {_OUTSIDE_WEEK}|\b{_ON}{_BETWEEN} {_OUTSIDE_WEEK} {_NOT_AFTER}"
+    # "Alle Termine ausser Ferien vorlesen" is about the events.
+    rf"|{_WITHOUT}{_BETWEEN} (?:{_FREE_DAY}|{_DATE})(?=$| (?:um|at)\b)"
 )
 _SOME_FREE_DAY = re.compile(rf"\b{_FREE_DAY}")
-_SOME_DATE = re.compile(rf"\b(?:{_FREE_DAY}|{_MONTH}|{_DATE})")
+_SOME_OUTSIDE_WEEK = re.compile(rf"\b{_OUTSIDE_WEEK}")
+# In "monthly report" and "Christmas tree" the first word only describes the second.
+_DESCRIBING = re.compile(
+    r"\b(?:(?:bi ?)?(?:weekly|monthly)|quarterly|yearly|holiday|vacation|christmas|easter"
+    r"|spring|summer|autumn) (?=[a-z])(?!(?:on|at|in|and|or|um|am|eve|days?|evenings?|nights?|months?|time"
+    r"|break|season|monday|sunday|runs?|schedule|interval|please)\b)"
+)
 
-# Names of fields.
+# Names of fields --------------------------------------------------------------
+
 _RHYTHM_NAME = re.compile(
     r"\b(?:every\w*|each|interval\w*|repeat\w*|recur\w*|rrule|freq\w*|rhythm\w*|turnus|takt|alle|jede[nrsm]?)\b"
 )
 _COUNTING_NAME = re.compile(r"\b(?:every|interval\w*|turnus|takt|alle|jede[nrsm]?)\b")
+_WEEKLY_NAME = re.compile(rf"\b{_PER_WEEK}\b")
 _EXCEPTION_NAME = re.compile(
     r"\b(?:except\w*|exclu\w*|unless|ausser|ausnahmen?|ausgenommen|ausgeschlossen\w*|es sei denn)\b"
 )
 _NOT_NAME = re.compile(r"\b(?:skip\w*|not|no|nicht|ohne|without|keine?)\b")
+# Fields that say when, so a date in one is a limit.
+_WHEN_NAME = re.compile(
+    r"\b(?:dates?|datum|days?|tage?|on|am|only|nur|when|wann|schedule|period|zeitraum|start\w*|beginn?|end\w*"
+    r"|until|bis|valid|limits?|months?|monate?|years?|jahre?|seasons?|jahreszeit(?:en)?)\b"
+)
+_CALENDAR_NAME = re.compile(r"\b(?:months?|monate?|years?|jahre?)\b")
 _COOLDOWN_NAME = re.compile(
     r"\bcool ?down\b|\bmin(?:imum|destens)? ?(?:gap|interval|pause|abstand)\b|\bmindestabstand\b|\bdebounce\b"
 )
@@ -134,14 +252,6 @@ _DAILY_LIMIT_NAME = re.compile(
 _NOTHING = {"none", "null", "nil", "n/a", "keine", "keiner", "keins", "kein", "nichts", "nein", "no", "false"}
 
 
-def fold(text: str) -> str:
-    """Text as the patterns here expect it. ``intervalWeeks`` becomes "interval weeks"."""
-    text = re.sub(r"(?<=[a-zäöü])(?=[A-Z][a-zäöü])", " ", text).casefold()
-    for umlaut, letters in (("ä", "ae"), ("ö", "oe"), ("ü", "ue")):
-        text = text.replace(umlaut, letters)
-    return " ".join(re.sub(r"[_\-–\"'«»„“”!?]", " ", text).split())
-
-
 def number_word(value: Any) -> Any:
     """A small number written as a word, such as "zwei". Anything else comes back as it is."""
     return _WORDS.get(fold(value), value) if isinstance(value, str) and "-" not in value else value
@@ -152,11 +262,11 @@ def times_per_day(value: Any) -> Any:
     if not isinstance(value, str) or not _LETTER.search(value) or value.strip().startswith("-"):
         return value
     match = _DAILY_LIMIT.fullmatch(fold(value))
-    if match is None:
-        return value
-    if match["once"]:
-        return _ONCE[match["once"]]
-    return _WORDS.get(match["number"]) or int(match["number"])
+    return _times(match) if match else value
+
+
+def _times(match: re.Match[str]) -> int:
+    return _ONCE[match["once"]] if match["once"] else _WORDS.get(match["number"]) or int(match["number"])
 
 
 def names_a_limit(field: str) -> bool:
@@ -169,66 +279,105 @@ def names_a_rhythm(kind: str) -> bool:
     return bool(_RHYTHM_NAME.search(fold(kind)))
 
 
-def limit_in(name: str, value: Any, *, about_days: bool = False) -> Limit | None:
+def limit_in(name: str, value: Any, place: Place = "field") -> Limit | None:
     """The limit that a single value in a field called ``name`` stands for, or ``None`` for ordinary text.
 
-    ``name`` may be several names, from the outer field to the inner one. With ``about_days`` the field
-    can only say when a routine runs, so there a mere "Feiertage" is one as well.
+    ``name`` may be several names, from the outer field to the inner one.
     """
     name = fold(name)
     number = number_word(value)
     if isinstance(number, str) and re.fullmatch(r"[0-9]{1,6}", number.strip()):
         number = int(number)
+    if not isinstance(number, int) or isinstance(number, bool):
+        number = None
     text = fold(value) if isinstance(value, str) else ""
+    if place != "when":
+        text = _DESCRIBING.sub("", text)
     off = value is False or value == 0 or text in _NOTHING
     return (
-        _rhythm(name, None if isinstance(number, (str, bool)) else number, text, off)
-        or _exception(name, text, off, about_days)
-        or _count(name, value, text, off)
+        (None if off else _rhythm(name, number, text))
+        or _exception(name, number, text, off, place)
+        or (None if isinstance(value, bool) and off else _count(name, value, number, text, off, place))
     )
 
 
-def _rhythm(name: str, number: Any, text: str, off: bool) -> Limit | None:
-    if off:
-        return None
+def _rhythm(name: str, number: int | None, text: str) -> Limit | None:
     if _COOLDOWN_NAME.search(name):
         return None
     if _INTERVAL.search(name):
-        return "interval"
-    # "every": "2 weeks" says as much as "every 2 weeks".
-    named = _RHYTHM_NAME.search(name)
-    texts = [text, *(f"{word} {text}" for word in ("every", "jeden"))] if named else [text]
+        return Limit("interval")
     if number is not None:
-        texts = []
-        if _COUNTING_NAME.search(name):
-            if re.search(_SHORT, name):
-                return "gap"
-            if number > 1:
-                return "interval"
+        if _WEEKLY_NAME.search(name):
+            return Limit("weekly", number)
+        if not _COUNTING_NAME.search(name):
+            return None
+        if re.search(_SHORT, name):
+            return Limit("gap", _minutes(name, number))
+        return Limit("interval") if number > 1 else None
+    # "every": "2 weeks" says as much as "every 2 weeks". A switch says it with its name alone.
+    named = _RHYTHM_NAME.search(name)
+    texts = [text or name, *(f"{word} {text}" for word in ("every", "jeden") if named)]
     if any(_INTERVAL.search(words) for words in texts):
-        return "interval"
-    return "gap" if any(_GAP.search(words) for words in texts) else None
+        return Limit("interval")
+    if count := next(filter(None, (_counted(_A_WEEK, words) for words in texts)), None):
+        return Limit("weekly", _times(count))
+    if any(_EVERY_WEEK.search(words) for words in texts):
+        return Limit("weekly")
+    return next((Limit("gap", _minutes(words)) for words in texts if _GAP.search(words)), None)
 
 
-def _exception(name: str, text: str, off: bool, about_days: bool) -> Limit | None:
-    negated = _EXCEPTION_NAME.search(name) or _NOT_NAME.search(name)
+def _counted(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
+    """A number of runs. In "um zwei täglich" the bare number is a time."""
+    match = pattern.search(text)
+    return match if match and any(match[group] for group in ("most", "times", "once", "days")) else None
+
+
+def _minutes(words: str, number: int | None = None) -> int | None:
+    """The length of a gap. ``number`` counts the unit in ``words``, otherwise they hold the number, too."""
+    if number is not None:
+        return number * 60 if re.search(r"\b(?:stunden?|hours?)\b", words) else number
+    if (match := _LENGTH.search(words)) is None:
+        return None
+    each, count = 1 if match["unit"] == "min" else 60, match["number"]
+    if count.startswith("hal"):
+        return each // 2
+    return each * (int(count) if count.isdecimal() else _WORDS.get(count, 1))
+
+
+def _exception(name: str, number: int | None, text: str, off: bool, place: Place) -> Limit | None:
+    named = _EXCEPTION_NAME.search(name)
+    negated = named or _NOT_NAME.search(name)
     if _SOME_FREE_DAY.search(name) and bool(negated) != off:
         # "skip_holidays": true and "holidays": false say the same.
-        return "exception"
+        return Limit("exception")
     if off:
         return None
-    if _EXCEPTION.search(text) or _EXCEPTION.search(f"{name} {text}"):
-        return "exception"
-    if (negated and _SOME_DATE.search(text)) or (about_days and _SOME_FREE_DAY.search(text)):
-        return "exception"
-    return "other exception" if _EXCEPTION_NAME.search(name) else None
+    if place == "speech":
+        return Limit("exception") if _SAID_EXCEPTION.search(text) else None
+    says_when = negated or place == "when" or _WHEN_NAME.search(name)
+    if (
+        _EXCEPTION.search(text)
+        or _EXCEPTION.search(f"{name} {text}")
+        or (says_when and _SOME_OUTSIDE_WEEK.search(text))
+        or (number is not None and _CALENDAR_NAME.search(name))
+    ):
+        return Limit("exception")
+    return Limit("other exception") if named else None
 
 
-def _count(name: str, value: Any, text: str, off: bool) -> Limit | None:
+def _count(name: str, value: Any, number: int | None, text: str, off: bool, place: Place) -> Limit | None:
     if _DAILY_LIMIT_NAME.search(name):
-        return None if off else "daily limit"
+        if off:
+            return None
+        if number is None:
+            told = times_per_day(value if text else name)
+            number = told if isinstance(told, int) else None
+        most = number is None or number == 1 or re.search(rf"\b{_AT_MOST}\b", f"{name} {text}")
+        return Limit("daily limit" if most else "times a day", number)
     if _COOLDOWN_NAME.search(name):
-        return None if isinstance(value, bool) else "cooldown"
-    if _COOLDOWN.search(text):
-        return "cooldown"
-    return "daily limit" if _SOME_DAILY_LIMIT.search(text) else None
+        return None if isinstance(value, bool) else Limit("cooldown", number and _minutes(name, number))
+    if _COOLDOWN.search(text) and (place != "speech" or _AT_LEAST.search(text)):
+        return Limit("cooldown", _minutes(text))
+    if count := _counted(_A_DAY, text):
+        return Limit("daily limit" if count["most"] or _times(count) == 1 else "times a day", _times(count))
+    return None

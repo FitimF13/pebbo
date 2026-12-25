@@ -77,7 +77,7 @@ def test_common_words_for_a_gap_are_read(store: Store, sara: Person, said: str, 
 @pytest.mark.parametrize(
     "said",
     [
-        *("mindestens einmal", "einmal pro Woche", "einmal oder zweimal", "nicht einmal", "ein paar Mal"),
+        *("mindestens einmal", "einmal oder zweimal", "nicht einmal", "ein paar Mal"),
         *(
             "once or twice",
             "at least once",
@@ -266,6 +266,34 @@ EXCEPTIONS: list[dict[str, Any]] = [
     {"note": "ausser in den Schulferien"},
     {"description": "not on public holidays"},
     {"description": "every day except bank holidays"},
+    # Single days.
+    {"date": "2027-12-24"},
+    {"date": "24. Dezember"},
+    {"start_date": "2027-12-24T08:00"},
+    {"until": "31.12.2027"},
+    {"on": "December 24th"},
+    {"note": "nicht am 24. Dezember"},
+    {"note": "ausser am 1. August"},
+    {"note": "nur am 24.12."},
+    {"note": "not on 24 December"},
+    {"note": "am ersten August nicht"},
+    {"note": "am 24. Dezember"},
+    # Periods.
+    {"note": "nur im August"},
+    {"note": "nur im Winter"},
+    {"note": "only in summer"},
+    {"note": "bis Ende Oktober"},
+    {"note": "from June to August"},
+    {"note": "in den Ferien"},
+    {"months": [6, 7, 8]},
+    {"season": "winter"},
+    # Free days.
+    {"note": "nicht in den Sportferien"},
+    {"note": "nicht am Nationalfeiertag"},
+    {"note": "ausser Heiligabend"},
+    {"note": "nicht an Pfingsten"},
+    {"note": "Kein Licht an Feiertagen"},
+    {"note": "Do not run on holidays"},
 ]
 
 
@@ -312,6 +340,12 @@ def test_an_interval_or_exception_is_named_wherever_the_model_puts_it(
         ({"trigger": MONDAY, "daily_limit": "einmal alle zwei Wochen"}, NO_INTERVAL),
         ({"trigger": MONDAY, "not_possible": "jeden zweiten Montag"}, NO_INTERVAL),
         ({"trigger": MONDAY, "not_possible": "Feiertage"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "nicht am 24. Dezember"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "ausser am 1. August"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "24. 12."}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "Sportferien"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "nur im August"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "monthly runs"}, NO_INTERVAL),
         (
             {
                 "trigger": MONDAY,
@@ -357,6 +391,101 @@ def test_a_limit_in_the_wrong_place_is_asked_about(
         assert taught(store, sara, **routine) == question, routine
 
 
+ONCE_A_WEEK: list[dict[str, Any]] = [
+    {"not_possible": "höchstens einmal pro Woche"},
+    {"note": "einmal in der Woche"},
+    {"note": "once a week"},
+    {"note": "ein Tag pro Woche"},
+    {"note": "jede Woche"},
+    {"note": "wöchentlich"},
+    {"frequency": "weekly"},
+    {"every": "week"},
+    {"every": "1 week"},
+    {"once_per_week": True},
+    {"max_per_week": 1},
+]
+
+
+@pytest.mark.parametrize("extra", ONCE_A_WEEK, ids=str)
+def test_once_a_week_needs_a_day_of_the_week(store: Store, sara: Person, extra: dict[str, Any]) -> None:
+    for trigger in (CLOCKS[0], ARRIVE):
+        assert taught(store, sara, trigger=trigger, **extra) == NO_INTERVAL
+    assert taught(store, sara, trigger=MONDAY, **extra) == SAVE_QUESTION
+
+
+def test_a_number_of_runs_a_week_has_to_fit_the_days(store: Store, sara: Person) -> None:
+    two = MONDAY | {"weekdays": ["Mo", "Do"]}
+    assert taught(store, sara, trigger=two, note="einmal pro Woche") == NO_INTERVAL
+    # Someone can come home several times on that day.
+    monday = [{"type": "weekday", "days": ["Mo"]}]
+    once = {"trigger": ARRIVE, "conditions": monday, "note": "höchstens einmal pro Woche"}
+    assert taught(store, sara, **once) == ASK_LIMIT
+    for fits in (
+        {"trigger": two, "note": "zweimal pro Woche"},
+        {"trigger": two, "frequency": "weekly"},
+        once | {"daily_limit": 1},
+    ):
+        assert taught(store, sara, **fits) == SAVE_QUESTION
+        for draft in routine_book(store).routines():
+            assert routine_book(store).delete(draft)
+
+
+def test_once_a_week_as_the_daily_limit_is_not_possible(store: Store, sara: Person) -> None:
+    assert taught(store, sara, trigger=ARRIVE, daily_limit="einmal pro Woche") == NO_INTERVAL
+
+
+@pytest.mark.parametrize("trigger", CLOCKS, ids=by_type)
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"not_possible": "alle zwei Stunden", "cooldown_minutes": 120},
+        {"note": "every two hours", "cooldown_minutes": 120},
+        {"interval_hours": 2, "cooldown_minutes": 120},
+        {"not_possible": "dreimal am Tag"},
+        {"note": "3x täglich", "daily_limit": 3},
+        {"note": "three times a day"},
+        {"times_per_day": 3},
+    ],
+    ids=str,
+)
+def test_the_clock_starts_a_routine_once_a_day_and_says_so(
+    store: Store, sara: Person, trigger: dict[str, Any], extra: dict[str, Any]
+) -> None:
+    """A gap or a daily limit that is given as well makes it run no more often."""
+    assert taught(store, sara, trigger=trigger, **extra) == NO_INTERVAL
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"note": "einmal am Tag"}, {"note": "höchstens dreimal am Tag"}, {"once_per_day": True}],
+    ids=str,
+)
+def test_the_clock_keeps_a_daily_limit_by_itself(store: Store, sara: Person, extra: dict[str, Any]) -> None:
+    assert taught(store, sara, trigger=CLOCKS[0], **extra) == SAVE_QUESTION
+
+
+@pytest.mark.parametrize(
+    "routine",
+    [
+        {"trigger": MONDAY | {"to": "nicht an Feiertagen"}},
+        {"trigger": MONDAY | {"entity": "nicht an Feiertagen"}},
+        {"trigger": ARRIVE | {"state": "nicht an Feiertagen"}},
+        {"trigger": MONDAY, "conditions": [{"type": "nobody_home", "state": "nicht an Feiertagen"}]},
+        {"trigger": MONDAY, "conditions": [{"type": "time_window", "from": "8:00", "to": "nicht an Ostern"}]},
+        {"trigger": MONDAY, "actions": [REMIND | {"arguments": {"skip_holidays": True}}]},
+        {"trigger": MONDAY, "actions": [SAY | {"arguments": ["nicht an Feiertagen"]}]},
+        {"trigger": MONDAY, "actions": [SAY | {"tool": "nicht an Feiertagen"}]},
+        {
+            "trigger": MONDAY,
+            "actions": [{"type": "tool", "tool": "list_events", "text": "nicht an Feiertagen"}],
+        },
+    ],
+    ids=str,
+)
+def test_a_field_of_another_kind_is_searched_too(store: Store, sara: Person, routine: dict[str, Any]) -> None:
+    assert taught(store, sara, **routine) == NO_EXCEPTION
+
+
 def test_a_limit_on_an_action_is_not_dropped(store: Store, sara: Person) -> None:
     for name, question in (("daily_limit", ASK_LIMIT), ("cooldown_minutes", ASK_GAP)):
         for part in (SAY | {name: 1}, {"type": "tool", "tool": "list_events", "arguments": {name: 1}}):
@@ -371,6 +500,8 @@ def test_a_limit_on_an_action_is_not_dropped(store: Store, sara: Person) -> None
         ({"max_per_day": "einmal"}, {"daily_limit": "1"}),
         ({"note": "höchstens alle zwei Stunden"}, {"cooldown_minutes": 120}),
         ({"cooldown": 120}, {"cooldown_minutes": 120}),
+        ({"interval_hours": 2}, {"cooldown_minutes": 120}),
+        ({"note": "jede halbe Stunde"}, {"cooldown_minutes": "30"}),
     ],
     ids=str,
 )
@@ -379,6 +510,13 @@ def test_repeating_a_limit_that_is_understood_needs_no_question(
 ) -> None:
     said = taught(store, sara, trigger=ARRIVE, actions=[SAY | extra], **limits, **extra)
     assert said == SAVE_QUESTION
+
+
+def test_another_number_is_another_limit(store: Store, sara: Person) -> None:
+    for extra in ({"interval_hours": 2}, {"note": "höchstens alle zwei Stunden"}):
+        assert taught(store, sara, trigger=ARRIVE, cooldown_minutes=60, **extra) == ASK_GAP
+    twice = {"note": "höchstens zweimal am Tag"}
+    assert taught(store, sara, trigger=ARRIVE, daily_limit=3, **twice) == ASK_LIMIT
 
 
 ORDINARY: list[dict[str, Any]] = [
@@ -397,10 +535,8 @@ ORDINARY: list[dict[str, Any]] = [
     {"repeat": "täglich"},
     {"repeat": True},
     {"frequency": "daily"},
-    {"frequency": "weekly"},
     {"every": "day"},
     {"every": 1},
-    {"every": "week"},
     {"interval": 1},
     {"interval": 0},
     {"interval": None},
@@ -416,6 +552,42 @@ ORDINARY: list[dict[str, Any]] = [
     {"priority": 2},
     {"brightness": 50},
     {"tags": ["zweite Lampe", "Flur"]},
+    # Household, work and family.
+    {"note": "Alle Lichter ausser dem Weihnachtsbaum"},
+    {"note": "Everything except the Christmas tree"},
+    {"note": "Nur die Lampe im Wintergarten"},
+    {"note": "Seit Weihnachten ist die Lampe neu"},
+    {"note": "Noch zehn Tage bis Weihnachten"},
+    {"note": "Der Urlaubsantrag liegt im Büro"},
+    {"note": "Fotos vom August"},
+    {"note": "Send the monthly report"},
+    {"note": "Weekly team meeting"},
+    {"note": "Rechnungen für Dezember"},
+    {"note": "Nicht vergessen: Oma ruft an"},
+    {"note": "Only for the kids' room"},
+    {"note": "Drei Lampen, zwei Zimmer"},
+    {"room": "Ferienzimmer"},
+    {"tags": ["Weihnachten", "Familie"]},
+    {"label": "Sommerfest"},
+    {"device": "Winter lamp"},
+    {"date": None},
+    {"month": ""},
+]
+# What a routine is called and what it says about a tool is speech. Only a whole phrase limits there.
+ORDINARY_SPEECH = [
+    *("15 Minuten Pause", "Urlaubsantrag nicht vergessen", "Ferienzimmer", "Licht nur im Ferienzimmer"),
+    *("Alle Lichter ausser dem Weihnachtsbaum ausschalten", "Alles aus ausser Kühlschrank"),
+    *("Turn off all lights except the Christmas tree", "Holiday lights on", "Monthly report"),
+    *(
+        "Weekly team meeting",
+        "Take a 10 minute break",
+        "Steuererklärung bis 31. März",
+        "Winterreifen wechseln",
+    ),
+    *("Geburtstag am 24. Dezember", "Countdown bis Weihnachten", "Ferien planen", "August anrufen"),
+    *("Geschenke an Weihnachten nicht vergessen", "Don't forget the milk", "Nicht zu spät ins Bett"),
+    *("Fotos nicht in den Ferien-Ordner legen", "Alle Termine ausser Ferien vorlesen", "Nur Mia wecken"),
+    *("Lohnabrechnung Dezember", "Homework for the holidays", "Every lamp in the hall", "Schulferien Mia"),
 ]
 
 
@@ -430,6 +602,42 @@ def test_ordinary_text_needs_no_question(
                 assert routine_book(store).delete(draft)
     phone = home.phone(sara)
     assert phone.says("Um zwei das Licht an", TEACH, routine=lamp(extra)).endswith(SAVE_QUESTION)
+
+
+@pytest.mark.parametrize("words", ORDINARY_SPEECH)
+def test_an_ordinary_name_or_description_needs_no_question(store: Store, sara: Person, words: str) -> None:
+    """Such a question comes back in circles: the answer changes neither the name nor what is switched."""
+    tool = {"type": "tool", "tool": "list_events", "arguments": {"day": "heute"}, "spoken": words}
+    for trigger in (CLOCKS[0], ARRIVE):
+        for routine in ({"name": words}, {"actions": [tool]}):
+            assert taught(store, sara, trigger=trigger, **routine) == SAVE_QUESTION
+            for draft in routine_book(store).routines():
+                assert routine_book(store).delete(draft)
+
+
+@pytest.mark.parametrize(
+    ("words", "question"),
+    [
+        ("Jeden zweiten Montag lüften", NO_INTERVAL),
+        ("Water the plants every two weeks", NO_INTERVAL),
+        ("Einmal pro Woche giessen", NO_INTERVAL),
+        ("Water the plants monthly", NO_INTERVAL),
+        ("Kein Wecker an Feiertagen", NO_EXCEPTION),
+        ("Nicht wecken in den Schulferien", NO_EXCEPTION),
+        ("No alarm on public holidays", NO_EXCEPTION),
+        ("Licht täglich ausser Feiertage", NO_EXCEPTION),
+        ("Nur im Winter heizen", NO_EXCEPTION),
+        ("Nur am 24. Dezember", NO_EXCEPTION),
+        ("Im August nicht giessen", NO_EXCEPTION),
+    ],
+)
+def test_a_whole_phrase_in_a_name_or_description_is_a_limit(
+    store: Store, sara: Person, words: str, question: str
+) -> None:
+    tool = {"type": "tool", "tool": "list_events", "arguments": {"day": "heute"}, "spoken": words}
+    for trigger in (CLOCKS[0], ARRIVE):
+        assert taught(store, sara, trigger=trigger, name=words) == question
+        assert taught(store, sara, trigger=trigger, actions=[tool]) == question
 
 
 def test_what_a_routine_says_or_waits_for_may_sound_like_a_limit(
