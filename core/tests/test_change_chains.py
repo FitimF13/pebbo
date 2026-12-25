@@ -30,7 +30,7 @@ from pebbo.store import QUOTED_SUMMARY, Memory, Person
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import UNCLEAR_OLD_FACT
 from pebbo.tools.registry import ToolContext
-from pebbo.voice.assistant import ActionAgent
+from pebbo.voice.assistant import FROM_BEFORE, ActionAgent
 
 __all__ = ["decisions"]  # Fixture.
 
@@ -195,7 +195,9 @@ def test_a_chain_ends_where_someone_else_changed_the_fact(
         await carried_out(gates[1], done)
         assert store.facts(room.alex.id) == before
         await carried_out(gates[2], done)
-        said = [text for text in await room.acted() if PLAIN not in text]
+        note = f"{FROM_BEFORE} Alles klar, geändert: {PLAIN}. "  # Of the first, which nobody heard.
+        said = [text.removeprefix(note) for text in await room.acted()]
+        said = [text for text in said if PLAIN not in text]
         if naming == "what is stored":
             # The third correction names what the second one never got to store.
             beside, *others = store.facts(room.alex.id)
@@ -294,7 +296,7 @@ def test_the_last_one_after_a_correction_is_the_corrected_fact_or_nothing(
         if order == "as said":
             for gate in (coffee, correction, request):
                 await carried_out(gate, done)
-            assert f"Soll ich «{PLAIN}» vergessen?" in await room.acted()
+            assert (await room.acted())[-1].endswith(f"Soll ich «{PLAIN}» vergessen?")
             assert room.facts(room.alex) == [PLAIN, PLAYS]
             await room.agree_to_forget(room.alex.id, PLAIN)
             assert room.facts(room.alex) == [PLAYS]

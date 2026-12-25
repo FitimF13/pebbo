@@ -7,6 +7,7 @@ conversation is over by then. Synthetic audio and scripted decisions, no model.
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 from typing import Any
 
@@ -34,7 +35,7 @@ from pebbo.tools import builtin_tools
 from pebbo.tools.memory import ALREADY_REPLACED, ASK_FIRST, NOTHING_FORGOTTEN, ONE_AT_A_TIME
 from pebbo.tools.registry import Consent, ToolContext
 from pebbo.voice import sentences
-from pebbo.voice.assistant import ActionAgent
+from pebbo.voice.assistant import FROM_BEFORE, ActionAgent
 from pebbo.voice.session import ConversationState
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
@@ -116,10 +117,15 @@ async def agree(room: Room, slow: Slow, fact: str, who: Person | None = None) ->
     return await room.acted()
 
 
+def without_note(said: list[str]) -> list[str]:
+    """What Pebbo says, without what it stored earlier while nobody heard it (decision 176)."""
+    return [re.sub(rf"^{FROM_BEFORE}(?: Hab ich mir gemerkt: [^.]+\.)+ ", "", text) for text in said]
+
+
 async def agree_in_the_end(room: Room, slow: Slow, fact: str) -> None:
     """The same if something else was said since. Pebbo may not have got to its question then, and asks
     once more before a yes counts."""
-    said = await agree(room, slow, fact)
+    said = without_note(await agree(room, slow, fact))
     if said == [f"{READ_AGAIN} Soll ich «{fact}» vergessen?"]:
         assert fact in room.facts(room.sara)
         said = await agree(room, slow, fact)
@@ -284,7 +290,7 @@ async def remember(room: Room, slow: Slow, who: int, fact: str) -> None:
     text = f"Merk dir bitte: {fact}."
     slow.scripts[text] = ([("remember", {"text": fact, "explicit": True})], None)
     await say(room, who, text)
-    await room.personal.wait_for_decisions()
+    await room.acted()  # Said to its end, so nothing of it is still to be told.
 
 
 async def decided(slow: Slow, event: threading.Event) -> None:
@@ -313,7 +319,10 @@ def test_what_is_still_being_remembered_never_costs_an_older_memory(
         last = await begin(room, slow, room.sara.id, FORGET_IT, forget(what))
         for event in (tea, last) if first == "remember" else (last, tea):
             await decided(slow, event)
-        said.extend(await room.acted())
+        noted = await room.acted()
+        said.extend(without_note(noted))
+        # The second sentence kept Pebbo from saying what the first one did.
+        assert (noted != said) is (first == "remember")
         if clear:
             assert said == ["Soll ich «Mag Tee» vergessen?"] and "Mag Tee" in room.facts(room.sara)
             said[:] = await agree(room, slow, "Mag Tee")

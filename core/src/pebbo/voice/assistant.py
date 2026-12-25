@@ -66,6 +66,7 @@ from pebbo.voice.persona import SYSTEM_PROMPT
 from pebbo.voice.sentences import begin
 from pebbo.voice.session import ConversationState, SpokenTurn, confirmed
 from pebbo.voice.summary import quotes_of, withdraw_if_asked
+from pebbo.voice.untold import untold_for
 
 CONTEXT_MARKER = "[Pebbo-Kontext]"
 # Transcripts are personal. They are logged only when the owner turns this on for troubleshooting.
@@ -145,6 +146,10 @@ NOT_FORGOTTEN_ANY_MORE = (
     "Vergessen habe ich nichts: Dafür bräuchte ich noch dein Ja, aber du hast dich schon verabschiedet. "
     "Sag es mir beim nächsten Mal noch einmal."
 )
+# Said before what took effect earlier without the person hearing so.
+FROM_BEFORE = "Von vorhin:"
+# What these tools did is said later if nobody heard it. A timer is heard by itself.
+_SAID_LATER = frozenset({"set_reminder", "remember", "forget"})
 # Tools that do something without a second look. What one of them did is not undone with the rest.
 _DONE_AT_ONCE = frozenset(
     {"start_timer", "cancel_timer", "set_reminder", "cancel_reminder", "remember", "forget"}
@@ -400,6 +405,8 @@ class ActionGate(FrameProcessor):
         # Called when a confirmation was played to its end, with whether nothing was said into it
         # that Pebbo failed to understand.
         self.on_heard: Callable[[bool], None] = lambda _clearly: None
+        # Called when it was played to its end, whatever was said into it.
+        self.on_played: Callable[[], None] = lambda: None
         # Whether nothing of an answer may be said (``HonestSpeech.drops_all``).
         self.drops_all: Callable[[str], bool] = lambda _answer: False
         self._turn = 0
@@ -454,6 +461,7 @@ class ActionGate(FrameProcessor):
         if turn != self._turn or not self._unheard_until:
             return
         self.played = True
+        self.on_played()
         if self._floor.open:
             self._later(self._heard_once_understood(turn, self._lost))
         else:
@@ -795,7 +803,11 @@ class ActionAgent:
         async def consent(action: str) -> Consent:
             return await self._consent(person, messages, action, context.stands)
 
-        context.consent = consent
+        async def second_thoughts(action: str, words: str) -> Consent:
+            since = [*messages, {"role": "user", "content": words}]
+            return await self._consent(person, since, action, context.stands)
+
+        context.consent, context.second_thoughts = consent, second_thoughts
         kept = not left_out
         mere_yes = only_agrees(context.utterance) and not asks_to_cancel(context.utterance)
         if asked is not None and mere_yes:
@@ -986,6 +998,7 @@ class PersonalContext(FrameProcessor):
         self._gate = gate
         if gate is not None:
             gate.on_heard = self._confirmation_heard
+            gate.on_played = self._confirmation_played
             if speech is not None:
                 gate.drops_all = speech.drops_all
         self._answer = answer
@@ -1008,6 +1021,8 @@ class PersonalContext(FrameProcessor):
         # speaking, and whether the last turn's tools acted.
         self._left_undone = ""
         self._acted = False
+        # What took effect and is being said, and to whom. Gone once it was played.
+        self._telling: tuple[Person, str] | None = None
         # Which part of the conversation each message in the context belongs to. Kept with the
         # message itself, so the number it is filed under stays its own.
         self._parts: dict[int, tuple[Any, _Part]] = {}
@@ -1057,10 +1072,10 @@ class PersonalContext(FrameProcessor):
         self._underway = True
         messages = user_messages(context)
         self._turn = messages[-1] if messages else None
-        spoken = None
+        spoken = said_now = None
         if self._turn is not None:
             if self._unfinished() and self._turn is not self._handled:
-                self._state.routines.cut_off()
+                said_now = self._state.routines.cut_off(str(self._turn["content"]), turn=True)
             # Before waiting: a voice or word heard from now on belongs to the next turn.
             spoken = self._state.begin_turn(self._turn)
         word_missing = self._floor is not None and self._floor.word_missing
@@ -1085,6 +1100,9 @@ class PersonalContext(FrameProcessor):
             self._part = _NOBODY if self._unsure else _GUESTS
             if self._speaker is not None:
                 self._part = (self._speaker.id, self._speaker.voice_epoch)
+            if said_now is not None and not self._unsure:
+                said_now.speaker = self._speaker.id if self._speaker is not None else 0
+            self._not_heard()
             self._note_what_pebbo_said()
             self._restore_interrupted_answer(context)
             just_heard = self._foreign.just_answered(context.get_messages())
@@ -1268,12 +1286,21 @@ class PersonalContext(FrameProcessor):
         else:
             talk.unheard()
 
-    def _cut_off(self, stop: bool) -> None:
+    def _confirmation_played(self) -> None:
+        self._telling = None
+
+    def _not_heard(self) -> None:
+        """What took effect was not said to its end, so the next answer to the person mentions it."""
+        if self._telling is not None:
+            untold_for(self._state.store).done(*self._telling)
+            self._telling = None
+
+    def _cut_off(self, stop: bool, text: str = "") -> None:
         """The person spoke again. The start strategy knows it before any frame arrives here."""
         if stop:
             self._stopped, self._left_undone = self._number, ""
         if self._unfinished():
-            self._state.routines.cut_off()
+            self._state.routines.cut_off(text, stop=stop)
             if self._gate is not None:
                 self._gate.drop()
 
@@ -1303,6 +1330,7 @@ class PersonalContext(FrameProcessor):
         # What Pebbo is still saying when the conversation ends is nobody's in the next one.
         self._said_in, self._answers = _NOBODY, None
         self._part_before, self._left_undone = _NOBODY, ""
+        self._not_heard()
         if self._gate is not None:
             self._gate.drop()
         self._state.reset()
@@ -1400,11 +1428,18 @@ class PersonalContext(FrameProcessor):
             )
         finally:
             say = confirmation(results)
+            done = confirmation([(name, r) for name, r in results if r.ok and name in _SAID_LATER])
             if turn == self._number:
                 self._acted = self._agent.acted(results)
                 note, self._left_undone = self._left_undone, ""
                 if note and not self._acted:
                     say = f"{say} {note}".strip()
+                if speaker is not None and self._gate is not None:
+                    if earlier := untold_for(self._state.store).take(speaker):
+                        say, done = f"{FROM_BEFORE} {earlier} {say}".strip(), f"{earlier} {done}".strip()
+                    self._telling = (speaker, done) if done else None
+            elif speaker is not None and done:
+                untold_for(self._state.store).done(speaker, done)
             undecided = any(result is UNDECIDED for _name, result in results)
             if_dropped = NOT_DONE if undecided else EMPTY_ANSWER
             if speaker is None or any(result.outcome == CUT_OFF_OUTCOME for _name, result in results):
@@ -1419,6 +1454,8 @@ class PersonalContext(FrameProcessor):
                 # Nobody hears what was just asked. Whoever spoke into it was counted as a cut
                 # when they did, so the turn they began is not cut off by this.
                 talk.unheard()
+                if turn == self._number:
+                    self._not_heard()
             if speaker is not None and not talk.ended:
                 await self._tell_left_undone(turn, speaker, results)
 

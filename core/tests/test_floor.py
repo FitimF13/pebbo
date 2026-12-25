@@ -29,7 +29,7 @@ from pebbo.store import Store
 from pebbo.tools.mcp import DONE
 from pebbo.tools.registry import LISTEN_FIRST, NOT_HEARD, ToolContext
 from pebbo.voice import assistant, backchannel, floor
-from pebbo.voice.assistant import LEFT_UNDONE, PARTLY_UNDONE, WORD_MISSING
+from pebbo.voice.assistant import FROM_BEFORE, LEFT_UNDONE, PARTLY_UNDONE, WORD_MISSING
 from pebbo.voice.backchannel import Utterance, classify
 from pebbo.voice.floor import Floor
 from pebbo.voice.session import ConversationState
@@ -620,7 +620,10 @@ def test_the_same_person_hears_that_only_a_part_was_left_undone(play: Play, done
         kept = [memory for memory in stage.store.all_memories() if memory.kind == "fact"]
         assert len(stage.state.timers.status()) + len(stage.store.reminders()) + len(kept) == 1
         assert stage.lit() == 0
-        assert stage.played[-1] == PARTLY_UNDONE and LEFT_UNDONE not in stage.played
+        assert LEFT_UNDONE not in " ".join(stage.played)
+        # Nobody heard what was stored, so that is said first. A timer is heard by itself.
+        assert stage.played[-1].endswith(PARTLY_UNDONE)
+        assert stage.played[-1].startswith(FROM_BEFORE) is (done is not TIMER)
 
     play(scene)
 

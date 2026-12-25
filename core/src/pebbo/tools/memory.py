@@ -675,6 +675,7 @@ def register_memory_tools(registry: ToolRegistry) -> None:
                 "required": ["text", "explicit"],
             },
             run=remember,
+            revocable="undoable",
         )
     )
     registry.register(
@@ -696,6 +697,7 @@ def register_memory_tools(registry: ToolRegistry) -> None:
                 "required": ["what"],
             },
             run=forget,
+            revocable="careful",
             unsure=_unsure_yes,
         )
     )

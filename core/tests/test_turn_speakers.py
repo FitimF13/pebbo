@@ -343,6 +343,8 @@ class Room:
             await self.gate.process_frame(frame, FrameDirection.DOWNSTREAM)
         await self.personal.wait_for_decisions()
         said = [frame.text for frame in self.frames if isinstance(frame, TTSSpeakFrame)]
+        if said:
+            self.gate.on_played()  # Nobody cut it off.
         self.frames.clear()
         return said
 

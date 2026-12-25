@@ -407,7 +407,7 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         kind = classify(text, spoken)
         logger.debug("Heard while busy: {}", kind.value)
         if kind in (Utterance.STOP, Utterance.CONTENT):
-            self._floor.cut(stop=kind is Utterance.STOP)
+            self._floor.cut(stop=kind is Utterance.STOP, text=text)
             await self._keep_words()
         elif not self._turn_has_words:
             if kind is Utterance.BACKCHANNEL and not BACKCHANNELS.union(spoken).issuperset(words(text)):

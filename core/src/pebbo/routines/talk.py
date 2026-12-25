@@ -59,6 +59,26 @@ def question_to_forget(fact: Memory, person_id: int) -> OpenQuestion:
 
 
 @dataclass
+class Said:
+    """What was said while Pebbo was still busy with an earlier sentence (decision 176)."""
+
+    # The number of the cut it was, see ``RoutineTalk.cuts``.
+    cut: int
+    # Empty for a mere stop, which gets no turn of its own.
+    text: str
+    # Whether it holds a stop word.
+    stop: bool
+    # Who surely said it, 0 for a guest. ``None`` while nobody knows.
+    speaker: int | None = None
+    # Whether it is a whole turn. Until its turn is handled, the pieces of a sentence stand alone.
+    turn: bool = False
+
+
+# How much of it is kept. A decision takes seconds.
+_KEPT = 20
+
+
+@dataclass
 class RoutineTalk:
     """Kept in the conversation state (``pebbo.voice.session.ConversationState``)."""
 
@@ -71,6 +91,8 @@ class RoutineTalk:
     refused: str = ""
     # Grows whenever Pebbo is cut off, so a yes still being thought about is no longer taken.
     cuts: int = 0
+    # What was said with these cuts, oldest first, as far as Pebbo understood it.
+    since: list[Said] = field(default_factory=list)
     # A voice conversation: a question can be answered only after :meth:`heard`.
     aloud: bool = False
     # The question that is still to be spoken.
@@ -125,10 +147,23 @@ class RoutineTalk:
             if self.unspoken is before:
                 self.unspoken = None
 
-    def cut_off(self) -> None:
-        """Someone spoke, or the conversation ended, before Pebbo had finished thinking and speaking."""
+    def cut_off(self, text: str = "", *, stop: bool = False, turn: bool = False) -> Said | None:
+        """Someone spoke, or the conversation ended, before Pebbo had finished thinking and speaking.
+
+        ``text`` is what they said, if it is known, ``stop`` whether it holds a stop word and ``turn``
+        whether it is all of their turn. It then takes the place of its pieces. Returns the entry, so
+        that who said it can be filled in.
+        """
         self.cuts += 1
         self.unheard()
+        if turn:
+            stop = stop or any(said.stop for said in self.since if said.text and not said.turn)
+            self.since = [said for said in self.since if said.turn or not said.text]
+        if not text and not stop:
+            return None
+        said = Said(self.cuts, text, stop, turn=turn)
+        self.since = [*self.since, said][-_KEPT:]
+        return said
 
     def spoke_of_something_else(self, *, asked: bool) -> None:
         """Pebbo says something else, which a bare yes may now be about.

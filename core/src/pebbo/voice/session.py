@@ -27,6 +27,7 @@ from pebbo.routines.talk import RoutineTalk
 from pebbo.store import Person, Store, VoiceClaim
 from pebbo.timers import LocalTimers
 from pebbo.voice.sentences import Sentence, carried_over
+from pebbo.voice.untold import untold_for
 from pebbo.voice.wake import only_a_call, words_of
 
 if TYPE_CHECKING:
@@ -350,7 +351,9 @@ class ConversationState:
             self._let_go(ended)
         if self.person is not None:
             self.person = people[self.person.id]
-        return {(person.id, person.voice_epoch) for person in people.values()}
+        valid = {(person.id, person.voice_epoch) for person in people.values()}
+        untold_for(self.store).keep_only(valid)
+        return valid
 
     def _let_go(self, ended: set[int]) -> None:
         for person_id in ended:
