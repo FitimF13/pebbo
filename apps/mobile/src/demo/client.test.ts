@@ -20,7 +20,7 @@ describe('the made-up Pebbo of the demo', () => {
     const [today, parcel, coffee] = strings.chat.suggestions;
     const { reminders, memories, answers } = strings.demo;
 
-    expect((await client.chat(today)).answer).toBe(answers.example(answers.open(`${reminders.water}, ${reminders.plants}`)));
+    expect((await client.chat(today)).answer).toBe(answers.example(answers.today(reminders.water)));
     expect((await client.chat(parcel)).actions).toEqual([answers.parcelDone]);
     expect((await client.chat(coffee)).actions).toEqual([answers.coffeeDone]);
 
@@ -71,10 +71,14 @@ describe('the made-up Pebbo of the demo', () => {
     expect(texts(await client.reminders())).toEqual(['Pflanzen giessen']);
   });
 
-  test('says so when nothing is open', async () => {
+  test('says what is on today, also when it is due, and not what comes tomorrow', async () => {
     const client = createDemoClient(() => en);
-    for (const { id } of await client.reminders()) await client.cancelReminder(id);
-    expect((await client.chat('what is on today')).answer).toBe('Example answer: You have no open reminders.');
+    const ask = async () => (await client.chat('what is on today')).answer;
+    vi.setSystemTime(START + FIRST_DUE_MS);
+    expect(await ask()).toBe('Example answer: On today: Drink a glass of water.');
+    await client.acknowledge((await client.notifications()).map(({ id }) => id));
+    expect(texts(await client.reminders())).toEqual(['Water the plants']);
+    expect(await ask()).toBe('Example answer: Nothing is on today.');
   });
 
   test('shows its entries in the language of the moment', async () => {

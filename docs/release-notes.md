@@ -43,7 +43,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - A native iOS and Android app (Expo): pair it with a code or the QR code from the control centre, chat with Pebbo by text with the same personality and tools, and see your reminders and memories. Due reminders wait in the app until you acknowledge them, also those from before the update that were not acknowledged yet. Update the phone app together with the core: an older app can no longer acknowledge reminders. The app speaks German and English, uses the platforms' own tab bar, headers and buttons, and works with screen readers, large text and reduced motion. It connects only to a Pebbo on the local network. See [phone app](phone.md).
 - The app can be tried without a Pebbo: a demo with made-up data that sends nothing, asks for no permission and is gone when you leave it. Its chat has a few prepared answers and no language model. See [trying the app without a Pebbo](phone.md#trying-the-app-without-a-pebbo).
-- The app no longer declares permissions it does not use: Face ID on iOS, and drawing over other apps and shared storage on Android.
+- The app no longer declares permissions it does not use: Face ID on iOS, and biometrics, drawing over other apps and shared storage on Android.
 
 ### Face and control centre
 

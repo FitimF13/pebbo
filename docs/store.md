@@ -4,7 +4,7 @@ What a store release of the [phone app](phone.md) needs (decisions 29 to 32, 92 
 
 - **Check before submitting** marks a store rule written down from memory and not looked up. Stores change their rules, so read the current one first.
 - **Owner** marks steps only the project owner can do: they need an account, a key, money or a decision about publishing.
-- `apps/mobile/src/store.test.ts` checks the length of the listing texts and that the permissions below match `app.json`.
+- `apps/mobile/src/store.test.ts` checks the length of the listing texts, that the question on iOS is quoted as the app asks it and is the only one in `app.json`, and that the list of [permissions switched off](#switched-off) is the one in `app.json`. It does not look into a built app.
 
 ## Listing texts
 
@@ -137,8 +137,8 @@ Pebbo is the companion app for a self-hosted assistant that runs on the user's o
 
 1. Open the app. It shows the pairing screen.
 2. Scroll down to "No Pebbo yet?" and tap "Try it without a Pebbo".
-3. Chat: tap one of the three examples and send it. The answers are prepared examples and marked as such. Any other message is answered with the note that no language model runs in the demo.
-4. Reminders: "Drink a glass of water" becomes due after about 15 seconds. It appears at the top of the chat and of the reminders. Tap "Got it". Cancel "Water the plants" with the bin.
+3. Chat: tap one of the three examples and send it. The answers are prepared examples and marked as such. Any other message is answered with the note that no language model runs in the demo. The demo answers in the language of the app. A real Pebbo answers in German for now.
+4. Reminders: about 15 seconds after the start, "Drink a glass of water" becomes due and appears in a card at the top of the chat and of the reminders. If the reminders are open at that moment, the list below the card still shows it too, until you pull the list down or come back to it. Tap "Got it" on the card. Cancel "Water the plants" with the bin.
 5. Memory: delete an entry with the bin.
 6. Settings: change the language, or leave the demo.
 7. "Leave demo" is at the bottom of every tab and returns to the pairing screen. Everything from the demo is then gone.
@@ -161,7 +161,22 @@ The question on iOS, from `apps/mobile/locales/`:
 - German: "Pebbo verbindet sich in deinem Heimnetz mit deinem Pebbo."
 - English: "Pebbo connects to your Pebbo on your home network."
 
-The app asks for no notifications, microphone, camera, location, contacts or photos. `app.json` switches off what the build tools would add although the app does not use it: the text for Face ID on iOS (`faceIDPermission`), and drawing over other apps and access to shared storage on Android (`blockedPermissions`). Debug builds on Android still have the permission to draw over other apps, for React Native's developer menu.
+The app asks for no notifications, microphone, camera, location, contacts or photos.
+
+### Switched off
+
+The build tools and packages bring these along, and the app uses none of them. `app.json` takes them out (`faceIDPermission`, `blockedPermissions`).
+
+| Platform | Permission | Brought by |
+| --- | --- | --- |
+| iOS | Question for Face ID (`NSFaceIDUsageDescription`) | expo-secure-store |
+| Android | `USE_BIOMETRIC`, `USE_FINGERPRINT` | `androidx.biometric`, a library of expo-secure-store |
+| Android | `READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE` | Expo's project template and expo-file-system, which is part of Expo |
+| Android | `SYSTEM_ALERT_WINDOW` (drawing over other apps) | Expo's project template |
+
+How far this is proven: the manifests of all installed packages were searched, and those for release builds declare nothing else. Libraries that Gradle downloads, such as `androidx.biometric`, are not installed with the packages, so their manifests could not be read. Only the merged manifest of a real release build shows the complete list, see [step 4 for Android](#android).
+
+Debug builds also declare `SYSTEM_ALERT_WINDOW` and `ACCESS_LOCAL_NETWORK`, from React Native's own debug manifest, to reach the development server. Release builds do not. According to the same sources, Android 17 (SDK 37) keeps apps away from the local network until this permission is granted. The app targets SDK 36 and does not ask for it. **Check before submitting:** whether a release build reaches a Pebbo on Android 17. If not, the app has to declare the permission and ask for it when pairing.
 
 ## Privacy and data use
 
@@ -203,19 +218,29 @@ Proposed answers for the forms. **Check before submitting:** the definitions of 
 | Icons inside the app | There: `apps/mobile/assets/icons/`, drawn for Pebbo |
 | Concept picture of Pebbo | There: `lieferung-fm/`. A template for the icon, not a picture of the app |
 
-**Check before submitting:** sizes and numbers of all images. Take the screenshots in the demo, in German and English: chat with an answer, reminders with one that is due, memory, settings. They then show synthetic data only, and the bar of the demo stays visible. Pictures of the tests on react-native-web are not screenshots of the app.
+**Check before submitting:** sizes and numbers of all images. Take the screenshots in the demo, in German and English: chat with an answer, reminders with one that is due, memory, settings. They then show synthetic data only, and the bar of the demo stays visible. The English pictures of the chat need a caption or a line in the listing that a real Pebbo answers in German for now, because the demo answers in English. Pictures of the tests on react-native-web are not screenshots of the app.
 
 ## Build and sign
 
 Neither an Android nor an iOS build of the app has been made yet. What is checked is that the bundles for both platforms can be exported offline, and that `pnpm native --platform android --no-install` generates the Android project offline.
 
-An installable Android build was not possible on the development PC without downloads (looked up on 2026-12-25). It has Java 17, NDK 27.1 and the Android SDK up to platform 36. Missing are Android SDK platform 37 with build tools 37.0.0, Gradle 9.4.1, version 9.2.1 of Android's Gradle plugin, and the Android libraries of React Native 0.88.1.
+An installable Android build needs these versions, which change with Expo and React Native:
+
+| Needed | Version | Set by |
+| --- | --- | --- |
+| Android SDK platform and build tools | 37 and 37.0.0 | `gradle/libs.versions.toml` in `react-native` |
+| NDK | 27.1.12297006 | The same file |
+| Android's Gradle plugin | 9.2.1 | The same file |
+| Java | 17 | `@react-native/gradle-plugin` |
+| Gradle | 9.4.1 | Expo's project template, in `gradle/wrapper/gradle-wrapper.properties` |
+| Android libraries, among them those of React Native | As the packages name them | Downloaded by Gradle |
 
 ### Before every build
 
 1. Start from a clean checkout of the release commit. Run `pnpm install --frozen-lockfile` and [`pnpm check`](development.md#checks).
 2. Set `version` in `apps/mobile/app.json`, and raise `ios.buildNumber` and `android.versionCode`, which are not set yet, for every upload.
 3. Compare the listing, the permissions and the data use on this page with the app.
+4. Once Pebbo answers in English ([issue 43](https://github.com/FitimF13/pebbo/issues/43)), take out that it answers in German for now: both descriptions, step 3 of the notes for the review and the English pictures on this page, and `demo.chat` in `en.ts` and `demo.languageHint` and `settings.languageHint` in both files of `apps/mobile/src/i18n/`.
 
 ### Android
 

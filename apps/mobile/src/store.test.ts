@@ -1,4 +1,4 @@
-/** The store listing in docs/store.md: within the stores' limits, and true about the permissions. */
+/** The store listing in docs/store.md: within the stores' limits, and in step with app.json. */
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import app from '../app.json';
@@ -46,11 +46,17 @@ test('the page quotes the question for the local network as the app asks it', ()
   expect(Object.keys(ios.infoPlist).filter((key) => key.endsWith('UsageDescription'))).toEqual(['NSLocalNetworkUsageDescription']);
 });
 
-test('permissions the app does not use stay switched off', () => {
+test('permissions the app does not use are switched off, and the page lists each of them', () => {
   expect(app.expo.plugins).toContainEqual(['expo-secure-store', { faceIDPermission: false }]);
-  expect(app.expo.android.blockedPermissions).toEqual([
-    'android.permission.READ_EXTERNAL_STORAGE',
-    'android.permission.SYSTEM_ALERT_WINDOW',
-    'android.permission.WRITE_EXTERNAL_STORAGE',
-  ]);
+  const blocked = [
+    'READ_EXTERNAL_STORAGE',
+    'SYSTEM_ALERT_WINDOW',
+    'USE_BIOMETRIC',
+    'USE_FINGERPRINT',
+    'WRITE_EXTERNAL_STORAGE',
+  ];
+  expect(app.expo.android.blockedPermissions).toEqual(blocked.map((name) => `android.permission.${name}`));
+  const table = page.slice(page.indexOf('### Switched off'), page.indexOf('## Privacy and data use'));
+  const listed = [...table.matchAll(/^\| Android \| (.+?) \|/gm)].flatMap(([, cell = '']) => cell.match(/[A-Z_]{4,}/g) ?? []);
+  expect(listed.sort()).toEqual(blocked);
 });

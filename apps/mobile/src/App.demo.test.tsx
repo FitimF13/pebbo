@@ -5,29 +5,29 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   announced,
   answerDialog,
+  button,
   CREDENTIALS,
   dialog,
   FakePebbo,
   later,
   memoryStore,
+  openTab,
   openUrl,
-  setInBackground,
-  startApp,
-  vibrations,
   type PhoneOptions,
+  QR,
+  setInBackground,
+  settle,
+  startApp,
+  type,
+  vibrations,
 } from './test/phone';
 import { de } from './i18n/de';
 import { en } from './i18n/en';
 import { POLL_MS } from './notifications';
 
-const button = (name: string) => screen.getByRole('button', { name });
-const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-const openTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${name}`) }));
 /** With the bar of the open tab. */
 const leaveDemo = (label = 'Demo beenden') => fireEvent.click(screen.getAllByRole('button', { name: label })[0]!);
-const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
 
-const QR = 'pebbo://pair?address=http://192.168.1.20:8100&code=042817';
 const READ = de.pairing.scanned;
 
 afterEach(() => vi.useRealTimers());
@@ -80,6 +80,20 @@ describe('looking around', () => {
     for (const text of [strings.settings.connected, strings.settings.check, strings.settings.unpair]) {
       expect(screen.queryByText(text)).toBeNull();
     }
+  });
+
+  test('keeps the examples at hand after the first message', async () => {
+    await startDemo();
+    await say('Hallo');
+    for (const suggestion of de.chat.suggestions) {
+      fireEvent.click(await screen.findByRole('button', { name: suggestion }));
+      expect(screen.getByLabelText<HTMLTextAreaElement>('Nachricht an Pebbo').value).toBe(suggestion);
+    }
+    cleanup();
+    await startApp();
+    await say('Hallo');
+    // A real Pebbo understands more than the examples, so they make room for the conversation.
+    expect(screen.queryByRole('button', { name: de.chat.suggestions[0] })).toBeNull();
   });
 
   test('uses no network, no stored access and no stored language, whatever is tapped', async () => {
@@ -224,6 +238,23 @@ describe('between the demo and a real Pebbo', () => {
     expect(screen.queryByText(de.demo.bar)).toBeNull();
   });
 
+  test('does not come back after a pairing that began in the same moment', async () => {
+    const { pebbo } = await startApp({ paired: false });
+    type('Adresse von Pebbo', '192.168.1.20');
+    type('Code', '042817');
+    act(() => {
+      button('Koppeln').click();
+      button(de.demo.start).click();
+    });
+    await screen.findByText('Hoi Sara!');
+    openTab('Einstellungen');
+    fireEvent.click(button('Entkoppeln'));
+    await answerDialog('Entkoppeln');
+    expect(await screen.findByText('Hoi! Ich bin Pebbo.')).toBeDefined();
+    expect(pebbo.calls).toContain('DELETE /me');
+    expect(screen.queryByText(de.demo.bar)).toBeNull();
+  });
+
   test.each([
     ['answer', () => Response.json({ answer: 'Zu spät', emotion: 'happy', actions: [] })],
     ['refusal', () => new Response('{}', { status: 401 })],
@@ -239,6 +270,7 @@ describe('between the demo and a real Pebbo', () => {
     await answerDialog('Entkoppeln');
     fireEvent.click(await screen.findByRole('button', { name: de.demo.start }));
     await screen.findByText('Hoi Testperson!');
+    await waitFor(() => expect(announced.at(-1)).toBe(de.demo.started));
     const before = { said: [...announced], vibrated: [...vibrations], calls: [...pebbo.calls] };
     await late.arrive(reply());
     await settle();
@@ -260,9 +292,11 @@ describe('what is said on the way back to pairing', () => {
     fireEvent.click(button('Entkoppeln'));
     await answerDialog('Entkoppeln');
     await screen.findByText('Hoi! Ich bin Pebbo.');
+    await settle();
     expect(announced).toEqual([de.settings.unpaired]);
     fireEvent.click(button(de.demo.start));
     await screen.findByText('Hoi Testperson!');
+    await waitFor(() => expect(announced.at(-1)).toBe(de.demo.started));
     leaveDemo();
     await settle();
     expect(announced).toEqual([de.settings.unpaired, de.demo.started, de.demo.left]);
@@ -271,7 +305,7 @@ describe('what is said on the way back to pairing', () => {
   test.each([
     ['the phone was removed', 401, de.notices.removed],
     ['Pebbo did not hear of it', 500, de.notices.unpairedHereOnly],
-  ])('when %s: the reason, once, and not again after the demo', async (_, status, reason) => {
+  ])('when %s: the reason, once, and after the demo it is only shown', async (_, status, reason) => {
     const { pebbo } = await startApp();
     openTab('Einstellungen');
     await screen.findByLabelText('Status: Verbunden');
@@ -282,11 +316,15 @@ describe('what is said on the way back to pairing', () => {
       await answerDialog('Entkoppeln');
     }
     expect((await screen.findByRole('alert')).textContent).toBe(reason);
+    await settle();
     expect(announced).toEqual([reason]);
     fireEvent.click(button(de.demo.start));
     await screen.findByText('Hoi Testperson!');
+    await waitFor(() => expect(announced.at(-1)).toBe(de.demo.started));
     leaveDemo();
     await settle();
+    // Still there to read, because it can say what is left to do.
+    expect(screen.getByRole('alert').textContent).toBe(reason);
     expect(announced).toEqual([reason, de.demo.started, de.demo.left]);
   });
 });

@@ -60,7 +60,7 @@ function DemoSession({ leave }: { leave(): void }) {
 
   const session = useMemo<Session>(
     () => ({
-      person: { name: demo.person, role: 'adult' },
+      person: { name: demo.person },
       client,
       active,
       announce: say,

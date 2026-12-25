@@ -110,8 +110,8 @@ function Main({ services }: { services: Services }) {
   }, []);
 
   const startDemo = useCallback(() => {
-    // Read by now. It would be said again on the way back.
-    setNotice(undefined);
+    // It is still true afterwards, but has been said by now.
+    setNotice((current) => current && { ...current, said: true });
     setDemo(true);
   }, []);
 
@@ -139,6 +139,8 @@ function Main({ services }: { services: Services }) {
         onPaired={(paired) => {
           setTarget(undefined);
           setNotice(undefined);
+          // Someone can tap both in the same moment. The pairing counts.
+          setDemo(false);
           setCredentials(paired);
         }}
       />
@@ -181,6 +183,7 @@ function Paired({
       },
       pairing: {
         address,
+        role: credentials.person.role,
         phoneName: credentials.phoneName,
         version: async () => (await client.me()).version,
         unpair: async () => {

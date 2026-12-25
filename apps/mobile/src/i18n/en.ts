@@ -87,7 +87,7 @@ export const en: Strings = {
     bar: 'Demo with made-up data',
     leave: 'Leave demo',
     person: 'Test person',
-    chat: 'Tap an example and send it. You get a prepared answer, because no language model runs in the demo.',
+    chat: 'Tap an example and send it. You get a prepared answer, because no language model runs in the demo. A real Pebbo answers in German for now.',
     about: 'About this demo',
     aboutData:
       'All entries and answers are made up. The demo is not connected to any Pebbo and sends nothing. What you change here is gone as soon as you leave it or close the app.',
@@ -97,8 +97,8 @@ export const en: Strings = {
     memories: { tea: 'Likes peppermint tea', birds: 'Enjoys watching birds', coffee: 'Takes coffee without sugar' },
     answers: {
       example: (answer) => `Example answer: ${answer}`,
-      open: (tasks) => `Your open reminders: ${tasks}.`,
-      nothingOpen: 'You have no open reminders.',
+      today: (tasks) => `On today: ${tasks}.`,
+      nothingToday: 'Nothing is on today.',
       parcel: 'Sure, will do.',
       parcelDone: 'I will remind you tomorrow at 8: parcel.',
       parcelKnown: 'I already have that reminder.',

@@ -72,6 +72,23 @@ export function ChatScreen() {
     void send(myMessage(message.text));
   }
 
+  const suggestions = (
+    <View style={styles.suggestions}>
+      {strings.chat.suggestions.map((suggestion) => (
+        <NativeButton
+          key={suggestion}
+          kind="quiet"
+          wide
+          label={suggestion}
+          onPress={() => {
+            setText(suggestion);
+            input.current?.focus();
+          }}
+        />
+      ))}
+    </View>
+  );
+
   const status = thinking
     ? strings.chat.thinking
     : reachable
@@ -105,22 +122,11 @@ export function ChatScreen() {
             <View style={styles.empty}>
               <Face expression={expression} size={150} />
               <Muted centred>{demo ? strings.demo.chat : strings.chat.empty}</Muted>
-              <View style={styles.suggestions}>
-                {strings.chat.suggestions.map((suggestion) => (
-                  <NativeButton
-                    key={suggestion}
-                    kind="quiet"
-                    wide
-                    label={suggestion}
-                    onPress={() => {
-                      setText(suggestion);
-                      input.current?.focus();
-                    }}
-                  />
-                ))}
-              </View>
+              {suggestions}
             </View>
           }
+          // The demo answers nothing else, so there they stay.
+          {...(demo && messages.length > 0 ? { ListFooterComponent: suggestions } : {})}
           renderItem={({ item }) => <Bubble message={item} onResend={thinking ? undefined : () => resend(item)} />}
         />
 

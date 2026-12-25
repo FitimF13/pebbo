@@ -2,7 +2,7 @@
 
 The phone app is the daily companion to Pebbo (decision 42): chat with Pebbo, see and cancel your reminders, see and delete what Pebbo knows about you, and get due reminders while the app is open. It is a native iOS and Android app built with Expo and React Native (decision 29) in [`apps/mobile`](../apps/mobile). Everything else stays in the web control centre.
 
-Without a Pebbo, the app can be tried in a [demo](#trying-the-app-without-a-pebbo). This is the first part of phase 4 of the [roadmap](roadmap.md). The app speaks German and English and uses the platforms' own tab bar, headers and buttons (decision 102). It works on the home network without any external account. Push notifications, the relay for use away from home and the App Store release are still open, see [what is still open](#what-is-still-open).
+This is the first part of phase 4 of the [roadmap](roadmap.md). The app speaks German and English and uses the platforms' own tab bar, headers and buttons (decision 102). It works on the home network without any external account. Push notifications, the relay for use away from home and the App Store release are still open, see [what is still open](#what-is-still-open). Without a Pebbo, the app can be tried in a [demo](#trying-the-app-without-a-pebbo).
 
 ## Pairing a phone
 
@@ -38,11 +38,11 @@ How it works:
 
 **Ohne Pebbo ausprobieren** (**Try it without a Pebbo**) below the pairing form opens a demo with made-up data (decision 162). It is there for curious people and for [store reviews](store.md#notes-for-the-review).
 
-- **What it shows:** chat, reminders, memory and settings. The three suggestions in the chat have prepared answers, marked as examples: one lists the open reminders, one adds a reminder and one a memory. To anything else the chat says that no language model runs in the demo. A first reminder becomes due after a few seconds, to be acknowledged with **Gesehen** (**Got it**).
-- **What it leaves alone:** it sends nothing, asks for no permission and uses neither the stored pairing nor the stored language. Only a phone without a pairing is offered the demo.
+- **What it shows:** chat, reminders, memory and settings. The three suggestions in the chat have prepared answers, marked as examples: one says what is on today, one adds a reminder and one a memory. They stay at hand below the conversation. To anything else the chat says that no language model runs in the demo. A first reminder becomes due about 15 seconds after the start, to be acknowledged with **Gesehen** (**Got it**).
+- **What it leaves alone:** it sends nothing, asks for no permission and uses neither the stored pairing nor the stored language. The demo is offered on the pairing screen: to a phone without a pairing, and also when the phone's secure storage cannot be read. In that case a pairing may still be stored, and the demo leaves it as it is.
 - **Leaving:** a bar at the bottom of every tab says that the data is made up and has **Demo beenden** (**Leave demo**). The settings have it too. A scanned pairing code also ends the demo and leads to pairing. A code that cannot be used does the same and says why.
 - **Afterwards** everything from the demo is gone, also a language chosen in it. It does not survive a restart of the app.
-- **Screen readers** hear that the demo has started, that nothing in it is real and where to leave it, and that it has ended. After a pairing code they hear only what became of the code, so that two sentences do not interrupt each other. Why the phone was unpaired is not said again after a visit to the demo.
+- **Screen readers** hear that the demo has started, that nothing in it is real and where to leave it, and that it has ended. After a pairing code they hear only what became of the code, so that two sentences do not interrupt each other. Why the phone is back at pairing still stands there after a visit to the demo, but is not said again.
 
 ### Languages
 
@@ -260,7 +260,7 @@ Also not in this first version: talking to Pebbo by voice in the app, a screen f
   - The whole app on react-native-web with a synthetic Pebbo (`App.test.tsx`): pairing, switching the language, chat, reminders, memories, settings and signing out, with their empty, error and offline states and what a screen reader is told. The stand-in for the native buttons must take a tap as soon as it looks free. A `Pressable` of react-native-web does not, because it learns about `disabled` only in an effect after the render, and tests then fail on a busy computer. `onceShown` in `test/phone.tsx` acts in exactly that moment.
   - Late answers (`App.late.test.tsx`), held back until the test releases them: a change of language in both directions, another tab, the background, unpairing, also when it fails, removal, a new pairing and a QR code scanned during an attempt, with what is shown, what a screen reader is told and how the phone vibrates.
   - The demo (`App.demo.test.tsx`, `demo/client.test.ts`): what it says on every tab, that it makes no request and uses no store, leaving, a restart, pairing codes during it, late answers of an earlier pairing, and what is said on the way back to pairing after signing out and after a removal.
-  - The [store listing](store.md) (`store.test.ts`): the length of its texts, and the permissions in `app.json`.
+  - The [store listing](store.md) (`store.test.ts`): the length of its texts, the question for the local network, and that the permissions switched off in `app.json` are those the page lists.
   - What the native buttons hand to SwiftUI and Compose (`NativeButton.test.tsx`), with stand-ins for the native views.
   - The API client, stored credentials, the choice of language, dates, complete texts in both languages and the contrast of the colours.
 - Contracts (`packages/contracts/src/phone.test.ts`): the pairing link and which addresses count as local.
@@ -270,7 +270,7 @@ Also not in this first version: talking to Pebbo by voice in the app, a screen f
 
 The tests do not compile or run any native view. The native tab bar, headers, buttons and language switch have not been built and checked on a device or simulator yet. Before a release, go through this list with synthetic data on one iPhone and one Android phone, in German and in English:
 
-1. Pair with the QR code from the camera app and with a typed address. Allow access to the local network; the question appears in the phone's language.
+1. Pair with the QR code from the camera app and with a typed address. Allow access to the local network; the question appears in the phone's language. On Android 17, check that a release build reaches Pebbo at all ([why](store.md#switched-off)).
 2. All four tabs: the bar and the headers look like the platform's own, content scrolls clear of both, and the badge shows a due reminder.
 3. Chat with the keyboard open: the input stays visible, there is no gap above the keyboard, and Return sends.
 4. Turn off Wi-Fi: every tab says so, and works again afterwards.

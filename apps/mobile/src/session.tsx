@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext } from 'react';
-import type { PersonInfo } from '@pebbo/contracts';
+import type { PersonInfo, Role } from '@pebbo/contracts';
 import type { DataClient } from './api/client';
 import type { ErrorCode } from './errors';
 import { useLatestStrings } from './i18n';
@@ -7,6 +7,7 @@ import { useLatestStrings } from './i18n';
 /** The pairing of this phone, for the settings. */
 export interface Pairing {
   address: string;
+  role: Role;
   phoneName: string;
   /** Ask the core for its version, which also shows that it can be reached. */
   version(): Promise<string>;
@@ -22,7 +23,7 @@ export type Session = SharedSession &
   ({ pairing: Pairing; demo?: undefined } | { demo: { leave(): void }; pairing?: undefined });
 
 interface SharedSession {
-  person: Pick<PersonInfo, 'name' | 'role'>;
+  person: Pick<PersonInfo, 'name'>;
   client: DataClient;
   /** Whether the session still holds. False once this phone was removed, and while it is being unpaired. */
   active(): boolean;

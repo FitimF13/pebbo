@@ -20,6 +20,8 @@ export type NoticeReason = keyof Strings['notices'];
 /** An object, so the same reason given again is also said again. */
 export interface PairingNotice {
   reason: NoticeReason;
+  /** The screen reader has said it before, so it is only shown. */
+  said?: boolean;
 }
 
 interface Props {
@@ -57,7 +59,7 @@ export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }
   }, [target, latest]);
 
   useEffect(() => {
-    if (notice) announce(latest.current.notices[notice.reason]);
+    if (notice && !notice.said) announce(latest.current.notices[notice.reason]);
   }, [notice, latest]);
 
   const ready = address.trim() !== '' && code.length === 6 && !busy;

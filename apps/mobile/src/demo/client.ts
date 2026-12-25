@@ -23,7 +23,10 @@ interface Memory {
 }
 
 const PERSON_ID = 0;
-/** Soon enough that someone looking around sees a reminder become due. */
+/**
+ * Soon enough that someone looking around sees a reminder become due. The app asks every 15 seconds
+ * (`POLL_MS`), so it appears with the second question, about 15 seconds after the start.
+ */
 export const FIRST_DUE_MS = 10_000;
 
 /** Tomorrow at a full hour on the phone's own clock, in milliseconds. */
@@ -50,6 +53,7 @@ export function createDemoClient(strings: () => Strings): DataClient {
   ];
 
   const isDue = ({ dueAt }: Reminder) => dueAt <= Date.now();
+  const today = () => reminders.filter(({ dueAt }) => dueAt < tomorrowAt(0));
   const open = () => reminders.filter((reminder) => !isDue(reminder)).sort((a, b) => a.dueAt - b.dueAt);
   const shown = ({ id, text, dueAt }: Reminder) => ({
     id,
@@ -58,29 +62,29 @@ export function createDemoClient(strings: () => Strings): DataClient {
     due_text: '',
   });
 
-  function example(answer: string, emotion: string, ...actions: string[]): ChatResponse {
-    return { answer: strings().demo.answers.example(answer), emotion, actions };
+  function example(answer: string, ...actions: string[]): ChatResponse {
+    return { answer: strings().demo.answers.example(answer), emotion: 'happy', actions };
   }
 
   function chat(message: string): ChatResponse {
     const { chat: texts, demo } = strings();
     const { answers } = demo;
-    const [today, parcel, coffee] = texts.suggestions;
+    const [agenda, parcel, coffee] = texts.suggestions;
     switch (plain(message)) {
-      case plain(today): {
-        const tasks = open().map((reminder) => demo.reminders[reminder.text]);
-        return example(tasks.length > 0 ? answers.open(tasks.join(', ')) : answers.nothingOpen, 'happy');
+      case plain(agenda): {
+        const tasks = today().map((reminder) => demo.reminders[reminder.text]);
+        return example(tasks.length > 0 ? answers.today(tasks.join(', ')) : answers.nothingToday);
       }
       case plain(parcel):
-        if (open().some(({ text }) => text === 'parcel')) return example(answers.parcelKnown, 'happy');
+        if (open().some(({ text }) => text === 'parcel')) return example(answers.parcelKnown);
         reminders = [...reminders, { id: nextId(), text: 'parcel', dueAt: tomorrowAt(8) }];
-        return example(answers.parcel, 'happy', answers.parcelDone);
+        return example(answers.parcel, answers.parcelDone);
       case plain(coffee):
-        if (memories.some(({ text }) => text === 'coffee')) return example(answers.coffeeKnown, 'happy');
+        if (memories.some(({ text }) => text === 'coffee')) return example(answers.coffeeKnown);
         memories = [...memories, { id: nextId(), text: 'coffee', kind: 'preference', source: 'told' }];
-        return example(answers.coffee, 'happy', answers.coffeeDone);
+        return example(answers.coffee, answers.coffeeDone);
       default:
-        return { answer: answers.other(today, parcel, coffee), emotion: 'embarrassed', actions: [] };
+        return { answer: answers.other(agenda, parcel, coffee), emotion: 'embarrassed', actions: [] };
     }
   }
 

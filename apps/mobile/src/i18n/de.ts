@@ -100,8 +100,8 @@ export const de = {
     memories: { tea: 'Mag Pfefferminztee', birds: 'Beobachtet gern Vögel', coffee: 'Trinkt Kaffee ohne Zucker' },
     answers: {
       example: (answer: string) => `Beispielantwort: ${answer}`,
-      open: (tasks: string) => `Deine offenen Erinnerungen: ${tasks}.`,
-      nothingOpen: 'Du hast keine offenen Erinnerungen.',
+      today: (tasks: string) => `Heute steht an: ${tasks}.`,
+      nothingToday: 'Heute steht nichts an.',
       parcel: 'Klar, mach ich.',
       parcelDone: 'Ich erinnere dich morgen um 8 Uhr: Paket.',
       parcelKnown: 'Die Erinnerung habe ich schon.',

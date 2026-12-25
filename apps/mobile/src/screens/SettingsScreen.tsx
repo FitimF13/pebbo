@@ -86,7 +86,7 @@ function PhoneAndConnection({ pairing }: { pairing: Pairing }) {
     <>
       <SectionTitle>{texts.phone}</SectionTitle>
       <Card>
-        <Row label={texts.person} value={`${person.name} (${strings.roles[person.role]})`} />
+        <Row label={texts.person} value={`${person.name} (${strings.roles[pairing.role]})`} />
         <Row label={texts.name} value={pairing.phoneName} />
       </Card>
 
