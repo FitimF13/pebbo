@@ -42,6 +42,8 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 ### Phone
 
 - A native iOS and Android app (Expo): pair it with a code or the QR code from the control centre, chat with Pebbo by text with the same personality and tools, and see your reminders and memories. Due reminders wait in the app until you acknowledge them, also those from before the update that were not acknowledged yet. Update the phone app together with the core: an older app can no longer acknowledge reminders. The app speaks German and English, uses the platforms' own tab bar, headers and buttons, and works with screen readers, large text and reduced motion. It connects only to a Pebbo on the local network. See [phone app](phone.md).
+- The app can be tried without a Pebbo: a demo with made-up data that sends nothing, asks for no permission and is gone when you leave it. Its chat has a few prepared answers and no language model. See [trying the app without a Pebbo](phone.md#trying-the-app-without-a-pebbo).
+- The app no longer declares permissions it does not use: Face ID on iOS, and drawing over other apps and shared storage on Android.
 
 ### Face and control centre
 
@@ -77,7 +79,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 - The key for the stored credentials is protected by the access rights of its file only. `pebbo secrets migrate` cannot remove earlier values from backups made before it, or from places of the disk the database once used, and it does not look for remains of credentials that were all removed before it ran, see [stored credentials](running.md#after-updating-from-an-earlier-version).
 - A backup is restored on the command line only, and moving an instance to another computer this way has been tested with made-up instances only. Models, other services such as Home Assistant and `PEBBO_*` variables are not in it.
 - A handoff that was not confirmed cannot be sent again. An invitation code for another instance is no longer shown after leaving the section.
-- The iOS app store submission follows later. The phone app works only on the home network and has no push notifications yet. Its native tab bar, headers and buttons are not yet checked on a device, and Pebbo's own answers are German in both languages of the app.
+- The iOS app store submission follows later; the texts and the open steps, such as an app icon, are in the [release checklist](store.md). The phone app works only on the home network and has no push notifications yet. Its native tab bar, headers and buttons are not yet checked on a device, and Pebbo's own answers are German in both languages of the app.
 - Approvals can be decided only through the API so far. The control centre and the phone app have no screens for them, and nobody is notified about a waiting request, so a held action does not run in daily use.
 - Pebbo cannot see what a Home Assistant script or a tool of another server does. A rule for such a tool holds for its name, description and parameters, not for its content. A relay listed as a switch counts as a switch, whatever is wired to it.
 - Home Assistant, the routines and ICS subscriptions are tested against local fakes only, not yet against a real Home Assistant or a real calendar feed. Device-state triggers for routines are not yet connected to Home Assistant.
