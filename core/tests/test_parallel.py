@@ -349,6 +349,21 @@ def test_after_workers():
     assert code == 0 and "9 passed" in output, output
 
 
+def test_a_worker_may_take_its_time_to_exit(tmp_path: Path) -> None:
+    """A process that ran many tests needs a while to free its memory. xdist's limit is one second here."""
+    slowly = """
+import time
+
+from xdist.workermanage import NodeManager
+
+NodeManager.EXIT_TIMEOUT = 1
+if os.environ.get("PYTEST_XDIST_WORKER") == "gw0":
+    atexit.register(time.sleep, 3)
+"""
+    code, output = run(tmp_path, f"{RULES}\n{slowly}", MANY.format(body="pass"), "-n", "2")
+    assert code == 0 and "8 passed" in output and "incomplete run" not in output, output
+
+
 @pytest.mark.parametrize("arguments", [("-n", "4"), ("-n", "2", "--dist", "each")])
 def test_the_rules_apply_to_the_normal_command(arguments: tuple[str, ...]) -> None:
     # As in "pnpm check": in core/, without a path. It is refused before a worker starts.
