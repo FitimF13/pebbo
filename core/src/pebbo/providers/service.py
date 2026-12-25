@@ -19,7 +19,6 @@ import json
 import ssl
 import threading
 import time
-import weakref
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -380,21 +379,21 @@ def _result(work: asyncio.Future[str]) -> tuple[str, Outcome, int | None]:
     return "", "timeout" if isinstance(error, TimeoutError) else "error", None
 
 
-_instances: weakref.WeakKeyDictionary[Store, Providers] = weakref.WeakKeyDictionary()
+_SERVICE = "providers"
 _instances_lock = threading.Lock()
 
 
 def providers_for(store: Store) -> Providers:
     """The providers of the instance that owns this database, shared by everyone who asks."""
     with _instances_lock:
-        providers = _instances.get(store)
-        if providers is None:
-            providers = _instances[store] = Providers(store)
+        providers = store.services.get(_SERVICE)
+        if not isinstance(providers, Providers):
+            providers = store.services[_SERVICE] = Providers(store)
         return providers
 
 
 def use_providers(store: Store, providers: Providers) -> Providers:
     """Make ``providers`` the ones of this database, for example with a stand-in for the network."""
     with _instances_lock:
-        _instances[store] = providers
+        store.services[_SERVICE] = providers
     return providers

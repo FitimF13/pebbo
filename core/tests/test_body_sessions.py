@@ -1681,8 +1681,13 @@ def test_a_routine_needs_the_session_for_its_yes_and_no_session_to_run(
         home.tool, home.arguments, home.wait_at = "confirm_routine", {}, "decision"
         await home.ask("Ja, speichere sie.")
         await until(home.reached.is_set)
+        [speaker] = home.scheduler._speakers
         await end(home, device, line, ending)
         outcome = {"never": "active", "noticed by nobody": "revoked"}.get(ending, "cut off")
+        if outcome == "cut off":
+            # The session ends at once, its conversation a moment later. Until then the yes would be
+            # refused as revoked, as when nobody notices the end.
+            await until(lambda: speaker not in home.scheduler._speakers)
         assert f"Actions: confirm_routine ({outcome})" in await noted_actions(home)
         [routine] = book.routines()
         assert routine.status == ("active" if ending == "never" else "draft")
