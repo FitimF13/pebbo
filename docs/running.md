@@ -97,7 +97,7 @@ The physical Pebbo (an ESP32-S3-BOX-3 in a printed case) connects to the running
 
 ## The phone app
 
-Start the core with `PEBBO_HOST=0.0.0.0`, open the control centre, go to **Geräte** and create a code for a person under **Handys**. Scan the QR code with the phone's camera to open the Pebbo app, or type the address and the code in the app. The phone then chats with Pebbo as that person and shows their reminders and memories. Building and installing the app is described in [phone app](phone.md#building-the-app).
+Start the core with `PEBBO_HOST=0.0.0.0`, open the control centre, go to **Geräte** and create a code for a person under **Handys**. Scan the QR code with the phone's camera to open the Pebbo app, or type the address and the code in the app. The control centre shows how long the code is valid and says why when it is over. Restarting the core ends every open code, see [when a code ends](phone.md#when-a-code-ends). The phone then chats with Pebbo as that person and shows their reminders and memories. Building and installing the app is described in [phone app](phone.md#building-the-app).
 
 ## Stored credentials and their key
 

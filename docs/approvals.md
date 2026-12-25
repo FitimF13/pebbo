@@ -64,13 +64,13 @@ Rules are set in the control centre API. They are part of the owner's settings a
 ## Who approves
 
 - With `owner`, the owner approves: on their paired phone, or in the control centre.
-- With `confirm`, the person who asked confirms on their own paired phone, if they are the owner or an adult and the call uses their own permissions. Otherwise the owner approves: for children and colleagues, for someone without a paired phone, and for a call that runs with someone else's permissions.
+- With `confirm`, the person who asked confirms on their own paired phone, if they are the owner or an adult and the call uses their own permissions. Otherwise the owner approves: for children and colleagues, for someone without a paired phone that has [confirmed its pairing](phone.md#when-the-connection-breaks-off-while-pairing), and for a call that runs with someone else's permissions.
 - Only the person the request was meant for can approve it. The owner cannot confirm for an adult, but can turn the request down.
 - The person who asked, the intended approver and the owner can each end a waiting request. When the person who asked does it, the request counts as withdrawn, or as turned down if they were also the one to approve it.
 - Without an owner nobody can approve, and the call is refused.
 - A person can have five requests waiting. Further ones are refused until some are decided. Held steps of a routine count for the person who taught it.
 
-An approval belongs to a person, not to one of their phones: any phone paired for the approver can decide, also one paired after the request was made. The phone a decision comes from must be paired at the moment the decision takes effect.
+An approval belongs to a person, not to one of their phones: any phone paired for the approver can decide, also one paired after the request was made. The phone a decision comes from must be paired at the moment the decision takes effect. If a request went to the owner because the person who asked had no phone to confirm on, and such a phone is paired and confirmed while the request waits, the owner's yes is refused and nothing runs. The person asks again and then confirms it themselves.
 
 What a person told one of Pebbo's own tools, such as the text of a reminder, is shown only to that person. If the owner made a rule that holds such a tool, the owner decides whether it runs without reading what it was given.
 

@@ -17,7 +17,14 @@ export type ErrorCode =
   /** The core is older than this app and does not have what was asked for. */
   | 'outdated'
   | 'failed'
+  /** The core did not take the code. It does not say why, so that nobody can find out about codes. */
   | 'code'
+  /** No answer to the code. Without it the phone has no access, whatever became of the code. */
+  | 'pairingLost'
+  /** The phone has its access, but the core did not answer the request that confirms it. */
+  | 'pairingUnconfirmed'
+  /** The core dropped the pairing before the phone confirmed it. */
+  | 'pairingEnded'
   | 'codeFormat'
   | 'addressEmpty'
   | 'addressInvalid'

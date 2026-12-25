@@ -89,6 +89,8 @@ export async function pair(fetchImpl: Fetch, address: string, code: string, name
     return await call<PairResponse>(fetchImpl, `${address}/api/app/pair`, json('POST', { code, name }));
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) throw new ApiError('code', 404);
+    // No usable answer, for example because the connection broke off after the core took the code.
+    if (error instanceof ApiError && error.status === 0) throw new ApiError('pairingLost', 0);
     throw error;
   }
 }
