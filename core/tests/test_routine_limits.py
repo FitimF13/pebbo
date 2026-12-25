@@ -302,6 +302,10 @@ EXCEPTIONS: list[dict[str, Any]] = [
     {"note": "Kein Licht an Feiertagen"},
     {"note": "Do not run on holidays"},
     {"note": "nicht Weihnachten-Neujahr"},
+    {"note": "nicht-feiertage"},
+    {"note": "kein-licht-an-feiertagen"},
+    {"note": "kein-wecker-im-urlaub"},
+    {"note": "kein-wecker-wenn-ferien"},
     {"note": "nur Juni-August"},
     {"note": "nicht im Jan."},
     {"note": "only in May"},
@@ -400,8 +404,12 @@ def test_an_interval_or_exception_is_named_wherever_the_model_puts_it(
         ({"trigger": MONDAY, "not_possible": "May to Aug"}, NO_EXCEPTION),
         ({"trigger": MONDAY, "not_possible": "May - Aug"}, NO_EXCEPTION),
         ({"trigger": MONDAY, "not_possible": "Oct-May"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "Oct-May only"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "only Oct to May evenings"}, NO_EXCEPTION),
         ({"trigger": MONDAY, "not_possible": "nur an Sommer-Abenden"}, NO_EXCEPTION),
         ({"trigger": MONDAY, "name": "Jeden zweiten Montag-Abend lüften"}, NO_INTERVAL),
+        ({"trigger": MONDAY, "name": "Storen hoch ausser am Kar-Freitag"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "only from Sept-May"}, NO_EXCEPTION),
         ({"trigger": MONDAY, "not_possible": "monthly runs"}, NO_INTERVAL),
         (
             {

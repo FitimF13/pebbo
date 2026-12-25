@@ -7,8 +7,8 @@ The words of the calendar are lists. What makes a limit of them is the form: "ni
 "bis ...". A field that merely mentions one is ordinary text: "Licht für die Feiertage" limits nothing.
 
 The patterns see folded text: small letters, no umlauts, and spaces for underscores and hyphens. Only
-"14-täglich" and compounds of the calendar such as "August-Ordner" become one word, the latter not where a
-text can only say when. The month "May" becomes "mai".
+"14-täglich" and compounds of the calendar such as "August-Ordner" become one word, the latter not in
+``not_possible``, triggers and conditions, where the mere word is enough. The month "May" becomes "mai".
 """
 
 from __future__ import annotations
@@ -167,7 +167,7 @@ _LENGTH = re.compile(
 
 _FREE_DAY = (
     r"(?:\w*(?:ferien|feiertag|urlaub|brueckentag)(?:s|en?|tage?n?|zeit|wochen?)?"
-    r"|weihnacht(?:en|stage?n?)|heilig ?abend|silvester|neujahr(?:stage?n?)?|karfreitag"
+    r"|weihnacht(?:en|stage?n?)|heilig ?abend|silvester|neujahr(?:stage?n?)?|kar ?freitag"
     r"|christi himmelfahrt|(?<=\ban )auffahrt|(?:oster|pfingst)(?:n|en| ?(?:sonntag|montag|tage?n?))"
     r"|holidays?|vacations?|christmas|easter|new year)\b"
 )
@@ -190,6 +190,8 @@ _MAY = re.compile(
     rf"|{_MONTH} (?:and|to)|(?<![:.]){_DAY_NUMBER}{_DAY_ENDING}(?: of)?) )may\b"
     rf"|\bmay(?= {_DAY_NUMBER}(?:st|nd|rd|th)?\b|{_TO_NEXT}{_DATE_MONTH})"
 )
+# In a field that can only say when, also at the start and after a short month ("Oct-May only").
+_MAY_IN_TIME = re.compile(rf"(^|\b{_DATE_MONTH}{_TO_NEXT})may\b")
 _ON_THE = r"(?:(?<=\bam )|(?<=\bdem )|(?<=\bden ))"
 _DATE = (
     rf"(?:\b[0-9]{{4}} [0-9]{{2}} [0-9]{{2}}(?![0-9])|\b{_DAY_NUMBER}\. ?{_MONTH_NUMBER}\."
@@ -245,8 +247,8 @@ _DESCRIBING = re.compile(
 )
 _HYPHENATED = re.compile(r"[^\W\d_]+(?:-(?:[A-ZÄÖÜ]|ferien|feiertag|urlaub)[^\W\d_]*)+")
 _CALENDAR = re.compile(rf"{_FREE_DAY}|{_MONTH}|{_SEASON}|{_SHORT_MONTH}|may")
-# With these the hyphen joins no compound: "Montag-Abend", "nicht-feiertage".
-_APART = re.compile(rf"{_DAY}|{_NOT_OR_ONLY}|{_WITHOUT}|ohne")
+# With these the hyphen joins no compound: "Montag-Abend", "kein-licht-an-feiertagen".
+_APART = re.compile(rf"{_DAY}|{_NOT_OR_ONLY}|{_WITHOUT}|ohne|{_ON}|{_IF}")
 # Nothing but months, so here a short one is no name and "may" no verb.
 _LISTED = rf"(?:{_DATE_MONTH}|may\b)"
 _MONTHS = re.compile(rf"(?:(?:{_NOT_OR_ONLY}|{_WITHOUT}) )?{_LISTED}(?:{_TO_NEXT}{_LISTED}){{0,11}}")
@@ -328,7 +330,7 @@ def _text(value: str, place: Place, says_when: bool) -> str:
 
     text = fold(value if place == "when" else _HYPHENATED.sub(whole, value))
     if says_when:
-        text = re.sub(r"^may\b", "mai", text)
+        text = _MAY_IN_TIME.sub(r"\1mai", text)
     return _MAY.sub(lambda match: f"{match['before'] or ''}mai", text)
 
 
