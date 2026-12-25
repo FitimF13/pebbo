@@ -80,6 +80,13 @@ describe('what became of it', () => {
     expect(stateOf(request({ status: 'invalid', outcome }), de.approvals)).toMatch(/Es ist nichts passiert/);
   });
 
+  test('a request from a body that was removed does not speak of a phone', () => {
+    const ended = request({ status: 'invalid', outcome: 'pairing', origin: 'voice' });
+    expect(stateOf(ended, de.approvals)).toBe(de.approvals.invalid.body);
+    expect(stateOf(ended, en.approvals)).toMatch(/body the request came from is no longer paired\. Nothing happened/);
+    expect(stateOf({ ...ended, origin: 'phone:3' }, de.approvals)).toBe(de.approvals.invalid.pairing);
+  });
+
   test('a status, a reason or an origin of a later version gets no wrong sentence', () => {
     const later = request({ status: 'handed on' as never, reason: 'new', origin: 'watch:3' });
     expect(stateOf(later, de.approvals)).toBe('Nicht mehr offen.');

@@ -303,6 +303,11 @@ describe('errors of the core', () => {
     'Diesen Tag gibt es in dieser Zeitzone nicht.',
     'Das Ende muss nach dem Beginn liegen.',
     'Datum oder Uhrzeit liegen ausserhalb des gültigen Bereichs.',
+    // Showing a day and deleting an appointment.
+    'Dieses Datum kann ich nicht anzeigen.',
+    'Dieser Termin hat sich geändert. Bitte prüfe ihn noch einmal.',
+    'Bitte bestätige das Löschen der ganzen Serie.',
+    'Diesen Termin kannst du nur im Kontrollzentrum löschen.',
   ])('about appointment times are translated and do not wake Pebbo: %s', (message) => {
     for (const [language, texts] of [['de', de], ['en', en]] as const) {
       const said = errorMessage(language, texts, new CoreError(400, message));

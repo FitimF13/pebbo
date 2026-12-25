@@ -10,6 +10,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pebbo.providers.service import AT_HOME, Outside, Providers
 
 if TYPE_CHECKING:
+    from pebbo.store import Person
     from pebbo.voice.assistant import Question
     from pebbo.voice.session import ConversationState
 
@@ -36,8 +37,13 @@ class OutsideFirst:
         asked = await self._providers.ask(
             question.person,
             question.text,
-            allowed=lambda: self._state.still(question.person) is not None,
+            allowed=lambda: self._still_stands(question.person),
         )
         if asked.answer:
             question.outside(asked.answer)  # Before a word of it is said.
         return asked
+
+    def _still_stands(self, person: Person) -> bool:
+        """Whether the person is still there, and so is the body or app they asked at."""
+        client = self._state.allowed
+        return self._state.still(person) is not None and (client is None or client())

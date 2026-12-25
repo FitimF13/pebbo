@@ -155,7 +155,7 @@ def create_app(
 
         app.include_router(control_router(store, on_person_removed=person_removed))
         app.include_router(provider_router(providers))
-        app.include_router(device_router(store))
+        app.include_router(device_router(store, voice))
         app.include_router(integrations_router(store, integrations))
         app.include_router(routines_router(store, routines))
         app.include_router(calendar_router(store, calendars))
@@ -224,14 +224,6 @@ def _add_voice_routes(app: FastAPI, voice: "VoiceServices") -> None:
             background_tasks.add_task(run_conversation, webrtc_transport(connection), voice)
 
         return await handler.handle_web_request(request=request, webrtc_connection_callback=on_connection)
-
-    from fastapi import WebSocket
-
-    from pebbo.devices.gateway import serve_body
-
-    @app.websocket("/xiaozhi/v1/")
-    async def body(websocket: WebSocket) -> None:
-        await serve_body(websocket, voice)
 
     @app.patch("/api/offer")
     async def ice_candidate(request: SmallWebRTCPatchRequest) -> dict[str, str]:

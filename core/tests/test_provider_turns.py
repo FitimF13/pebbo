@@ -202,6 +202,19 @@ def test_deleting_the_voice_ends_a_spoken_question(play: Any, provider: FakeProv
     play(scene)
 
 
+def test_a_question_from_a_removed_body_is_not_sent(play: Any, provider: FakeProvider) -> None:
+    async def scene(stage: Stage) -> None:
+        turn_on(stage.store, stage.sara, provider)
+        there = [True]
+        stage.state.allowed = lambda: there[0]
+        provider.looking_up = lambda: there.__setitem__(0, False)
+        await stage.say(stage.sara.id, f"Hey Pebbo, {QUESTION}")
+        await stage.silence()
+        assert not there[0] and not provider.requests
+
+    play(scene)
+
+
 def test_speaking_again_drops_the_question_under_way(play: Any, provider: FakeProvider) -> None:
     async def scene(stage: Stage) -> None:
         providers = turn_on(stage.store, stage.sara, provider)

@@ -5,7 +5,13 @@ carried out separately (see ``pebbo.voice.actions``), and the system confirms th
 fixed sentences. Small models still sometimes say "Ich hab's mir gemerkt" on their own,
 also to guests for whom nothing is stored. Such sentences are not spoken. When the system did
 carry out an action, the answer may confirm it. Sentences the system speaks itself, such as
-due reminders, are registered here and always pass.
+due reminders, are registered here and pass.
+
+Cancelled and deleted entries are stricter. Pebbo has no source for news such as "Das Konzert ist
+abgesagt.", and only the tool knows whether an entry is gone. So the answer never says so, not even
+after an action that ran: "Hab ich gelöscht" is dropped after forgetting something too. If in doubt
+the sentence is dropped. Questions, denials, what other people did and registered sentences are said.
+The tool's confirmation of a deletion counts only until the next answer begins.
 
 The first clause of an answer is spoken before the rest of its sentence is written (see
 ``pebbo.voice.first_words``). For speech, the rest is therefore judged together with that
@@ -17,20 +23,185 @@ from __future__ import annotations
 
 import re
 from collections import deque
+from collections.abc import Iterator
+
+from pebbo.voice.speech_text import clean_for_speech
+
+# Common abbreviations, whose dot ends no sentence.
+_ABBREVIATION = r"\b(?:(?:dr|prof|hr|fr|st|mrs?|ms|ca)\.|z\.(?:\s?b\.)?)"
+# The voice does not begin a sentence with a small letter either: "Okay... abgesagt!" is one.
+_SENTENCE_END = re.compile(r"(?<=[.!?])(?!\s+[a-zäöü])\s+")
+_FULL_STOP = re.compile(r"(?<=[.!?])\s+")
+# After "am 13." or "bei Dr." the sentence may go on. "Um 18:30." ends one.
+_MAY_GO_ON = re.compile(rf"(?:(?<![\d:])\d+\.|{_ABBREVIATION})$", re.IGNORECASE)
+
+# How the calendar tool's confirmation of a deletion begins.
+APPOINTMENT_DELETED = "Termin gelöscht:"
+# Confirmations of deletions. Each one counts for the turn it was made in, see ``allow_claims``.
+_DELETED = (APPOINTMENT_DELETED,)
+
+# "abgesagt", "gelöscht" and the like are dropped if in doubt. "gestrichen", "entfernt" and "removed"
+# have everyday meanings, so they only count for what Pebbo says it did itself or for an entry.
+_CANCELLED = r"(?:abgesagt|storniert|gelöscht)\b"
+_REMOVED = r"(?:gestrichen|entfernt)\b"
+_CANCELLED_EN = r"(?:cancelled|canceled|deleted|called\s+off)\b(?!\s+out\b)"
+_GONE_EN = rf"(?:{_CANCELLED_EN}|removed\b)"
+_ENTRY = r"\b\w*(?:termine?|einträge?|eintrag|erinnerung(?:en)?)\b"
+_ENTRY_EN = r"\b(?:appointments?|events?|entry|entries|reminders?)\b"
+# "..., dass du abgesagt hast" is about somebody else.
+_NOT_PEBBO = r"(?!\s+(?:zu|hast|hat|habt|haben|hatte|hatten|hattest|wird|werden)\b)"
+# Within one sentence, also past the dot of "am 13. Januar" and "bei Dr. Meier".
+_INSIDE = rf"(?:{_ABBREVIATION}|[^.!?]|(?<=\d)\.)"
+_WITHIN = rf"{_INSIDE}{{0,90}}?\b"
+_WITHIN_EN = (
+    r"(?:,?\s+(?!(?:you|your|they|their|he|his|she|her|we|be|if|when|a|an|the|far)\b)[\w'’]+){0,3},?\s+"
+)
+_MONTHS = r"(?:jan|feb|mär|apr|mai|jun|jul|aug|sep|okt|nov|dez)"
+# "Das kostet 13. Der Termin ..." may be two sentences, "am 13. Januar" and "am 13. um neun" are not.
+_CLAUSE = (
+    r"[,;:]\s|\s[–—-]\s|(?:\.{2,}|…)\s*"
+    rf"|(?<=\d)\.\s+(?=(?-i:[A-ZÄÖÜ]))(?!(?i:{_MONTHS}))"
+)
+# At the beginning or after another part of the sentence: "Super, abgesagt!"
+_CLAUSE_BEGINS = rf"(?:^|{_CLAUSE})\W*"
+_CLAUSE_OVER = r"(?=\s*(?:[.!,;:…–—]|$))"
+# A word of a short confirmation, also "13.", "18:30" and "Dr.".
+_HEADWORD = rf"(?:{_ABBREVIATION}|\d+[.:]\d+|\d+\.|[\w«»\"'’-]+)\s+"
+_CANCELLATIONS = [
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        # "Ich habe das Training abgesagt", "Hab ich storniert". Not "Ich habe gehört, sie ist gestrichen".
+        rf"\bhab(?:e|['’]?s)?\b(?:{_WITHIN}{_CANCELLED}|(?:(?!\b(?:ist|sind)\b){_INSIDE}){{0,90}}?\b{_REMOVED}){_NOT_PEBBO}",
+        # "Das Training ist jetzt abgesagt", "wurde storniert"
+        rf"\b(?:ist|sind|wurde|wurden)\b{_WITHIN}{_CANCELLED}{_NOT_PEBBO}",
+        # "Die Erinnerung wurde entfernt", "Den Termin am 13. Januar mit Anna gelöscht"
+        rf"{_ENTRY}{_WITHIN}(?:{_CANCELLED}|{_REMOVED}){_NOT_PEBBO}",
+        # "Abgesagt!", "Super, Training abgesagt."
+        rf"{_CLAUSE_BEGINS}(?:(?!(?:du|er|sie|wir|ihr|hast|hat|habt|haben|wird|werden)\b){_HEADWORD}){{0,12}}"
+        rf"{_CANCELLED}{_CLAUSE_OVER}",
+        # "Sure, deleted it.", "Training cancelled.". Not "Your sister cancelled" or "Anna has cancelled".
+        rf"{_CLAUSE_BEGINS}(?:(?!(?:you|he|she|they|we|who|some\w+|every\w+|my|your|his|her|their|our|the|has|had|have)\b)"
+        rf"{_HEADWORD}){{0,6}}{_CANCELLED_EN}(?:\s+(?:it|that|this|them)(?:\s+for\s+you)?)?{_CLAUSE_OVER}",
+        # "I cancelled it", "I've just removed it"
+        rf"\bi(?:['’]ve|\s+have)?(?:\s+(?:just|now|already|also|successfully|gone\s+ahead\s+and)){{0,3}}\s+{_GONE_EN}",
+        # "It's cancelled", "Your training has been called off". Not "She's cancelled her trip".
+        rf"(?:\b(?:is|are|was|were|been)|\b(?!(?:he|she|who)\b)\w+['’]s)\b{_WITHIN_EN}{_CANCELLED_EN}",
+        # "The reminder has been removed"
+        rf"{_ENTRY_EN}{_WITHIN_EN}{_GONE_EN}",
+    )
+]
+# Comfort such as "keine Sorge" holds a "kein", but takes nothing back. It is left out of the judgement.
+_COMFORT = (
+    r"\bkein\w*\s+(?:sorgen?|problem|stress|panik|thema|ding)\b|\bno\s+(?:problem|worries|worry|stress)\b"
+    r"|\bdon['’]t\s+worry\b|\bnicht\s+nur\b|\bnot\s+only\b"
+)
+# So are distances, fires, candles and thirst: "Der Bahnhof ist 500 Meter von hier entfernt", "Dein Termin
+# ist noch zwei Wochen entfernt", "Das Feuer ist gelöscht". A distance follows "ist" or "liegt", or is a
+# length right after a comma. "Ich habe den Termin in 30 Minuten entfernt" is about a time.
+_TIME = r"(?:\w*minuten?|stunden?|tage?n?|wochen?|monate?n?|jahre?n?)"
+_ELSEWHERE = (
+    rf"(?:\b(?:ist|sind|liegt|liegen)\s+(?:(?!(?:in|seit|vor|nach)\s+(?:[\w.]+\s+){{1,2}}{_TIME}\b)[\w,.]+\s+){{0,5}}"
+    rf"(?:weit|\w*meter|km|{_TIME})"
+    r"|,\s+(?:(?:nur|etwa|rund|gut|knapp|kaum)\s+){0,2}[\w.,]+\s+(?:\w*meter|km))"
+    r"(?:\s+\w+einander|\s+(?:von|vom|zu|mit)(?:\s+\w+){1,3})?\s+entfernt\b"
+    r"|\b(?:feuer|\w*brand|\w*brände|flammen|kerzen?|durst)\b[^.!?]{0,40}\bgelöscht\b"
+)
+_LEFT_OUT = re.compile(f"{_COMFORT}|{_ELSEWHERE}", re.IGNORECASE)
+_OTHERS = r"(?:hast|hat|habt|haben|hatte\w*|(?:er|sie|man)\s+habe)"
+_NOT_CLAIMED = re.compile(
+    r"\b(?:nicht|nichts|nie|niemals|niemand|kein\w*|not|never|no|none|nothing)\b|n['’]t\b"
+    # What other people did.
+    rf"|\b{_OTHERS}\b"
+    # Said of a case, not of what happened.
+    r"|\b(?:wenn|falls|ob|sobald|solange|bevor|if|when|whether|unless|once|before)\b",
+    re.IGNORECASE,
+)
+# "Ich glaube nicht, dass der Termin abgesagt ist" is one thought.
+_CLAUSES = re.compile(rf"(?:{_CLAUSE})(?!dass\b)")
+# A part put in between, such as ", den du genannt hast," or ", falls du das meinst,". It ends with its verb,
+# unlike ", sie hat das Training, glaube ich, abgesagt".
+_PUT_IN = re.compile(rf",(?:(?!\b{_OTHERS}\s+\w)[^,])*,", re.IGNORECASE)
+# What someone else did goes on after "glaube ich" or with "dann": "Deine Schwester hat, soweit ich weiss,
+# abgesagt", "Anna hat angerufen, dann abgesagt". "Du hast recht, abgesagt!" does not go on.
+_OTHERS_DID = rf"\b(?:{_OTHERS}\b(?!\s+(?:\w+\s+)?(?:recht|frei|zeit|glück)\b)|(?<!\bi\s)(?:has|have|had)\b)"
+_AS_I_KNOW = (
+    r"(?:(?:glaub|denk|mein|vermut)e?\s+ich|so(?:weit|viel)\s+ich|as\s+far\s+as\s+i|"
+    r"i\s+(?:think|believe|guess))\b"
+)
+_OTHERS_GO_ON = re.compile(
+    rf"{_OTHERS_DID}[^,;:]*(?:,\s+{_AS_I_KNOW}[^,;:]*,\s+|,\s+(?=(?:und\s+|and\s+)?(?:dann|then)\b))",
+    re.IGNORECASE,
+)
+# So does a denial: "Ich habe den Termin nicht, wie gewünscht, gelöscht".
+_DENIAL_GOES_ON = re.compile(
+    rf"\b(?:ich\s+habe?|i\s+have|ist|sind|wurden?|is|are|was|were)\b[^,;:]*\b(?:nicht|not),\s+(?:wie|as)\b[^,;:]*,\s+"
+    rf"(?=(?:{_CANCELLED}|{_CANCELLED_EN}))",
+    re.IGNORECASE,
+)
+# How a question begins. "Ist das Training abgesagt, oder findet es statt?" states nothing.
+_ASKS = re.compile(
+    r"\W*(?:(?:und|oder|also|aber|and|or|so|but)\s+)?(?:ist|sind|wurden?|habe?|hat|hast|soll\w*|is|are|was|were|has|"
+    r"have|did|do|does|should|wann|warum|wieso|wer|wie|welche\w*|why|when|who|what|which|how)\b",
+    re.IGNORECASE,
+)
+_TAG_QUESTION = re.compile(
+    r"\W*(?:oder(?:\s+(?:nicht|doch))?|richtig|nicht\s+wahr|stimmt['’]?s?|gell|ja|right|correct|"
+    r"(?:is|has|was)n['’]t\s+it)\W*",
+    re.IGNORECASE,
+)
+
+
+def claims_cancellation(sentence: str) -> bool:
+    """Whether a sentence says that something was cancelled or deleted, and neither asks nor denies it."""
+    text = _LEFT_OUT.sub("", sentence)
+    return any(_states(text, match) for pattern in _CANCELLATIONS for match in _matches(pattern, text))
+
+
+def _matches(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """Every match, also one that begins inside another: "Ich habe nicht gezögert, ich habe es gelöscht"."""
+    match = pattern.search(text)
+    while match:
+        yield match
+        match = pattern.search(text, match.start() + 1)
+
+
+def _states(text: str, match: re.Match[str]) -> bool:
+    begins = _CLAUSES.match(text, match.start())
+    start = begins.end() if begins else match.start()
+    if begins and any(
+        part.end() == start for goes_on in (_OTHERS_GO_ON, _DENIAL_GOES_ON) for part in goes_on.finditer(text)
+    ):
+        return False
+    # A "nicht" or "keine" in another part of the sentence does not take it back.
+    before = [clause.end() for clause in _CLAUSES.finditer(text, 0, start)]
+    said = _PUT_IN.sub(" ", text[before[-1] if before else 0 : match.end()])
+    if _NOT_CLAIMED.search(said):
+        return False
+    question, asked, _rest = text[match.end() :].partition("?")
+    if not asked:
+        return True
+    # "Es ist abgesagt, brauchst du noch etwas?" says it. "Es ist abgesagt, oder?" does not.
+    another = _CLAUSES.search(question)
+    return (
+        another is not None
+        and _ASKS.match(said) is None
+        and _TAG_QUESTION.fullmatch(question[another.end() :]) is None
+    )
+
 
 _CLAIMS = [
-    # "Ich hab's mir gemerkt", "Habe ich notiert", "hab das gelöscht"
+    # "Ich hab's mir gemerkt", "Habe ich notiert"
     r"\b(?:hab|habe|hab's|habs|hab ich|habe ich)\b.{0,30}?"
-    r"\b(?:gemerkt|notiert|gespeichert|abgespeichert|gelöscht|vergessen|eingetragen|eingeplant|vermerkt)\b",
+    r"\b(?:gemerkt|notiert|gespeichert|abgespeichert|vergessen|eingetragen|eingeplant|vermerkt)\b",
     # "Ich merke mir das", "merk ich mir", "Das merke ich mir"
     r"\b(?:ich\s+merke?(?:['’]?s)?\s+(?:mir|es|das|dir)|merke?\s+ich\s+mir)\b",
     # "Alles gemerkt!", "ich notier's mir", "notiere ich"
     r"\balles\s+(?:klar,?\s+)?(?:gemerkt|notiert|gespeichert)\b",
     r"\bnotier(?:e|'|’)?s?\s+(?:ich\s+)?(?:mir|es|das)\b|\bnotiere\s+ich\b",
     # "Gemerkt!", "Notiert.", "Erledigt, gespeichert."
-    r"^\W*(?:gemerkt|notiert|gespeichert|vermerkt|gelöscht|eingetragen)\b",
-    # "Ist notiert", "ist gespeichert", "ist gelöscht"
-    r"\b(?:ist|sind|wurde|wurden)\s+(?:jetzt\s+|nun\s+)?(?:gemerkt|notiert|gespeichert|gelöscht|vergessen|eingetragen)\b",
+    r"^\W*(?:gemerkt|notiert|gespeichert|vermerkt|eingetragen)\b",
+    # "Ist notiert", "ist gespeichert"
+    r"\b(?:ist|sind|wurde|wurden)\s+(?:jetzt\s+|nun\s+)?(?:gemerkt|notiert|gespeichert|vergessen|eingetragen)\b",
     # "Ich erinnere dich morgen um sieben", "erinnere ich dich"
     r"\b(?:ich\s+erinnere\s+dich|erinnere\s+ich\s+dich|ich\s+sag\s+dir\s+(?:dann\s+)?bescheid)\b",
     # "Die Erinnerung ist gesetzt", "Erinnerung gestellt"
@@ -84,13 +255,30 @@ _PROMISE = re.compile(
 )
 _TAG = re.compile(r"[\[(<*][^\])>*]*[\])>*]")
 _SPACES = re.compile(r"\s+")
+_WORD = re.compile(r"[^\W_]")
 # A clause that was handed over ahead of the rest of its sentence ends like this.
-_CLAUSE_END = re.compile(r"(?:[,:]|\s[–—-])\s*$")
+_CLAUSE_END = re.compile(r"(?:[,:–—]|\s-)\s*$")
+
+
+def sentences(answer: str, end: re.Pattern[str] = _SENTENCE_END) -> list[str]:
+    """The sentences of an answer, each to be judged on its own.
+
+    What follows a date or an abbreviation stays with it, even where the voice makes a cut: half
+    a claim such as "Januar entfernt." would not be recognised. If in doubt two sentences are one.
+    """
+    whole: list[str] = []
+    for part in end.split(answer.strip()):
+        if whole and _MAY_GO_ON.search(whole[-1]):
+            whole[-1] += f" {part}"
+        else:
+            whole.append(part)
+    return whole
 
 
 def claims_action(sentence: str) -> bool:
-    """Whether a sentence claims that Pebbo remembered, forgot or planned something."""
-    return bool(_CLAIM.search(sentence))
+    """Whether a sentence claims that Pebbo remembered, forgot or planned something, or that an entry
+    is gone. The first may be true after an action that ran, the last is never the answer's to say."""
+    return bool(_CLAIM.search(sentence)) or claims_cancellation(sentence)
 
 
 def promises(answer: str) -> bool:
@@ -104,15 +292,17 @@ def claims_to_eat(sentence: str) -> bool:
 
 
 def _normal(text: str) -> str:
-    return _SPACES.sub(" ", text).strip().lower()
+    return _SPACES.sub(" ", clean_for_speech(text)).strip().lower()
 
 
 class HonestSpeech:
     """A text transform for speech synthesis that drops sentences claiming actions.
 
-    It also drops sentences in which Pebbo eats or drinks, as if it were the person.
+    It also drops sentences in which Pebbo eats or drinks, as if it were the person. What is judged
+    is always the text as it is spoken, without the model's quotation marks, dashes and markup.
 
-    Sentences the system speaks itself are registered with :meth:`allow` and always pass.
+    Sentences the system speaks itself are registered with :meth:`allow` and pass. Among them, the
+    confirmation of a deletion is forgotten when the next answer begins (:meth:`allow_claims`).
     """
 
     def __init__(self, remembered: int = 20) -> None:
@@ -124,8 +314,15 @@ class HonestSpeech:
     def allow_claims(self, allowed: bool) -> None:
         """Whether the next answer may confirm actions, because the system really carried them out.
 
+        A deletion is never among them: only the tool confirms it (:func:`claims_cancellation`).
         Called before each answer, so a clause of an interrupted answer is forgotten too.
         """
+        # The confirmation of an earlier deletion cannot authorise a new turn. A reminder that is
+        # still to be said stays, whatever its text is about.
+        self._allowed = deque(
+            (s for s in self._allowed if not any(_normal(deleted) in s for deleted in _DELETED)),
+            maxlen=self._allowed.maxlen,
+        )
         self._claims_allowed = allowed
         self._clause = ("", False)
 
@@ -140,25 +337,38 @@ class HonestSpeech:
         """What may be said of a whole ``sentence``: all of it or nothing."""
         if self.is_allowed(sentence):
             return sentence
-        return "" if self._claims(sentence) else sentence
+        return "" if self._claims(clean_for_speech(sentence)) else sentence
+
+    def drops_all(self, answer: str) -> bool:
+        """Whether nothing is left to say of an answer that did say something, as the model wrote it."""
+        said = [s for s in sentences(clean_for_speech(answer)) if _WORD.search(s)]
+        return bool(said) and not any(self.filter(sentence) for sentence in said)
 
     def speak(self, text: str) -> str:
         """What may be spoken of ``text``, as it is handed to speech synthesis piece by piece.
 
         ``text`` is a sentence, the first clause of one, or the rest after that clause. The
-        rest is judged together with its clause.
+        rest is judged together with its clause. So is what follows "am 13.", where Pipecat cuts too.
         """
         if self.is_allowed(text):
             return text
         (clause, dropped), self._clause = self._clause, ("", False)
-        whole = f"{clause} {text}" if clause else text
+        spoken = clean_for_speech(text)
+        whole = f"{clause} {spoken}" if clause else spoken
         drop = dropped or self._claims(whole)
-        if _CLAUSE_END.search(text):
+        if _CLAUSE_END.search(text) or _MAY_GO_ON.search(spoken):
             self._clause = (whole, drop)
         return "" if drop else text
 
     def _claims(self, text: str) -> bool:
-        return claims_to_eat(text) or (claims_action(text) and not self._claims_allowed)
+        if claims_to_eat(text) or any(
+            claims_cancellation(part) for part in (text, *sentences(text, _FULL_STOP))
+        ):
+            return True
+        # "Dein Geburtstag ist am 13. Gemerkt!" is two sentences after all.
+        return not self._claims_allowed and any(
+            _CLAIM.search(part) for part in (text, *_SENTENCE_END.split(text))
+        )
 
     async def transform(self, text: str, _text_type: object) -> str:
         """Pipecat text transform, applied to each piece right before it is spoken."""

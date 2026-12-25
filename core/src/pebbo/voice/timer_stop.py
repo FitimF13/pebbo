@@ -65,6 +65,7 @@ class TimerStop:
         *,
         own_voice: Callable[[str], bool] = lambda _text: False,
         floor: Floor | None = None,
+        allowed: Callable[[], bool] | None = None,
     ) -> None:
         """
         Args:
@@ -76,10 +77,12 @@ class TimerStop:
                 what the person said, and it stays a stop and nothing more.
             floor: What is being said in this conversation. With it, a stop sentence the person
                 goes on with is no request any more. Without it nobody can go on.
+            allowed: Whether the client may still have something done, see :class:`ToolContext`.
         """
         self._timers, self._registry, self._store, self._state = timers, registry, store, state
         self._own_voice = own_voice
         self._floor = floor
+        self._allowed = allowed
         self._work: set[asyncio.Task[None]] = set()
         # What was asked for last, as long as Pebbo waits whether that sentence goes on.
         self._open: _Request | None = None
@@ -150,7 +153,14 @@ class TimerStop:
                 logger.info("Stop word for a timer: more was said after it")
                 return
             # A guest's call: whoever speaks here may do this, so nobody has to be recognised.
-            context = ToolContext(self._store, None, self._state, origin=VOICE, timers_until=asked.until)
+            context = ToolContext(
+                self._store,
+                None,
+                self._state,
+                allowed=self._allowed,
+                origin=VOICE,
+                timers_until=asked.until,
+            )
             arguments = {"all": True} if asked.wanted == "all" else {}
             result = await self._registry.call(CANCEL, arguments, context)
             logger.info("Stop word for a timer: {}", result.outcome)

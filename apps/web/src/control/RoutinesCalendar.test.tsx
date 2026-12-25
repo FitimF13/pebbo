@@ -53,7 +53,7 @@ const responses: Record<string, unknown> = {
   ],
   'POST /routines/1/test': { say: 'Wenn «Guten Morgen» jetzt liefe, würde ich «Guten Morgen» sagen.', run: {} },
   '/calendar/events?days=14': [
-    { event_id: 3, person_id: 1, source_id: null, title: 'Zahnarzt', start: 1795500000, end: null, all_day: false, recurring: false },
+    { event_id: 3, version: 'local', person_id: 1, source_id: null, title: 'Zahnarzt', start: 1795500000, end: null, all_day: false, recurring: false },
     { event_id: 4, person_id: null, source_id: 8, title: 'Schulfest', start: 1795500000, end: null, all_day: true, recurring: false },
   ],
   '/calendar/sources': [
@@ -280,6 +280,89 @@ test('explains empty routines and calendars', async () => {
   expect(screen.getByText('Noch keine Kalender abonniert.')).toBeDefined();
 });
 
+test('selects a day outside the default agenda and removes only the chosen appointment', async () => {
+  const event = { person_id: 1, source_id: null, title: 'Training', start: 1802509200, end: null, all_day: false, recurring: false };
+  const core = mockCore({
+    ...responses,
+    '/calendar/events?day=2027-02-13': [{ ...event, event_id: 6, version: 'first' }, { ...event, event_id: 7, version: 'second' }],
+  });
+  renderPanel(<Calendar people={people} />);
+  await screen.findByText('Zahnarzt');
+  fireEvent.change(screen.getByLabelText('Tag anzeigen'), { target: { value: '2027-02-13' } });
+  const buttons = await screen.findAllByRole('button', { name: 'Löschen: Training' });
+  expect(buttons).toHaveLength(2);
+  expect(screen.queryByText('Zahnarzt')).toBeNull();
+  fireEvent.click(buttons[1]!);
+  confirm('Löschen');
+  await core.received('DELETE', '/calendar/events/7?version=second');
+  expect(core.calls.filter((call) => call.method === 'DELETE')).toHaveLength(1);
+  fireEvent.change(screen.getByLabelText('Tag anzeigen'), { target: { value: '' } });
+  expect(await screen.findByText('Zahnarzt')).toBeDefined();
+});
+
+test('asks explicitly before removing an entire local series', async () => {
+  const series = { event_id: 9, version: 'weekly', person_id: 1, source_id: null, title: 'Training', start: 1802509200, end: null, all_day: false, recurring: true };
+  const core = mockCore({ '/calendar/events?days=14': [series] });
+  renderPanel(<Calendar people={people} />);
+  await screen.findByText('Training');
+  press('Löschen: Training');
+  expect(screen.getByRole('alertdialog').textContent).toContain('ganze Serie');
+  confirm('Löschen');
+  await core.received('DELETE', '/calendar/events/9?version=weekly&entire_series=true');
+});
+
+test.each([
+  ['de', 'Kalender: Dieser Termin hat sich geändert. Bitte prüfe ihn noch einmal.'],
+  ['en', 'Calendar: This appointment has changed. Please check it again.'],
+] as const)('offers in %s a way to a day beyond the agenda and explains a refused deletion', async (language, said) => {
+  const { calendar, common } = MESSAGES[language];
+  const event = { event_id: 6, version: 'old', person_id: 1, source_id: null, title: 'Training', start: 1802509200, end: null, all_day: false, recurring: false };
+  const core = mockCore({ '/calendar/events?days=14': [], '/calendar/events?day=2027-02-13': [event], '/calendar/events?day=2027-02-14': [] });
+  core.answers['DELETE /calendar/events/6?version=old'] = refuse(409, 'Dieser Termin hat sich geändert. Bitte prüfe ihn noch einmal.');
+  renderPanel(<Calendar people={people} />, language);
+  expect(await screen.findByText(calendar.empty)).toBeDefined();
+  const day = screen.getByLabelText(calendar.showDay);
+  fireEvent.change(day, { target: { value: '2027-02-14' } });
+  expect(await screen.findByText(calendar.emptyDay)).toBeDefined();
+  fireEvent.change(day, { target: { value: '2027-02-13' } });
+  fireEvent.click(await screen.findByRole('button', { name: `${common.delete}: Training` }));
+  expect(screen.getByRole('alertdialog').textContent).toContain(calendar.deleteQuestion('Training'));
+  confirm(common.delete);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toBe(said);
+  // Translated, so nothing is quoted in German.
+  expect(alert.querySelector('[lang]')).toBeNull();
+});
+
+test.each(['de', 'en'] as const)('explains in %s that a whole series needs a confirmation', async (language) => {
+  const { common } = MESSAGES[language];
+  const event = { event_id: 6, version: 'old', person_id: 1, source_id: null, title: 'Training', start: 1802509200, end: null, all_day: false, recurring: false };
+  const core = mockCore({ '/calendar/events?days=14': [event] });
+  // The appointment became a series after this page had shown it.
+  core.answers['DELETE /calendar/events/6?version=old'] = refuse(400, 'Bitte bestätige das Löschen der ganzen Serie.');
+  renderPanel(<Calendar people={people} />, language);
+  fireEvent.click(await screen.findByRole('button', { name: `${common.delete}: Training` }));
+  confirm(common.delete);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toBe(
+    { de: 'Kalender: Bitte bestätige das Löschen der ganzen Serie.', en: 'Calendar: Please confirm that the whole series is to be deleted.' }[language],
+  );
+  expect(alert.querySelector('[lang]')).toBeNull();
+});
+
+test('a day the core refuses shows no appointments of another day', async () => {
+  const core = mockCore(responses);
+  core.answers['/calendar/events?day=0001-01-01'] = refuse(400, 'Dieses Datum kann ich nicht anzeigen.');
+  renderPanel(<Calendar people={people} />);
+  await screen.findByText('Zahnarzt');
+  fireEvent.change(screen.getByLabelText('Tag anzeigen'), { target: { value: '0001-01-01' } });
+  expect(await screen.findByText(new RegExp(MESSAGES.de.common.notRefreshed))).toBeDefined();
+  expect(screen.queryByText('Zahnarzt')).toBeNull();
+  // The way back stays.
+  fireEvent.change(screen.getByLabelText('Tag anzeigen'), { target: { value: '' } });
+  expect(await screen.findByText('Zahnarzt')).toBeDefined();
+});
+
 describe('the agenda in a browser outside the household time zone', () => {
   const at = (moment: string) => Date.parse(moment) / 1000;
   let id = 0;
@@ -433,5 +516,5 @@ test('shows appointments and keeps external calendars off until allowed', async 
   await core.received('POST', '/calendar/events', { person_id: 1, title: 'Coiffeur', start: '2026-12-24T09:30' });
 
   clickAndConfirm('Löschen: Zahnarzt');
-  await core.received('DELETE', '/calendar/events/3');
+  await core.received('DELETE', '/calendar/events/3?version=local');
 });
