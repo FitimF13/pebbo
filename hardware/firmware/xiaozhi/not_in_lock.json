@@ -1,0 +1,10 @@
+{
+  "78/esp-wifi-connect": {
+    "reason": "Tests of the component. Its manifest excludes tests/**, so its checksum was made without them, but the published archive contains them. The firmware's build does not use them. Read on 2026-12-25.",
+    "files": {
+      "tests/test_ota_url.py": "f57e8e9a08ea5fd2d39ab725b64c9c04ac37dbc93f490359bee7bd3fe7be45c3",
+      "tests/test_portal.js": "f5c8495aa82c56674116082fb22ff9d6f431c91ed7296ea32e8f8e997337acf9",
+      "tests/url_cases.json": "b9a250824f44c47cc0a0a87206144276839622626104f06f988e5686d477b601"
+    }
+  }
+}

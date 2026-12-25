@@ -6,11 +6,14 @@
 #include <esp_log.h>
 #include <http_client.h>
 
+#include <atomic>
 #include <utility>
 
 #define TAG "CoreOnlyNetwork"
 
 namespace {
+
+std::atomic<unsigned> refusals = 0;
 
 NetworkError Refused() { return NetworkError::NetworkUnavailable(); }
 
@@ -38,9 +41,21 @@ public:
         connected_ = false;
         inner_->Disconnect();
     }
-    int Send(const std::string& data) override { return inner_->Send(data); }
+    int Send(const std::string& data) override {
+        // Only a conversation begins with GET, see CoreHttp.
+        if (data.starts_with("GET ")) {
+            answer_.clear();
+            awaits_answer_ = true;
+        }
+        return inner_->Send(data);
+    }
     void OnStream(std::function<void(const std::string& data)> callback) override {
-        inner_->OnStream(std::move(callback));
+        inner_->OnStream([this, callback = std::move(callback)](const std::string& data) {
+            CountRefusal(data);
+            if (callback) {
+                callback(data);
+            }
+        });
     }
     void OnDisconnected(std::function<void()> callback) override {
         inner_->OnDisconnected([this, callback = std::move(callback)]() {
@@ -52,7 +67,22 @@ public:
     }
 
 private:
+    // The answer begins with "HTTP/1.1 " and three digits.
+    void CountRefusal(const std::string& data) {
+        constexpr size_t kStatusEnd = 12;
+        if (!awaits_answer_) {
+            return;
+        }
+        answer_ += data.substr(0, kStatusEnd - answer_.size());
+        if (answer_.size() == kStatusEnd) {
+            awaits_answer_ = false;
+            refusals += answer_.ends_with(" 401") || answer_.ends_with(" 403") ? 1 : 0;
+        }
+    }
+
     std::unique_ptr<Tcp> inner_;
+    std::atomic<bool> awaits_answer_ = false;
+    std::string answer_;  // Used by the receive task once the request is on its way.
 };
 
 // Asks the core for its settings and for the result of pairing, at these two addresses only.
@@ -100,6 +130,8 @@ public:
 };
 
 }  // namespace
+
+unsigned CoreOnlyNetwork::Refusals() { return refusals; }
 
 void CoreOnlyNetwork::ForgetOtherServers() {
     Settings("wifi", true).EraseKey("ota_url");

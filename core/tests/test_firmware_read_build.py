@@ -287,7 +287,7 @@ def test_only_a_build_from_the_pinned_sources_is_read(
     }
     (build / "build/project_description.json").write_text(json.dumps(described), encoding="utf-8")
 
-    def git(command: list[str], folder: Path) -> str:
+    def git(command: list[str], folder: Path, _env: dict[str, str]) -> str:
         if command[1] == "status":
             return " M components/log/log.c" if wrong == "changed" else ""
         if folder == build:

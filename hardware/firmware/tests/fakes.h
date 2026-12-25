@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #define ESP_LOGE(...)
 #define ESP_LOGW(...)
@@ -120,6 +121,9 @@ private:
     NetworkInterface* network_;
 };
 
+// What the core answers to the next request, in the pieces in which it arrives.
+inline std::vector<std::string> answer;
+
 class FakeTcp : public Tcp {
 public:
     NetworkResult<> Connect(const std::string& host, int port) override {
@@ -128,7 +132,16 @@ public:
         return {};
     }
     void Disconnect() override { connected_ = false; }
-    int Send(const std::string& data) override { return static_cast<int>(data.size()); }
+    void OnStream(std::function<void(const std::string&)> callback) override { callback_ = callback; }
+    int Send(const std::string& data) override {
+        for (auto& piece : std::exchange(answer, {})) {
+            callback_(piece);
+        }
+        return static_cast<int>(data.size());
+    }
+
+private:
+    std::function<void(const std::string&)> callback_;
 };
 class EspNetwork {
 public:

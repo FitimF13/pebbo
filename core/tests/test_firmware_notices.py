@@ -82,6 +82,13 @@ def test_the_inventory_fits_the_pinned_sources(notices: ModuleType, inventory: d
     assert notices.check_inventory(inventory, LOCK) == []
 
 
+def test_every_file_of_the_board_code_is_listed_as_pebbos(inventory: dict[str, Any]) -> None:
+    """Otherwise it would count as code of xiaozhi-esp32, whose entry stands for the whole library."""
+    entry = next(entry for entry in inventory["image"] if entry["name"] == "Pebbo's board code")
+    files = {f"libmain.a({file.name}.obj)" for file in (FIRMWARE / "pebbo-box-3").glob("*.cc")}
+    assert set(entry["objects"]) == files
+
+
 def test_every_pinned_component_is_read_from_the_lock(notices: ModuleType) -> None:
     manifest = (FIRMWARE / "xiaozhi" / "idf_component.yml").read_text(encoding="utf-8")
     wanted = dict(re.findall(r"^  (\S+/\S+): ==(\S+)$", manifest, re.MULTILINE))
@@ -545,7 +552,7 @@ def test_the_runtime_finding_names_compiled_objects_and_header_code_apart(
 
 
 def test_every_line_of_the_header_code_needs_an_entry(notices: ModuleType, inventory: dict[str, Any]) -> None:
-    """Without the entries' claims, each of the 221 headers is a problem, and each with all its objects."""
+    """Without the entries' claims, each of the 222 headers is a problem, and each with all its objects."""
     code = notices.checked_headers()
     objects = notices.checked_objects()
     for entry in inventory["image"]:
