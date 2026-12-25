@@ -88,9 +88,10 @@ class Completeness:
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtestloop(self, session: pytest.Session) -> Generator[None, bool, bool]:
+        # There is none with --collect-only, where xdist starts no workers.
         distribution = session.config.pluginmanager.get_plugin("dsession")
-        assert distribution is not None
-        distribution.nodemanager.EXIT_TIMEOUT = EXIT_SECONDS
+        if distribution is not None:
+            distribution.nodemanager.EXIT_TIMEOUT = EXIT_SECONDS
         result = yield
         if self._lost or not self._collected:
             return result
@@ -100,6 +101,7 @@ class Completeness:
             return result
 
         # xdist has received the last reports, but the processes may still be exiting.
+        assert distribution is not None
         distribution.nodemanager.teardown_nodes()
         if any(node.gateway._io.popen.poll() != 0 for node in self._workers):
             return result

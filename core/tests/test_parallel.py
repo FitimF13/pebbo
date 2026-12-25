@@ -364,6 +364,11 @@ if os.environ.get("PYTEST_XDIST_WORKER") == "gw0":
     assert code == 0 and "8 passed" in output and "incomplete run" not in output, output
 
 
+def test_tests_can_be_listed_with_the_option_for_workers(tmp_path: Path) -> None:
+    code, output = run(tmp_path, RULES, MANY.format(body="pass"), "-n", "2", "--collect-only")
+    assert code == 0 and "8 tests collected" in output, output
+
+
 @pytest.mark.parametrize("arguments", [("-n", "4"), ("-n", "2", "--dist", "each")])
 def test_the_rules_apply_to_the_normal_command(arguments: tuple[str, ...]) -> None:
     # As in "pnpm check": in core/, without a path. It is refused before a worker starts.

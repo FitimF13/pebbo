@@ -180,7 +180,8 @@ def test_a_settings_file_is_replaced_later_or_stays_as_it_was(
         replace(source, target)
 
     monkeypatch.setattr(os, "replace", busy)
-    monkeypatch.setattr(settings, "REPLACE_SECONDS", 0.5)
+    if refusals is None:
+        monkeypatch.setattr(settings, "REPLACE_SECONDS", 0.5)
     changed = file.changed({"port": "8301"})
     with contextlib.nullcontext() if refusals else pytest.raises(PermissionError):
         changed.save()
