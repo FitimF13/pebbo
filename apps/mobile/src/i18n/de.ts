@@ -24,7 +24,13 @@ export const de = {
     unpaired: 'Dieses Handy ist nicht mehr mit Pebbo gekoppelt.',
     unavailable: 'Pebbo kann gerade nicht nachdenken. Prüf am Computer, ob sein Sprachmodell läuft.',
     failed: 'Das hat nicht geklappt.',
-    code: 'Dieser Code stimmt nicht oder ist abgelaufen. Erstelle im Kontrollzentrum einen neuen.',
+    code: 'Dieser Code stimmt nicht oder gilt nicht mehr. Erstelle im Kontrollzentrum einen neuen.',
+    pairingLost:
+      'Dieses Handy ist nicht gekoppelt, denn Pebbo hat nicht geantwortet. Prüf, ob du im gleichen WLAN bist, und versuch es nochmals. Gilt der Code dann nicht mehr, erstelle im Kontrollzentrum einen neuen.',
+    pairingUnconfirmed:
+      'Der Code stimmt, aber die Verbindung brach ab, bevor die Kopplung bestätigt war. Tipp auf «Nochmals prüfen».',
+    pairingEnded:
+      'Dieses Handy ist nicht gekoppelt, denn die Bestätigung kam nicht rechtzeitig an. Erstelle im Kontrollzentrum einen neuen Code.',
     codeFormat: 'Der Code hat sechs Ziffern.',
     addressEmpty: 'Gib die Adresse deines Pebbos ein.',
     addressInvalid: 'Diese Adresse verstehe ich nicht.',
@@ -36,7 +42,7 @@ export const de = {
     link: 'Mit diesem QR-Code lässt sich das Handy nicht koppeln. Erstelle im Kontrollzentrum einen neuen.',
     linkPublic:
       'Die Adresse in diesem QR-Code liegt nicht in deinem Heimnetz. Wähle im Kontrollzentrum die Adresse in deinem Heim-WLAN und scanne den Code nochmals, oder gib sie hier ein.',
-    removed: 'Dieses Handy wurde im Kontrollzentrum entkoppelt. Kopple es neu, um weiter mit Pebbo zu chatten.',
+    removed: 'Dieses Handy ist nicht mehr mit Pebbo gekoppelt. Kopple es neu, um weiter mit Pebbo zu chatten.',
     unpairedHereOnly:
       'Das Handy hat seinen Zugang gelöscht, aber Pebbo war nicht erreichbar. Entferne es auch im Kontrollzentrum unter «Geräte».',
     storage:
@@ -74,6 +80,7 @@ export const de = {
     name: 'Name dieses Handys',
     defaultName: 'Mein Handy',
     submit: 'Koppeln',
+    check: 'Nochmals prüfen',
     busy: 'Wird gekoppelt …',
     done: (person: string) => `Gekoppelt. Hoi ${person}!`,
     privacy: 'Pebbo läuft bei dir zu Hause. Das Handy spricht nur mit deinem Pebbo, nie mit einem fremden Server.',

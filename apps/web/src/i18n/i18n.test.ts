@@ -99,7 +99,7 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
         },
         calendar: calendarTexts,
         devices: { renamed: devices.renamed, paired: devices.paired, waiting: devices.waiting, question: devices.removeQuestion },
-        phones: { unpaired: phones.unpaired, over: phones.codeOver, question: phones.unpairQuestion, code: phones.codeFor },
+        phones: { unpaired: phones.unpaired, over: phones.codeEnded, question: phones.unpairQuestion, code: phones.codeFor },
         integrations: {
           added: integrations.added,
           addedOnly: integrations.addedOnly,

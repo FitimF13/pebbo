@@ -11,7 +11,7 @@ import { AppText, Card, Muted, Notice, Title } from '../components/ui';
 import { errorCode, type ErrorCode } from '../errors';
 import { useLatestStrings, useStrings } from '../i18n';
 import type { Strings } from '../i18n/de';
-import { isAttemptWith, pairPhone, type Credentials } from '../pairing';
+import { confirmPairing, dropPairing, isAttemptWith, pairPhone, UnconfirmedPairing, type Credentials } from '../pairing';
 import type { ValueStore } from '../storage';
 import { column, radius, TOUCH, useTheme } from '../theme';
 
@@ -44,6 +44,7 @@ export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ErrorCode>();
+  const [unconfirmed, setUnconfirmed] = useState<UnconfirmedPairing>();
   const codeInput = useRef<TextInputInstance>(null);
   const nameInput = useRef<TextInputInstance>(null);
   const latest = useLatestStrings();
@@ -71,20 +72,33 @@ export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }
   }, [notice, latest]);
 
   const ready = address.trim() !== '' && code.length === 6 && !busy;
+  // The code was used up by the first attempt. With another one, a new attempt begins.
+  const checking = unconfirmed !== undefined && isAttemptWith(unconfirmed.target, { address, code });
 
   async function submit() {
     if (!ready) return;
     setBusy(true);
     setError(undefined);
     try {
-      const credentials = await pairPhone({ address, code, name: name.trim() || texts.defaultName }, { fetch, store });
+      if (unconfirmed && !checking) {
+        await dropPairing(unconfirmed, { fetch, store });
+        setUnconfirmed(undefined);
+      }
+      const credentials = await (checking
+        ? confirmPairing(unconfirmed, { fetch, store })
+        : pairPhone({ address, code, name: name.trim() || texts.defaultName }, { fetch, store }));
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       announce(latest.current.pairing.done(credentials.person.name));
       onPaired(credentials);
     } catch (cause) {
+      const pending = cause instanceof UnconfirmedPairing ? cause : undefined;
       // The demo was opened in the same moment. It must not hear of an attempt that failed.
-      if (left.current) return;
+      if (left.current) {
+        if (pending) void dropPairing(pending, { fetch, store });
+        return;
+      }
       setBusy(false);
+      setUnconfirmed(pending);
       // Another code scanned meanwhile is in the form now, and it is not the one that failed. The
       // same one scanned again is, and every scan is a new object.
       const scanned = latestTarget.current;
@@ -159,15 +173,15 @@ export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }
               onSubmitEditing={() => void submit()}
             />
             {error && <Notice>{strings.errors[error]}</Notice>}
-            <NativeButton wide label={busy ? texts.busy : texts.submit} disabled={!ready} onPress={() => void submit()} />
+            <NativeButton wide label={busy ? texts.busy : checking ? texts.check : texts.submit} disabled={!ready} onPress={() => void submit()} />
           </Card>
           <Muted centred>{texts.privacy}</Muted>
           {!target && (
             <Card>
               <Title>{strings.demo.offerTitle}</Title>
               <Muted>{strings.demo.offer}</Muted>
-              {/* An attempt to pair that is under way must not end in the middle of the demo. */}
-              <NativeButton kind="quiet" wide label={strings.demo.start} disabled={busy} onPress={onDemo} />
+              {/* An attempt to pair that is not over yet must not end in the middle of the demo. */}
+              <NativeButton kind="quiet" wide label={strings.demo.start} disabled={busy || unconfirmed !== undefined} onPress={onDemo} />
             </Card>
           )}
         </ScrollView>

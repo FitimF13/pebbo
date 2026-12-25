@@ -22,7 +22,13 @@ export const en: Strings = {
     unpaired: 'This phone is no longer paired with Pebbo.',
     unavailable: 'Pebbo cannot think right now. Check on the computer whether its language model is running.',
     failed: 'That did not work.',
-    code: 'This code is wrong or has expired. Create a new one in the control centre.',
+    code: 'This code is wrong or no longer valid. Create a new one in the control centre.',
+    pairingLost:
+      'This phone is not paired, because Pebbo did not answer. Check that you are on the same Wi-Fi and try again. If the code is no longer valid then, create a new one in the control centre.',
+    pairingUnconfirmed:
+      'The code is right, but the connection was lost before the pairing was confirmed. Tap “Check again”.',
+    pairingEnded:
+      'This phone is not paired, because the confirmation did not arrive in time. Create a new code in the control centre.',
     codeFormat: 'The code has six digits.',
     addressEmpty: 'Enter the address of your Pebbo.',
     addressInvalid: 'This is not a valid address.',
@@ -34,7 +40,7 @@ export const en: Strings = {
     link: 'This QR code cannot pair the phone. Create a new one in the control centre.',
     linkPublic:
       'The address in this QR code is not on your home network. In the control centre, choose the address on your home Wi-Fi and scan the code again, or enter the address here.',
-    removed: 'This phone was unpaired in the control centre. Pair it again to keep chatting with Pebbo.',
+    removed: 'This phone is no longer paired with Pebbo. Pair it again to keep chatting with Pebbo.',
     unpairedHereOnly:
       'The phone has deleted its access, but Pebbo could not be reached. Also remove it in the control centre under “Geräte” (devices).',
     storage: 'The stored access could not be read. Restart the app. If that does not help, pair the phone again.',
@@ -71,6 +77,7 @@ export const en: Strings = {
     name: 'Name of this phone',
     defaultName: 'My phone',
     submit: 'Pair',
+    check: 'Check again',
     busy: 'Pairing …',
     done: (person) => `Paired. Hi ${person}!`,
     privacy: 'Pebbo runs in your home. The phone only talks to your Pebbo, never to anyone else’s server.',

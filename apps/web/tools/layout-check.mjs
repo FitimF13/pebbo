@@ -101,7 +101,7 @@ const DATA = {
     { id: 4, name: 'Test', board: 'esp-box-3', status: 'paired', online: false, last_seen_at: null },
     { id: 5, name: 'Test', board: 'esp-box-3', status: 'pending', online: false, last_seen_at: null },
   ],
-  '/phones': { phones: [{ id: 5, person_id: 1, name: LONG, created_at: 0, last_seen_at: null }], pairings: [{ id: 1, person_id: 1, expires_at: soon }] },
+  '/phones': { phones: [{ id: 5, person_id: 1, name: LONG, created_at: 0, last_seen_at: null }], pairings: [{ id: 1, person_id: 1, seconds_left: 540 }, { id: 2, person_id: 1, seconds_left: 60 }], ended: [] },
   '/integrations': [
     {
       id: 1,
@@ -127,8 +127,8 @@ const DATA = {
     handoffs: [{ id: 4, peer: LONG, direction: 'out', person: LONG, content: TEXT, status: 'pending', created_at: soon }],
   },
 };
-const EMPTY = { '/people': DATA['/people'], '/calendar/zone': DATA['/calendar/zone'], '/phones': { phones: [], pairings: [] }, '/instances': { ...DATA['/instances'], peers: [], handoffs: [] } };
-const PAIRING = { id: 1, person_id: 1, expires_at: soon, code: '123456', addresses: [URL_LONG, 'http://192.0.2.7:8100'], reachable: false };
+const EMPTY = { '/people': DATA['/people'], '/calendar/zone': DATA['/calendar/zone'], '/phones': { phones: [], pairings: [], ended: [] }, '/instances': { ...DATA['/instances'], peers: [], handoffs: [] } };
+const PAIRING = { id: 1, person_id: 1, seconds_left: 540, code: '123456', addresses: [URL_LONG, 'http://192.0.2.7:8100'], reachable: false };
 /** Case `vanish`: whether another window has removed the first body by now. */
 const removed = new Set();
 
