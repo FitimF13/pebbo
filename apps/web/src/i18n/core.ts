@@ -82,6 +82,15 @@ const KNOWN = new Map<string, Translation>([
     'Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal.',
     'What exactly to do then was not understood. Please say it again.',
   ),
+  same('Eine Bedingung habe ich nicht verstanden.', 'One of the conditions was not understood.'),
+  same(
+    'Abstände wie «jeden zweiten Montag» oder «alle zwei Stunden» kann ich noch nicht. Feste Wochentage gehen, zum Beispiel jeden Montag. Wann soll die Routine laufen?',
+    'Intervals such as “every second Monday” or “every two hours” are not possible yet. Fixed days of the week are, for example every Monday. When should the routine run?',
+  ),
+  same(
+    'Feiertage, Ferien und einzelne Kalendertage kenne ich noch nicht. Feste Wochentage gehen, zum Beispiel Montag bis Freitag. Wann soll die Routine laufen?',
+    'Public holidays, school holidays and single dates are not known yet. Fixed days of the week are possible, for example Monday to Friday. When should the routine run?',
+  ),
   same('Diese Routine gibt es nicht mehr.', 'This routine no longer exists.'),
   same(
     'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.',

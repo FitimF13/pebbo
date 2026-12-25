@@ -230,6 +230,8 @@ export const en: Messages = {
     status: { active: 'Active', paused: 'Paused', waiting: 'Waiting for approval', draft: 'Draft' },
     needsOwner: 'only with the owner’s approval',
     lastRun: (when) => `last run ${when}`,
+    everyDay: 'every day',
+    onDays: (days) => `on ${days}`,
     approve: 'Approve',
     pause: 'Pause',
     resume: 'Resume',

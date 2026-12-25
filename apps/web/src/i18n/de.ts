@@ -238,6 +238,8 @@ export const de = {
     status: { active: 'Aktiv', paused: 'Pausiert', waiting: 'Wartet auf Freigabe', draft: 'Entwurf' },
     needsOwner: 'nur mit Freigabe des Besitzers',
     lastRun: (when: string) => `zuletzt ${when}`,
+    everyDay: 'jeden Tag',
+    onDays: (days: string) => `am ${days}`,
     approve: 'Freigeben',
     pause: 'Pausieren',
     resume: 'Fortsetzen',

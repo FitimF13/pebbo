@@ -3,7 +3,7 @@ import { useI18n, type Messages } from '../i18n';
 import { Icon } from '../icons';
 import type { Person } from './api';
 import { ownerName } from './owner';
-import { routinesApi, type Routine, type RoutineRun, type RoutineStep } from './routinesApi';
+import { daysOf, routinesApi, type Routine, type RoutineRun, type RoutineStep } from './routinesApi';
 import { ActionButton, Badge, CoreText, Entry, FaceNote, Panel, RemoveButton, type Tone } from './ui';
 import { useResource, type Run } from './useResource';
 
@@ -63,9 +63,11 @@ function RoutineEntry({ routine, owner, runs, run }: { routine: Routine; owner: 
   const [answer, setAnswer] = useState<string>();
   const status = statusOf(routine, t);
   const active = routine.status === 'active';
+  const days = daysOf(routine);
   const details = [
     owner,
     ...(routine.needs_owner ? [t.routines.needsOwner] : []),
+    ...(days ? [days.length === 7 ? t.routines.everyDay : t.routines.onDays(format.weekdays(days))] : []),
     ...(routine.last_run_at ? [t.routines.lastRun(format.dateTime(routine.last_run_at))] : []),
   ];
 

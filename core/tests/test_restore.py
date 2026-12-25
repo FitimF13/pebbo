@@ -962,7 +962,7 @@ def test_the_database_of_an_earlier_pebbo_is_brought_up_to_date(
     # The table as it was then: the same without what follows the comment about versions.
     [(schema,)] = sql(database, "SELECT sql FROM sqlite_master WHERE name = 'routines'")
     earlier = schema.replace("TABLE routines", "TABLE earlier").split("    -- Drawn again")[0]
-    names = ", ".join(row[1] for row in sql(database, "PRAGMA table_info(routines)")[:-4])
+    names = ", ".join(row[1] for row in sql(database, "PRAGMA table_info(routines)")[:-5])
     sql(database, earlier.rstrip().removesuffix(",") + ")")
     sql(database, f"INSERT INTO earlier SELECT {names} FROM routines")  # noqa: S608
     sql(database, "DROP TABLE routines")

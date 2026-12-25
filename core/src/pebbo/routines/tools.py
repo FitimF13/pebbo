@@ -44,6 +44,7 @@ from pebbo.routines.model import (
     describe,
     describe_limits,
     limits,
+    named_limits,
     normalise,
     people_referenced,
     refuse_lost_limits,
@@ -111,7 +112,8 @@ _FILLERS = {
 def routine_text(routine: Routine, store: Store, person: Person | None) -> str:
     """A routine read back in German, addressed to ``person``."""
     text = describe(routine.trigger, routine.conditions, routine.actions, routine.report, store, person)
-    return " ".join(filter(None, [text, describe_limits(routine.cooldown_minutes, routine.daily_limit)]))
+    limited = describe_limits(routine.cooldown_minutes, routine.daily_limit, routine.named_limits)
+    return " ".join(filter(None, [text, limited]))
 
 
 def shown_version(routine: Routine, text: str) -> str:
@@ -288,21 +290,26 @@ def _parts(routine: Routine) -> dict[str, Any]:
     for condition in conditions:
         if condition["type"] == "weekday":
             condition["days"] = [names[day] for day in condition["days"]]
-    # Limits other than the usual ones were agreed on, so a change of something else has to keep them.
-    agreed = {
-        name: value
-        for name, value, usual in (
-            ("cooldown_minutes", routine.cooldown_minutes, DEFAULT_COOLDOWN_MINUTES),
-            ("daily_limit", routine.daily_limit, DEFAULT_DAILY_LIMIT),
-        )
-        if value != usual
-    }
+    # Limits that were named or are not the usual ones were agreed on, so a change of something else has
+    # to keep them.
     return {
         "trigger": trigger,
         "conditions": conditions,
         "actions": routine.actions,
         "report": routine.report,
-        **agreed,
+        **_agreed_limits(routine),
+    }
+
+
+def _agreed_limits(routine: Routine) -> dict[str, int]:
+    """The limits a routine was read back with."""
+    return {
+        name: value
+        for name, value, usual in (
+            ("cooldown_minutes", routine.cooldown_minutes, DEFAULT_COOLDOWN_MINUTES),
+            ("daily_limit", routine.daily_limit, DEFAULT_DAILY_LIMIT),
+        )
+        if value != usual or name in routine.named_limits
     }
 
 
@@ -540,6 +547,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 needs_owner=needs_owner,
                 cooldown_minutes=cooldown,
                 daily_limit=daily,
+                named_limits=named_limits(arguments, _agreed_limits(draft) if draft is not None else ()),
                 epoch=context.voice_epoch if context.voice_epoch is not None else person.voice_epoch,
             )
         except LookupError:
@@ -1051,6 +1059,13 @@ TEACH_PARAMETERS: dict[str, Any] = {
         "daily_limit": {
             "type": "integer",
             "description": "Höchstens so oft pro Tag, 1 bis 100. Nicht genannt: leer, nicht 0",
+        },
+        "not_possible": {
+            "type": "string",
+            "description": (
+                "Nur ein Abstand oder eine Ausnahme, die in kein Feld passt, wörtlich, z. B. 'jeden zweiten "
+                "Montag' oder 'nicht an Feiertagen'. Sonst leer"
+            ),
         },
     },
     "required": ["name", "trigger", "actions"],

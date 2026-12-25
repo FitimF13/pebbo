@@ -23,10 +23,11 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from typing import Any
 
 from pebbo import clock
+from pebbo.routines.wording import limit_in, names_a_limit, names_a_rhythm, number_word, times_per_day
 from pebbo.store import Person, Store
 from pebbo.tools.registry import Preview
 
@@ -62,6 +63,7 @@ PreviewTool = Callable[[str, dict[str, Any]], Preview]
 ToolFields = Callable[[str], Collection[str]]
 DEFAULT_COOLDOWN_MINUTES = 15
 DEFAULT_DAILY_LIMIT = 6
+LIMITS = ("cooldown_minutes", "daily_limit")
 MAX_ACTIONS = 10
 
 _SHORT_DAYS = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
@@ -106,14 +108,25 @@ _ASK_DAILY_LIMIT = "Wie oft am Tag soll die Routine höchstens laufen? Möglich 
 _SUN_EVENTS = {"sunrise": "Sonnenaufgang", "sunset": "Sonnenuntergang"}
 _UNCLEAR_CONDITION = "Eine Bedingung habe ich nicht verstanden."
 _UNCLEAR_TRIGGER = "Eine Angabe zum Start habe ich nicht verstanden. Wann soll die Routine laufen?"
+# What the format cannot hold yet, with what it can (decision 165).
+_NO_INTERVAL = (
+    "Abstände wie «jeden zweiten Montag» oder «alle zwei Stunden» kann ich noch nicht. "
+    "Feste Wochentage gehen, zum Beispiel jeden Montag. Wann soll die Routine laufen?"
+)
+_NO_EXCEPTION = (
+    "Feiertage, Ferien und einzelne Kalendertage kenne ich noch nicht. "
+    "Feste Wochentage gehen, zum Beispiel Montag bis Freitag. Wann soll die Routine laufen?"
+)
 _UNCLEAR_ACTION = "Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal."
 # What the core reads of a routine: beside its parts, and in each kind of part besides its type.
 ROUTINE_FIELDS = frozenset(
     (
         *("name", "text", "trigger", "conditions", "actions", "report", "affects_others"),
-        *("cooldown_minutes", "daily_limit"),
+        *("cooldown_minutes", "daily_limit", "not_possible"),
     )
 )
+# Where the model writes down what fits nowhere else. It is searched for limits and then left out.
+_LEFTOVERS = "not_possible"
 READ_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
     "trigger": {
         "time": ("at", "weekdays"),
@@ -139,6 +152,13 @@ READ_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
         "remind": ("text", "spoken", "in_minutes"),
         "tool": ("tool", "arguments", "spoken"),
     },
+}
+# The fields whose text is said, or names a person, a device or its state. It limits nothing.
+_CONTENT = {
+    "routine": {"trigger", "conditions", "actions", "text", "report", "affects_others"},
+    "trigger": {"entity", "to", "state", "who"},
+    "conditions": {"entity", "state", "who"},
+    "actions": {"type", "tool", "arguments"},
 }
 # The fields that hold a time of day.
 _TIME_FIELDS = {"time": ("at",), "time_window": ("from", "to")}
@@ -354,6 +374,8 @@ def _names_a_day(value: Any) -> bool:
 
 
 def _is_day_field(field: str) -> bool:
+    if names_a_limit(field):
+        return False  # "max_per_day" is about how often, not when.
     words = re.sub(r"(?<=[a-zäöü])(?=[A-Z])", " ", field)
     return bool(_DAY_WORD.search(words)) or _names_a_day(words)
 
@@ -407,15 +429,17 @@ def _action_kind(raw: dict[str, Any]) -> str:
 
 
 def refuse_lost_limits(routine: dict[str, Any], tool_fields: ToolFields) -> None:
-    """Ask when the model named a day where nothing reads it. Leaving it out would allow more days.
+    """Ask when the model named a limit where nothing reads it. Leaving it out would allow more runs.
 
+    First what is no day: intervals, exceptions, and a daily limit or a gap in the wrong place. Then days.
     Needs the routine as the model sent it, before anything is cut from it. A trigger and a condition
     say when a routine may run, so there a field the format does not have is refused whatever it says.
     Elsewhere models add harmless fields, so only those that name a day count. A field that only repeats
     the days is no loss.
     """
+    _refuse_other_limits(routine, tool_fields)
     understood = _understood_days(routine)
-    _refuse_lost_in("routine", routine, ROUTINE_FIELDS, understood)
+    _refuse_lost_in("routine", routine, ROUTINE_FIELDS - {_LEFTOVERS}, understood)
     for place, kinds in READ_FIELDS.items():
         for part in _parts_of(routine, place):
             kind = _action_kind(part)
@@ -437,6 +461,98 @@ def refuse_lost_limits(routine: dict[str, Any], tool_fields: ToolFields) -> None
                     continue
                 if _names_a_day({name: given}):
                     raise UnclearField(_ASK_DAYS)
+
+
+def _refuse_other_limits(routine: dict[str, Any], tool_fields: ToolFields) -> None:
+    kinds = {_action_kind(part) for part in _parts_of(routine, "trigger")}
+    by_event = bool(kinds & (set(TRIGGER_TYPES) - CLOCK_TRIGGERS))
+    for place, field, value, about_days in _searched(routine, tool_fields):
+        for name, leaf in _leaves(field, value):
+            limit = limit_in(name, leaf, about_days=about_days)
+            if limit == "interval":
+                raise UnclearField(_NO_INTERVAL)
+            if limit == "exception":
+                raise UnclearField(_NO_EXCEPTION)
+            if limit == "other exception":
+                if _names_a_day(leaf):
+                    raise UnclearField(_ASK_DAYS)
+                raise UnclearField(_UNCLEAR_ACTION if place == "actions" else _UNCLEAR_CONDITION)
+            if limit in ("gap", "cooldown") and not _repeats_limit(routine, "cooldown_minutes", leaf):
+                # The clock starts a routine at its time, so there "every two hours" is no gap.
+                raise UnclearField(_NO_INTERVAL if limit == "gap" and not by_event else _ASK_COOLDOWN)
+            # In a text, "once a day at two" only describes what the clock does anyway.
+            counts = limit == "daily limit" and (by_event or names_a_limit(name))
+            if counts and not _repeats_limit(routine, "daily_limit", leaf):
+                raise UnclearField(_ASK_DAILY_LIMIT)
+
+
+def _repeats_limit(routine: dict[str, Any], field: str, value: Any) -> bool:
+    """Whether a limit was given in its own field, too. Only another number is another limit."""
+    given = routine.get(field)
+    if _blank(given):
+        return False
+    given, value = (str(_limit_number(field, number)).strip() for number in (given, value))
+    return given == value or not value.isdecimal()
+
+
+def _limit_number(field: str, value: Any) -> Any:
+    value = int(value) if isinstance(value, bool) else value
+    return number_word(times_per_day(value) if field == "daily_limit" else value)
+
+
+def _searched(routine: dict[str, Any], tool_fields: ToolFields) -> Iterator[tuple[str, str, Any, bool]]:
+    """Each place, field and value that could hold a limit, and whether the field is only about when.
+
+    A field of the format comes without its name, so only its words count: "daily_limit" is no
+    misplaced daily limit. What a routine says, waits for or passes to a tool is not searched.
+    """
+    for field, value in routine.items():
+        if field in ("name", _LEFTOVERS):
+            yield "routine", "", value, field == _LEFTOVERS
+        elif field in LIMITS:
+            # Its words may say how often a day. Only "once every two weeks" is something else.
+            if limit_in("", value) in ("interval", "exception"):
+                yield "routine", "", value, False
+        elif field not in _CONTENT["routine"]:
+            yield "routine", field, value, False
+    for place, kinds in READ_FIELDS.items():
+        parts = routine.get(place)
+        for part in parts if isinstance(parts, list) else [parts]:
+            timed = place != "actions"
+            if isinstance(part, str) and timed:
+                yield place, "", part, True
+            if not isinstance(part, dict):
+                continue
+            kind = _action_kind(part)
+            if timed and kind not in kinds and names_a_rhythm(kind):
+                raise UnclearField(_NO_INTERVAL)
+            read = kinds.get(kind, ())
+            for field, value in part.items():
+                if field in _CONTENT[place]:
+                    continue
+                if place == "actions" and field in ("text", "spoken") and kind != "tool":
+                    continue
+                if field == "in_minutes" and field in read:
+                    continue
+                yield place, "" if field in read or field == "type" else field, value, timed
+            arguments = part.get("arguments")
+            if kind == "tool" and isinstance(arguments, dict):
+                taken = tool_fields(_text(part.get("tool")))
+                for name, value in arguments.items():
+                    if name not in taken:
+                        yield place, name, value, False
+
+
+def _leaves(name: str, value: Any) -> Iterator[tuple[str, Any]]:
+    """The single values in a field, each with the names that lead to it."""
+    if isinstance(value, dict):
+        for field, inner in value.items():
+            yield from _leaves(f"{name} {field}".strip(), inner)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _leaves(name, item)
+    elif not _blank(value):
+        yield name, value
 
 
 def _refuse_lost_in(place: str, part: dict[str, Any], read: Collection[str], understood: set[int]) -> None:
@@ -635,25 +751,36 @@ def _starts_at_24(routine: dict[str, Any]) -> bool:
 
 
 def limits(cooldown: Any, daily_limit: Any) -> tuple[int, int]:
-    """Cooldown in minutes and runs per day.
+    """Cooldown in minutes and runs per day. Small numbers may be words, such as "einmal" (decision 165).
 
-    The usual ones are not read back, so nobody would hear that an unclear one was replaced by them.
+    The usual ones apply only if nothing was given.
     """
     return (
-        parse_number(cooldown, DEFAULT_COOLDOWN_MINUTES, 0, 7 * 24 * 60, _ASK_COOLDOWN),
-        parse_number(daily_limit, DEFAULT_DAILY_LIMIT, 1, 100, _ASK_DAILY_LIMIT),
+        parse_number(number_word(cooldown), DEFAULT_COOLDOWN_MINUTES, 0, 7 * 24 * 60, _ASK_COOLDOWN),
+        parse_number(times_per_day(daily_limit), DEFAULT_DAILY_LIMIT, 1, 100, _ASK_DAILY_LIMIT),
     )
 
 
-def describe_limits(cooldown: int, daily: int) -> str:
-    """The limits in German when they are not the usual ones, so an invented limit is heard."""
+def named_limits(routine: dict[str, Any], before: Collection[str] = ()) -> frozenset[str]:
+    """The limits to read back: those the model filled in, and those of the draft it changed.
+
+    One of the draft that is missing now is the usual one again. Whether someone wanted that or the
+    model forgot it, nobody knows, so the person has to hear it.
+    """
+    return frozenset(field for field in LIMITS if field in before or not _blank(routine.get(field)))
+
+
+def describe_limits(cooldown: int, daily: int, named: Collection[str] = ()) -> str:
+    """The limits in German that someone named or that are not the usual ones, so each of them is heard."""
     parts = []
     if cooldown == 0:
         parts.append("Sie darf sofort wieder laufen.")
-    elif cooldown != DEFAULT_COOLDOWN_MINUTES:
+    elif cooldown == 1:
+        parts.append("Zwischen zwei Läufen vergeht mindestens eine Minute.")
+    elif cooldown != DEFAULT_COOLDOWN_MINUTES or "cooldown_minutes" in named:
         parts.append(f"Zwischen zwei Läufen vergehen mindestens {cooldown} Minuten.")
-    if daily != DEFAULT_DAILY_LIMIT:
-        parts.append(f"Sie läuft höchstens {daily}-mal am Tag.")
+    if daily != DEFAULT_DAILY_LIMIT or "daily_limit" in named:
+        parts.append(f"Sie läuft höchstens {'einmal' if daily == 1 else f'{daily}-mal'} am Tag.")
     return " ".join(parts)
 
 
@@ -698,12 +825,18 @@ class Names:
         return (found.name if found else "jemand"), False
 
 
-def describe_trigger(trigger: dict[str, Any], names: Names) -> tuple[str, bool]:
-    """The trigger in German, and whether it is a "wenn" clause (otherwise a time phrase)."""
+def describe_trigger(
+    trigger: dict[str, Any], names: Names, *, every_day: str = "jeden Tag "
+) -> tuple[str, bool]:
+    """The trigger in German, and whether it is a "wenn" clause (otherwise a time phrase).
+
+    ``every_day`` is what a time phrase without days begins with. It is empty where a condition
+    names the days.
+    """
     kind = trigger["type"]
     if kind == "time":
         days = _days_text(trigger.get("weekdays", []))
-        return (f"{days} um {trigger['at']}" if days else f"jeden Tag um {trigger['at']}"), False
+        return (f"{days} um {trigger['at']}" if days else f"{every_day}um {trigger['at']}"), False
     if kind in ("sunrise", "sunset"):
         event = _SUN_EVENTS[kind]
         offset = int(trigger.get("offset_minutes", 0))
@@ -713,7 +846,7 @@ def describe_trigger(trigger: dict[str, Any], names: Names) -> tuple[str, bool]:
             else f"{abs(offset)} Minuten {'nach' if offset > 0 else 'vor'} {event}"
         )
         days = _days_text(trigger.get("weekdays", []))
-        return (f"{days} {when}" if days else f"jeden Tag {when}"), False
+        return (f"{days} {when}" if days else f"{every_day}{when}"), False
     if kind in ("arrive", "leave"):
         subject, addressed = names.subject(trigger["who"])
         if kind == "arrive":
@@ -778,12 +911,17 @@ def describe(
     store: Store,
     person: Person | None,
 ) -> str:
-    """The routine as one or two German sentences, addressed to ``person``."""
+    """The routine as one or two German sentences, addressed to ``person``.
+
+    They always say the days: those of the trigger or of a condition, otherwise "jeden Tag".
+    """
     names = Names(store, person)
-    when, clause = describe_trigger(trigger, names)
+    every_day = "" if any(c["type"] == "weekday" for c in conditions) else "jeden Tag"
+    when, clause = describe_trigger(trigger, names, every_day=every_day and f"{every_day} ")
     checks = [describe_condition(c, names) for c in conditions]
     doing = [describe_action(a, i == 0) for i, a in enumerate(actions)]
     if clause:
+        when = f"{every_day}, {when}" if every_day else when
         head = when + (" und " + " und ".join(checks) if checks else "") + ","
     else:
         head = when + (", wenn " + " und ".join(checks) + "," if checks else "")

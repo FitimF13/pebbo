@@ -655,9 +655,8 @@ def test_days_in_a_field_of_another_kind_are_never_dropped(
     "extra",
     [
         {"date": "2027-02-01"},
-        {"every": "2 weeks"},
-        {"interval": 2},
-        {"except": "Feiertage"},
+        {"every": 1},
+        {"season": "Sommer"},
         {"once": False},
         {"repeat": "täglich"},
     ],
@@ -826,14 +825,9 @@ def test_days_understood_in_a_condition_need_no_question_either(store: Store, sa
         "Montag und Freitag um zwei",
         "Täglich ausser Montag",
         "Nicht am Montag",
-        "Jeden zweiten Montag",
-        "Jeden 1. Montag im Monat",
         "werktags um zwei",
-        "alle zwei Wochen am Montag",
-        "every 2 weeks on Monday",
         "einmalig am Montag",
         "nächsten Montag",
-        "Montag um Ostern",
         "Am 1 Montag",
         "Montag 2",
         "so und mo",
@@ -851,7 +845,7 @@ def test_days_that_differ_from_the_understood_ones_still_need_a_question(
     assert taught(store, sara, trigger=MONDAY, actions=[events]) == WORDS
 
 
-@pytest.mark.parametrize("extra", [{"every": 2}, {"every": "2"}, {"interval": [2]}], ids=str)
+@pytest.mark.parametrize("extra", [{"nth": 2}, {"nth": "2"}, {"number": [2]}], ids=str)
 def test_a_number_beside_the_days_is_not_taken_for_one(
     store: Store, sara: Person, extra: dict[str, Any]
 ) -> None:
@@ -870,7 +864,7 @@ def test_a_field_named_after_another_day_does_not_repeat_the_days(
 
 @pytest.mark.parametrize(
     "extra",
-    [{"day_of_month": 1}, {"interval_days": 1}, {"days_between": 1}, {"weekday_of_month": "Mo"}],
+    [{"day_number": 1}, {"interval_days": 1}, {"days_between": 1}, {"weekday_name": "Mo"}],
     ids=str,
 )
 def test_a_longer_field_name_does_not_repeat_the_days(

@@ -110,6 +110,7 @@ Safety rules:
 - "Probier es jetzt" (try it now) runs a routine once, or shows what it would do without acting.
 - Every run is logged with its trigger, the checked conditions and the actions taken.
 - Each routine has a cooldown and a daily limit.
+- What someone says as a limit holds, is read back or leads to a question. Every read-back says the days. Intervals ("every second Monday") and holidays are not possible yet: Pebbo says so and offers what works, see [routines](routines.md#what-the-format-cannot-hold-yet).
 
 Current state: teaching, confirming, pausing, trying and the run log work as described, see [routines](routines.md). Triggers are a time, sunrise or sunset, someone arriving or leaving (from voice presence only for now), and device changes reported by an integration. Calendar event triggers, push actions and requests to the other instance are still open. Pebbo points out an active routine with the same trigger while teaching. A yes counts only for the question Pebbo just asked in the same conversation. The control centre can pause, resume, approve, test and delete routines; editing a saved routine there is still open. What needs the owner can also be approved in the chat of the owner's paired phone while teaching it, see [safety rules](routines.md#safety-rules).
 

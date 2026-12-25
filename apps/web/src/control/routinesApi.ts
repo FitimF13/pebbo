@@ -18,6 +18,9 @@ export interface Routine {
   status: RoutineStatus;
   waiting_for_owner: boolean;
   needs_owner: boolean;
+  /** Only what is read here. Days count from Monday as 0, and none means every day. */
+  trigger: { type: string; weekdays?: number[]; offset_minutes?: number };
+  conditions: { type: string; days?: number[] }[];
   cooldown_minutes: number;
   daily_limit: number;
   created_at: number;
@@ -39,6 +42,18 @@ export interface RoutineRun {
   actions: RoutineStep[];
   result: 'done' | 'partial' | 'failed' | 'skipped' | 'cooldown' | 'limit' | 'test';
   dry_run: boolean;
+}
+
+const WEEK = [0, 1, 2, 3, 4, 5, 6];
+
+/** The days a routine can start on, or nothing if a sunrise or sunset moves it to another one. */
+export function daysOf({ trigger, conditions }: Routine): number[] | undefined {
+  const selections = conditions.flatMap(({ type, days }) => (type === 'weekday' && days ? [days] : []));
+  if (trigger.weekdays?.length) {
+    if (selections.length > 0 && trigger.offset_minutes) return undefined;
+    selections.push(trigger.weekdays);
+  }
+  return WEEK.filter((day) => selections.every((days) => days.includes(day)));
 }
 
 export const routinesApi = {
