@@ -29,6 +29,7 @@ Thumbs.db
 
 # Firmware builds
 hardware/firmware/build/
+hardware/firmware/sources*/
 hardware/firmware/out/
 hardware/case/print/*.step
 hardware/firmware/simulator/build/

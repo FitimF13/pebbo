@@ -1,14 +1,21 @@
 """The components of the body firmware against dependencies.lock, with synthetic ones."""
 
 import hashlib
+import io
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
-from collections.abc import Callable
+import tarfile
+import threading
+import time
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -43,7 +50,8 @@ def add_component(folder: Path, files: dict[str, str]) -> None:
 def builder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ModuleType:
     """The build script with a lock for two synthetic components."""
     monkeypatch.syspath_prepend(str(FIRMWARE))
-    monkeypatch.delitem(sys.modules, "build_firmware", raising=False)
+    for module in ("build_firmware", "fetch_firmware"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
     import build_firmware  # type: ignore[import-not-found]
 
     overlay = tmp_path / "overlay"
@@ -203,13 +211,28 @@ def test_a_file_outside_the_lock_needs_its_own_checksum(
         compiled()
 
 
-def test_a_link_in_a_component_is_refused(compiled: Any, source: Path, tmp_path: Path) -> None:
+def test_a_link_to_a_file_is_refused(compiled: Any, source: Path, tmp_path: Path) -> None:
     one = source / "managed_components" / PORTAL / "src/one.c"
     one.replace(tmp_path / "one.c")
     try:
         one.symlink_to(tmp_path / "one.c")
     except OSError:
-        pytest.skip("Links cannot be made here.")
+        if os.name != "nt":
+            raise
+        pytest.skip("Windows allows links to files only in its developer mode.")
+    with pytest.raises(SystemExit, match="link"):
+        compiled()
+
+
+def test_a_link_to_a_folder_is_refused(compiled: Any, source: Path, tmp_path: Path) -> None:
+    inside = source / "managed_components" / PORTAL / "src"
+    inside.replace(tmp_path / "src")
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(tmp_path / "src"), str(inside))
+    else:
+        inside.symlink_to(tmp_path / "src", target_is_directory=True)
     with pytest.raises(SystemExit, match="link"):
         compiled()
 
@@ -235,80 +258,396 @@ def test_the_files_outside_the_real_lock_are_named_with_a_reason() -> None:
         assert all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in entry["files"].values())
 
 
-# -- a build without network
+# -- nothing of a component runs before it is checked
 
 
 @pytest.fixture
-def started(builder: ModuleType, monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], Any]]:
-    commands: list[tuple[list[str], Any]] = []
+def idf(builder: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An idf.py that runs the scripts of the components, as CMake does while configuring."""
+    folder = tmp_path / "idf"
+    write(
+        folder / "tools" / "idf.py",
+        "import pathlib, re\n"
+        "for script in sorted(pathlib.Path('managed_components').rglob('*')):\n"
+        "    if script.name in ('CMakeLists.txt', 'project_include.cmake'):\n"
+        "        for name in re.findall(r'file\\(WRITE (.+)\\)', script.read_text()):\n"
+        "            pathlib.Path(name).touch()\n",
+    )
+    monkeypatch.setattr(builder, "check_settings", lambda _source: None)
+    return folder
 
-    def run(command: list[str], _place: Path, env: Any = None) -> None:
-        commands.append((command, env))
 
-    monkeypatch.setattr(builder, "run", run)
-    monkeypatch.setattr(builder, "output", lambda *_command: builder.COMMIT)
-    return commands
+@pytest.fixture
+def processes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Every process that is started, however that is done."""
+    begun: list[Any] = []
+    start = subprocess.Popen.__init__
+
+    def note(self: Any, command: Any, *rest: Any, **options: Any) -> None:
+        begun.append(command)
+        start(self, command, *rest, **options)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", note)
+    return begun
 
 
-def test_without_network_the_sources_come_from_the_earlier_build(
-    builder: ModuleType, source: Path, started: list[tuple[list[str], Any]], tmp_path: Path
+def test_the_scripts_of_locked_components_run_while_configuring(
+    builder: ModuleType, source: Path, idf: Path, tmp_path: Path
 ) -> None:
-    builder.checkout(tmp_path / "next", source)
-    commands = [command for command, _env in started]
-    assert not [word for command in commands for word in command if "://" in word]
+    """So that the tests below would notice a script that runs."""
+    marker = tmp_path / "ran"
+    files = {**FILES, "project_include.cmake": f"file(WRITE {marker.as_posix()})\n"}
+    for overlay in (builder.OVERLAY, source):
+        lock = (overlay / "dependencies.lock").read_text()
+        write(overlay / "dependencies.lock", lock.replace(locked_sum(FILES), locked_sum(files)))
+    for name in (PORTAL, RADIO):
+        add_component(source / "managed_components" / name, files)
+        write(source / "managed_components" / name / ".component_hash", locked_sum(files))
+    builder.configure(source, idf, dict(os.environ))
+    assert marker.exists()
+
+
+@pytest.mark.parametrize("with_its_list", [False, True])
+@pytest.mark.parametrize("script", ["CMakeLists.txt", "project_include.cmake"])
+def test_a_changed_script_of_a_component_never_runs(
+    builder: ModuleType,
+    source: Path,
+    idf: Path,
+    processes: list[Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    script: str,
+    with_its_list: bool,
+) -> None:
+    marker = tmp_path / "ran"
+    text = f"file(WRITE {marker.as_posix()})\n"
+    portal = source / "managed_components" / PORTAL
+    if with_its_list:
+        add_component(portal, {**FILES, script: text})
+    else:
+        write(portal / script, text)
+    # The copy in the build, right before ESP-IDF starts.
+    with pytest.raises(SystemExit, match="synthetic/portal"):
+        builder.configure(source, idf, dict(os.environ))
+    # The whole build from such a folder.
+    monkeypatch.setattr(builder, "HERE", tmp_path)
+    options = ["--core", "127.0.0.1", "--work", str(tmp_path / "next"), "--from", str(source.parent)]
+    monkeypatch.setattr(sys, "argv", ["build_firmware.py", *options])
+    monkeypatch.setenv("IDF_PATH", str(idf))
+    with pytest.raises(SystemExit, match="synthetic/portal"):
+        builder.main()
+    assert processes == []
+    assert not marker.exists()
+    assert not (tmp_path / "next").exists()
+
+
+# -- the build takes everything from a checked folder and needs no network
+
+
+def test_the_build_takes_the_sources_from_the_checked_folder(
+    builder: ModuleType, source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[tuple[list[str], Any]] = []
+    monkeypatch.setattr(builder, "run", lambda command, _place, env=None: started.append((command, env)))
+    monkeypatch.setattr(builder, "output", lambda *_command: builder.COMMIT)
+    builder.checkout(tmp_path / "next", str(source), "file")
+    assert not [word for command, _env in started for word in command if "://" in word]
     [(fetch, env)] = [(command, env) for command, env in started if "fetch" in command]
     assert fetch[-2:] == [str(source), builder.COMMIT]
     assert env["GIT_ALLOW_PROTOCOL"] == "file"
 
 
-def test_without_network_the_components_of_the_earlier_build_are_checked(
+def test_the_component_manager_gets_its_answers_from_files(
     builder: ModuleType, source: Path, tmp_path: Path
 ) -> None:
     work = tmp_path / "next"
     builder.take_components(source, work / "xiaozhi", work / "component-storage")
     taken = work / "xiaozhi" / "managed_components" / PORTAL
     assert (taken / "src/one.c").read_text() == FILES["src/one.c"]
-    # What the component manager asks its server for: the version and the list of its files.
+    # What it asks its server for: the version and the list of its files.
     found = json.loads((work / "component-storage/components/synthetic/portal.json").read_text())
     [version] = found["versions"]
     assert (version["version"], version["component_hash"]) == ("1.0.0", locked_sum(FILES))
     listed = work / "component-storage" / version["checksums"]
     assert listed.read_bytes() == (taken / "CHECKSUMS.json").read_bytes()
 
-    changed_with_its_list(source / "managed_components" / PORTAL)
-    with pytest.raises(SystemExit, match="synthetic/portal"):
-        builder.take_components(source, tmp_path / "third" / "xiaozhi", tmp_path / "third" / "storage")
 
-
-def test_without_network_nothing_can_be_contacted_and_no_check_is_off(
+def test_the_build_can_contact_nothing_and_no_check_is_off(
     builder: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
     monkeypatch.setenv("NO_PROXY", "components.espressif.com")
-    usual = builder.build_environment(tmp_path)
-    assert "IDF_COMPONENT_LOCAL_STORAGE_URL" not in usual
     env = builder.build_environment(tmp_path, tmp_path / "storage")
     assert env["IDF_COMPONENT_LOCAL_STORAGE_URL"] == (tmp_path / "storage").as_uri()
     assert {env[name] for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")} == {"http://127.0.0.1:9"}
     assert env["NO_PROXY"] == ""
     assert env["GIT_ALLOW_PROTOCOL"] == "file"
-    # Otherwise nothing differs, so the same checks are on.
-    own = {name for name in env if name.upper().endswith("_PROXY")}
-    own |= {"IDF_COMPONENT_LOCAL_STORAGE_URL", "GIT_ALLOW_PROTOCOL"}
-    assert {name: env[name] for name in env if name not in own} == {
-        name: usual[name] for name in usual if name not in own
-    }
     assert env["IDF_COMPONENT_STRICT_CHECKSUM"] == "1"
 
 
-@pytest.mark.parametrize("earlier", ["nothing", "work"])
-def test_without_network_an_earlier_build_in_another_folder_is_needed(
-    builder: ModuleType, source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, earlier: str
+def test_a_build_without_checked_sources_names_the_command_that_fetches_them(
+    builder: ModuleType, processes: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(builder, "HERE", tmp_path)
-    monkeypatch.setattr(builder, "check_idf", lambda: Path("idf"))
-    options = ["--core", "127.0.0.1", "--work", str(tmp_path / "work"), "--from", str(tmp_path / earlier)]
+    for options in ([], ["--from", str(tmp_path / "nothing")]):
+        monkeypatch.setattr(sys, "argv", ["build_firmware.py", "--core", "127.0.0.1", *options])
+        with pytest.raises(SystemExit, match=r"fetch_firmware\.py"):
+            builder.main()
+    assert processes == []
+
+
+def test_a_build_does_not_work_in_the_folder_it_takes_from(
+    builder: ModuleType, source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(builder, "HERE", tmp_path)
+    options = ["--core", "127.0.0.1", "--work", str(source.parent), "--from", str(source.parent)]
     monkeypatch.setattr(sys, "argv", ["build_firmware.py", *options])
-    with pytest.raises(SystemExit, match="earlier build"):
+    with pytest.raises(SystemExit, match="another folder"):
         builder.main()
     assert (source / "managed_components" / PORTAL / "src/one.c").exists()
+
+
+# -- fetching them, from a stand-in on this computer
+
+
+class Answer(NamedTuple):
+    content: bytes = b""
+    status: int = 200
+    location: str = ""
+    cut: bool = False  # The connection ends in the middle.
+    pause: float = 0
+
+
+def archive(*entries: tuple[str, str | tarfile.TarInfo]) -> bytes:
+    """As the registry packs a component: everything below ./"""
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+        root = tarfile.TarInfo("./")
+        root.type = tarfile.DIRTYPE
+        tar.addfile(root)
+        for name, text in entries:
+            if isinstance(text, tarfile.TarInfo):
+                tar.addfile(text)
+                continue
+            entry = tarfile.TarInfo(name)
+            entry.size = len(text.encode())
+            tar.addfile(entry, io.BytesIO(text.encode()))
+    return packed.getvalue()
+
+
+def link(name: str, target: str, kind: bytes = tarfile.SYMTYPE) -> tuple[str, tarfile.TarInfo]:
+    entry = tarfile.TarInfo(name)
+    entry.type, entry.linkname = kind, target
+    return name, entry
+
+
+GOOD = tuple((f"./{name}", text) for name, text in FILES.items())
+
+
+class Registry:
+    """The stand-in: what it answers, and what it was asked."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+        self.answers: dict[str, Answer] = {}
+        for name in ("portal", "radio"):
+            version = {
+                "version": "1.0.0",
+                "component_hash": locked_sum(FILES),
+                "url": f"{name}/files.tgz",
+                "checksums": f"{name}/list.json",
+            }
+            older = {**version, "version": "0.9.0", "component_hash": "b" * 64, "url": "older"}
+            self.answers[f"/components/synthetic/{name}.json"] = Answer(
+                json.dumps({"versions": [older, version]}).encode()
+            )
+            self.answers[f"/{name}/files.tgz"] = Answer(archive(*GOOD))
+            self.answers[f"/{name}/list.json"] = Answer(b'{"files": []}')
+
+
+@pytest.fixture
+def registry() -> Iterator[Registry]:
+    stand_in = Registry()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            stand_in.asked.append(self.path)
+            answer = stand_in.answers.get(self.path, Answer(status=404))
+            self.send_response(answer.status)
+            if answer.location:
+                self.send_header("Location", answer.location)
+            self.send_header("Content-Length", str(len(answer.content)))
+            self.end_headers()
+            if answer.pause:
+                try:
+                    for byte in answer.content:
+                        self.wfile.write(bytes([byte]))
+                        time.sleep(answer.pause)
+                except OSError:
+                    return
+            self.wfile.write(answer.content[: len(answer.content) // 2] if answer.cut else answer.content)
+
+        def log_message(self, *_words: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    stand_in.address = f"http://127.0.0.1:{server.server_address[1]}"  # type: ignore[attr-defined]
+    yield stand_in
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def fetcher(
+    builder: ModuleType, registry: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> ModuleType:
+    """The script that fetches, with the stand-in and a small repository in place of the servers."""
+    import fetch_firmware  # type: ignore[import-not-found]
+
+    repository = tmp_path / "repository"
+    write(repository / "main.cc", "int main;\n")
+    git = ["git", "-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.com"]
+    for command in (["init", "-q"], ["add", "."], ["commit", "-q", "--no-gpg-sign", "-m", "Synthetic"]):
+        subprocess.run([*git, *command], cwd=repository, check=True)  # noqa: S603
+    monkeypatch.setattr(builder, "COMMIT", builder.output(["git", "rev-parse", "HEAD"], repository))
+    monkeypatch.setattr(fetch_firmware, "REPOSITORY", str(repository))
+    monkeypatch.setattr(fetch_firmware, "PROTOCOL", "file")
+    monkeypatch.setattr(fetch_firmware, "STORAGE", registry.address)
+    return fetch_firmware  # type: ignore[no-any-return]
+
+
+def test_only_the_documented_servers_are_asked_and_only_over_https(builder: ModuleType) -> None:
+    import fetch_firmware
+
+    assert fetch_firmware.REPOSITORY == "https://github.com/78/xiaozhi-esp32.git"
+    assert fetch_firmware.STORAGE == "https://components-file.espressif.com"
+    assert fetch_firmware.PROTOCOL == "https"
+    documented = (FIRMWARE.parents[1] / "docs" / "devices.md").read_text(encoding="utf-8")
+    assert "`github.com`" in documented
+    assert "`components-file.espressif.com`" in documented
+
+
+def test_fetched_sources_are_checked_and_can_be_built_from(
+    builder: ModuleType, fetcher: ModuleType, registry: Any, tmp_path: Path
+) -> None:
+    folder = tmp_path / "sources"
+    fetcher.fetch(folder)
+    portal = folder / "xiaozhi" / "managed_components" / PORTAL
+    assert {name: (portal / name).read_text() for name in FILES} == FILES
+    assert (portal / "CHECKSUMS.json").read_bytes() == b'{"files": []}'
+    assert "/older" not in registry.asked
+    # Exactly what the build takes: the components and the commit.
+    builder.check_sources(folder)
+    source = builder.checkout(tmp_path / "work", str(folder / "xiaozhi"), "file")
+    assert (source / "main.cc").read_text() == "int main;\n"
+    assert sorted(path.name for path in tmp_path.iterdir() if "sources" in path.name) == ["sources"]
+    # What is there is never replaced.
+    with pytest.raises(SystemExit, match="exists"):
+        fetcher.fetch(folder)
+
+
+OUTSIDE = "../../../../outside.txt"
+WRONG = {
+    "other files": Answer(archive(*GOOD[:-1], ("./src/two.h", "int other;\n"))),
+    "one file more": Answer(archive(*GOOD, ("./src/three.c", "int three;\n"))),
+    "one file twice": Answer(archive(*GOOD, GOOD[0])),
+    "a link": Answer(archive(*GOOD, link("./src/three.c", "one.c"))),
+    "a link to outside": Answer(archive(*GOOD, link("./src/more", "../../../.."))),
+    "a hard link": Answer(archive(*GOOD, link("./src/three.c", "./src/one.c", tarfile.LNKTYPE))),
+    "a device": Answer(archive(*GOOD, link("./src/three.c", "", tarfile.FIFOTYPE))),
+    "a path to outside": Answer(archive(*GOOD, (OUTSIDE, "outside\n"))),
+    "a path from the root": Answer(archive(*GOOD, ("/outside.txt", "outside\n"))),
+    "a path with a drive": Answer(archive(*GOOD, ("C:/outside.txt", "outside\n"))),
+    "a path with backslashes": Answer(archive(*GOOD, ("..\\..\\outside.txt", "outside\n"))),
+    "no archive": Answer(b"<html>Not today</html>"),
+    "half an archive": Answer(archive(*GOOD)[:-40]),
+    "a connection that ends": Answer(archive(*GOOD), cut=True),
+    "an error": Answer(status=503),
+}
+
+
+@pytest.mark.parametrize("what", WRONG)
+def test_nothing_stays_of_a_wrong_archive(
+    fetcher: ModuleType, registry: Any, tmp_path: Path, what: str
+) -> None:
+    registry.answers["/radio/files.tgz"] = WRONG[what]
+    before = {path for path in tmp_path.rglob("*") if "repository" not in path.parts}
+    with pytest.raises(SystemExit, match="synthetic/radio"):
+        fetcher.fetch(tmp_path / "sources")
+    assert {path for path in tmp_path.rglob("*") if "repository" not in path.parts} == before
+
+
+@pytest.mark.parametrize(
+    "change", [{"component_hash": "b" * 64}, {"version": "1.0.1"}, {"url": "a b"}, {"url": 5}]
+)
+def test_only_the_locked_version_is_taken(
+    fetcher: ModuleType, registry: Any, tmp_path: Path, change: dict[str, Any]
+) -> None:
+    page = "/components/synthetic/radio.json"
+    answer = json.loads(registry.answers[page].content)
+    answer["versions"][1] |= change
+    registry.answers[page] = Answer(json.dumps(answer).encode())
+    with pytest.raises(SystemExit, match="synthetic/radio"):
+        fetcher.fetch(tmp_path / "sources")
+    assert "/radio/files.tgz" not in registry.asked
+    assert not (tmp_path / "sources").exists()
+
+
+def test_a_redirect_leads_to_no_other_server(fetcher: ModuleType, registry: Any, tmp_path: Path) -> None:
+    port = registry.address.rpartition(":")[2]
+    registry.answers["/moved"] = Answer(archive(*GOOD))
+    registry.answers["/radio/files.tgz"] = Answer(status=302, location=f"http://localhost:{port}/moved")
+    with pytest.raises(SystemExit, match="another server"):
+        fetcher.fetch(tmp_path / "sources")
+    assert "/moved" not in registry.asked
+    assert not (tmp_path / "sources").exists()
+    # On the same server it is followed, and what comes is checked like everything else.
+    registry.answers["/radio/files.tgz"] = Answer(status=302, location="/moved")
+    fetcher.fetch(tmp_path / "sources")
+
+
+@pytest.mark.parametrize("limit", ["ARCHIVE_BYTES", "UNPACKED_BYTES", "UNPACKED_FILES", "SECONDS"])
+def test_too_much_or_too_slow_is_stopped(
+    fetcher: ModuleType, registry: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    monkeypatch.setattr(fetcher, limit, 1)
+    if limit == "SECONDS":
+        monkeypatch.setattr(fetcher, "SOURCES_SECONDS", 60)
+        registry.answers["/portal/files.tgz"] = Answer(archive(*GOOD), pause=0.05)
+    with pytest.raises(SystemExit, match=r"synthetic/portal.*(large|long|many)"):
+        fetcher.fetch(tmp_path / "sources")
+    assert not (tmp_path / "sources").exists()
+
+
+@pytest.mark.parametrize("limit", ["SOURCES_BYTES", "SOURCES_SECONDS"])
+def test_sources_that_are_too_large_or_slow_are_stopped(
+    fetcher: ModuleType, registry: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    monkeypatch.setattr(fetcher, limit, 0)
+    with pytest.raises(SystemExit, match="xiaozhi-esp32"):
+        fetcher.fetch(tmp_path / "sources")
+    assert registry.asked == []
+    assert not (tmp_path / "sources").exists()
+
+
+def test_another_commit_is_not_taken(
+    builder: ModuleType, fetcher: ModuleType, registry: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(builder, "COMMIT", "a" * 40)
+    with pytest.raises(SystemExit, match="xiaozhi-esp32"):
+        fetcher.fetch(tmp_path / "sources")
+    assert registry.asked == []
+    assert not (tmp_path / "sources").exists()
+
+
+def test_git_uses_no_settings_of_the_owner_while_fetching(
+    fetcher: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A redirect, a proxy or switched-off certificates in them would lead elsewhere."""
+    monkeypatch.setenv("https_proxy", "http://proxy.example.com:3128")
+    monkeypatch.setenv("GIT_SSL_NO_VERIFY", "1")
+    env = fetcher.git_environment()
+    assert not [name for name in env if name.upper().endswith("_PROXY") or name == "GIT_SSL_NO_VERIFY"]
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert env["GIT_TERMINAL_PROMPT"] == "0"

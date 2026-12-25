@@ -4,25 +4,26 @@ Run inside an ESP-IDF 6.1 environment (for example the "ESP-IDF 6.1" PowerShell 
 ESP-IDF Installation Manager creates, or `. $IDF_PATH/export.sh`). That manager sends usage data
 unless it is told not to, see docs/devices.md.
 
+    python fetch_firmware.py
     python build_firmware.py --core http://192.168.1.50:8100
-    python build_firmware.py --core ... --work <new folder> --from <work folder of an earlier build>
+
+The first command is needed once. It loads xiaozhi-esp32 and the components and checks them. The
+build takes them from there, or with --from from another such folder or an earlier build.
 
 What it does:
 1. Checks the address of the core, moves the result of an earlier build to out/earlier/ and
    checks that ESP-IDF is the pinned revision.
-2. Fetches xiaozhi-esp32 at the pinned commit, applies xiaozhi/pebbo.patch and puts Pebbo's
-   board code (pebbo-box-3/) in place of the BOX-3 board.
-3. Builds it with the components of xiaozhi/idf_component.yml, whose checksums are pinned in
-   xiaozhi/dependencies.lock. Before anything is compiled and again at the end, their files
-   are compared with these checksums (component_files.py).
-4. Checks the settings that took effect and every web address inside the program.
-5. Adds Pebbo's faces and writes out/pebbo-box-3.bin and a record of the build next to it.
+2. Compares the files of all components with the checksums in xiaozhi/dependencies.lock
+   (component_files.py). Before that it starts nothing, and no script of a component runs.
+3. Copies xiaozhi-esp32 at the pinned commit and the components into its work folder, applies
+   xiaozhi/pebbo.patch and puts Pebbo's board code (pebbo-box-3/) in place of the BOX-3 board.
+4. Builds it. The copied components are compared again before ESP-IDF starts, after it has
+   configured the build and at the end.
+5. Checks the settings that took effect and every web address inside the program.
+6. Adds Pebbo's faces and writes out/pebbo-box-3.bin and a record of the build next to it.
    Both are there only if everything above succeeded.
 
-It never writes to a device. The network is needed only here, at build time: GitHub for the
-firmware sources and the ESP component registry for the components. With --from both come from
-an earlier build and nothing is contacted: the same commit, and components that pass the same
-check. The firmware itself can reach only the core.
+It never writes to a device and needs no network. The firmware itself can reach only the core.
 
 With a core on 127.0.0.1 the build is for checking only: such a body can reach nothing at all,
 and the image is named pebbo-box-3-check.bin so that nobody flashes it by mistake.
@@ -40,6 +41,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -50,7 +52,6 @@ HERE = Path(__file__).resolve().parent
 OVERLAY = HERE / "xiaozhi"
 BOARD_CODE = HERE / "pebbo-box-3"
 
-REPOSITORY = "https://github.com/78/xiaozhi-esp32.git"
 COMMIT = "831ffd14188553cc887408b75396ae38618538e0"  # 2.6.0 and 13 commits, 2026-11-19
 BOARD = "main/boards/espressif/esp32-s3-box-3"
 IDF_COMMIT = "fff9895c82d744c7237be8847347bdd1b07c6643"  # ESP-IDF v6.1, 2026-08-25
@@ -58,7 +59,7 @@ COMPILER = "esp-15.2.0_20251204"
 
 ASSETS_OFFSET = 0x800000  # the "assets" partition in partitions/v2/16m.csv, the last one
 ASSETS_SIZE = 0x800000
-# Nothing answers there. For a build without network, whatever would use it ends here.
+# Nothing answers there. Whatever would use the network while building ends here.
 NOWHERE = "http://127.0.0.1:9"
 FONT = "managed_components/78__xiaozhi-fonts/cbin/font_noto_sans_common_20_4.bin"
 
@@ -127,20 +128,30 @@ def check_idf() -> Path:
     return idf
 
 
-def checkout(work: Path, earlier: Path | None = None) -> Path:
+def check_sources(folder: Path) -> None:
+    """The folder has the components of the lock, file by file. Nothing is started for this.
+
+    Its xiaozhi-esp32 needs no check: git takes only the pinned commit from it.
+    """
+    if not (folder / "xiaozhi" / "managed_components").is_dir():
+        script = HERE / "fetch_firmware.py"
+        raise SystemExit(f'No firmware sources in {folder}. Fetch them once with: python "{script}" "{folder}"')
+    component_files.check(folder / "xiaozhi" / "managed_components", OVERLAY)
+
+
+def checkout(work: Path, origin: str, protocol: str, run_fetch: Callable[..., None] | None = None) -> Path:
     """xiaozhi-esp32 at exactly the pinned commit, with nothing left from an earlier build.
 
-    With the sources of an ``earlier`` build it is taken from there, and git may use nothing else.
+    Git may use only this ``protocol``, "file" for a folder.
     """
     source = work / "xiaozhi"
     if not (source / ".git").exists():
         source.mkdir(parents=True, exist_ok=True)
         run(["git", "init", "--quiet"], source)
-    # The same bytes on every system, and no scripts from outside.
-    git = ["git", "-c", "core.autocrlf=false", "-c", f"core.hooksPath={os.devnull}"]
-    origin = REPOSITORY if earlier is None else str(earlier)
-    env = None if earlier is None else {**os.environ, "GIT_ALLOW_PROTOCOL": "file"}
-    run([*git, "fetch", "--quiet", "--depth=1", origin, COMMIT], source, env)
+    # The same bytes on every system, and no scripts and no redirects from outside.
+    git = ["git", "-c", "core.autocrlf=false", "-c", f"core.hooksPath={os.devnull}", "-c", "http.followRedirects=false"]
+    env = {**os.environ, "GIT_ALLOW_PROTOCOL": protocol}
+    (run_fetch or run)([*git, "fetch", "--quiet", "--depth=1", origin, COMMIT], source, env)
     run([*git, "checkout", "--quiet", "--force", "--detach", COMMIT], source)
     run([*git, "clean", "-ffdxq"], source)
     if output(["git", "rev-parse", "HEAD"], source) != COMMIT:
@@ -162,15 +173,14 @@ def install_overlay(source: Path, ota_url: str) -> None:
     shutil.copytree(BOARD_CODE, board)
 
 
-def take_components(earlier: Path, source: Path, storage: Path) -> None:
-    """Use the components of an earlier build. The copies are checked as after a download.
+def take_components(checked: Path, source: Path, storage: Path) -> None:
+    """Copy the components. ``configure`` checks the copies before anything uses them.
 
     ``storage`` gets what the component manager asks its server for: the versions, and the
     list of the files of each component.
     """
     managed = source / "managed_components"
-    shutil.copytree(earlier / "managed_components", managed)
-    component_files.check(managed, OVERLAY)
+    shutil.copytree(checked / "managed_components", managed)
     lock = (OVERLAY / "dependencies.lock").read_text(encoding="utf-8")
     for name, locked in component_files.read_lock(lock).items():
         namespace, short = name.split("/")
@@ -194,18 +204,25 @@ def take_components(earlier: Path, source: Path, storage: Path) -> None:
         entry.write_text(json.dumps(content), encoding="utf-8")
 
 
-def build_environment(work: Path, storage: Path | None = None) -> dict[str, str]:
-    """The environment of the build: the public registry, own caches, nothing personal.
+def build_environment(work: Path, storage: Path) -> dict[str, str]:
+    """The environment of the build: own caches, nothing personal, no way to the network.
 
-    With a local ``storage`` the component manager asks that one, and nothing is contacted.
+    The component manager asks the local ``storage``. The registry stays named, because the
+    lock names it too.
     """
-    env = {name: value for name, value in os.environ.items() if not name.startswith("IDF_COMPONENT_")}
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("IDF_COMPONENT_") and not name.upper().endswith("_PROXY")
+    }
     env.pop("MSYSTEM", None)  # idf.py does nothing in Git Bash, and reports success
-    if storage is not None:
-        env = {name: value for name, value in env.items() if not name.upper().endswith("_PROXY")}
-        env |= {"HTTP_PROXY": NOWHERE, "HTTPS_PROXY": NOWHERE, "ALL_PROXY": NOWHERE, "NO_PROXY": ""}
-        env |= {"GIT_ALLOW_PROTOCOL": "file", "IDF_COMPONENT_LOCAL_STORAGE_URL": storage.as_uri()}
     return env | {
+        "HTTP_PROXY": NOWHERE,
+        "HTTPS_PROXY": NOWHERE,
+        "ALL_PROXY": NOWHERE,
+        "NO_PROXY": "",
+        "GIT_ALLOW_PROTOCOL": "file",
+        "IDF_COMPONENT_LOCAL_STORAGE_URL": storage.as_uri(),
         "IDF_COMPONENT_REGISTRY_URL": "https://components.espressif.com/",
         "IDF_COMPONENT_STORAGE_URL": "https://components-file.espressif.com/",
         "IDF_COMPONENT_CACHE_PATH": str(work / "component-cache"),
@@ -221,7 +238,12 @@ def idf_py(idf: Path) -> list[str]:
 
 
 def configure(source: Path, idf: Path, env: dict[str, str]) -> None:
-    """Put the components in place, and stop if they or the settings are not those of Pebbo."""
+    """Configure the build, and stop if the components or the settings are not those of Pebbo.
+
+    CMake runs scripts of the components, so they are checked before it starts. Afterwards they
+    are checked again, because the component manager could have replaced them.
+    """
+    component_files.check(source / "managed_components", OVERLAY)
     run(
         [
             *idf_py(idf),
@@ -252,7 +274,7 @@ def compile_firmware(source: Path, idf: Path, env: dict[str, str], jobs: int) ->
 
 
 def check_lock(source: Path) -> None:
-    """The component manager kept to the lock. What it put in place is checked by component_files."""
+    """The component manager kept to the lock. The files themselves are checked by component_files."""
     built = (source / "dependencies.lock").read_text(encoding="utf-8")
     if built != (OVERLAY / "dependencies.lock").read_text(encoding="utf-8"):
         raise SystemExit(f"The components differ from dependencies.lock; compare {source / 'dependencies.lock'}.")
@@ -336,30 +358,30 @@ def main() -> None:
     parser.add_argument("--work", type=Path, default=HERE / "build", help="where the firmware sources go")
     parser.add_argument(
         "--from",
-        dest="earlier",
+        dest="sources",
         type=Path,
-        help="work folder of an earlier build: take the sources and components from there, without network",
+        default=HERE / "sources",
+        help="folder of fetch_firmware.py, or work folder of an earlier build, with the sources and components",
     )
     parser.add_argument("--jobs", type=int, default=max(1, min(6, (os.cpu_count() or 2) // 2)))
     arguments = parser.parse_args()
 
     ota_url = ota_address(arguments.core)
     work = arguments.work.resolve()
-    earlier = arguments.earlier.resolve() / "xiaozhi" if arguments.earlier else None
-    if earlier and (earlier.parent == work or not (earlier / "managed_components").is_dir()):
-        raise SystemExit("--from needs the work folder of an earlier build, and --work another one.")
+    sources = arguments.sources.resolve()
+    if sources == work:
+        raise SystemExit("--work must name another folder than --from.")
     checking = ipaddress.ip_address(urlsplit(ota_url).hostname or "").is_loopback
     name = "pebbo-box-3-check" if checking else "pebbo-box-3"
     out = HERE / "out"
     out.mkdir(exist_ok=True)
     set_aside(out, name)
+    check_sources(sources)
     idf = check_idf()
-    source = checkout(work, earlier)
+    source = checkout(work, str(sources / "xiaozhi"), "file")
     install_overlay(source, ota_url)
-    storage = None
-    if earlier:
-        storage = work / "component-storage"
-        take_components(earlier, source, storage)
+    storage = work / "component-storage"
+    take_components(sources / "xiaozhi", source, storage)
     compile_firmware(source, idf, build_environment(work, storage), arguments.jobs)
 
     program = (source / "build" / "xiaozhi.bin").read_bytes()

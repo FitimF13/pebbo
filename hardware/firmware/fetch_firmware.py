@@ -1,0 +1,251 @@
+"""Fetch what Pebbo's body firmware is built from: xiaozhi-esp32 and its components.
+
+    python fetch_firmware.py [folder]
+
+This is the only step that needs the network, and it needs no ESP-IDF. It runs nothing of what
+it loads. The result is kept only if all of it is what is pinned: the commit of xiaozhi-esp32,
+and every file of every component by the checksums in xiaozhi/dependencies.lock
+(component_files.py). Otherwise it is deleted. build_firmware.py builds from such a folder.
+
+Contacted are github.com, by git, and components-file.espressif.com, the store of the ESP
+component registry. Both only over https, without a proxy, and a redirect to another server is
+refused.
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import zlib
+from collections.abc import Callable
+from pathlib import Path, PurePosixPath
+from typing import IO, Any
+from urllib.parse import urlsplit
+
+import build_firmware
+import component_files
+
+REPOSITORY = "https://github.com/78/xiaozhi-esp32.git"
+PROTOCOL = "https"
+STORAGE = "https://components-file.espressif.com"
+
+# For one file. The largest component has about 270 MB, unpacked.
+ARCHIVE_BYTES = 400 * 2**20
+UNPACKED_BYTES = 800 * 2**20
+UNPACKED_FILES = 20_000
+LIST_BYTES = 20 * 2**20
+SECONDS = 1800
+# For xiaozhi-esp32, which has about 6 MB.
+SOURCES_BYTES = 200 * 2**20
+SOURCES_SECONDS = 900
+SILENT_SECONDS = 30
+
+
+class Refused(Exception):
+    """What a server sent is not used."""
+
+
+# -- one file from the registry ----------------------------------------------------------
+
+
+def server(url: str) -> tuple[str, str]:
+    parts = urlsplit(url)
+    return parts.scheme, parts.netloc
+
+
+class SameServer(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        if server(newurl) != server(STORAGE):
+            raise Refused(f"it leads to another server: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def load(path: str, target: IO[bytes], limit: int) -> None:
+    """Load a file of the registry's store, with a limit for its size and for the time."""
+    if not isinstance(path, str) or not re.fullmatch(r"[\w.~%+/-]+", path, re.ASCII):
+        raise Refused(f"not the path of a file: {path!r}")
+    end = time.monotonic() + SECONDS
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), SameServer())
+    with opener.open(f"{STORAGE}/{path}", timeout=SILENT_SECONDS) as answer:
+        expected = answer.headers.get("Content-Length")
+        size = 0
+        while part := answer.read1(2**16):
+            size += len(part)
+            if size > limit:
+                raise Refused(f"{path} is too large")
+            if time.monotonic() > end:
+                raise Refused(f"{path} takes too long")
+            target.write(part)
+    if expected is not None and size != int(expected):
+        raise Refused(f"{path} ends after {size} of {expected} bytes")
+
+
+# -- a component -------------------------------------------------------------------------
+
+
+def place(name: str) -> PurePosixPath:
+    """Where an entry of an archive belongs, or an error if that is not simply below the folder."""
+    path = PurePosixPath(name)
+    if path.is_absolute() or ".." in path.parts or re.search(r'[\\:*?"<>|\x00-\x1f]', name):
+        raise Refused(f"its archive has an entry outside of it: {name!r}")
+    return path
+
+
+def unpack(archive: IO[bytes], folder: Path) -> None:
+    """Unpack files and folders, and nothing else."""
+    size = 0
+    with tarfile.open(fileobj=archive, mode="r:gz") as tar:
+        for number, entry in enumerate(tar):
+            path = folder / place(entry.name)
+            size += entry.size
+            if size > UNPACKED_BYTES:
+                raise Refused("its archive is too large when unpacked")
+            if number >= UNPACKED_FILES:
+                raise Refused("its archive has too many files")
+            if entry.isdir():
+                path.mkdir(parents=True, exist_ok=True)
+                continue
+            content = tar.extractfile(entry) if entry.isreg() else None
+            if content is None:
+                raise Refused(f"its archive has an entry that is neither a file nor a folder: {entry.name!r}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as file:  # Not a second time.
+                shutil.copyfileobj(content, file)
+
+
+def fetch_component(name: str, locked: component_files.Locked, managed: Path) -> None:
+    """The files of the locked version. Whether they are the right ones is checked afterwards."""
+    with tempfile.TemporaryFile() as page:
+        load(f"components/{name}.json", page, LIST_BYTES)
+        page.seek(0)
+        versions = json.load(page)["versions"]
+    found = [version for version in versions if version["version"] == locked.version]
+    if len(found) != 1 or found[0]["component_hash"] != locked.checksum:
+        raise Refused(f"the registry has no version {locked.version} with the checksum in dependencies.lock")
+    folder = managed / component_files.folder_name(name)
+    folder.mkdir(parents=True)
+    with tempfile.TemporaryFile() as archive:
+        load(found[0]["url"], archive, ARCHIVE_BYTES)
+        archive.seek(0)
+        unpack(archive, folder)
+    # Both are what the component manager puts there, and it wants to find them.
+    with (folder / component_files.LIST).open("wb") as file:
+        load(found[0]["checksums"], file, LIST_BYTES)
+    (folder / component_files.STATED).write_text(locked.checksum, encoding="utf-8")
+
+
+# -- xiaozhi-esp32 -----------------------------------------------------------------------
+
+
+def git_environment() -> dict[str, str]:
+    """Nothing of the owner's git settings, and no way around the check of certificates."""
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.upper().endswith("_PROXY") and not name.upper().startswith("GIT_")
+    }
+    return env | {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": PROTOCOL}
+
+
+def run_git(command: list[str], source: Path, _env: Any = None) -> None:
+    """Load the commit, with a limit for its size and for the time. Git itself has none."""
+    print("$", " ".join(command), flush=True)
+    end = time.monotonic() + SOURCES_SECONDS
+    with subprocess.Popen(command, cwd=source, env=git_environment()) as process:
+        try:
+            while True:
+                ended = process.poll() is not None
+                if folder_bytes(source) > SOURCES_BYTES:
+                    raise Refused("it is too large")
+                if time.monotonic() > end:
+                    raise Refused("it takes too long")
+                if ended:
+                    break
+                time.sleep(0.2)
+        finally:
+            process.kill()
+    if process.returncode:
+        raise Refused(f"git ended with {process.returncode}")
+
+
+def folder_bytes(folder: Path) -> int:
+    size = 0
+    for place, _folders, files in os.walk(folder):
+        for name in files:
+            try:
+                size += os.stat(os.path.join(place, name)).st_size
+            except FileNotFoundError:  # Git has renamed it in the meantime.
+                continue
+    return size
+
+
+# -- all of it ---------------------------------------------------------------------------
+
+
+def step(what: str, work: Callable[[], object]) -> None:
+    print(what, flush=True)
+    try:
+        work()
+    except (
+        Refused,
+        OSError,  # Also what urllib raises for an address or an answer that says no.
+        EOFError,
+        http.client.HTTPException,
+        subprocess.CalledProcessError,
+        tarfile.TarError,
+        zlib.error,
+        KeyError,
+        TypeError,
+        ValueError,
+    ) as error:
+        raise SystemExit(f"{what} could not be fetched, nothing is kept: {error or type(error).__name__}") from error
+
+
+def delete(folder: Path) -> None:
+    def writable(_function: Any, path: str, _error: Any) -> None:
+        # Git writes its objects read-only, and Windows does not delete such files.
+        os.chmod(path, stat.S_IWRITE)
+        os.unlink(path)
+
+    if folder.exists():
+        shutil.rmtree(folder, onerror=writable)
+
+
+def fetch(folder: Path) -> None:
+    """Put the checked sources into a new folder. It gets its name only when all of it is right."""
+    if folder.exists():
+        raise SystemExit(f"{folder} exists already. Name another folder, or delete this one first.")
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    partial = Path(tempfile.mkdtemp(prefix=f"{folder.name}.partial-", dir=folder.parent))
+    try:
+        step("xiaozhi-esp32", lambda: build_firmware.checkout(partial, REPOSITORY, PROTOCOL, run_git))
+        lock = (build_firmware.OVERLAY / "dependencies.lock").read_text(encoding="utf-8")
+        managed = partial / "xiaozhi" / "managed_components"
+        for name, locked in component_files.read_lock(lock).items():
+            step(name, lambda name=name, locked=locked: fetch_component(name, locked, managed))
+        build_firmware.check_sources(partial)
+        partial.rename(folder)
+    finally:
+        delete(partial)
+    print(f"Fetched and checked: {folder}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("folder", type=Path, nargs="?", default=build_firmware.HERE / "sources", help="a new folder")
+    fetch(parser.parse_args().folder.resolve())
+
+
+if __name__ == "__main__":
+    main()

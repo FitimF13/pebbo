@@ -103,12 +103,12 @@ def test_every_source_is_pinned(builder: ModuleType) -> None:
 
 
 def test_the_build_uses_only_the_public_registry(
-    builder: ModuleType, monkeypatch: pytest.MonkeyPatch
+    builder: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("IDF_COMPONENT_REGISTRY_URL", "https://registry.example.com/")
     monkeypatch.setenv("IDF_COMPONENT_API_TOKEN", "synthetic")
     monkeypatch.setenv("MSYSTEM", "MINGW64")
-    env = builder.build_environment(Path("work"))
+    env = builder.build_environment(tmp_path, tmp_path / "storage")
     assert env["IDF_COMPONENT_REGISTRY_URL"] == "https://components.espressif.com/"
     assert "IDF_COMPONENT_API_TOKEN" not in env
     assert "MSYSTEM" not in env
@@ -128,6 +128,7 @@ def test_a_failed_build_leaves_no_image_that_looks_new(
         raise SystemExit("synthetic")
 
     monkeypatch.setattr(builder, "HERE", tmp_path)
+    monkeypatch.setattr(builder, "check_sources", lambda _folder: None)
     monkeypatch.setattr(builder, "check_idf", fail)
     monkeypatch.setattr(sys, "argv", ["build_firmware.py", "--core", "192.168.1.50"])
     with pytest.raises(SystemExit, match="synthetic"):
