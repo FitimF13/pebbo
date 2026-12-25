@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -62,7 +63,7 @@ class Visit:
 
     def __str__(self) -> str:
         steps = [("read", self.read), ("answered", self.answered)]
-        return ", ".join(f"{step} {'never' if at is None else f'after {at:.2f} s'}" for step, at in steps)
+        return ", ".join(f"{step} {'not yet' if at is None else f'after {at:.2f} s'}" for step, at in steps)
 
 
 @dataclass
@@ -89,14 +90,10 @@ class FakeOllama:
 @contextmanager
 def fake_ollama(brain: Brain) -> Iterator[FakeOllama]:
     class Handler(BaseHTTPRequestHandler):
-        def setup(self) -> None:
-            self.visit = Visit()
-            ollama.visits.append(self.visit)
-            super().setup()
-
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            self.visit.read = time.monotonic() - self.visit.accepted
+            visit = arrived[self.client_address]
+            visit.read = time.monotonic() - visit.accepted
             kind = kind_of(body)
             ollama.requests.append((kind, body))
             try:
@@ -108,12 +105,20 @@ def fake_ollama(brain: Brain) -> Iterator[FakeOllama]:
             self.send_header("Content-Length", str(len(payload.encode())))
             self.end_headers()
             self.wfile.write(payload.encode())
-            self.visit.answered = time.monotonic() - self.visit.accepted
+            visit.answered = time.monotonic() - visit.accepted
 
         def log_message(self, *_args: Any) -> None:
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class Server(ThreadingHTTPServer):
+        def process_request(self, request: Any, client_address: Any) -> None:
+            # Noted before the connection gets its thread, which may start late.
+            arrived[client_address] = Visit()
+            ollama.visits.append(arrived[client_address])
+            super().process_request(request, client_address)
+
+    arrived: dict[Any, Visit] = {}
+    server = Server(("127.0.0.1", 0), Handler)
     ollama = FakeOllama(f"http://127.0.0.1:{server.server_port}", brain)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
@@ -122,6 +127,9 @@ def fake_ollama(brain: Brain) -> Iterator[FakeOllama]:
     except BaseException as error:
         error.add_note(ollama.slow_visits())
         raise
+    else:
+        # A fixture does not learn here that its test failed. pytest shows this output if it did.
+        print(ollama.slow_visits(), file=sys.stderr)
     finally:
         server.shutdown()
         server.server_close()
