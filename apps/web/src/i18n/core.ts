@@ -82,6 +82,19 @@ const KNOWN = new Map<string, Translation>([
     'Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal.',
     'What exactly to do then was not understood. Please say it again.',
   ),
+  same(
+    'Eine Grenze pro Woche kann ich noch nicht. Ein kleineres Tageslimit geht, zum Beispiel einmal am Tag. Wie oft am Tag soll die Routine höchstens laufen?',
+    'A limit per week is not possible yet. A lower daily limit is, for example once a day. How often may the routine run per day at most?',
+  ),
+  same('Eine Bedingung habe ich nicht verstanden.', 'One of the conditions was not understood.'),
+  same(
+    'Abstände wie «jeden zweiten Montag» oder «alle zwei Stunden» kann ich noch nicht. Feste Wochentage gehen, zum Beispiel jeden Montag. Wann soll die Routine laufen?',
+    'Intervals such as “every second Monday” or “every two hours” are not possible yet. Fixed days of the week are, for example every Monday. When should the routine run?',
+  ),
+  same(
+    'Feiertage, Ferien und einzelne Kalendertage kenne ich noch nicht. Feste Wochentage gehen, zum Beispiel Montag bis Freitag. Wann soll die Routine laufen?',
+    'Public holidays, school holidays and single dates are not known yet. Fixed days of the week are possible, for example Monday to Friday. When should the routine run?',
+  ),
   same('Diese Routine gibt es nicht mehr.', 'This routine no longer exists.'),
   same(
     'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.',
@@ -123,6 +136,10 @@ const KNOWN = new Map<string, Translation>([
   same('Diesen Kalender gibt es nicht mehr.', 'This calendar no longer exists.'),
   same('Der Termin konnte nicht gelesen werden.', 'The appointment could not be read.'),
   same('Diesen Termin gibt es nicht mehr.', 'This appointment no longer exists.'),
+  same('Dieser Termin hat sich geändert. Bitte prüfe ihn noch einmal.', 'This appointment has changed. Please check it again.'),
+  same('Bitte bestätige das Löschen der ganzen Serie.', 'Please confirm that the whole series is to be deleted.'),
+  same('Diesen Termin kannst du nur im Kontrollzentrum löschen.', 'You can only delete this appointment in the control centre.'),
+  same('Dieses Datum kann ich nicht anzeigen.', 'This date cannot be shown.'),
   same('Termine aus einem abonnierten Kalender sind nur lesbar.', 'Appointments from a subscribed calendar are read-only.'),
   same('Der Kalender konnte nicht gelesen werden.', 'The calendar could not be read.'),
   same('Der Kalender ist zu gross.', 'The calendar is too large.'),
@@ -173,6 +190,36 @@ const KNOWN = new Map<string, Translation>([
     'Diesen Rechner gibt es nicht oder seine Adresse steht in den Einstellungen.',
     'This computer does not exist, or its address is in the settings.',
   ),
+  // Providers outside the home
+  same('Diesen Anbieter gibt es nicht mehr.', 'This provider no longer exists.'),
+  same('Diese Person hat diesem Anbieter nicht zugestimmt.', 'This person has not agreed to this provider.'),
+  same('Fragen von Kindern gehen nie an einen Anbieter.', 'Questions of children never go to a provider.'),
+  same(
+    'Sieh dir zuerst an, was dieser Anbieter bekäme. Die Vorschau gilt nicht mehr.',
+    'First look at what this provider would get. The preview is no longer valid.',
+  ),
+  same('Die Adresse muss mit https:// beginnen.', 'The address must start with https://.'),
+  same(
+    'Die Adresse darf weder Benutzername, Passwort noch Zusätze mit ? oder # enthalten.',
+    'The address must not contain a user name, a password or additions with ? or #.',
+  ),
+  same(
+    'Ein Anbieter braucht einen vollständigen Namen im Internet. Rechner zu Hause gehören zu «Rechner».',
+    'A provider needs a full name on the internet. Computers at home belong under “Computers”.',
+  ),
+  same(
+    'Der Pfad der Adresse stimmt nicht. Er sieht meistens so aus: /v1',
+    'The path of the address is not right. It usually looks like this: /v1',
+  ),
+  same('Der Schlüssel darf keine Leerzeichen oder Sonderzeichen enthalten.', 'The key must not contain spaces or special characters.'),
+  same(
+    'Dieser Schlüssel gehört schon zu einer anderen Person. Jede Person braucht ihren eigenen.',
+    'This key already belongs to another person. Each person needs their own.',
+  ),
+  same(
+    'Zugangsdaten können gerade nicht sicher gespeichert werden. «pebbo doctor» sagt, was fehlt.',
+    'Credentials cannot be stored safely right now. “pebbo doctor” says what is missing.',
+  ),
   // Two instances
   same('Diese Instanz ist nicht verbunden.', 'This instance is not connected.'),
   same('Dieser Code ist ungültig oder abgelaufen.', 'This code is invalid or has expired.'),
@@ -193,6 +240,15 @@ const KNOWN = new Map<string, Translation>([
     { de: 'Die Adresse muss mit http:// oder https:// beginnen.', en: 'The address must start with http:// or https://.' },
   ],
   same('Das hat nicht geklappt.', 'That did not work.'),
+  // Players
+  same('Dieses Gerät finde ich nicht.', 'I cannot find this device.'),
+  same(
+    'Welche Lautsprecher bereit sind, sehe ich gerade nicht. Versuch es bitte später noch einmal.',
+    'I cannot see right now which speakers are ready. Please try again later.',
+  ),
+  same('Auf welchem Lautsprecher soll ich das abspielen?', 'Which speaker should I play this on?'),
+  same('Dieser Lautsprecher ist gerade nicht erreichbar.', 'This speaker cannot be reached right now.'),
+  same('Das passt auf mehrere Lautsprecher. Welchen meinst du?', 'This fits several speakers. Which one do you mean?'),
 ]);
 
 /** Messages that contain a name or a number, with it as the first group. */

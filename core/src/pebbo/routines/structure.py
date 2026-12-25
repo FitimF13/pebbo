@@ -66,6 +66,8 @@ PROMPT = "\n".join(
         "mit area, und sonst keine Argumente. Geräte und Räume schreibst du genau so wie in der "
         "Geräteliste. Übernimm Uhrzeiten, Tage und Personen genau so, wie sie gesagt wurden: 'jeden Tag' "
         "und 'jeden Abend' heisst ohne weekdays, 'abends um zehn' ist 22:00. "
+        "Ein Abstand wie 'jeden zweiten Montag' oder eine Ausnahme wie 'nicht an Feiertagen' passt in kein "
+        "Feld: schreib sie wörtlich in not_possible. "
         "'ich' ist {person}. Füge nichts hinzu, was nicht gesagt wurde: keine weiteren Aktionen, report nur "
         "true, wenn die Person eine Rückmeldung möchte. Rufe teach_routine immer auf, auch wenn etwas "
         "unklar ist.",

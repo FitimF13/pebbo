@@ -3,7 +3,7 @@
  * stored credentials. The token is kept in the platform's secure storage (see storage.ts).
  */
 import { isPairingCode, localAddress, type PairingTarget, type PersonInfo } from '@pebbo/contracts';
-import { pair, type Fetch } from './api/client';
+import { createClient, pair, type Fetch } from './api/client';
 import { AppError, errorCode } from './errors';
 import type { ValueStore } from './storage';
 
@@ -31,11 +31,32 @@ export function isAttemptWith(target: PairingTarget, { address, code }: PairingT
   }
 }
 
-/** Pair with the core and store the credentials. `errorCode` tells what went wrong. */
-export async function pairPhone(
-  input: PairingInput,
-  deps: { fetch: Fetch; store: ValueStore },
-): Promise<Credentials> {
+interface Deps {
+  fetch: Fetch;
+  store: ValueStore;
+}
+
+/**
+ * The phone has its access, but does not know whether the core counts it as paired. `confirmPairing`
+ * finds out. The access stays stored meanwhile, so nothing is lost if the app is closed.
+ */
+export class UnconfirmedPairing extends AppError {
+  constructor(
+    readonly credentials: Credentials,
+    /** The code that was used, to recognise another attempt with it. */
+    readonly target: PairingTarget,
+  ) {
+    super('pairingUnconfirmed');
+    this.name = 'UnconfirmedPairing';
+  }
+}
+
+/**
+ * Pair with the core, store the credentials and confirm to the core that they arrived. A core drops
+ * a pairing that is not confirmed, so a lost answer leaves nothing behind. `errorCode` tells what
+ * went wrong. The phone is not paired then, unless it is an `UnconfirmedPairing`.
+ */
+export async function pairPhone(input: PairingInput, deps: Deps): Promise<Credentials> {
   const address = localAddress(input.address);
   const code = input.code.replace(/\D/g, '');
   if (!isPairingCode(code)) throw new AppError('codeFormat');
@@ -53,7 +74,26 @@ export async function pairPhone(
   } catch {
     throw new AppError('storage');
   }
+  return confirmPairing(new UnconfirmedPairing(credentials, { address, code }), deps);
+}
+
+/** Ask the core whether the pairing stands. The first such request also completes it. */
+export async function confirmPairing(pairing: UnconfirmedPairing, { fetch, store }: Deps): Promise<Credentials> {
+  const { credentials } = pairing;
+  try {
+    await createClient({ ...credentials, fetch }).me();
+  } catch (error) {
+    if (errorCode(error) !== 'unpaired') throw pairing;
+    // Worthless now. If it cannot be deleted, the core refuses it all the same.
+    await forgetCredentials(store, credentials.token).catch(() => undefined);
+    throw new AppError('pairingEnded');
+  }
   return credentials;
+}
+
+/** Give up an unconfirmed pairing, for another code. */
+export async function dropPairing({ credentials }: UnconfirmedPairing, { fetch, store }: Deps): Promise<void> {
+  await unpairPhone(createClient({ ...credentials, fetch }).unpair, store, credentials.token).catch(() => undefined);
 }
 
 function parseCredentials(raw: string | null): Credentials | undefined {

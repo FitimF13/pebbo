@@ -51,7 +51,18 @@ const TEXT = `Synthetischer Eintrag mit ${LONG}${LONG} und noch ein paar Wörter
 const URL_LONG = `http://${LONG.toLowerCase()}.local:8123/api/mcp/${LONG}`;
 const soon = Date.now() / 1000 + 3600;
 
-const routine = { version: 'synthetic', text: '', cooldown_minutes: 15, daily_limit: 6, created_at: 0, last_run_at: soon, description: TEXT };
+const routine = {
+  version: 'synthetic',
+  text: '',
+  // Six separate days make the longest line of days.
+  trigger: { type: 'time', at: '07:30', weekdays: [0, 1, 2, 3, 4, 5] },
+  conditions: [{ type: 'weekday', days: [0, 1, 2, 3, 4, 5] }],
+  cooldown_minutes: 15,
+  daily_limit: 6,
+  created_at: 0,
+  last_run_at: soon,
+  description: TEXT,
+};
 const DATA = {
   '/people': [
     { id: 1, name: LONG, role: 'owner', voice_enabled: true, voice_samples: 3 },
@@ -101,7 +112,7 @@ const DATA = {
     { id: 4, name: 'Test', board: 'esp-box-3', status: 'paired', online: false, last_seen_at: null },
     { id: 5, name: 'Test', board: 'esp-box-3', status: 'pending', online: false, last_seen_at: null },
   ],
-  '/phones': { phones: [{ id: 5, person_id: 1, name: LONG, created_at: 0, last_seen_at: null }], pairings: [{ id: 1, person_id: 1, expires_at: soon }] },
+  '/phones': { phones: [{ id: 5, person_id: 1, name: LONG, created_at: 0, last_seen_at: null }], pairings: [{ id: 1, person_id: 1, seconds_left: 540 }, { id: 2, person_id: 1, seconds_left: 60 }], ended: [{ id: 3, person_id: 1, reason: 'unfinished' }] },
   '/integrations': [
     {
       id: 1,
@@ -120,6 +131,24 @@ const DATA = {
     { id: 1, name: LONG.slice(0, 40), base_url: URL_LONG, model: LONG, position: 0, reachable: true, active: true, removable: true },
     { id: 2, name: 'Test', base_url: 'http://192.0.2.7:11434/v1', model: 'test', position: 1, reachable: false, active: false, removable: true },
   ],
+  '/providers': [
+    {
+      id: 1,
+      name: LONG.slice(0, 40),
+      base_url: `https://${LONG.toLowerCase()}.example.test/v1`,
+      host: `${LONG.toLowerCase()}.example.test`,
+      model: LONG,
+      enabled: true,
+      consents: [{ person_id: 1, agreed_at: 0, daily_limit: 10, by_itself: true, used_today: 3, locked: true }],
+      last_answer: { person_id: 1, host: LONG, at: 0, seconds: 1.4, outcome: 'answered', status: 200 },
+      last_error: { person_id: 1, host: LONG, at: 0, seconds: 12, outcome: 'refused', status: 401 },
+    },
+  ],
+  '/providers/requests': [
+    { person_id: 1, host: `${LONG.toLowerCase()}.example.test`, at: 0, seconds: 1.4, outcome: 'answered', status: null },
+    { person_id: null, host: 'provider.example', at: 0, seconds: null, outcome: 'open', status: null },
+    { person_id: 1, host: 'provider.example', at: 0, seconds: 12, outcome: 'error', status: 503 },
+  ],
   '/instances': {
     name: LONG,
     address: URL_LONG,
@@ -127,8 +156,18 @@ const DATA = {
     handoffs: [{ id: 4, peer: LONG, direction: 'out', person: LONG, content: TEXT, status: 'pending', created_at: soon }],
   },
 };
-const EMPTY = { '/people': DATA['/people'], '/calendar/zone': DATA['/calendar/zone'], '/phones': { phones: [], pairings: [] }, '/instances': { ...DATA['/instances'], peers: [], handoffs: [] } };
-const PAIRING = { id: 1, person_id: 1, expires_at: soon, code: '123456', addresses: [URL_LONG, 'http://192.0.2.7:8100'], reachable: false };
+const EMPTY = { '/people': DATA['/people'], '/calendar/zone': DATA['/calendar/zone'], '/phones': { phones: [], pairings: [], ended: [] }, '/instances': { ...DATA['/instances'], peers: [], handoffs: [] } };
+const PAIRING = { id: 1, person_id: 1, seconds_left: 540, code: '123456', addresses: [URL_LONG, 'http://192.0.2.7:8100'], reachable: false };
+/** What a provider would get, with a question that stays at home and says why. */
+const PREVIEW = {
+  kind: 'private',
+  reason: 'stored',
+  on_request: false,
+  by_itself: false,
+  url: `https://${LONG.toLowerCase()}.example.test/v1/chat/completions`,
+  content: JSON.stringify({ model: LONG, messages: [{ role: 'user', content: `${TEXT} ${LONG}` }], stream: false }, null, 2),
+  seen: 'synthetic',
+};
 /** Case `vanish`: whether another window has removed the first body by now. */
 const removed = new Set();
 
@@ -158,6 +197,7 @@ function answer(request, response) {
     return json(200, DATA[path] ?? []);
   }
   if (request.method === 'DELETE') return json(409, { detail: `${TEXT}. ${TEXT}` });
+  if (path === '/providers/1/preview') return json(200, PREVIEW);
   return json(200, path === '/phones/pairings' ? PAIRING : path.endsWith('/test') ? { say: TEXT, run: {} } : {});
 }
 
@@ -486,6 +526,19 @@ async function check(call, run) {
     if (section === 'devices' || section === 'integrations') {
       await click('.entry-actions [aria-expanded]');
       await look(`${section} form in an entry`);
+    }
+    if (section === 'compute') {
+      // The consent with its preview, and the log.
+      const provider = '.entry:has(.provider-people)';
+      await click(`${provider} .actions [aria-expanded]`, -1);
+      await look(`${section} preview form`);
+      await click(`${provider} .card .button-primary`);
+      await until('the preview', () => evaluate(() => document.querySelector('.provider-preview') !== null));
+      await click('.group:has(.provider-people) .panel > .actions > [aria-expanded]');
+      await until('the log', () => evaluate((texts) => texts.every((text) => document.body.innerText.includes(text)), ['provider.example', '(503)']));
+      await look(`${section} consent and log`);
+      await walk(`${section} consent and log`);
+      await open(section, 'again');
     }
     // Asks before something is gone, then the core refuses with a long reason.
     await click('.entries .button-danger');

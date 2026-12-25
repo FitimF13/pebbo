@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -31,6 +32,8 @@ from pebbo.config import VoiceConfig
 from pebbo.delivery import Allowed, Said, delivery_for
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import SpeakerRecognizer
+from pebbo.providers.service import providers_for
+from pebbo.providers.voice import OutsideFirst
 from pebbo.reminders import ReminderScheduler
 from pebbo.store import Person, Store
 from pebbo.timers import LocalTimers
@@ -161,9 +164,10 @@ class VoiceServices:
             return self.router.current()
         return ComputeDevice(0, "Dieser Rechner", self.config.llm_base_url, self.config.llm_model, 0)
 
-    def llm(self, device: ComputeDevice) -> LocalOllamaLLMService:
+    def llm(self, device: ComputeDevice, outside: OutsideFirst | None = None) -> LocalOllamaLLMService:
         return LocalOllamaLLMService(
             base_url=device.base_url,
+            outside=outside,
             settings=LocalOllamaLLMService.Settings(
                 model=device.model,
                 max_completion_tokens=160,
@@ -189,6 +193,9 @@ async def run_conversation(
     events: Events | None = None,
     on_wake_handler: Callable[[WakeHandler], None] | None = None,
     on_abort_handler: Callable[[AbortHandler], None] | None = None,
+    allowed: Callable[[], bool] | None = None,
+    heard_out: Callable[[], bool] | None = None,
+    pairing: str = "",
 ) -> None:
     """Run one conversation until the client disconnects.
 
@@ -200,6 +207,12 @@ async def run_conversation(
             wake word.
         on_abort_handler: Receives a function to call when the client stopped playing on
             its own, so that nothing private counts as played.
+        allowed: Whether the client may still have something done, asked up to the moment a tool
+            runs. Without it, as for the PC app, the end of the conversation is all that counts.
+        heard_out: Whether a sentence that was finished while ``allowed`` said yes still shows who
+            spoke, asked once its voice was compared. By default ``allowed`` decides that, too.
+        pairing: The hash of the client's token. An approval asked for here ends with it, and
+            nothing is kept of a conversation that was still running when it ended.
     """
     config = services.config
     device = services.device()
@@ -210,7 +223,9 @@ async def run_conversation(
     honest = HonestSpeech()
     floor = Floor()
     gate = ActionGate(floor)
-    state = ConversationState(services.store, services.recognizer)
+    state = ConversationState(
+        services.store, services.recognizer, allowed=allowed, heard_out=heard_out or allowed
+    )
     announcements = Announcements()
     announcements.on_over = spoken.private_over
     worker: PipelineWorker | None = None
@@ -258,6 +273,9 @@ async def run_conversation(
 
     def summarise(person: Person, messages: list[dict[str, Any]]) -> None:
         """Keep a short summary of a conversation for the person it belongs to."""
+        if pairing and not services.store.is_paired_by_hash(pairing):
+            logger.info("No conversation summary: the body was removed")
+            return
         keep_summary(services.store, person, messages)
 
     def end_conversation() -> None:
@@ -270,7 +288,13 @@ async def run_conversation(
 
     # "Stopp den Timer" stops Pebbo like every stop word, and also the timer here (decision 146).
     timer_stop = TimerStop(
-        timers, services.registry, services.store, state, own_voice=own_voice_in_a_stop, floor=floor
+        timers,
+        services.registry,
+        services.store,
+        state,
+        own_voice=own_voice_in_a_stop,
+        floor=floor,
+        allowed=allowed,
     )
     stt = services.stt()
     interruptions = BackchannelAwareTurnStartStrategy(
@@ -341,6 +365,8 @@ async def run_conversation(
         on_history_dropped=summarise,
         answer=answer,
         floor=floor,
+        allowed=allowed,
+        pairing=pairing,
         leaving=lambda: config.require_wake_phrase and wake.leaving,
     )
     pipeline = Pipeline(
@@ -350,7 +376,9 @@ async def run_conversation(
             stt,
             user_aggregator,
             personal,
-            services.llm(device),
+            services.llm(
+                device, OutsideFirst(providers_for(services.store), state, lambda: personal.question)
+            ),
             gate,
             EmotionTagProcessor(on_emotion),
             StageNoteFilter(),
@@ -373,10 +401,14 @@ async def run_conversation(
     if on_abort_handler is not None:
         on_abort_handler(announcements.hush)
 
+    finished = False
+
     @transport.event_handler("on_client_connected")
     async def on_connected(_transport: object, _client: object) -> None:
         logger.info("Client connected")
         await send({"type": "wake", "state": "asleep" if config.require_wake_phrase else "awake"})
+        if finished:  # The client left in the meantime. Nobody would take it off the list again.
+            return
         services.scheduler.connect(speak, state.voice_source, announce)
         timers.watch()
         await services.scheduler.deliver_due()
@@ -384,14 +416,30 @@ async def run_conversation(
     @transport.event_handler("on_client_disconnected")
     async def on_disconnected(_transport: object, _client: object) -> None:
         logger.info("Client disconnected")
-        services.scheduler.disconnect(speak)
-        end_conversation()
+        finish()
         await runner.cancel()
+
+    def finish() -> None:
+        """Let go of everything the conversation holds. Only the first call does something."""
+        nonlocal finished
+        if finished:
+            return
+        finished = True
+        # What is still being said to one person counts as lost, so it goes to their phone.
+        services.scheduler.disconnect(speak)
+        unsubscribe()
+        try:
+            end_conversation()
+        except sqlite3.Error as error:  # The core may be stopping.
+            logger.warning("A conversation could not be kept: {}", type(error).__name__)
 
     try:
         await runner.run()
     finally:
-        # However the conversation ended: its timers end with it and are never said later.
-        await timers.close()
-        await timer_stop.close()
-        unsubscribe()
+        try:
+            # Also when the conversation ended before its client was seen to disconnect.
+            finish()
+        finally:
+            # However the conversation ended: its timers end with it and are never said later.
+            await timers.close()
+            await timer_stop.close()

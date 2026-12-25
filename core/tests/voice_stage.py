@@ -61,6 +61,7 @@ from pebbo.config import VoiceConfig
 from pebbo.delivery import Said, delivery_for
 from pebbo.models_router import ComputeDevice
 from pebbo.people.speaker import SAMPLE_RATE, SpeakerRecognizer
+from pebbo.providers.service import AT_HOME, Outside
 from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
 from pebbo.store import Store
@@ -195,20 +196,28 @@ class _Recognition(_Passes):
 
 
 class _Answers(FrameProcessor):
-    """Stands in for the conversation model: answers every turn with the next scripted answer."""
+    """Stands in for the conversation model: answers every turn with the next scripted answer.
 
-    def __init__(self, stage: Stage) -> None:
+    Like the real service it first asks ``outside`` whether a provider answers instead.
+    """
+
+    def __init__(self, stage: Stage, outside: Callable[[Any], Awaitable[Outside]] | None = None) -> None:
         super().__init__()
         self._stage = stage
+        self._outside = outside
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if not isinstance(frame, LLMContextFrame):
             await self.push_frame(frame, direction)
             return
-        self._stage.seen.append(str(frame.context.get_messages()))
         await self.push_frame(LLMFullResponseStartFrame())
-        await self.push_frame(LLMTextFrame(self._stage.answer))
+        asked = await self._outside(frame.context) if self._outside is not None else AT_HOME
+        if not asked.answer:
+            self._stage.seen.append(str(frame.context.get_messages()))
+        await self.push_frame(LLMTextFrame(asked.answer or self._stage.answer))
+        if asked.note:
+            await self.push_frame(LLMTextFrame(f" {asked.note}"))
         await self.push_frame(LLMFullResponseEndFrame())
 
 
@@ -515,8 +524,10 @@ class Stage:
         monkeypatch.setattr(assistant, "_CONFIRMATION_PAUSE_SECONDS", 0.05)
         self.clock.rules(monkeypatch)
 
-        def conversation(store: Store, recognizer: SpeakerRecognizer | None) -> ConversationState:
-            self.state = ConversationState(store, recognizer)
+        def conversation(
+            store: Store, recognizer: SpeakerRecognizer | None, **client: Any
+        ) -> ConversationState:
+            self.state = ConversationState(store, recognizer, **client)
             # No test here is about a late voice. The 0.6 s Pebbo waits may be too short on a busy computer.
             self.state.settled = functools.partial(self.state.settled, 10)  # type: ignore[method-assign]
             return self.state
@@ -586,7 +597,7 @@ class Stage:
             ),
             device=lambda: ComputeDevice(0, "Test", self._url, "test", 0),
             stt=_Recognition,
-            llm=lambda _device: _Answers(self),
+            llm=lambda _device, outside=None: _Answers(self, outside),
             tts=lambda honest, announcements: _Voice(self, honest, announcements),
         )
         ready = asyncio.Event()

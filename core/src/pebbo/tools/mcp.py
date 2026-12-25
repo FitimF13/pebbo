@@ -23,6 +23,9 @@ Rules:
 - What a call may do without an approval is decided by ``pebbo.approvals``, from the device
   overview of the server (:meth:`McpTools.overview`) and never from what the server says about
   its own tools.
+- For a request to play something at the home's Home Assistant the devices are read once more in
+  the session that sends it. The approvals judge it by that reading in the same last check as
+  every call, so it reaches one available player or is not sent.
 
 Pebbo opens a fresh MCP session for each call. On the home network this costs a few
 milliseconds and avoids stale sessions after the server restarts.
@@ -511,17 +514,26 @@ def _devices(text: str) -> list[dict[str, str]]:
     """Parse the YAML list in Home Assistant's live context without a YAML library."""
     devices: list[dict[str, str]] = []
     current: dict[str, str] | None = None
+    # The value being read and how far its key is indented. Deeper lines after it go on with it: Home
+    # Assistant wraps long ones, such as a device's many names.
+    name, value, depth = "", "", 0
     for line in text.splitlines():
         stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if current is not None and value and stripped and indent > depth:
+            value = f"{value} {stripped}"
+            current[name] = _value(value)
+            continue
         if line.startswith("- "):
             current = {}
             devices.append(current)
             stripped = line[2:].strip()
         elif current is None or not line.startswith(" "):
             continue
-        key, separator, value = stripped.partition(":")
-        if separator and value.strip():
-            current[key.strip()] = _value(value)
+        key, separator, rest = stripped.partition(":")
+        name, value, depth = key.strip(), rest.strip(), max(indent, 2)
+        if separator and value:
+            current[name] = _value(value)
     return [device for device in devices if device.get("names")]
 
 
@@ -538,6 +550,23 @@ def _live_text(raw: str) -> str:
 def live_devices(raw: str) -> list[dict[str, str]]:
     """The devices in a live context result, each with its names, domain, state and areas."""
     return _devices(_live_text(raw))
+
+
+def readable_devices(raw: str) -> list[dict[str, str]] | None:
+    """Like :func:`live_devices`, but ``None`` if the result is not clearly a list, such as an error.
+
+    An empty list has to be there as one ("[]").
+    """
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and payload.get("success") is False:
+        return None
+    text = _live_text(raw)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    empty = lines[-1:] == ["[]"] and len(lines) <= 2  # At most the heading comes before it.
+    return _devices(text) or ([] if empty else None)
 
 
 NO_DEVICES = (
@@ -706,6 +735,15 @@ def allowed_host(server: McpServer) -> str | None:
     return host_name(urlsplit(server.url.strip()).hostname or "") or None
 
 
+def wanted_public_hosts(store: Store) -> set[str]:
+    """Every public host the network guard lets through because the owner allowed it for a server."""
+    return {
+        host
+        for server in store.mcp_servers()
+        if (host := public_host(server)) and not beyond_assist(store, server)
+    }
+
+
 # Asked before a tool call leaves in the session that is being opened, see ``McpTools.call``.
 _MAY_SEND: ContextVar[Callable[[], bool] | None] = ContextVar("may_send", default=None)
 
@@ -826,6 +864,8 @@ class McpTools:
         self._status: dict[int, ServerStatus] = {}
         self._sources: dict[int, str] = {}
         self._live: dict[int, _Live] = {}
+        # The servers that offer an intent for devices, whether or not they list any.
+        self._switching: set[int] = set()
         # Each registered tool with its server and its own name there, in lower case.
         self._names: dict[str, tuple[int, str]] = {}
         self._public_hosts: set[str] = set()
@@ -905,6 +945,8 @@ class McpTools:
                 continue
             if key in SKIPPED_TOOLS:
                 continue
+            if key in _DEVICE_INTENTS:
+                self._switching.add(server.id)
             name = tool_name(server.name, tool.name)
             description = " ".join((tool.description or tool.title or tool.name).split())[:MAX_DESCRIPTION]
             only_reads = tool.annotations is not None and tool.annotations.read_only_hint is True
@@ -913,7 +955,7 @@ class McpTools:
                     name=name,
                     description=f"{server.name}: {description}",
                     parameters=parameters(tool.input_schema),
-                    run=self._runner(server.id, tool.name, acts=not only_reads),
+                    run=self._runner(server.id, tool.name, name, acts=not only_reads),
                     permission=server.permission,
                     source=source,
                     consent=not only_reads,
@@ -934,15 +976,12 @@ class McpTools:
         if source is not None:
             self._registry.unregister_source(source)
         self._live.pop(server_id, None)
+        self._switching.discard(server_id)
         self._names = {name: known for name, known in self._names.items() if known[0] != server_id}
 
     def _sync_public_hosts(self) -> None:
         """Let exactly the public hosts the owner allowed through the network guard."""
-        wanted = {
-            host
-            for server in self._store.mcp_servers()
-            if (host := public_host(server)) and not beyond_assist(self._store, server)
-        }
+        wanted = wanted_public_hosts(self._store)
         added, removed = wanted - self._public_hosts, self._public_hosts - wanted
         if added:
             netguard.allow(added)
@@ -960,12 +999,14 @@ class McpTools:
         name: str,
         arguments: dict[str, Any],
         withdrawn: Callable[[], ToolResult | None] | None = None,
+        judge_by: Callable[[list[dict[str, str]] | None], None] | None = None,
     ) -> CallToolResult | ToolResult:
         """Call a tool on a server. Raises if the server is gone or does not answer.
 
         Connecting takes a moment. ``withdrawn`` is asked after that and once more right before the
         call is sent (see :func:`open_session`). If it returns a result, the server gets no call and
-        that is the result.
+        that is the result. With ``judge_by`` the devices are read first in the same session and
+        handed to it, so ``withdrawn`` can judge the call by them, or by ``None`` if that failed.
         """
         stopped: ToolResult | None = None
 
@@ -977,14 +1018,23 @@ class McpTools:
         server = self._store.mcp_server(server_id)
         if server is None or not server.enabled:
             raise LookupError("The integration is no longer enabled.")
+        reading = False
         # The session's own tasks send the call. They see what was set before it was opened.
         opened = _MAY_SEND.set(may_send)
         try:
             async with asyncio.timeout(CALL_TIMEOUT), self._open(server) as client:
+                if judge_by is not None:
+                    reading = True
+                    judge_by(await self._read_devices(server_id, client))
+                    reading = False
                 if may_send():
                     result: CallToolResult = await client.call_tool(name, arguments)
                     return result
         except Exception:
+            if judge_by is not None and reading and stopped is None:
+                # The devices could not be read, so the call itself was not sent. The last check says why.
+                judge_by(None)
+                may_send()
             if stopped is None:
                 raise
         finally:
@@ -992,15 +1042,29 @@ class McpTools:
         assert stopped is not None  # noqa: S101 - otherwise the call was made or raised
         return stopped
 
+    async def _read_devices(self, server_id: int, client: Client) -> list[dict[str, str]] | None:
+        """The devices as the server lists them now, or ``None`` if it does not."""
+        live = self._live.get(server_id)
+        if live is None:
+            return None
+        result: CallToolResult = await client.call_tool(live.tool, {})
+        return None if result.is_error else readable_devices(_text(result))
+
     def _runner(
-        self, server_id: int, name: str, *, acts: bool = True
+        self, server_id: int, name: str, registered: str, *, acts: bool = True
     ) -> Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]:
         async def run(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+            def judge_by(devices: list[dict[str, str]] | None) -> None:
+                context.devices = devices
+
             logger.debug("MCP server {} tool {} with {}", server_id, name, arguments)
             try:
                 # Set by the registry, and by the approvals for a call that was approved.
                 withdrawn = context.still_stands or (context.interrupted if acts else None)
-                result = await self.call(server_id, name, arguments, withdrawn)
+                # While Pebbo connects, a player can go away or its name can come to mean another one.
+                info = self.describe(registered)
+                again = judge_by if info is not None and info.plays_at_home else None
+                result = await self.call(server_id, name, arguments, withdrawn, again)
             except Exception as error:
                 # No traceback: it could carry the arguments or the request headers.
                 logger.warning("MCP tool {} on server {} failed: {}", name, server_id, type(error).__name__)
@@ -1050,8 +1114,7 @@ class McpTools:
                 text = live_summary(server.name, raw) if raw else ""
                 devices = live_devices(raw) or devices
                 # Only a reading that worked counts as an overview, also when it lists no device.
-                failed = isinstance(result, ToolResult) or result.is_error
-                overview = None if failed else live_devices(raw)
+                overview = readable_devices(raw)
         except Exception as error:
             logger.warning("Device states of MCP server {} unavailable: {}", server_id, type(error).__name__)
         live.text, live.devices, live.overview, live.fetched_at = text, devices, overview, time.monotonic()
@@ -1066,8 +1129,8 @@ class McpTools:
         config = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
         # Offering Home Assistant's tool names and a device list does not make a server one. Its
         # tools are judged by them only if the owner said that this is the home's Home Assistant.
-        judged = server.id in self._live and is_home(self._store, server)
-        return ToolInfo(intent=known[1], config=config, judged=judged)
+        home = is_home(self._store, server)
+        return ToolInfo(intent=known[1], config=config, judged=home and server.id in self._live, home=home)
 
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         """The devices of a tool source, or ``None`` without a current overview. Never raises.
@@ -1092,3 +1155,36 @@ class McpTools:
             if not live.task.done():
                 return None
         return live.overview if time.monotonic() - live.fetched_at < LIVE_SECONDS else None
+
+    async def everything_at_home(self) -> list[str] | None:
+        """The names of all integrations, devices and rooms, whoever may see them. Never raises.
+
+        Not for a model, but to check that a question names none of them (``pebbo.providers``). ``None``
+        if a list is missing or not current: an integration that is switched on is not connected, it
+        switches devices without listing any, or no readable list of them came within the last
+        ``LIVE_SECONDS``.
+        """
+        servers = [server for server in self._store.mcp_servers() if server.enabled]
+        found = await asyncio.gather(*(self._everything_on(server) for server in servers))
+        lists = [names for names in found if names is not None]
+        return [name for names in lists for name in names] if len(lists) == len(servers) else None
+
+    async def _everything_on(self, server: McpServer) -> list[str] | None:
+        live = self._live.get(server.id)
+        if self.status(server.id).state != "connected":
+            return None
+        if live is None:
+            # An integration without devices, such as a list of recipes. The home itself has some, and so
+            # has whatever switches them.
+            has_some = is_home(self._store, server) or server.id in self._switching
+            return None if has_some else [server.name]
+        if live.task is not None and not live.task.done():
+            await asyncio.wait({live.task}, timeout=CALL_TIMEOUT + 1)
+        if time.monotonic() - live.fetched_at >= LIVE_SECONDS:
+            if live.task is None or live.task.done():
+                live.task = asyncio.create_task(self._fetch_live(server.id, live))
+            await asyncio.wait({live.task}, timeout=CALL_TIMEOUT + 1)
+        devices = live.overview
+        if devices is None or time.monotonic() - live.fetched_at >= LIVE_SECONDS:
+            return None
+        return [server.name, *(device.get(key, "") for device in devices for key in ("names", "areas"))]

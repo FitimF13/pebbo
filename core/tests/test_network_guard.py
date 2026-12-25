@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import conftest
 import pytest
@@ -113,6 +114,43 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> Iterator[asyncio.Runner]:
             monkeypatch.setattr("conftest._proactor_connect", unexpected)
             monkeypatch.setattr("conftest._sendto", unexpected)
         yield runner
+
+
+def test_names_of_other_hosts_are_never_looked_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The stand-ins sit below the guard, so even a broken guard asks nobody here.
+    asked: list[tuple[str, int]] = []
+
+    def below(host: str, port: int, family: int, kind: int, proto: int, flags: int) -> list[Any]:
+        if not flags & socket.AI_NUMERICHOST:
+            asked.append((host, port))
+            return resolve(host, port)
+        raise socket.gaierror(socket.EAI_NONAME, "synthetic")
+
+    names = ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getnameinfo")
+    for name in names:
+        assert getattr(socket, name) is getattr(conftest, f"_guarded_{name}")
+        monkeypatch.setattr(f"conftest._{name}", below if name == "getaddrinfo" else unexpected)
+
+    async def look_up() -> None:
+        await asyncio.get_running_loop().getaddrinfo("provider.example", 443)
+
+    for attempt in (
+        lambda: socket.getaddrinfo("provider.example", 443),
+        lambda: socket.create_connection(("provider.example", 443)),
+        lambda: asyncio.run(look_up()),
+        lambda: socket.gethostbyname("provider.example"),
+        lambda: socket.gethostbyname_ex("provider.example"),
+        lambda: socket.gethostbyaddr("provider.example"),
+        lambda: socket.gethostbyaddr("192.0.2.1"),
+        lambda: socket.getnameinfo(("192.0.2.1", 443), 0),
+    ):
+        with pytest.raises(socket.gaierror):
+            attempt()
+    assert not asked
+    # What needs no server still works.
+    for host in ("localhost", "127.0.0.1", "192.0.2.1", "::1"):
+        assert socket.getaddrinfo(host, 443) == resolve(host, 443)
+    assert len(asked) == 4
 
 
 def test_outbound_connections_are_blocked(offline: asyncio.Runner) -> None:

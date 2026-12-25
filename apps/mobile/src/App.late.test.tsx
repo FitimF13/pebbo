@@ -5,25 +5,26 @@ import { describe, expect, test } from 'vitest';
 import {
   announced,
   answerDialog,
+  button,
   CREDENTIALS,
   dialog,
   FakePebbo,
   later,
   memoryStore,
+  openTab,
   openUrl,
+  QR,
   setInBackground,
   setPhoneLanguage,
+  settle,
   startApp,
+  type,
   vibrations,
 } from './test/phone';
+import { en } from './i18n/en';
 
-const button = (name: string) => screen.getByRole('button', { name });
-const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-const openTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${name}`) }));
-
-const QR = 'pebbo://pair?address=http://192.168.1.20:8100&code=042817';
 const WRONG_QR = 'pebbo://pair?address=http://192.168.1.20:8100&code=111111';
-const REMOVED = 'Dieses Handy wurde im Kontrollzentrum entkoppelt. Kopple es neu, um weiter mit Pebbo zu chatten.';
+const REMOVED = 'Dieses Handy ist nicht mehr mit Pebbo gekoppelt. Kopple es neu, um weiter mit Pebbo zu chatten.';
 const READ = 'Der QR-Code ist gelesen. Prüf den Namen und tipp auf «Koppeln».';
 const UNREACHABLE = 'Pebbo ist gerade nicht erreichbar. Bist du im gleichen WLAN wie Pebbo?';
 const PAIRED = 'Gekoppelt. Hoi Sara!';
@@ -50,9 +51,6 @@ function hold(pebbo: FakePebbo) {
 function answerAtOnce(pebbo: FakePebbo) {
   pebbo.gate = undefined;
 }
-
-/** Let everything that has arrived take effect, before checking that nothing happened. */
-const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
 
 /** Leave the app and come back, which asks for due reminders at once. */
 async function comeBack() {
@@ -95,8 +93,8 @@ describe('the language changes while an answer is on its way', () => {
   });
 
   test.each([
-    ['a wrong code', WRONG_QR, false, 'This code is wrong or has expired. Create a new one in the control centre.'],
-    ['no connection', QR, true, 'Pebbo cannot be reached right now. Are you on the same Wi-Fi as Pebbo?'],
+    ['a wrong code', WRONG_QR, false, en.errors.code],
+    ['no connection', QR, true, en.errors.pairingLost],
   ])('pairing that fails with %s', async (_, qr, offline, message) => {
     const { pebbo } = await startApp({ paired: false });
     openUrl(qr);
@@ -335,7 +333,7 @@ describe('answers to a session that has ended', () => {
     await late.arrive();
     await settle();
     const notice = (await screen.findByRole('alert')).textContent;
-    expect(notice).toMatch(/^This phone was unpaired in the control centre/);
+    expect(notice).toMatch(/^This phone is no longer paired with Pebbo/);
     expect(announced).toEqual([notice]);
   });
 
@@ -449,7 +447,7 @@ describe('answers that a newer one has overtaken', () => {
   });
 
   const OTHER_ADDRESS = 'http://192.168.1.21:8100';
-  const WRONG_CODE = 'Dieser Code stimmt nicht oder ist abgelaufen. Erstelle im Kontrollzentrum einen neuen.';
+  const WRONG_CODE = 'Dieser Code stimmt nicht oder gilt nicht mehr. Erstelle im Kontrollzentrum einen neuen.';
 
   test.each([
     ['scanned', () => openUrl(WRONG_QR), [READ, READ]],

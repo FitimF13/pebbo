@@ -13,6 +13,13 @@ names, the devices its arguments reach in the source's own device overview, and 
   owner whatever the rules say, and one whose device is not in the overview is refused. Locks,
   alarms, covers that do not just shade a room, valves and devices of an unknown kind need the
   owner.
+- Playing something at the home's Home Assistant needs exactly one available player of a current
+  overview. Anything else is refused with the reason, also when the overview cannot be read or
+  the server offers none, so the choice is never left to Home Assistant.
+- A rule that refuses a tool, or the device a known device action names, is the whole answer. It is
+  the same whether that device is listed, in which room the call looks for it and whether the
+  overview can be read, so what the owner forbade is never answered with something about a device.
+  What a name means to any other tool is not known: a rule for a device does not apply to it.
 - A rule can make anything stricter. It relaxes only the one thing it was made for: the same
   definition of the tool, and one device of the same source, kind and room that is the only one
   with its name. A lamp's rule never opens a lock that took its name or shares it.
@@ -75,6 +82,21 @@ DEVICE_INTENTS: dict[str, frozenset[str] | None] = {
     "hasshumidifiersetpoint": frozenset({"humidifier"}),
     "hasshumidifiermode": frozenset({"humidifier"}),
 }
+# Intents that start something new on one player, which the call has to name or place in a room.
+PLAY_INTENTS = frozenset({"hassmediasearchandplay"})
+# States of a player that nobody can count on right now. A missing state is one of them.
+_UNAVAILABLE = frozenset({"", "unavailable", "unknown"})
+# What Pebbo says when a request to play something reaches no single available player.
+PLAYER_PROBLEMS = {
+    "no player overview": (
+        "Welche Lautsprecher bereit sind, sehe ich gerade nicht. Versuch es bitte später noch einmal."
+    ),
+    "no player chosen": "Auf welchem Lautsprecher soll ich das abspielen?",
+    # The same sentence as for any other device that is not in the overview.
+    "unknown target": "Dieses Gerät finde ich nicht.",
+    "unavailable player": "Dieser Lautsprecher ist gerade nicht erreichbar.",
+    "several players": "Das passt auf mehrere Lautsprecher. Welchen meinst du?",
+}
 # Home Assistant's own actions carry this prefix, scripts carry the name the household gave them.
 _INTENT_PREFIX = "hass"
 # Says something on the speakers. It needs the owner without a rule, but moves no device.
@@ -119,6 +141,14 @@ class ToolInfo:
     # the source as the home's Home Assistant, and the source offers an overview of its devices.
     # A name or a device list alone never earns that, because any server can offer both.
     judged: bool
+    # Whether the owner named the source as the home's Home Assistant, also if it offers no
+    # overview of its devices. Then it is not ``judged``, but nothing is played through it either.
+    home: bool = False
+
+    @property
+    def plays_at_home(self) -> bool:
+        """Whether the tool starts something on one player of the home, which then has to be available."""
+        return self.home and self.intent in PLAY_INTENTS
 
 
 class ToolSource(Protocol):
@@ -137,8 +167,8 @@ class ToolSource(Protocol):
 @dataclass(frozen=True)
 class Verdict:
     policy: Policy
-    # builtin, known, device, guarded device, rule, unknown tool, unknown source, no overview or
-    # unknown target.
+    # builtin, known, device, guarded device, rule, unknown tool, unknown source, no overview,
+    # unknown target or one of ``PLAYER_PROBLEMS``.
     reason: str
     targets: list[dict[str, str]] = field(default_factory=list)
 
@@ -220,6 +250,28 @@ def single_names(devices: Sequence[dict[str, str]]) -> frozenset[str]:
     return frozenset(name for name, count in counts.items() if count == 1)
 
 
+def _matching(
+    intent: str, arguments: dict[str, Any], devices: Sequence[dict[str, str]]
+) -> list[dict[str, str]]:
+    """The devices of an overview that a device action reaches, as the overview lists them."""
+    only = DEVICE_INTENTS[intent]
+    name, area = _text(arguments.get("name")).casefold(), _text(arguments.get("area")).casefold()
+    domains, classes = _parts(arguments.get("domain")), _parts(arguments.get("device_class"))
+
+    def listed(wanted: str, value: str | None) -> bool:
+        return not wanted or wanted in [part.casefold() for part in _parts(value)]
+
+    return [
+        device
+        for device in devices
+        if listed(name, device.get("names"))
+        and listed(area, device.get("areas"))
+        and (not domains or device.get("domain") in domains)
+        and (not classes or device.get("device_class") in classes)
+        and (only is None or device.get("domain") in only)
+    ]
+
+
 def reached(
     intent: str, arguments: dict[str, Any], devices: Sequence[dict[str, str]]
 ) -> list[dict[str, str]]:
@@ -228,25 +280,30 @@ def reached(
     Arguments Pebbo cannot check against the overview, such as a floor, are left out. That can only
     add devices, so the call is judged by more devices than it reaches, never by fewer.
     """
-    only = DEVICE_INTENTS[intent]
-    name, area = _text(arguments.get("name")).casefold(), _text(arguments.get("area")).casefold()
-    domains, classes = _parts(arguments.get("domain")), _parts(arguments.get("device_class"))
-
-    def listed(wanted: str, value: str | None) -> bool:
-        return not wanted or wanted in [part.casefold() for part in _parts(value)]
-
-    found = [
-        as_target(device)
-        for device in devices
-        if listed(name, device.get("names"))
-        and listed(area, device.get("areas"))
-        and (not domains or device.get("domain") in domains)
-        and (not classes or device.get("device_class") in classes)
-        and (only is None or device.get("domain") in only)
-    ]
     return sorted(
-        found, key=lambda target: (target["name"], target["area"], target["domain"], target["kind"])
+        (as_target(device) for device in _matching(intent, arguments, devices)),
+        key=lambda target: (target["name"], target["area"], target["domain"], target["kind"]),
     )
+
+
+def player_problem(intent: str, arguments: dict[str, Any], devices: Sequence[dict[str, str]] | None) -> str:
+    """Why a request to play something reaches no single available player, or "" if it does.
+
+    Only a name and a room choose a player. Everything else a call says about it is ignored here,
+    because Home Assistant may ignore it as well. A group is a player with a name of its own.
+    The result is a key of :data:`PLAYER_PROBLEMS`.
+    """
+    if devices is None:
+        return "no player overview"
+    chosen = {key: arguments[key] for key in ("name", "area") if _text(arguments.get(key))}
+    if not chosen:
+        return "no player chosen"
+    players = _matching(intent, chosen, devices)
+    if not players:
+        return "unknown target"
+    if all(player.get("state", "").strip().casefold() in _UNAVAILABLE for player in players):
+        return "unavailable player"
+    return "several players" if len(players) > 1 else ""
 
 
 def device_default(target: dict[str, str]) -> tuple[Policy, str]:
@@ -322,6 +379,51 @@ def classify(
     rules: Sequence[Rule],
 ) -> Verdict:
     """What a call needs before it may run."""
+    if _forbidden(tool, info, arguments, rules):
+        # The devices are for the owner's log only. The answer does not depend on them.
+        noted: list[dict[str, str]] = []
+        if info is not None and by_device(info) and devices is not None:
+            noted = reached(info.intent, arguments, devices)
+        return Verdict("refuse", "rule", noted)
+    verdict = _by_tool_and_devices(tool, info, arguments, devices, rules)
+    if info is None or not info.plays_at_home:
+        return verdict
+    if verdict.policy == "refuse" and verdict.reason == "rule":
+        # A rule refuses a device the call reaches through its room or another of its names.
+        return verdict
+    # An approval could not make such a call work, so nobody is asked for one.
+    problem = player_problem(info.intent, arguments, devices if info.judged else None)
+    return Verdict("refuse", problem) if problem else verdict
+
+
+def _forbidden(tool: Tool, info: ToolInfo | None, arguments: dict[str, Any], rules: Sequence[Rule]) -> bool:
+    """Whether a rule of the owner refuses the call outright: its tool, or the device it names.
+
+    This needs no overview. A rule for a device is found by the name that a known device action asks
+    for, so it holds as well when that device is not listed, is looked for in another room or cannot
+    be read. A device the call reaches only through its room or another of its names is found in the
+    overview, see :func:`_device_policy`. What a name means to any other tool is not known.
+    """
+    asked = ""
+    if info is not None and info.intent in DEVICE_INTENTS:
+        # As a rule stores the name of its device.
+        asked = " ".join(_text(arguments.get("name")).split()).casefold()
+    for rule in rules:
+        if rule.policy != "refuse" or rule.tool not in ("", tool.name):
+            continue
+        if rule.device == asked if rule.device else bool(rule.tool):
+            return True
+    return False
+
+
+def _by_tool_and_devices(
+    tool: Tool,
+    info: ToolInfo | None,
+    arguments: dict[str, Any],
+    devices: Sequence[dict[str, str]] | None,
+    rules: Sequence[Rule],
+) -> Verdict:
+    """What a call needs by its tool, the devices it reaches and the owner's rules."""
     current = definition(tool, info)
     own = next((rule for rule in rules if rule.tool == tool.name and not rule.device), None)
     if info is None or not by_device(info):

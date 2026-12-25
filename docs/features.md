@@ -9,7 +9,7 @@ This document describes what Pebbo does and the rules each capability follows. T
 - **Streaming:** Pebbo starts speaking after its first sentence is ready instead of waiting for the full answer.
 - **Language:** standard German and English (decision 90). Swiss German is a later goal.
 - **Talking to the right person:** Pebbo addresses the recognised person as "du" and answers questions about themselves from what it knows: "Wie trinke ich meinen Kaffee?" (how do I take my coffee?) gets "Ohne Zucker!", "Weisst du, wer ich bin?" gets "Du bist Sara!". A guest who asks about someone else hears that Pebbo does not talk about others (decision 99).
-- **Only what is meant to be heard:** emojis, markdown, emotion tags and stage notes in parentheses, square brackets or asterisks are never spoken, even when a note spans several sentences. Sentences that claim an action Pebbo did not carry out, promise to pass something on to someone, or have the robot eat or drink are dropped. The app chat cleans its answers the same way.
+- **Only what is meant to be heard:** emojis, markdown, emotion tags and stage notes in parentheses, square brackets or asterisks are never spoken, even when a note spans several sentences. Sentences that claim an action Pebbo did not carry out, promise to pass something on to someone, or have the robot eat or drink are dropped. Pebbo is not to say in its own answer that something was cancelled or deleted, not even news such as “Das Konzert ist abgesagt” (the concert is cancelled): only the tool that did it confirms it ([calendar](routines.md#calendar)). The filter knows the usual wordings, so an unusual one can still get through. If in doubt it drops too much: a sentence together with the one before it if that one ends with a number or a common abbreviation, “Du hast das Training... abgesagt.” (you cancelled the training), or aloud a question that begins like a claim, such as “Das Training ist abgesagt, oder?”. The voice may already have said the beginning of a sentence, such as “Ich habe den Termin am 13.”, before it drops the rest. If the whole answer is dropped and no tool has anything to say, a recognised person hears “Hm, dazu fällt mir gerade nichts ein.” (nothing comes to mind right now), or that nothing was done if Pebbo could not decide what to do. The app chat cleans its answers the same way.
 
 ### Interruptions and backchannels
 
@@ -57,7 +57,7 @@ All signals are local. Pebbo never tracks GPS location.
 
 Each person sees and can change their delivery rules in the app.
 
-Current state: the voice, the app's requests from the home network and the away switch are used. Watching for phones on the Wi-Fi, the relay and beacons are open, and the app has no screen for the rules yet, only the API.
+Current state: the voice, the app's requests from the home network and the away switch are used. Watching for phones on the Wi-Fi, the relay and beacons are open, and the app has each person's settings and the away switch (decision 164).
 
 ## Timers
 
@@ -110,6 +110,7 @@ Safety rules:
 - "Probier es jetzt" (try it now) runs a routine once, or shows what it would do without acting.
 - Every run is logged with its trigger, the checked conditions and the actions taken.
 - Each routine has a cooldown and a daily limit.
+- What someone says as a limit holds, is read back or leads to a question. Every read-back says the days. Intervals ("every second Monday") and holidays are not possible yet: Pebbo says so and offers what works, see [routines](routines.md#what-the-format-cannot-hold-yet).
 
 Current state: teaching, confirming, pausing, trying and the run log work as described, see [routines](routines.md). Triggers are a time, sunrise or sunset, someone arriving or leaving (from voice presence only for now), and device changes reported by an integration. Calendar event triggers, push actions and requests to the other instance are still open. Pebbo points out an active routine with the same trigger while teaching. A yes counts only for the question Pebbo just asked in the same conversation. The control centre can pause, resume, approve, test and delete routines; editing a saved routine there is still open. What needs the owner can also be approved in the chat of the owner's paired phone while teaching it, see [safety rules](routines.md#safety-rules).
 
@@ -135,11 +136,12 @@ Pebbo learns voices gradually in everyday use. Only the owner adds people.
 - Home Assistant is connected through its built-in MCP server. Its tools are Pebbo's tools: the action agent picks them from the conversation, without command words. See [smart home and music](smart-home.md).
 - The owner chooses which devices and actions Pebbo may use: in Home Assistant by exposing devices to Assist, and in the control centre by choosing who may use the integration (everyone, household or owner only).
 - Pebbo knows the current state of the exposed devices for recognised household members, so it answers "Ist das Licht an?" truthfully. Guests never get device states.
-- Risky actions need approval. Locks, alarms, doors, gates, valves, scripts and anything Pebbo cannot judge are held until the owner approves that one call, and the owner can set per device and per tool what needs an approval. Devices are judged one by one only for the integration the owner named as the home's Home Assistant. See [approvals](approvals.md). The core and its API do this today; the screens to approve in the control centre and the phone app are still open, so until then a held action does not run.
+- Risky actions need approval. Locks, alarms, doors, gates, valves, scripts and anything Pebbo cannot judge are held until the owner approves that one call, and the owner can set per device and per tool what needs an approval. Devices are judged one by one only for the integration the owner named as the home's Home Assistant. See [approvals](approvals.md). The phone app has a tab to [approve, turn down and withdraw](phone.md#approving-on-the-phone); the screens in the control centre, also for the owner's rules, are still open.
 
 ## Music
 
 - Music runs through Music Assistant, whose players appear as media players in Home Assistant and are controlled through Home Assistant's MCP server.
+- Pebbo starts something only on one available player that the request names or places in a room. Otherwise it asks or says why not, see [choosing a player](smart-home.md#choosing-a-player).
 - Spotify and YouTube Music, each person with their own account.
 - Playback targets: a Bluetooth box, Pebbo's own speaker, or network speakers (Sonos, Chromecast, AirPlay).
 - Each person sets a default target and room names ("spiel meine Playlist im Wohnzimmer", play my playlist in the living room).
@@ -168,7 +170,9 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 - **Look:** Pebbo's character (its face, the cream, lavender and warm glow palette from the concept, playful details) combined with the clean, modern feel of current apps such as the ChatGPT and T3 Code mobile apps. Light and dark mode.
 - **Content:** chat with Pebbo (text and voice), reminders, memories, routines, approvals, people and settings, and switching between home and office.
 - **Pairing:** the app connects to any self-hosted Pebbo by scanning a QR code shown in the settings. There is no central Pebbo account or server.
-- **Status:** the app pairs on the home network and has the text chat, reminders, memories and settings, in German and English, with the platforms' own tabs, headers and buttons (decision 102). It is not checked on a device yet. Push, the relay and the App Store release are still open. See [phone app](phone.md).
+- **Status:** the app pairs on the home network and has the text chat, reminders, approvals, memories and settings, among them how Pebbo reaches the person, in German and English, with the platforms' own tabs, headers and buttons (decision 102). It is not checked on a device yet. Push, the relay and the App Store release are still open. See [phone app](phone.md).
+- **Pairing codes:** the core decides how long a code is valid, not the clock of the browser or the phone. Setting the computer's clock back does not revive a code, setting it forward can end one early. A code that is over stays so. The control centre says for whom and why, also after the page was loaded again, the phone only that the code cannot be used. If the connection breaks off while pairing, the phone says whether it is paired, and no half-finished pairing is left (decision 163). See [when a code ends](phone.md#when-a-code-ends).
+- **Demo:** without a Pebbo, the app can be tried with made-up data, offline and without an account (decision 162). It says so on every tab and leaves nothing behind. See [trying the app without a Pebbo](phone.md#trying-the-app-without-a-pebbo).
 - **Away from home:** works through the relay. Lock-screen notifications use neutral text and the content is end-to-end encrypted.
 - **Distribution:**
   - **Self-build for everyone:** anyone can build, sign and install the iOS and Android apps from the repository, with documented steps.
@@ -216,7 +220,8 @@ Each Pebbo has a settings page where the owner manages where thinking and speech
 - **Add a compute device:** install a small Pebbo worker on another machine (for example a gaming PC) and pair it with a short-lived code. The worker reports what it can run and how fast.
 - **Remove a compute device:** unpair it. Its access ends immediately.
 - **Model providers:** local runtimes and optional external providers. External providers are off by default and clearly marked.
-- **Routing rules:** which provider handles quick chat, hard questions and private topics, and the fallback order when a device is offline. Private topics never leave the house unless the owner allows it.
+- **Routing rules:** quick chat, private topics and everything Pebbo does stay on the computers at home. A question about the world may go to an outside provider only for a person who consented and only when they ask for it in that sentence ("Frag draussen, …"). A second switch, off by default, lets hard questions go by themselves. Word lists keep private topics at home, but cannot recognise all of them.
+- **Outside providers today:** an own `https` address with an own key per person, a preview of exactly what goes out, a limit per day, withdrawal with immediate effect and a log without content. Its answer is marked as foreign and cannot lead to an action. Word lists take out sentences that claim one, but do not recognise all of them ("Die Kaffeemaschine ist eingeschaltet."). If the provider fails, the model at home answers. Tested only against a stand-in, see [outside providers](providers.md). Named providers and subscriptions are not available.
 - **Transparency:** for every answer, which device produced it, how long it took and whether anything left the local network.
 
 The same pairing flow is used for phones, Pebbo bodies and the second instance.

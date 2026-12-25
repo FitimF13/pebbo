@@ -151,7 +151,7 @@ def test_the_words_that_were_shown_are_part_of_the_version(store: Store, sara: P
     put(store, mia, "draft", needs_owner=True, trigger={"type": "arrive", "who": sara.id})
     [old] = views(client)
     assert "Sara" in old["description"]
-    # The stored routine is the same, but it now reads "Wenn Nora heimkommt".
+    # The stored routine is the same, but it now reads "wenn Nora heimkommt".
     sql(store, "UPDATE people SET name = 'Nora' WHERE id = ?", sara.id)
 
     assert decide(client, old, "approve").status_code == 409
@@ -438,7 +438,9 @@ def test_a_yes_does_not_count_for_words_that_were_not_read_out(
         renamed()
     said = phone.says("Ja", YES)
 
-    assert said.startswith("Zur Sicherheit noch einmal: Wenn Nora") and home.statuses() == ["draft"]
+    assert said.startswith("Zur Sicherheit noch einmal: Jeden Tag, wenn Nora") and home.statuses() == [
+        "draft"
+    ]
     assert phone.says("Ja", YES).startswith("Gespeichert") and home.statuses() == ["active"]
 
 

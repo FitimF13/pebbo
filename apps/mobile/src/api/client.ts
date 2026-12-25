@@ -6,10 +6,15 @@
  */
 import type {
   AcknowledgeRequest,
+  AppApproval,
   AppMemory,
   AppNotification,
   AppReminder,
+  ApprovalDecision,
+  AwayChange,
   ChatResponse,
+  DeliverySettingsChange,
+  DeliveryView,
   MeResponse,
   PairResponse,
 } from '@pebbo/contracts';
@@ -21,6 +26,8 @@ export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 const TIMEOUT_MS = 15_000;
 // Pebbo thinks and acts before it answers, which can take a while on a small computer.
 const CHAT_TIMEOUT_MS = 90_000;
+// With a yes, the core reads the devices again, connects and runs the call before it answers.
+const DECISION_TIMEOUT_MS = 45_000;
 
 /** The core answered with an error, or not at all. */
 export class ApiError extends AppError {
@@ -82,8 +89,15 @@ export async function pair(fetchImpl: Fetch, address: string, code: string, name
     return await call<PairResponse>(fetchImpl, `${address}/api/app/pair`, json('POST', { code, name }));
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) throw new ApiError('code', 404);
+    // No usable answer, for example because the connection broke off after the core took the code.
+    if (error instanceof ApiError && error.status === 0) throw new ApiError('pairingLost', 0);
     throw error;
   }
+}
+
+/** A core from before these routes does not know them. It is there, but has to be updated. */
+function outdated(error: unknown): never {
+  throw error instanceof ApiError && error.status === 404 ? new ApiError('outdated', 404) : error;
 }
 
 export interface ClientOptions {
@@ -93,6 +107,9 @@ export interface ClientOptions {
 }
 
 export type AppClient = ReturnType<typeof createClient>;
+
+/** What the screens ask for a person. The demo has its own (src/demo/client.ts), without a core behind it. */
+export type DataClient = Omit<AppClient, 'me' | 'unpair'>;
 
 /** The API for a paired phone. Every request carries the phone's token. */
 export function createClient({ address, token, fetch: fetchImpl }: ClientOptions) {
@@ -122,5 +139,22 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
         await request<void>('POST', '/notifications/ack', part);
       }
     },
+    /** In the order of the core. */
+    approvals: async () => {
+      const listed = await request<AppApproval[]>('GET', '/approvals').catch(outdated);
+      if (!Array.isArray(listed)) throw new ApiError('failed', 0);
+      return listed;
+    },
+    /** Sent once, never again by itself: after an error without an answer nobody knows whether it counted. */
+    decide: async (id: number, approve: boolean) => {
+      const decision = { approve } satisfies ApprovalDecision;
+      const decided = await request<AppApproval>('POST', `/approvals/${id}`, decision, DECISION_TIMEOUT_MS);
+      if (decided?.id !== id) throw new ApiError('failed', 0);
+      return decided;
+    },
+    delivery: () => request<DeliveryView>('GET', '/delivery').catch(outdated),
+    changeDelivery: (change: DeliverySettingsChange) =>
+      request<DeliveryView>('PUT', '/delivery/settings', change).catch(outdated),
+    setAway: (change: AwayChange) => request<DeliveryView>('PUT', '/delivery/away', change).catch(outdated),
   };
 }
