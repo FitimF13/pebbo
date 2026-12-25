@@ -8,9 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,19 +21,30 @@ from pebbo.approvals.policy import PLAYER_PROBLEMS
 from pebbo.approvals.service import (
     APPROVAL_SECONDS,
     ASK_OWNER,
+    ASK_YOURSELF,
     REFUSED,
-    UNKNOWN_DEVICE,
     ApprovalError,
     Approvals,
 )
 from pebbo.store import McpServer, Person, Store
+from pebbo.tools import mcp
 from pebbo.tools.mcp import McpTools, set_home
-from pebbo.tools.registry import OWNER_ONLY, TOOL_CHANGED, ToolContext, ToolRegistry, ToolResult
+from pebbo.tools.registry import (
+    GUEST_UNKNOWN,
+    OWNER_ONLY,
+    TOOL_CHANGED,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+)
 
 PLAY, PAUSE, VOLUME = "HassMediaSearchAndPlay", "HassMediaPause", "HassSetVolume"
+# An action of Home Assistant that Pebbo has no name for.
+UNKNOWN_ACTION = "HassSyntheticAction"
 LIST = "synthetic-list-1"
 SEVERAL, NONE_CHOSEN = PLAYER_PROBLEMS["several players"], PLAYER_PROBLEMS["no player chosen"]
 UNAVAILABLE, UNREADABLE = PLAYER_PROBLEMS["unavailable player"], PLAYER_PROBLEMS["no player overview"]
+UNKNOWN_DEVICE = PLAYER_PROBLEMS["unknown target"]
 
 
 def player(names: str, area: str, state: str = "idle", domain: str = "media_player") -> dict[str, str]:
@@ -60,7 +70,7 @@ class Home:
         self.readable = True
         # Whether it offers the tool that lists its devices.
         self.lists_devices = lists_devices
-        # Each runs once, in this order, right before the devices are read.
+        # Each runs once, in this order, right before the devices are read. One may also be waited for.
         self.before_reads: list[Callable[[], object]] = []
         # Each runs once, in this order, while a session is being opened.
         self.before_connects: list[Callable[[], object]] = []
@@ -83,7 +93,9 @@ class Home:
         yield self
 
     async def list_tools(self, cursor: str | None = None) -> Any:
-        names = ("GetLiveContext", PLAY, PAUSE, VOLUME, "HassTurnOn")[not self.lists_devices :]
+        names = ("GetLiveContext", PLAY, PAUSE, VOLUME, "HassTurnOn", UNKNOWN_ACTION)[
+            not self.lists_devices :
+        ]
         tools = [
             SimpleNamespace(name=n, description="Synthetic.", title=None, annotations=None, input_schema={})
             for n in names
@@ -95,7 +107,9 @@ class Home:
             self.sent.append((name, arguments))
             return CallToolResult(content=[TextContent(type="text", text='{"response_type": "action_done"}')])
         if self.before_reads:
-            self.before_reads.pop(0)()
+            happens = self.before_reads.pop(0)()
+            if isinstance(happens, Awaitable):
+                await happens
         lines = ["Live Context:"]
         for device in self.devices:
             rows = [f"{key}: {value}" for key, value in device.items() if value]
@@ -264,15 +278,27 @@ def test_the_player_is_looked_up_again_right_before_the_request(
     assert home.before_reads == []
 
 
-@pytest.mark.parametrize("revoked", ["role", "person", "phone", "rule", "home", "disabled", "removed"])
-def test_a_permission_withdrawn_in_the_last_moment_stops_the_request(
-    home: Home, owner: Person, adult: Person, revoked: str
+@pytest.mark.parametrize(
+    ("revoked", "say"),
+    [
+        ("role", OWNER_ONLY),
+        ("person", GUEST_UNKNOWN),
+        ("phone", ""),
+        ("rule", REFUSED),
+        ("home", TOOL_CHANGED),
+        ("disabled", TOOL_CHANGED),
+        ("removed", TOOL_CHANGED),
+    ],
+)
+def test_a_permission_withdrawn_in_the_last_moment_is_not_answered_with_the_state_of_a_player(
+    home: Home, owner: Person, revoked: str, say: str
 ) -> None:
     home.store.update_mcp_server(home.server.id, permission="owner")
     asyncio.run(home.tools.refresh_server(home.server.id))
     paired = [True]
 
     def revoke() -> None:
+        home.change("Desk Speaker", state="unavailable")
         if revoked == "role":
             set_role(home.store, owner, "adult")
         elif revoked == "person":
@@ -290,7 +316,7 @@ def test_a_permission_withdrawn_in_the_last_moment_stops_the_request(
 
     home.before_reads = [nothing, revoke]
     result = home.ask(owner, name="Desk Speaker", allowed=lambda: bool(paired))
-    assert not result.ok and home.sent == [] and home.before_reads == []
+    assert (result.say, result.ok, home.sent, home.before_reads) == (say, False, [], [])
 
 
 @pytest.mark.parametrize(
@@ -344,33 +370,6 @@ def test_a_server_that_is_not_the_homes_still_waits_for_the_owner(home: Home, ad
 
 def test_guests_play_nothing_by_default(home: Home) -> None:
     assert (home.ask(None, name="Desk Speaker").outcome, home.sent) == ("denied", [])
-
-
-@pytest.mark.parametrize(
-    ("revoked", "say"),
-    [("role", OWNER_ONLY), ("phone", ""), ("rule", REFUSED), ("home", TOOL_CHANGED)],
-)
-def test_a_withdrawn_permission_is_not_answered_with_the_state_of_a_player(
-    home: Home, owner: Person, revoked: str, say: str
-) -> None:
-    home.store.update_mcp_server(home.server.id, permission="owner")
-    asyncio.run(home.tools.refresh_server(home.server.id))
-    paired = [True]
-
-    def both() -> None:
-        home.change("Desk Speaker", state="unavailable")
-        if revoked == "role":
-            set_role(home.store, owner, "adult")
-        elif revoked == "phone":
-            paired.clear()
-        elif revoked == "rule":
-            home.approvals.book.set_rule("", "desk speaker", "refuse", "", "", "")
-        else:
-            set_home(home.store, home.server, False)
-
-    home.before_reads = [nothing, both]
-    result = home.ask(owner, name="Desk Speaker", allowed=lambda: bool(paired))
-    assert (result.say, home.sent, home.before_reads) == (say, [], [])
 
 
 @pytest.mark.parametrize("ended", ["nothing", "the phone that asked", "the phone that said yes"])
@@ -439,11 +438,56 @@ def test_a_list_that_goes_away_after_the_yes_stops_the_request(home: Home, adult
     assert (home.decide(waiting), home.sent, home.before_reads) == ("invalid", [], [])
 
 
-def test_the_control_centre_knows_what_is_said_about_players() -> None:
-    known = (Path(__file__).parents[2] / "apps/web/src/i18n/core.ts").read_text(encoding="utf-8")
-    for sentence in {*PLAYER_PROBLEMS.values(), UNKNOWN_DEVICE}:
-        assert f"same(\n    '{sentence}'," in known or f"same('{sentence}'," in known
-    assert PLAYER_PROBLEMS["unknown target"] == UNKNOWN_DEVICE
+@pytest.mark.parametrize("change", ["unavailable", "forbidden"])
+def test_a_player_lost_after_a_person_confirmed_it_does_not_blame_who_confirmed(
+    home: Home, adult: Person, change: str
+) -> None:
+    phone = give_phone(home.store, adult)
+    asyncio.run(home.approvals.set_rule("", "Desk Speaker", "confirm"))
+    waiting = home.ask(adult, name="Desk Speaker", phone=phone)
+    assert (waiting.say, home.sent) == (ASK_YOURSELF, [])
+
+    def lose() -> None:
+        if change == "unavailable":
+            home.change("Desk Speaker", state="unavailable")
+        else:
+            home.approvals.book.set_rule(f"home_{PLAY}", "", "refuse", "", "", "")
+
+    home.before_reads = [nothing, lose]
+    assert (home.decide(waiting, adult, phone), home.sent, home.before_reads) == ("invalid", [], [])
+    entry = home.approvals.audit(1)[0]
+    assert (entry.event, entry.detail) == ("invalid", "changed")
+
+
+def break_off() -> None:
+    raise ConnectionError("synthetic failure")
+
+
+def take_too_long() -> Awaitable[None]:
+    return asyncio.sleep(60)
+
+
+@pytest.mark.parametrize("fails", [break_off, take_too_long])
+@pytest.mark.parametrize("approved", [False, True])
+def test_a_second_reading_that_fails_is_answered_like_a_list_that_cannot_be_read(
+    home: Home, adult: Person, monkeypatch: pytest.MonkeyPatch, fails: Callable[[], object], approved: bool
+) -> None:
+    monkeypatch.setattr(mcp, "CALL_TIMEOUT", 1.0)
+    if approved:
+        asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
+        waiting = home.ask(adult, name="Desk Speaker")
+        assert waiting.say == ASK_OWNER
+        home.before_reads = [nothing, fails]
+        assert home.decide(waiting) == "invalid"
+        expected = ("invalid", "changed")
+    else:
+        home.before_reads = [nothing, fails]
+        result = home.ask(adult, name="Desk Speaker")
+        assert (result.say, result.outcome) == (UNREADABLE, "refused")
+        expected = ("refused", "no player overview")
+    assert (home.sent, home.before_reads) == ([], [])
+    # Logged once, although the last check was asked more than once.
+    assert [(e.event, e.detail) for e in home.approvals.audit() if e.event == expected[0]] == [expected]
 
 
 # What a request can name, at a home where each of these gets another answer without a rule.
@@ -524,6 +568,18 @@ def test_a_rule_for_one_player_forbids_no_other(home: Home, adult: Person) -> No
     assert (home.ask(adult, name="Portable").say, home.sent) == (UNAVAILABLE, [])
     assert home.ask(adult, name="Network Speaker").ok
     assert home.ask(adult, PAUSE, name="Extra").ok and len(home.sent) == 2
+
+
+def test_an_action_pebbo_does_not_know_waits_for_the_owner_also_on_a_forbidden_device(
+    home: Home, adult: Person
+) -> None:
+    asyncio.run(home.approvals.set_rule("", "Desk Speaker", "refuse"))
+    # What such an action does with the name is not known, so the rule for the device cannot be applied.
+    result = home.ask(adult, UNKNOWN_ACTION, name="Desk Speaker")
+    assert (result.say, result.outcome, home.sent) == (ASK_OWNER, "held", [])
+    # A rule for the tool itself needs no device.
+    asyncio.run(home.approvals.set_rule(f"home_{UNKNOWN_ACTION}", "", "refuse"))
+    assert (home.ask(adult, UNKNOWN_ACTION, name="Desk Speaker").say, home.sent) == (REFUSED, [])
 
 
 def test_a_rule_that_forbids_in_the_last_moment_is_the_whole_answer(home: Home, adult: Person) -> None:

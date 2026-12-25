@@ -16,9 +16,10 @@ names, the devices its arguments reach in the source's own device overview, and 
 - Playing something at the home's Home Assistant needs exactly one available player of a current
   overview. Anything else is refused with the reason, also when the overview cannot be read or
   the server offers none, so the choice is never left to Home Assistant.
-- A rule that refuses a tool, or the device a call names, is the whole answer. It is the same
-  whether that device is listed, in which room the call looks for it and whether the overview can
-  be read, so what the owner forbade is never answered with something about a device.
+- A rule that refuses a tool, or the device a known device action names, is the whole answer. It is
+  the same whether that device is listed, in which room the call looks for it and whether the
+  overview can be read, so what the owner forbade is never answered with something about a device.
+  What a name means to any other tool is not known: a rule for a device does not apply to it.
 - A rule can make anything stricter. It relaxes only the one thing it was made for: the same
   definition of the tool, and one device of the same source, kind and room that is the only one
   with its name. A lamp's rule never opens a lock that took its name or shares it.
@@ -143,6 +144,11 @@ class ToolInfo:
     # Whether the owner named the source as the home's Home Assistant, also if it offers no
     # overview of its devices. Then it is not ``judged``, but nothing is played through it either.
     home: bool = False
+
+    @property
+    def plays_at_home(self) -> bool:
+        """Whether the tool starts something on one player of the home, which then has to be available."""
+        return self.home and self.intent in PLAY_INTENTS
 
 
 class ToolSource(Protocol):
@@ -380,7 +386,7 @@ def classify(
             noted = reached(info.intent, arguments, devices)
         return Verdict("refuse", "rule", noted)
     verdict = _by_tool_and_devices(tool, info, arguments, devices, rules)
-    if info is None or not info.home or info.intent not in PLAY_INTENTS:
+    if info is None or not info.plays_at_home:
         return verdict
     if verdict.policy == "refuse" and verdict.reason == "rule":
         # A rule refuses a device the call reaches through its room or another of its names.
@@ -393,10 +399,10 @@ def classify(
 def _forbidden(tool: Tool, info: ToolInfo | None, arguments: dict[str, Any], rules: Sequence[Rule]) -> bool:
     """Whether a rule of the owner refuses the call outright: its tool, or the device it names.
 
-    This needs no overview. A rule for a device is found by the name the call asks for, so it
-    holds as well when that device is not listed, is looked for in another room or cannot be
-    read. A device the call reaches only through its room or another of its names is found in the
-    overview, see :func:`_device_policy`.
+    This needs no overview. A rule for a device is found by the name that a known device action asks
+    for, so it holds as well when that device is not listed, is looked for in another room or cannot
+    be read. A device the call reaches only through its room or another of its names is found in the
+    overview, see :func:`_device_policy`. What a name means to any other tool is not known.
     """
     asked = ""
     if info is not None and info.intent in DEVICE_INTENTS:

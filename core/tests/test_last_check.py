@@ -1,7 +1,8 @@
 """What ends while Pebbo connects to an integration stops the call before it is sent.
 
-A server on this computer stands in for Home Assistant. Something can happen there at two moments:
-while the client connects, and after that, when it only has to tell the server that it is ready.
+A server on this computer stands in for Home Assistant. Something can happen there at three
+moments: while the client connects, after that, when it only has to tell the server that it is
+ready, and, for a request to play something, while the devices are read again before the call.
 The tests change something in that moment and then look at what arrived at the server.
 """
 
@@ -370,10 +371,23 @@ def replace_the_approver(house: House, _routine: Routine) -> None:
     hand_on_ownership(house)
 
 
+def forbid_the_step(house: House, _routine: Routine) -> None:
+    forbid(house)
+
+
 @MOMENTS
-@pytest.mark.parametrize("change", [None, pause, pause_and_approve_again, replace_the_approver])
+@pytest.mark.parametrize(
+    ("change", "outcome"),
+    [
+        (None, "done"),
+        (pause, "changed"),
+        (pause_and_approve_again, "changed"),
+        (replace_the_approver, "changed"),
+        (forbid_the_step, "refused"),
+    ],
+)
 def test_a_step_that_rests_on_a_routines_approval_ends_with_it(
-    house: House, moment: str, change: Callable[[House, Routine], None] | None
+    house: House, moment: str, change: Callable[[House, Routine], None] | None, outcome: str
 ) -> None:
     routine = approved_routine(house)
     context = ToolContext(
@@ -391,7 +405,7 @@ def test_a_step_that_rests_on_a_routines_approval_ends_with_it(
     result = asyncio.run(house.registry.call(TURN_ON, dict(LAMP), context))
 
     assert house.watched.happens is None
-    assert result.outcome == ("changed" if change else "done")
+    assert result.outcome == outcome
     assert house.watched.sent == ([] if change else ["HassTurnOn"])
     assert [event for event, _detail in house.log()].count("covered") == 1
 

@@ -41,7 +41,6 @@ from typing import Any
 from loguru import logger
 
 from pebbo.approvals.policy import (
-    PLAY_INTENTS,
     PLAYER_PROBLEMS,
     ToolInfo,
     ToolSource,
@@ -74,7 +73,6 @@ ASK_OWNER_YOURSELF = "Das mache ich erst, wenn du es in der App oder im Kontroll
 ASK_OWNER = "Das mache ich erst, wenn der Besitzer es freigibt."
 STILL_WAITING = "Die Freigabe dafür ist noch offen."
 REFUSED = "Das darf ich nicht."
-UNKNOWN_DEVICE = PLAYER_PROBLEMS["unknown target"]
 GUEST = "Das geht nur mit einer Freigabe, und dafür muss ich dich kennen."
 NO_APPROVER = "Das braucht eine Freigabe, und gerade kann sie niemand geben."
 TOO_MANY = "Es warten schon zu viele Freigaben von dir. Entscheide zuerst die offenen."
@@ -133,7 +131,7 @@ class Approvals:
         fresh, context.look_again = context.look_again, False
         info = self._info(tool)
         # Whether a player is available changes at any time, so an earlier reading does not count.
-        fresh = fresh or (info is not None and info.intent in PLAY_INTENTS)
+        fresh = fresh or (info is not None and info.plays_at_home)
         devices = context.devices = await self._devices(tool, fresh=fresh)
         # Reading the devices took a moment. Nothing is awaited from here until the call runs or
         # is held, so the tool, the people and their roles are judged as they are now.
@@ -426,12 +424,15 @@ class Approvals:
             if phone is None or phone.person_id != requester.id:
                 return "pairing"
         verdict = self._verdict(tool, approval.arguments, devices)
+        if verdict.policy != approval.policy:
+            # Someone else may be meant to approve now, but only because the call needs something else.
+            return "changed"
         binding = self._bind(
             tool, approval.arguments, verdict, actor, requester, approval.origin, approval.pairing
         )
         if binding.approver is None or binding.approver.id != decider.id:
             return "approver"
-        if verdict.policy != approval.policy or binding.digest != approval.digest:
+        if binding.digest != approval.digest:
             return "changed"
         if self.registry.denial(tool, ToolContext(self.store, actor)) is not None:
             return "permission"

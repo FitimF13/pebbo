@@ -54,7 +54,7 @@ from mcp.types import CallToolResult, Implementation, TextContent
 from mcp.types import Tool as McpTool
 
 from pebbo import __version__, netguard
-from pebbo.approvals.policy import OPENING, PLAY_INTENTS, ToolInfo, secured
+from pebbo.approvals.policy import OPENING, ToolInfo, secured
 from pebbo.approvals.storage import approval_book
 from pebbo.store import McpServer, Store
 from pebbo.tools.registry import ContextSource, Preview, Tool, ToolContext, ToolRegistry, ToolResult
@@ -916,7 +916,7 @@ class McpTools:
                     name=name,
                     description=f"{server.name}: {description}",
                     parameters=parameters(tool.input_schema),
-                    run=self._runner(server.id, tool.name, key, acts=not only_reads),
+                    run=self._runner(server.id, tool.name, name, acts=not only_reads),
                     permission=server.permission,
                     source=source,
                     consent=not only_reads,
@@ -970,7 +970,7 @@ class McpTools:
         Connecting takes a moment. ``withdrawn`` is asked after that and once more right before the
         call is sent (see :func:`open_session`). If it returns a result, the server gets no call and
         that is the result. With ``judge_by`` the devices are read first in the same session and
-        handed to it, so ``withdrawn`` can judge the call by them.
+        handed to it, so ``withdrawn`` can judge the call by them, or by ``None`` if that failed.
         """
         stopped: ToolResult | None = None
 
@@ -982,16 +982,23 @@ class McpTools:
         server = self._store.mcp_server(server_id)
         if server is None or not server.enabled:
             raise LookupError("The integration is no longer enabled.")
+        reading = False
         # The session's own tasks send the call. They see what was set before it was opened.
         opened = _MAY_SEND.set(may_send)
         try:
             async with asyncio.timeout(CALL_TIMEOUT), self._open(server) as client:
                 if judge_by is not None:
+                    reading = True
                     judge_by(await self._read_devices(server_id, client))
+                    reading = False
                 if may_send():
                     result: CallToolResult = await client.call_tool(name, arguments)
                     return result
         except Exception:
+            if judge_by is not None and reading and stopped is None:
+                # The devices could not be read, so nothing was sent. The last check says why.
+                judge_by(None)
+                may_send()
             if stopped is None:
                 raise
         finally:
@@ -1007,13 +1014,8 @@ class McpTools:
         result: CallToolResult = await client.call_tool(live.tool, {})
         return None if result.is_error else live_devices(_text(result))
 
-    def _plays_at_home(self, server_id: int, intent: str) -> bool:
-        """Whether a call asks the home's Home Assistant to play something."""
-        server = self._store.mcp_server(server_id)
-        return intent in PLAY_INTENTS and server is not None and is_home(self._store, server)
-
     def _runner(
-        self, server_id: int, name: str, intent: str, *, acts: bool = True
+        self, server_id: int, name: str, registered: str, *, acts: bool = True
     ) -> Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]:
         async def run(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             def judge_by(devices: list[dict[str, str]] | None) -> None:
@@ -1024,7 +1026,8 @@ class McpTools:
                 # Set by the registry, and by the approvals for a call that was approved.
                 withdrawn = context.still_stands or (context.interrupted if acts else None)
                 # While Pebbo connects, a player can go away or its name can come to mean another one.
-                again = judge_by if self._plays_at_home(server_id, intent) else None
+                info = self.describe(registered)
+                again = judge_by if info is not None and info.plays_at_home else None
                 result = await self.call(server_id, name, arguments, withdrawn, again)
             except Exception as error:
                 # No traceback: it could carry the arguments or the request headers.

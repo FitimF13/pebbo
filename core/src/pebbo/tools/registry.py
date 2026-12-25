@@ -139,7 +139,8 @@ class ToolContext:
     # a tool that takes a moment before it sends. A result it returns is handed back as it is.
     still_stands: Callable[[], ToolResult | None] | None = None
     # Set by the guard when it lets a call run: why it would not any more, or ``None`` if it still
-    # would, judged by ``devices``. Waits for nothing.
+    # would, judged by ``devices``. Waits for nothing. A call it refuses is logged each time, so ask
+    # no further once it gave a reason.
     still_free: Callable[[], ToolResult | None] | None = None
     # The devices the approvals judge the call by. They set them. A tool that reads the devices again
     # before it sends replaces them, and the checks above then judge by the new ones.
