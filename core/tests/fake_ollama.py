@@ -10,6 +10,10 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Literal
 
+import pytest
+
+from pebbo.voice import assistant
+
 # What Pebbo asks the model for: which tools to use, whether a person really wants something, a
 # routine in Pebbo's format, or an answer.
 Kind = Literal["decide", "consent", "structure", "answer"]
@@ -63,6 +67,19 @@ class FakeOllama:
 
 
 @contextmanager
+def _time_for_the_stand_in() -> Iterator[None]:
+    """The limits for a real model run in real time, and a busy computer can stand still that long.
+
+    A test about a model that is too late sets its own limit within :func:`fake_ollama`, and takes it
+    back there.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(assistant, "_DECISION_TIMEOUT_SECONDS", 60.0)
+        patch.setattr(assistant, "_CONSENT_TIMEOUT_SECONDS", 60.0)
+        yield
+
+
+@contextmanager
 def fake_ollama(brain: Brain) -> Iterator[FakeOllama]:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
@@ -87,7 +104,8 @@ def fake_ollama(brain: Brain) -> Iterator[FakeOllama]:
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     try:
-        yield ollama
+        with _time_for_the_stand_in():
+            yield ollama
     finally:
         server.shutdown()
         server.server_close()
