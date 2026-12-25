@@ -211,7 +211,7 @@ export const de = {
       pairing: 'Das Handy, von dem die Anfrage kam, ist nicht mehr gekoppelt. Es ist nichts passiert.',
       body: 'Der Pebbo-Körper, von dem die Anfrage kam, ist nicht mehr gekoppelt. Es ist nichts passiert.',
       approver: 'Wer freigegeben hat, darf das nicht mehr, oder das Handy dieser Person ist nicht mehr gekoppelt. Es ist nichts passiert.',
-      routine: 'Die Routine wurde seit der Anfrage geändert, pausiert oder gelöscht. Es ist nichts passiert. Eine pausierte Routine fortzusetzen gibt sie neu frei. Ob der Schritt dann wieder fragt, hängt von der Routine ab.',
+      routine: 'Die Routine wurde seit der Anfrage geändert, pausiert oder gelöscht. Es ist nichts passiert. Läuft sie später wieder, hängt es von ihrer Freigabe ab, ob der Schritt erneut fragt.',
       voice: 'Eine Stimme, auf der die Anfrage beruhte, wurde in Pebbo gelöscht. Es ist nichts passiert.',
       person: 'Eine beteiligte Person gibt es in Pebbo nicht mehr. Es ist nichts passiert.',
       tool: 'Das Werkzeug hat sich seit der Anfrage geändert oder ist weg. Es ist nichts passiert. Frag Pebbo nochmals.',

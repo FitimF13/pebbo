@@ -120,6 +120,8 @@ interface PanelProps<T> {
 }
 
 interface ActionErrorProps {
+  /** The number of the one thing it is about, for whoever has to know which error has the focus. */
+  about?: number;
   /** What it is about, which tells it apart from the other errors in view. */
   area: string;
   message: ErrorMessage;
@@ -128,11 +130,11 @@ interface ActionErrorProps {
 }
 
 /** The error of an action. It stays in view until someone closes it. */
-export function ActionError({ area, message, onDismiss, children }: ActionErrorProps) {
+export function ActionError({ about, area, message, onDismiss, children }: ActionErrorProps) {
   const { t } = useI18n();
   return (
     <InTray>
-      <div className="message message-danger" role="alert">
+      <div className="message message-danger" role="alert" data-about={about}>
         <Icon name="alert" />
         <p>
           <strong>{area}:</strong> <ErrorText message={message} />

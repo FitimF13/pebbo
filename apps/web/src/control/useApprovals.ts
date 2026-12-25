@@ -109,7 +109,6 @@ export function useApprovals(): ApprovalsState {
       const sentBefore = maybeRan.current.has(id);
       if (approve) maybeRan.current.add(id);
       const place = document.activeElement?.closest('.request') ?? undefined;
-      const settleFocus = holdFocus();
       setSending((now) => new Set(now).add(id));
       setProblems((now) => without(now, id));
 
@@ -133,11 +132,10 @@ export function useApprovals(): ApprovalsState {
         await reload();
         running.current.delete(id);
         setSending((now) => new Set([...now].filter((other) => other !== id)));
-        settleFocus();
       };
       void send();
     },
-    [announce, holdFocus, nameOf, reload, t],
+    [announce, nameOf, reload, t],
   );
 
   // After a problem, the core still knows what became of the request, perhaps only much later.
@@ -160,9 +158,10 @@ export function useApprovals(): ApprovalsState {
       setAnnounced((now) => new Set(now).add(id));
     }
     if (next === problems) return;
-    // Someone may be on a button or a link of a message that goes now.
-    const gone = [...problems].filter(([id, { hidden }]) => !hidden && (next.get(id)?.hidden ?? true));
-    const settleFocus = holdFocus({ from: gone.find(([, { place }]) => place?.isConnected)?.[1].place });
+    // Someone may be on a button or a link of a message that goes now. Nobody else is moved.
+    const about = document.activeElement?.closest<HTMLElement>('[data-about]')?.dataset.about;
+    const place = about === undefined ? undefined : problems.get(Number(about))?.place;
+    const settleFocus = holdFocus({ from: place?.isConnected ? place : undefined });
     setProblems(next);
     settleFocus();
   }, [announce, current, holdFocus, nameOf, problems, sending, t]);

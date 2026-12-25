@@ -200,7 +200,7 @@ export const en: Strings = {
       pairing: 'The phone the request came from is no longer paired. Nothing happened.',
       body: 'The Pebbo body the request came from is no longer paired. Nothing happened.',
       approver: 'Whoever approved it may no longer do so, or their phone is no longer paired. Nothing happened.',
-      routine: 'The routine has been changed, paused or deleted since the request. Nothing happened. Resuming a paused routine approves it anew. Whether the step then asks again depends on the routine.',
+      routine: 'The routine has been changed, paused or deleted since the request. Nothing happened. If it runs again later, its approval decides whether the step asks again.',
       voice: 'A voice that the request relied on was deleted from Pebbo. Nothing happened.',
       person: 'Someone involved is no longer in Pebbo. Nothing happened.',
       tool: 'The tool has changed since the request or is gone. Nothing happened. Ask Pebbo again.',

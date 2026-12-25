@@ -285,7 +285,6 @@ def test_the_control_centre_gets_the_same_types_and_decides_as_the_owner(app: Ap
     app.home.ok = False
     assert answered(app, app.ask(jonas), True) == ("failed", "failed")
     changed = app.ask(jonas)
-    app.approvals.registry.register(app.home.tool(UNLOCK))
     asyncio.run(app.approvals.set_rule("", "Haustür", "confirm"))
     assert answered(app, changed, True) == ("invalid", "changed")
     asked = app.ask(jonas)

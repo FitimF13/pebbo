@@ -1,6 +1,6 @@
 import type { AppApproval, ApprovalPerson, ApprovalTarget } from '@pebbo/contracts';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { focusSectionTitle } from '../focus';
+import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { focusSectionTitle, useFocusOfGone } from '../focus';
 import { errorMessage, useI18n, type Messages } from '../i18n';
 import { addressOf } from '../route';
 import { exact, isRounded, resultOf, stateOf, textFor, visible, type ShownState } from './approvalState';
@@ -50,13 +50,8 @@ export function ApprovalNotice({ approvals: { current, resource }, here, silent 
   const unknown = resource.loadError !== undefined && !silent && !here;
   const text = waiting.length > 0 ? t.approvals.waiting(waiting.length) : unknown ? t.approvals.waitingUnknown : '';
   const linked = text !== '' && !here;
-  // The link goes with the last request, also by the clock alone. React reports no blur then.
-  const focused = useRef(false);
-  useLayoutEffect(() => {
-    if (linked || !focused.current) return;
-    focused.current = false;
-    if (!document.activeElement || document.activeElement === document.body) focusSectionTitle();
-  }, [linked]);
+  // The link goes with the last request, also by the clock alone.
+  const keepFocus = useFocusOfGone(focusSectionTitle);
   return (
     <div className={linked ? 'request approval-notice' : 'visually-hidden'}>
       {/* It stays on the page, because screen readers miss a region that is only just added. */}
@@ -65,7 +60,7 @@ export function ApprovalNotice({ approvals: { current, resource }, here, silent 
         <span key={newest?.id ?? 0}>{text}</span>
       </p>
       {linked && (
-        <a className="button" href={addressOf('approvals')} onFocus={() => (focused.current = true)} onBlur={() => (focused.current = false)}>
+        <a className="button" href={addressOf('approvals')} {...keepFocus}>
           {t.routines.toApprovals}
         </a>
       )}
@@ -81,6 +76,7 @@ export function ApprovalProblems({ approvals: { problems, nameOf, dismiss }, her
       !hidden && (
         <ActionError
           key={id}
+          about={id}
           area={nameOf(id)}
           message={kind === 'refused' ? errorMessage(language, t, error) : { kind: 'generic', text: t.approvals[kind] }}
           onDismiss={() => dismiss(id)}
@@ -234,20 +230,14 @@ function Details({ id, request, approvals, place, onClose }: DetailsProps) {
   const now = useNow();
   const [scopeId, stateId] = [useId(), useId()];
   const region = useRef<HTMLElement>(null);
-  /** What has the focus in here. React reports no blur when it removes that. */
-  const focused = useRef<Element | null>(null);
+  // Time or a lost right can take a button away that has the focus.
+  const keepFocus = useFocusOfGone(() => region.current?.focus());
   /** Clicks that came too early. Each one starts the wait again. */
   const [tooEarly, setTooEarly] = useState(0);
   const problem = approvals.problems.get(id);
   const sending = approvals.sending.has(id);
   const outdated = approvals.current === undefined;
   useEffect(() => region.current?.focus(), []);
-  // Time or a lost right can take a button away that has the focus.
-  useLayoutEffect(() => {
-    if (!focused.current || focused.current.isConnected) return;
-    focused.current = null;
-    if (!document.activeElement || document.activeElement === document.body) region.current?.focus();
-  });
 
   const undecided = request !== undefined && isOpen(request, now);
   const [canApprove, canDeny] = [undecided && request.can_approve === true, undecided && request.can_deny === true];
@@ -296,8 +286,7 @@ function Details({ id, request, approvals, place, onClose }: DetailsProps) {
       className="request approval"
       aria-label={t.approvals.details(approvals.nameOf(id))}
       tabIndex={-1}
-      onFocus={(event) => (focused.current = event.target)}
-      onBlur={() => (focused.current = null)}
+      {...keepFocus}
       // A key that is held down counts once.
       onKeyDown={(event) => event.repeat && (event.key === 'Enter' || event.key === ' ') && event.preventDefault()}
     >

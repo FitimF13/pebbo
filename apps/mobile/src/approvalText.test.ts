@@ -84,8 +84,8 @@ describe('what became of it', () => {
   });
 
   test('the end of a routine does not promise that the step asks again', () => {
-    expect(de.approvals.invalid.routine).toMatch(/Ob der Schritt dann wieder fragt, hängt von der Routine ab\.$/);
-    expect(en.approvals.invalid.routine).toMatch(/Whether the step then asks again depends on the routine\.$/);
+    expect(de.approvals.invalid.routine).toMatch(/passiert\. Läuft sie später wieder, hängt es von ihrer Freigabe ab, ob der Schritt erneut fragt\.$/);
+    expect(en.approvals.invalid.routine).toMatch(/happened\. If it runs again later, its approval decides whether the step asks again\.$/);
   });
 
   test('a request from a body that was removed does not speak of a phone', () => {

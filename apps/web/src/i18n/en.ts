@@ -325,7 +325,7 @@ export const en: Messages = {
       restart: 'The core was restarted, so the request no longer holds. Nothing was carried out. Whoever still wants it has to ask again.',
       pairing: 'The device the request came through is no longer paired. Nothing was carried out.',
       approver: 'Whoever said yes may no longer do so, or their phone is no longer paired. Nothing was carried out.',
-      routine: 'The routine has been changed, paused or deleted since the request. Nothing was carried out. Resuming a paused routine approves it anew. Whether the step then asks again depends on the routine.',
+      routine: 'The routine has been changed, paused or deleted since the request. Nothing was carried out. If it runs again later, its approval decides whether the step asks again.',
       voice: 'A voice that the request relied on was deleted. Nothing was carried out.',
       person: 'Someone involved is no longer there. Nothing was carried out.',
       tool: 'The tool has changed since the request or is gone. Nothing was carried out. Whoever still wants it has to ask again.',

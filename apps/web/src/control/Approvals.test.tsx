@@ -179,9 +179,9 @@ test.each(['de', 'en'] as const)('says in %s why a request became invalid, in th
 });
 
 test('the end of a routine does not promise that the step asks again', () => {
-  // Resuming a paused routine approves it anew and can cover the step, and a deleted one never runs.
-  expect(texts.invalid.routine).toMatch(/fortzusetzen gibt sie neu frei\. Ob der Schritt dann wieder fragt, hängt von der Routine ab\.$/);
-  expect(MESSAGES.en.approvals.invalid.routine).toMatch(/approves it anew\. Whether the step then asks again depends on the routine\.$/);
+  // Its approval can cover the step. Resuming renews that only in the control centre, not in the chat.
+  expect(texts.invalid.routine).toMatch(/ausgeführt\. Läuft sie später wieder, hängt es von ihrer Freigabe ab, ob der Schritt erneut fragt\.$/);
+  expect(MESSAGES.en.approvals.invalid.routine).toMatch(/carried out\. If it runs again later, its approval decides whether the step asks again\.$/);
 });
 
 test('a reason or a kind of device this page does not know shows as the core named it', async () => {
@@ -987,6 +987,60 @@ describe('outside the details', () => {
     comes();
     await wait(4100);
     expect(alerts()).toEqual([]);
+    expect(document.activeElement).toBe(details());
+  });
+
+  /** What a click on plain text does. */
+  const letGo = () => (document.activeElement as HTMLElement).blur();
+
+  test('the result of an unclear answer moves nobody who was not on the warning', async () => {
+    const { comes } = await unclear('approvals');
+    letGo();
+    comes();
+    await wait(4100);
+    expect(alerts()).toEqual([]);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  test('the answer to a yes moves nobody who has left the button', async () => {
+    const core = coreWith(door);
+    let answer = () => {};
+    core.answers[`POST /approvals/${door.id}`] = () => new Promise((done) => (answer = () => done(core.store(closed(door, 'done', 'done')))));
+    await open();
+    look();
+    await settle();
+    yes()!.focus();
+    press(texts.approve);
+    await wait();
+    letGo();
+    answer();
+    await wait();
+    expect(details().textContent).toContain(texts.results.done);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  // The browser reports a blur when someone goes to another window, but the focus stays where it is.
+  test('the focus on the hint goes to the title also while another window is in front', async () => {
+    coreWith({ ...door, expires_at: seconds + 2 });
+    await open('people');
+    link().focus();
+    fireEvent.blur(link());
+    await wait(2500);
+    expect(document.activeElement).toBe(title());
+  });
+
+  test('the focus on a button goes to the request also while another window is in front', async () => {
+    const core = coreWith({ ...door, expires_at: seconds + 2 });
+    await open();
+    look();
+    await settle();
+    yes()!.focus();
+    fireEvent.blur(yes()!);
+    const asked = core.calls.length;
+    await wait(1700);
+    // By the clock alone, before any refresh.
+    expect(core.calls).toHaveLength(asked);
+    expect(yes()).toBeNull();
     expect(document.activeElement).toBe(details());
   });
 });

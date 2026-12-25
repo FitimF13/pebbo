@@ -94,7 +94,7 @@ The section **Freigaben** (`#/control/approvals`), in German and English, acts f
 
 The page keeps requests in memory only. Nothing of them is written to the browser's storage, its log or the address.
 
-When something goes by itself that has the focus, such as the hint after the last request expired or a warning whose result has come, the focus goes to the title of the section or to the request, never to the start of the page.
+When something goes by itself that has the focus, such as the hint after the last request expired or a warning whose result has come, the focus goes to the title of the section or to the request, never to the start of the page. That holds while another window is in front, too. Whoever has left the button or the link before is not moved.
 
 ## What an approval is bound to
 
@@ -136,7 +136,7 @@ A routine is not a way around this. Its tool actions pass the same check on ever
 A step that is held belongs to the run that asked for it, not to the number of the routine, which the database gives out again after a routine was deleted (decision 130).
 
 - The request names the [version](routines.md#which-version-a-decision-is-for) of the routine that ran. It can be approved only while the routine with that number is active in exactly that version.
-- Pausing the routine ends the request, and resuming it does not bring it back, because that is a new approval of the routine. So does every change, approving it again, deleting it and replacing it by another routine, also by one with the same number, time and step. Whether the step asks again depends on the routine: resuming it or approving it again is a new approval, which can cover the step ([routines](routines.md)), and a routine that was deleted never asks again.
+- Pausing the routine ends the request, and resuming it does not bring it back, because the routine then has another version. So does every change, approving it again, deleting it and replacing it by another routine, also by one with the same number, time and step. If the routine runs again later, its approval decides whether the step asks again. Resuming it in the control centre approves it anew, resuming it in the chat of the phone does not ([safety rules](routines.md#safety-rules)). A routine that was deleted never asks again.
 - Pebbo checks this three times: when the request is made, when the yes arrives (after reading the devices) and right before the call is sent. A step of a run whose routine has already changed is not carried out and opens no request; the run log shows it as `refused`.
 - Such a request is closed as `invalid` the next time anyone asks for, lists or decides an approval, like an expired one. Nobody has to turn it down. A yes for it answers 409, and a yes that arrives while the routine changes answers 200 with the status `invalid` and the outcome `routine`.
 - A request of a routine that names no version cannot be checked and approves nothing. That is so for one stored before versions were kept. It ends with the start of the core anyway.

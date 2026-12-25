@@ -339,7 +339,7 @@ export const de = {
       restart: 'Der Kern wurde neu gestartet, darum gilt die Anfrage nicht mehr. Es wurde nichts ausgeführt. Wer es noch möchte, muss neu fragen.',
       pairing: 'Das Gerät, über das die Anfrage kam, ist nicht mehr gekoppelt. Es wurde nichts ausgeführt.',
       approver: 'Wer Ja gesagt hat, darf das nicht mehr, oder das Handy dieser Person ist nicht mehr gekoppelt. Es wurde nichts ausgeführt.',
-      routine: 'Die Routine wurde seit der Anfrage geändert, pausiert oder gelöscht. Es wurde nichts ausgeführt. Eine pausierte Routine fortzusetzen gibt sie neu frei. Ob der Schritt dann wieder fragt, hängt von der Routine ab.',
+      routine: 'Die Routine wurde seit der Anfrage geändert, pausiert oder gelöscht. Es wurde nichts ausgeführt. Läuft sie später wieder, hängt es von ihrer Freigabe ab, ob der Schritt erneut fragt.',
       voice: 'Eine Stimme, auf der die Anfrage beruhte, wurde gelöscht. Es wurde nichts ausgeführt.',
       person: 'Eine beteiligte Person gibt es nicht mehr. Es wurde nichts ausgeführt.',
       tool: 'Das Werkzeug hat sich seit der Anfrage geändert oder ist weg. Es wurde nichts ausgeführt. Wer es noch möchte, muss neu fragen.',
