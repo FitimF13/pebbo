@@ -441,7 +441,8 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             say = f"{NOT_STORED_SO} {ASK_FIRST}" if unsure else NOT_STORED_SO
             return ToolResult(say, ok=False, outcome="missing", data={"what": what})
         if target is None or not certain:
-            if target is not None and request.means(target.text):
+            alike = target is None and any(request.resembles(m.text) for m in facts)
+            if alike or (target is not None and request.means(target.text)):
                 return _nothing_forgotten(what, ASK_FIRST)
             if not certain or any(bare or content_words(m.text) & subject_words(what) for m in facts):
                 return _nothing_forgotten(what, ONE_AT_A_TIME)

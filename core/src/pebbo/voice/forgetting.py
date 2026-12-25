@@ -15,7 +15,7 @@ quote does little harm, using one the person wanted forgotten does.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -399,6 +399,7 @@ _IS = _words("is are was were has have")
 _PARTICIPLE = re.compile(r"ge(\w+)en")
 _I_FOR_E = re.compile(r"ie(?=[hs])|i(?!e)")
 _SILENT = re.compile(r"h(?=[^aeiouy])|(.)(?=\1)")
+_NO_UMLAUT = str.maketrans("äöü", "aou")
 _VOWELS = re.compile(r"[aeiouyäöüh]|(.)(?=\1)")
 
 
@@ -946,6 +947,13 @@ class Request:
     # What is to be forgotten, clause by clause, and whether the clause is a whole statement ("dass ich
     # Kaffee trinke") or only names a topic ("das mit dem Kaffee").
     claims: tuple[tuple[str, bool], ...]
+    # The same as statements of their own: a fact has to say all of one to be meant. "dass ich Hunde und
+    # Katzen mag" is three: about both, about dogs and about cats.
+    complete: tuple[str, ...]
+    # What is named next to them ("das mit dem Kaffee").
+    topics: tuple[str, ...]
+    # What comes right after "forget". It may be a statement as well: "Forget Tom likes tea".
+    direct: tuple[str, ...]
 
     def allows_deleting(self, what: str) -> bool:
         """Whether a fact that the agent describes as ``what`` may be deleted after this sentence.
@@ -968,16 +976,28 @@ class Request:
     def covers(self, fact: str) -> frozenset[str]:
         """The words of a stored fact that the sentence names outside of what it spares."""
         words = content_words(fact)
-        return frozenset(words) if self.states(fact) else _shared(words, self.topic)
+        if self.states(fact):
+            return frozenset(words)
+        known = _meaning(fact)
+        said = [w for text in self.complete if _is_in(text, known) for w in _telling(_meaning(text))]
+        stated = {word for word in known if any(_same_word(other, word) for other in said)}
+        return frozenset(
+            word
+            for word in words
+            if word in content_words(" ".join(stated)) or any(_names(other, word) for other in self.topic)
+        )
 
     def states(self, fact: str) -> bool:
         """Whether one clause says all of a stored fact, not only a word of it.
 
         "Ich habe Angst vor dem Zahnarzt. Vergiss das." is about "Hat Angst vor dem Zahnarzt", "Ich war
-        beim Zahnarzt. Vergiss das." is not.
+        beim Zahnarzt. Vergiss das." is not. Neither may the clause say anything that the fact does not.
         """
+        known = _meaning(fact)
         return self.corrects(fact) or any(
-            _says_all(statement, fact) and not _opposed(statement, fact, whole=True)[1]
+            _says_all(statement, fact)
+            and _is_in(statement, known)
+            and not _opposed(statement, fact, whole=True)[1]
             for statement in (*self.statements, *(text for text, whole in self.claims if whole))
         )
 
@@ -999,35 +1019,36 @@ class Request:
         closest = max(claims + [other for other in others if not other[1]], default=(0, False))
         return closest[1]
 
-    def differs(self, fact: str) -> bool:
-        """Whether a whole statement is to be forgotten that has a word of its own where a stored fact has
-        another (decision 167).
+    def resembles(self, fact: str) -> bool:
+        """Whether a topic only looks like a word of a stored fact: "das mit Martina", "Martin"."""
+        return self.names_topic and not self.covers(fact) and bool(_shared(self.topic, content_words(fact)))
 
-        "Vergiss, dass ich in Bern wohne" is not about "Wohnt in Basel". If only one side says more, as
-        "Trinkt Kaffee mit Zucker" does for "Vergiss, dass ich Kaffee trinke", it may still be meant.
+    def differs(self, fact: str) -> bool:
+        """Whether a whole statement is to be forgotten that says something else than a stored fact, or more
+        (decision 167).
+
+        "Vergiss, dass ich in Bern wohne" is not about "Wohnt in Basel", and "Vergiss, dass ich Angst vor
+        Hunden habe" not about "Hat einen Hund". If only the fact says more, as "Trinkt Kaffee mit Zucker"
+        does for "Vergiss, dass ich Kaffee trinke", it is meant. What only sounds alike does not count.
         """
-        said = [(_meaning(text), whole) for text, whole in self.claims]
-        if self.everything or self.corrects(fact) or not any(whole for _words, whole in said):
+        if self.everything or self.corrects(fact):
             return False
         known = _meaning(fact)
-        if all(any(_alike(word, other) for words, _whole in said for word in words) for other in known):
-            return False
-        # For each part that is to be forgotten: how much of the fact it has, and whether it has all it says.
-        parts = [
-            (
-                sum(any(_alike(word, other) for word in words) for other in known),
-                # "take" and "nehme" are in what is stored as well, "gerade" and "vorhin" need not be.
-                not whole
-                or all(
-                    any(_alike(word, other) for other in known)
-                    for word in words
-                    if _NOISE.isdisjoint(content_words(word))
-                ),
-            )
-            for words, whole in said
-        ]
-        shared, covered = max(parts)
-        return shared > 0 and not covered
+        if self.complete:
+            if any(_is_in(statement, known) for statement in self.complete):
+                return False
+            named = max((_overlap(topic, known) for topic in self.topics), default=0)
+            return max(_overlap(statement, known) for statement in self.complete) > named
+        # Whether this is a statement is not known, so both have to say something of their own.
+        for said in map(_meaning, self.direct):
+            theirs = [word for word in known if word not in ("have", "be")]
+            if (
+                any(_alike(word, other) for word in said for other in theirs)
+                and any(not any(_alike(word, other) for other in known) for word in _telling(said))
+                and any(not any(_alike(word, other) for word in said) for other in theirs)
+            ):
+                return True
+        return False
 
     def names_rather(self, lost: str, fact: str) -> bool:
         """Whether it may name what the sentence ``lost`` was about, and not ``fact``.
@@ -1074,6 +1095,9 @@ _NOTHING_SAID = Request(
     statement="",
     negated=False,
     claims=(),
+    complete=(),
+    topics=(),
+    direct=(),
 )
 
 
@@ -1121,6 +1145,7 @@ def read_request(text: str) -> Request:
     asked, asking, excludes, ordinary = False, False, False, False
     previous: bool | None = None
     wanted: list[list[str]] = []  # The clauses that ask to forget.
+    elsewhere: list[list[str]] = []  # "mach das Licht aus", as another request.
     besides: list[list[str]] = []
     for clause in clauses:
         said_so = " ".join(clause)
@@ -1137,6 +1162,8 @@ def read_request(text: str) -> Request:
         asking = True in verbs(clause) or (asking and _goes_on(clause))
         if is_spared:
             spared |= subject_words(" ".join(clause))
+            if not _NOISE.isdisjoint(content_words(clause[0])):
+                elsewhere.append(clause)
         else:
             (wanted if asking else besides).append(clause)
         asked = asked or (is_spared and not kept)
@@ -1166,15 +1193,18 @@ def read_request(text: str) -> Request:
     if not names_topic:
         # "Dass ich in Bern wohne, kannst du vergessen"
         claims += [_claim(clause) for clause in rest if clause[0] in ("dass", "that")]
-    whole_claims = [claim for claim, is_whole in claims if is_whole]
-    if whole_claims:
-        # "dass ich Kaffee und Tee trinke": what goes on with it in the same sentence belongs to it.
-        said_with = [s for s in _SENTENCE_ENDS.split(joined) if any(claim in s for claim in whole_claims)]
-        claims += [
-            (" ".join(clause), True)
-            for clause in rest
-            if not any(map(_SUBJECT.fullmatch, clause)) and any(" ".join(clause) in s for s in said_with)
-        ]
+    whole_claims = {claim for claim, is_whole in claims if is_whole}
+    told = [clause for clause in clauses if clause not in elsewhere]
+    spoken = _statements(told, whole_claims, _SENTENCE_ENDS.split(joined))
+    besides_it = {" ".join(clause) for clause in rest}
+    claims += [(part, True) for parts, _apart in spoken for part in parts[1:] if part in besides_it]
+    # "Vergiss das mit dem Kaffee und dass ich ...", but not "..., weil ich umgezogen bin".
+    first = next((i for i, clause in enumerate(clauses) if _claim(clause)[0] in whole_claims), len(clauses))
+    named = [
+        clause
+        for i, clause in enumerate(clauses)
+        if clause in wanted and (i < first or True in _verbs(clause) or _TOLD_THING.search(" ".join(clause)))
+    ]
     topic = {word for clause in wanted for word in subject_words(" ".join(clause))}
     said = {word for clause in rest for word in subject_words(" ".join(clause))}
     if asked or excludes:
@@ -1200,6 +1230,9 @@ def read_request(text: str) -> Request:
         statement=" ".join(rest[0]) if certain else "",
         negated=any(map(_is_negative, wanted)),
         claims=tuple(claims),
+        complete=tuple(text for parts, apart in spoken for text in _complete(parts, apart)),
+        topics=tuple(text for text, is_whole in map(_claim, named) if not is_whole),
+        direct=tuple(filter(None, map(_after_forget, wanted))),
     )
 
 
@@ -1277,6 +1310,15 @@ def _same(first: str, second: str) -> bool:
     if first in second or second in first:
         return True
     return shorter >= 7 and SequenceMatcher(None, first, second, False).find_longest_match().size >= 7
+
+
+def _names(said: str, stored: str) -> bool:
+    """Whether a topic names a word of a fact: the same one, or one that is a part of the other, such as
+    "Fussball" and "Fussballtraining". "Martina" does not name "Martin"."""
+    if not _same(said, stored):
+        return False
+    shorter, longer = sorted((said, stored), key=len)
+    return shorter in longer and (len(longer) - len(shorter) >= 3 or _inflected(shorter, longer))
 
 
 def _is_exception(clause: list[str]) -> bool:
@@ -1395,15 +1437,73 @@ def _claim(clause: list[str]) -> tuple[str, bool]:
         said = " ".join(rest)
         if word == "dass":
             return said, _TELLS.isdisjoint(rest)
-        if not rest or word not in ("that", "forget"):
+        if not rest or word not in ("that", "forget", "remember"):
             continue
         subject = _SUBJECT.fullmatch(rest[0]) is not None
         # "forget my sister is called Lea", not "forget what she is called"
-        subject = subject or (word == "forget" and rest[0] in _ARTICLES and bool(_IS & {*rest[1:]}))
+        subject = subject or (_after_forget(clause) != "" and not _IS.isdisjoint(rest[1:]))
         if subject or (word == "that" and (rest[0] in _OWN or (len(rest) > 2 and rest[0] not in _ABOUT))):
             # "forget that I ...", "forget I ...", "forget that Tom likes tea", not "that thing about ..."
             return said, _TOLD_THING.search(f"{word} {said}") is None and _TELLS.isdisjoint(rest)
     return _TOPIC.sub(" ", " ".join(clause), count=1), False
+
+
+def _after_forget(clause: Sequence[str]) -> str:
+    """What comes right after "forget" or "don't remember", unless that is "about", "that" or "what"."""
+    index = next((i for i, word in enumerate(clause) if word in ("forget", "remember")), len(clause))
+    rest = clause[index + 1 :]
+    if not rest or rest[0] in _PRONOUNS | _TELLING | _ABOUT | _REFERRING | {"everything", "all"}:
+        return ""
+    return "" if _TOLD_THING.search(" ".join(rest)) else " ".join(rest)
+
+
+def _statements(
+    clauses: Sequence[list[str]], claims: Collection[str], sentences: Sequence[str]
+) -> list[tuple[list[str], bool]]:
+    """Each whole statement with the clauses that go on with it in the same sentence, and whether those
+    may be statements of their own.
+
+    "dass ich Hunde | Katzen mag" may be two. "dass mein Bruder | der in Bern wohnt | krank ist" is one.
+    """
+    found: list[tuple[list[str], bool]] = []
+    for clause in clauses:
+        text = " ".join(clause)
+        claim = _claim(clause)[0]
+        if claim in claims:
+            found.append(([claim], "dass" in clause))
+            continue
+        if not found or True in _verbs(clause) or _TOLD_THING.search(text):
+            continue
+        parts, apart = found[-1]
+        # "weil ich umgezogen bin" and "ich wohne jetzt in Basel" are not what is to be forgotten.
+        if any(map(_SUBJECT.fullmatch, clause)) or not any(parts[0] in s and text in s for s in sentences):
+            continue
+        parts.append(text)
+        found[-1] = parts, apart and not _goes_on(clause)
+    return found
+
+
+def _complete(parts: Sequence[str], apart: bool) -> list[str]:
+    """The statements in a sentence with several parts. All of it together always is one.
+
+    A part is one of its own only if it surely stands alone. "Katzen" in "Angst vor Hunden und Katzen habe"
+    does not, and in "dass Tom und Anna in Bern wohnen" nothing is said about Tom alone before the end.
+    """
+    found = [" ".join(parts)]
+    if not apart or len(parts) == 1 or parts[0].split()[0] not in _WE:
+        return found
+    run: list[list[str]] = []
+    for part in parts:
+        run.append(part.split())
+        last = run[-1][-1]
+        if last not in _FINITE and last not in _HAVE_OR_BE and part is not parts[-1]:
+            continue
+        # The verb at the end belongs to all of them: "Kaffee und Tee trinke", "gern Sport getrieben habe".
+        verb = run[-1][-2:] if _PERFECT.search(part) else run[-1][-1:]
+        if len({_PREPOSITIONS.isdisjoint(words) for words in run}) == 1:
+            found += [" ".join(words + verb) for words in run[:-1]] + [part]
+        run = []
+    return found
 
 
 def _opposed(claim: str, fact: str, *, whole: bool) -> tuple[int, bool]:
@@ -1504,20 +1604,51 @@ def _counts_in_words(words: Sequence[str], counted: Sequence[tuple[str, str]]) -
 
 
 def _meaning(text: str) -> list[str]:
-    """The words and numbers that say something, for :meth:`Request.differs`: also "mag" and "habe",
-    but not the "habe" of a perfect tense."""
+    """The words and numbers that say something, for :meth:`Request.differs`: also "mag", "habe" and
+    "bin", but not the "habe" of a perfect tense."""
     words = [_HAVE_OR_BE.get(word, word) for word in _parts_of(text)]
     perfect = _PERFECT.search(text.lower()) is not None
     return [
         word
         for word in words
         if word[-1:].isalnum()
-        and (word in _LIKING or word not in _FUNCTION_WORDS | {"be"} or (word == "have" and not perfect))
+        and (word in _LIKING or word not in _FUNCTION_WORDS or (word == "have" and not perfect))
     ]
 
 
+def _telling(words: Iterable[str]) -> list[str]:
+    """Those of a request that a fact has to have as well: not "bin", "gerade" or "vorhin"."""
+    return [word for word in words if word not in ("be", "waren") and _NOISE.isdisjoint(content_words(word))]
+
+
+def _is_in(statement: str, known: Sequence[str]) -> bool:
+    """Whether a fact with the words ``known`` says all that a statement does."""
+    words = _telling(_meaning(statement))
+    return bool(words) and all(any(_same_word(word, other) for other in known) for word in words)
+
+
+def _overlap(text: str, known: Sequence[str]) -> int:
+    """How many words of a fact a text has, or has something like."""
+    words = _telling(_meaning(text))
+    return sum(any(_alike(word, other) for word in words) for other in known)
+
+
+def _same_word(said: str, stored: str) -> bool:
+    """Whether it is the same word, maybe inflected. "Martina" is not "Martin", "zuckerfrei" not "Zucker"."""
+    if not (said[-1:].isalpha() and stored[-1:].isalpha()):
+        return said == stored
+    if said == "have":
+        return stored in ("have", "be")  # "Ich habe am 12. Mai Geburtstag", "Geburtstag ist am 12. Mai"
+    return _inflected(_plain_vowels(said), _plain_vowels(stored)) or _same_verb(said, stored)
+
+
+def _plain_vowels(word: str) -> str:
+    """ "Nüsse" like "Nuss", and "studies" like "study"."""
+    return re.sub(r"(?<=\w\w)ies$", "y", word.translate(_NO_UMLAUT))
+
+
 def _alike(first: str, second: str) -> bool:
-    """Whether two words of :func:`_meaning` say the same as far as their spelling tells."""
+    """Whether two words are the same as far as their spelling tells, also misheard or as a part."""
     if not (first[-1:].isalpha() and second[-1:].isalpha()):
         return first == second
     return _sounds_like(first, second) or _same_verb(first, second)

@@ -32,7 +32,7 @@ Everything else keeps the fact:
 
 Words are compared without their endings. In English that can put a person and a thing together: "footballers" and "football" count as the same word, so "Forget about the footballers" can delete "Plays football".
 
-If the sentence says a whole statement, a fact that says the opposite or something else in its place stays, however many words they share and whatever fact the action agent names (decision 167):
+If the sentence says a whole statement, a fact that says the opposite, something else or only a part of it stays, however many words they share and whatever fact the action agent names (decision 167):
 
 | The sentence | Stays |
 | --- | --- |
@@ -42,10 +42,18 @@ If the sentence says a whole statement, a fact that says the opposite or somethi
 | "Vergiss, dass ich in Bern wohne" | "Wohnt in Basel" |
 | "Vergiss, dass meine Schwester Lea heisst" | "Schwester heisst Mia" |
 | "Vergiss, dass ich Hunde mag" | "Hasst Hunde" |
+| "Vergiss, dass ich Angst vor Hunden habe" | "Hat einen Hund" |
+| "Vergiss, dass mein Bruder Martin heisst" | "Schwester heisst Martina" |
+| "Vergiss, dass ich Tee mit Zucker trinke" | "Trinkt Tee zuckerfrei" |
+| "Forget Tom likes tea" | "Tom likes coffee" |
 
-"Something else" means that each side has a word that the other does not have, here "Bern" and "Basel". No list of places, names or opposites is needed for that. Words that carry no meaning do not count, and neither does another form of a word ("esse" and "Isst"), a word inside a longer one or one that speech recognition may have misheard. If only one side says more, the fact is deleted: "Vergiss, dass ich Kaffee trinke" is about "Trinkt Kaffee mit Zucker".
+A fact is only meant if it has every word of the statement that carries meaning. No list of places, names or opposites is needed for that. Another form of the same word counts as that word ("esse" and "Isst", "Nüsse" and "Nuss"). A word that only sounds similar or is a part of another does not. If only the fact says more, it is deleted: "Vergiss, dass ich Kaffee trinke" is about "Trinkt Kaffee mit Zucker". If the sentence says more, Pebbo asks, also where the fact was meant: "Vergiss, dass ich jeden Tag Kaffee trinke" does not delete "Trinkt Kaffee".
 
-"Vergiss das mit dem Kaffee" and "Vergiss, was ich über Zucker gesagt habe" only name a topic and delete either version. If the statement was corrected earlier in the conversation, Pebbo says that it has already replaced it. Otherwise it says that it has not stored it like that. If only the words differ, they may still mean the same, so it also suggests asking what it knows. If an earlier sentence that may say it is still being stored, or could not be stored, it deletes nothing and asks. The quotes are withdrawn in all of these cases.
+A list says several statements: "Vergiss, dass ich Hunde und Katzen mag" can delete "Mag Hunde". Pebbo only takes it apart if it starts with "ich" or "wir" and each part surely stands alone. "Vergiss, dass ich Angst vor Hunden und Katzen habe" is not about "Hat eine Katze".
+
+Without "dass" or "that", what follows "forget" may be a statement ("Forget Tom likes tea") or a subject ("Forget my alarm code"). There a fact stays if each side has a word that the other does not have, here "tea" and "coffee".
+
+"Vergiss das mit dem Kaffee" and "Vergiss, was ich über Zucker gesagt habe" only name a topic and delete either version. A topic has to name a word of the fact or a part of one ("Fussball" and "Fussballtraining"). If it only resembles one, as "Vergiss das mit Martina" does with "Bruder heisst Martin", Pebbo deletes nothing and suggests asking what it knows. If the statement was corrected earlier in the conversation, Pebbo says that it has already replaced it. Otherwise it says that it has not stored it like that. If only the words differ, they may still mean the same, so it also suggests asking what it knows. If an earlier sentence that may say it is still being stored, or could not be stored, it deletes nothing and asks. The quotes are withdrawn in all of these cases.
 
 A fact also stays if Pebbo is asked to remember it in the same sentence, unless the `forget` tool is given its very text ([corrections](voices.md)), and if it shares a word only with another request in the sentence, with the reason for it or with what is to be kept ("..., aber nicht meine Adresse").
 
@@ -83,5 +91,8 @@ Pebbo never waits for another decision.
 - Speech recognition often leaves out punctuation, so requests and reasons are told apart without it as far as possible. Where that fails, the fact stays, and sometimes the quotes too: "my knee hurts forget that" sounds like "my kids forget that", and "Meine Adresse vergessen" without "bitte" like "Meine Eltern vergessen".
 - Words are compared, not meanings. A request in English does not find a fact stored in German, unless it is the last one and the sentence only says "that".
 - Because meanings are not known, a whole statement in other words than the stored ones deletes nothing: "Vergiss, dass ich gern Tennis spiele" with "Mag Tennis", "Forget that I like dogs" with "Loves dogs", or "Vergiss, dass ich jeden Tag Kaffee trinke" with "Trinkt Kaffee ohne Zucker". The words of the stored fact or only its subject ("Vergiss das mit dem Tennis") work. Numbers are compared as they are written: "neun Uhr" and "9 Uhr" count as different.
-- Another word is not noticed if it looks like the stored one or contains it ("Martin" and "Martina", "Zucker" and "zuckerfrei"), or if only one side has it: "Vergiss, dass ich Angst vor Hunden habe" can delete "Hat einen Hund". A request without "dass" or "that" that does not start with "I" or "we" is only taken for a statement if it says "is", "are" or "has".
+- Endings are not told apart from names and words that differ only in such an ending: "Simon" and "Simone", "Jan" and "Jane", "Reis" and "Reisen" count as the same word. "Vergiss, dass Simon Tee trinkt" can delete "Simone trinkt Tee". Pebbo's answer names what it deleted.
+- If only the fact says more, it is deleted, also if that makes it another fact: "Vergiss, dass ich Lehrer bin" can delete "Arbeitet als Lehrer", and "Vergiss, dass ich einen Hund habe" also "Hat einen Hund und eine Katze".
+- After "forget" without "that", a word that only the sentence has is not noticed: "Forget Tom lives in Bern with Anna" can delete "Tom lives in Bern".
+- A misheard word in a whole statement deletes nothing. Pebbo then suggests asking what it knows.
 - A tool call without a sentence, such as one that runs after an approval, is not checked here.
