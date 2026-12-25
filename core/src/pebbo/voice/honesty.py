@@ -361,10 +361,13 @@ class HonestSpeech:
         return "" if drop else text
 
     def _claims(self, text: str) -> bool:
-        return (
-            any(claims_cancellation(part) for part in (text, *sentences(text, _FULL_STOP)))
-            or claims_to_eat(text)
-            or (claims_action(text) and not self._claims_allowed)
+        if claims_to_eat(text) or any(
+            claims_cancellation(part) for part in (text, *sentences(text, _FULL_STOP))
+        ):
+            return True
+        # "Dein Geburtstag ist am 13. Gemerkt!" is two sentences after all.
+        return not self._claims_allowed and any(
+            _CLAIM.search(part) for part in (text, *_SENTENCE_END.split(text))
         )
 
     async def transform(self, text: str, _text_type: object) -> str:
