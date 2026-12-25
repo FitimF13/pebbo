@@ -984,6 +984,25 @@ def test_the_database_of_an_earlier_pebbo_is_brought_up_to_date(
     assert credentials.run("migrate", into).ok
 
 
+def test_a_held_step_from_before_its_routine_had_a_version_comes_back_closed(
+    database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, services: Services
+) -> None:
+    old = lived_in(database, services)
+    origin = f"routine:{old.active.id}"
+    sql(database, "UPDATE approvals SET origin = ? WHERE id = ?", origin, old.pending)
+    # The table as it was before a request named the version of its routine.
+    sql(database, "ALTER TABLE approvals DROP COLUMN routine")
+
+    store = Store(restored_from(cli, data_dir, target, into))
+    found = approval_book(store).approval(old.pending)
+    assert found is not None and (found.origin, found.routine) == (origin, "")
+    assert (found.status, found.arguments) == ("invalid", {})
+    client = local_client(create_app(store=store))
+    url = f"/api/control/approvals/{old.pending}"
+    assert client.post(url, json={"approve": True}).status_code == 409
+    store.close()
+
+
 def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
     """A new table must be added to the restore, and someone must decide what becomes of it."""
     source = Path(pebbo.__file__).parent
