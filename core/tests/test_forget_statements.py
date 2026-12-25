@@ -598,6 +598,82 @@ def test_das_alone_means_what_was_stored_last(text: str, what: str) -> None:
     assert talk.facts == {MILK}
 
 
+# (what Pebbo is told to remember, what is said before the request, the request)
+SAID_BETWEEN = [
+    ("Merk dir, ich trinke Kaffee ohne Zucker.", "Wie wird das Wetter?", "Vergiss das."),
+    ("Merk dir, ich trinke Kaffee ohne Zucker.", "Ich fahre morgen nach Bern.", "Vergiss das bitte wieder."),
+    ("Remember that I take no sugar.", "What's the weather like?", "Forget that."),
+    ("Remember that I take no sugar.", "Tell me a joke.", "Forget what I said."),
+    # Even this can be the answer to something Pebbo offered meanwhile.
+    ("Merk dir, ich trinke Kaffee ohne Zucker.", "Okay", "Vergiss das."),
+]
+
+
+@pytest.mark.parametrize(("told", "between", "text"), SAID_BETWEEN)
+@pytest.mark.parametrize("what", ["das", PLAIN])
+@pytest.mark.parametrize("in_one_turn", [False, True])
+def test_after_something_else_was_said_das_is_asked_about(
+    told: str, between: str, text: str, what: str, in_one_turn: bool
+) -> None:
+    talk = Talk(MILK)
+    if in_one_turn and between != "Okay":
+        talk.say(f"{told} {between}", remember(PLAIN))
+    else:
+        talk.say(told, remember(PLAIN))
+        talk.say(between)
+    result = talk.forget(text, what)
+    assert talk.facts == {MILK, PLAIN} and result.say == ask(PLAIN)
+    assert talk.yes(PLAIN).ok and talk.facts == {MILK}
+
+
+@pytest.mark.parametrize(
+    "told",
+    [
+        "Ich trinke Kaffee ohne Zucker. Merk dir das bitte.",
+        "I take no sugar. Please remember that.",
+        "Hör mal. Ich trinke Kaffee ohne Zucker.",
+    ],
+)
+def test_a_turn_that_ends_with_the_fact_is_still_right_before_das(told: str) -> None:
+    talk = Talk(MILK)
+    talk.say(told, remember(PLAIN))
+    assert talk.forget("Vergiss das", "das").ok and talk.facts == {MILK}
+
+
+@pytest.mark.parametrize(("told", "between", "text"), SAID_BETWEEN)
+@pytest.mark.parametrize("directly", [True, False])
+def test_a_spoken_das_goes_at_once_only_right_after_it(
+    decisions: Decisions, told: str, between: str, text: str, directly: bool
+) -> None:
+    async def play(room: Room) -> None:
+        await room.ask(room.sara.id, told, [remember(PLAIN)])
+        if not directly:
+            await room.ask(room.sara.id, between, [])
+        (said,) = await room.ask(room.sara.id, text, [("forget", {"what": "das"})])
+        assert said == (f"Okay, vergessen: {PLAIN}." if directly else ask(PLAIN))
+        assert (PLAIN in room.facts(room.sara)) is not directly
+        if not directly:
+            await room.agree_to_forget(room.sara.id, PLAIN)
+            assert PLAIN not in room.facts(room.sara)
+
+    scene(play, decisions)
+
+
+@pytest.mark.parametrize(("told", "between", "text"), SAID_BETWEEN)
+@pytest.mark.parametrize("directly", [True, False])
+def test_a_written_das_goes_at_once_only_right_after_it(
+    chat: Chat, told: str, between: str, text: str, directly: bool
+) -> None:
+    chat.write(told, remember(PLAIN))
+    if not directly:
+        chat.write(between)
+    chat.write(text, ("forget", {"what": "das"}))
+    if not directly:
+        chat.agree_to_forget(PLAIN)
+    assert f"Okay, vergessen: {PLAIN}." in chat.said
+    assert PLAIN not in [m.text for m in chat.store.facts(chat.sara.id)]
+
+
 @pytest.mark.parametrize("what", ["das", PLAIN])
 def test_das_alone_means_nothing_if_nothing_was_stored_before(what: str) -> None:
     talk = Talk(PLAIN)

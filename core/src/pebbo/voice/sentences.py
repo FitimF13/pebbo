@@ -8,15 +8,17 @@ clear what is meant.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from itertools import count
 
 from pebbo.store import Memory
-from pebbo.voice.forgetting import Request
+from pebbo.voice.forgetting import Request, content_words, says_only_that, subject_words
 
 # How many sentences of a conversation are kept. Whoever says "das" means something said just before.
 _KEPT = 50
 _ticks = count(1)
+_PART_END = re.compile(r"(?<=[.!?])\s+")
 
 
 @dataclass(eq=False)
@@ -75,6 +77,22 @@ class Sentence:
             if sentence.memories:
                 return sentence.memories[-1], True
         return None, True
+
+    def right_after_storing(self) -> bool:
+        """Whether nothing else was said since the words that had Pebbo store the last memory.
+
+        Not even "Okay": it may answer something Pebbo offered meanwhile, and "das" is that then. A turn can
+        go on after the fact as well ("Ich mag Kaffee. Wie wird das Wetter?"), so its last part has to say
+        nothing that the memory does not. "Merk dir das bitte" says nothing of its own.
+        """
+        before = self._before()
+        if not before or not before[-1].memories:
+            return False
+        *earlier, last = _PART_END.split(before[-1].text.strip())
+        fact = content_words(before[-1].memories[-1].text)
+        return not earlier or (
+            not last.endswith("?") and (says_only_that(last) or subject_words(last) <= fact)
+        )
 
     def may_mean_newer(self, person_id: int, target: Memory, request: Request) -> bool:
         """Whether this sentence may be about something that the action agent could not see yet.

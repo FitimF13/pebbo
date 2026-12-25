@@ -464,7 +464,7 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         )
         at_once = (
             ([target] == in_full and not doubted)
-            or (target == last and says_only_that(sentence))
+            or (target == last and says_only_that(sentence) and context.sentence.right_after_storing())
             or (request.everything and means_everything(sentence))
             if sentence
             # Without a sentence the caller decided, for example an approval. It has to name the very fact.

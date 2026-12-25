@@ -435,6 +435,10 @@ def test_a_sentence_without_its_beginning_counts_only_if_it_was_to_be_remembered
         await hear("Merk dir, dass ich Kaffee mag.", [("remember", {"text": OLD, "explicit": True})])
         await hear(KEEP_TEA, missed, word_missing=True)
         await hear(FORGET_IT, forget("das"))
+        # Something was said in between, so Pebbo asks, if it is clear at all what "das" was.
+        question = state.routines.question
+        assert OLD in room.facts(room.sara) and (question is not None) is bool(gone)
+        await hear(YES, forget(OLD))
 
     asyncio.run(play())
     assert set(room.facts(room.sara)) == {OLD} - gone

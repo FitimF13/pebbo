@@ -1302,7 +1302,8 @@ def _inflected(first: str, second: str) -> bool:
 
 
 def says_only_that(text: str) -> bool:
-    """Whether a request to forget says nothing else: "Vergiss das bitte wieder", "Forget what I said"."""
+    """Whether a request to forget, or to keep something, says nothing else: "Vergiss das bitte wieder",
+    "Forget what I said", "Merk dir das"."""
     return _ONLY_ASKS.issuperset(_WHAT_WAS_SAID.sub(" ", " ".join(_tokens(text))).split())
 
 

@@ -13,12 +13,12 @@ A deleted fact cannot be brought back, and comparing words never tells for sure 
 | The sentence | What goes |
 | --- | --- |
 | names one fact in full: "Vergiss, dass ich Kaffee trinke", "Ich trinke Kaffee. Vergiss das.", "Ich trinke keinen Kaffee mehr" | "Trinkt Kaffee" |
-| says nothing but "Vergiss das" or "Forget what I said" | the last fact the person gave before it, if that is [certain](#what-das-means) |
+| says nothing but "Vergiss das" or "Forget what I said" | the last fact the person gave, if they said nothing else in between and it is [certain](#what-das-means) |
 | "Vergiss alles über mich" | the facts, one after the other |
 
 In full means the same words in the same order, with nothing left over on either side. Only articles, "ich", "mein" and "dass" may be missing, the verb after "ich" has the ending of the fact, and in "dass ich Kaffee trinke" it comes last. After "keinen ... mehr" or "no longer" that denial is left out, and because such a sentence asks for nothing, Pebbo does ask if the action agent took it for one about another fact. A number, a small word such as "gern" or "heute", a name or a comma that differs is enough for a question. A tool call without a sentence, which no conversation makes, deletes only the fact whose very text it gives, or the last one.
 
-**Asked first** is everything else that leads to a fact: a topic ("das mit dem Hund"), a fact or a sentence that says more than the other, similar words, another order, a name with an ending, and something said beside "Vergiss das".
+**Asked first** is everything else that leads to a fact: a topic ("das mit dem Hund"), a fact or a sentence that says more than the other, similar words, another order, a name with an ending, something said beside "Vergiss das", and "Vergiss das" itself once the person has said something else since the fact.
 
 **Nothing is deleted or asked**
 
@@ -51,7 +51,9 @@ The sentence decides this in the same way whether the action agent picks the `fo
 
 ## What "das" means
 
-Deciding takes a moment, and a later decision may be in before an earlier one. So every tool goes by the sentence and the turn it was chosen for, kept in `ToolContext`. `pebbo.voice.sentences` keeps the last 50 sentences of a conversation in the order they were said, each with the facts stored because of it. "Vergiss das" means the last fact before that sentence. It is not certain, and Pebbo asks, if
+Deciding takes a moment, and a later decision may be in before an earlier one. So every tool goes by the sentence and the turn it was chosen for, kept in `ToolContext`. `pebbo.voice.sentences` keeps the last 50 sentences of a conversation in the order they were said, each with the facts stored because of it. "Vergiss das" means the last fact before that sentence. Only right after the words that gave the fact it goes at once. If the person said anything else in between ("Merk dir, ich mag Kaffee." – "Wie wird das Wetter?" – "Vergiss das."), Pebbo names that fact and asks whether to forget it. That holds for a mere "Okay" or "Danke" too, because it can be the answer to something Pebbo offered meanwhile, and for something else said in the same turn after the fact.
+
+It is not even certain which fact to name, and Pebbo asks what is meant, if
 
 - an earlier sentence of the person is still being decided, or failed and nothing was stored since. A sentence that asked to remember or forget something, but was not acted on because a word before it was missing (decision 100), counts as failed,
 - someone else spoke in between,
@@ -72,4 +74,5 @@ Pebbo never waits for another decision.
 - Words are compared, not meanings. A request in English does not find a fact stored in German, unless it is the last one and the sentence only says "that".
 - The question can name a fact that was not meant, because it only goes by shared words. Then the answer is no.
 - Two things are deleted at once although they may be meant differently: "Ich trinke keinen Kaffee mehr" can be about this evening only, and two people or things with the same name are the same words. Pebbo's answer names what it deleted.
+- Whether a turn went on to something else after the fact is only seen if speech recognition wrote a full stop or question mark in between.
 - If one sentence asks to forget several things, only one question is open at a time. Pebbo asks about one of them, and the others need another request.
