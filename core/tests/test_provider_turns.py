@@ -22,14 +22,15 @@ from voice_stage import Stage
 
 from pebbo.chat import ChatModel, ChatReply, NotPaired, TextChat
 from pebbo.phones import token_hash
-from pebbo.providers.service import NOT_ANSWERED, Providers, providers_for
+from pebbo.providers.service import AT_HOME, NOT_ANSWERED, STAYED, Outside, Providers, providers_for
 from pebbo.providers.storage import DAILY_LIMIT
 from pebbo.store import Person, Store
 from pebbo.voice.local_llm import LocalOllamaLLMService
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
-QUESTION = "Warum ist der Himmel blau?"
+QUESTION = "Frag draussen, warum der Himmel blau ist"
+SENT = "Warum der Himmel blau ist?"
 OUTSIDE, INSIDE = "Wegen der Streuung.", "Weil er gern blau ist."
 
 
@@ -96,6 +97,14 @@ def test_the_chat_stays_at_home_by_default(chat: Chat) -> None:
     assert chat.write(QUESTION) == ChatReply(INSIDE, "neutral", [])
 
 
+def test_the_chat_says_that_a_private_question_stayed(chat: Chat, provider: FakeProvider) -> None:
+    turn_on(chat.store, chat.alex, provider)
+    private = "warum man Brustkrebs bekommt"
+    assert chat.write(f"Frag draussen, {private}") == ChatReply(INSIDE, "neutral", [STAYED])
+    assert chat.write("Warum ist der Himmel blau?") == ChatReply(INSIDE, "neutral", [])  # Nobody asked.
+    assert not provider.requests
+
+
 def test_a_hard_question_in_the_chat_is_answered_outside(chat: Chat, provider: FakeProvider) -> None:
     turn_on(chat.store, chat.alex, provider)
     assert chat.write("Ich mag Quitten.").answer == INSIDE  # This stays, and so does the memory of it.
@@ -157,7 +166,7 @@ def test_only_a_recognised_persons_question_is_asked_outside(play: Any, provider
         await stage.silence()
         assert stage.played == [INSIDE, OUTSIDE] and len(stage.seen) == at_home + 1
         [request] = provider.requests
-        assert request.body["messages"][-1]["content"] == QUESTION
+        assert request.body["messages"][-1]["content"] == SENT
 
         # Pebbo knows afterwards what was said, at home.
         await stage.say(stage.sara.id, "Pebbo, das klingt ja wirklich spannend")
@@ -173,7 +182,11 @@ def test_when_the_provider_fails_pebbo_answers_itself_once(play: Any, provider: 
         provider.status = 500
         await stage.say(stage.sara.id, f"Hey Pebbo, {QUESTION}")
         await stage.silence()
-        assert stage.played == [INSIDE] and len(provider.requests) == 1
+        assert " ".join(stage.played) == f"{INSIDE} {NOT_ANSWERED}" and len(provider.requests) == 1
+
+        await stage.say(stage.sara.id, "Pebbo, frag draussen, warum man Brustkrebs bekommt")
+        await stage.silence()
+        assert " ".join(stage.played).endswith(f"{INSIDE} {STAYED}") and len(provider.requests) == 1
 
     play(scene)
 
@@ -213,18 +226,25 @@ def test_speaking_again_drops_the_question_under_way(play: Any, provider: FakePr
     play(scene)
 
 
-@pytest.mark.parametrize("answer", [OUTSIDE, ""])
+@pytest.mark.parametrize(
+    ("asked", "expected"),
+    [
+        (Outside(answer=OUTSIDE), [OUTSIDE]),
+        (AT_HOME, [INSIDE]),
+        (Outside(note=STAYED), [INSIDE, f" {STAYED}"]),
+    ],
+)
 def test_the_language_model_service_says_the_answer_from_outside_instead(
-    monkeypatch: pytest.MonkeyPatch, answer: str
+    monkeypatch: pytest.MonkeyPatch, asked: Outside, expected: list[str]
 ) -> None:
     said: list[str] = []
 
     async def scene() -> None:
         context = LLMContext()
 
-        async def outside(asked: LLMContext) -> str:
-            assert asked is context
-            return answer
+        async def outside(given: LLMContext) -> Outside:
+            assert given is context
+            return asked
 
         async def at_home(_self: Any, _context: LLMContext) -> None:
             said.append(INSIDE)
@@ -243,4 +263,4 @@ def test_the_language_model_service_says_the_answer_from_outside_instead(
         await service._client.close()
 
     asyncio.run(scene())
-    assert said == [answer or INSIDE]
+    assert said == expected

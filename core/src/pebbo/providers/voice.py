@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from pipecat.processors.aggregators.llm_context import LLMContext
 
-from pebbo.providers.service import Providers
+from pebbo.providers.service import AT_HOME, Outside, Providers
 
 if TYPE_CHECKING:
     from pebbo.voice.assistant import Question
@@ -29,16 +29,15 @@ class OutsideFirst:
         self._state = state
         self._question = question
 
-    async def __call__(self, context: LLMContext) -> str:
+    async def __call__(self, context: LLMContext) -> Outside:
         question = self._question()
         if question is None or question.context is not context:
-            return ""
+            return AT_HOME
         asked = await self._providers.ask(
             question.person,
             question.text,
-            known=question.known,
             allowed=lambda: self._state.still(question.person) is not None,
         )
-        # When the provider fails, the model at home answers. Nothing is said about it: the control
-        # centre shows it, and a spoken note would come before the answer the person waits for.
-        return asked.answer
+        if asked.answer:
+            question.outside(asked.answer)  # Before a word of it is said.
+        return asked

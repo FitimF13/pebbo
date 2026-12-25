@@ -51,7 +51,7 @@ Optional extra hardware that an instance uses for heavier thinking or speech.
 _Avoid_: Node, GPU server
 
 **Outside provider**:
-A language model on the internet that may answer a hard question, only for a person who consented and only while the owner has it switched on.
+A language model on the internet that may answer a question, only for a person who consented and asks for it, and only while the owner has it switched on.
 _Avoid_: Cloud, external AI
 
 **Home stack**:

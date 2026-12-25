@@ -24,20 +24,34 @@ from loguru import logger
 from pebbo import netguard, vault
 from pebbo.app import create_app
 from pebbo.calendars.storage import calendar_book
+from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.providers import service, wire
 from pebbo.providers.api import NOT_FOR_CHILDREN, NOT_SEEN
-from pebbo.providers.service import NOT_ANSWERED, Outside, Providers, use_providers
+from pebbo.providers.service import NOT_ANSWERED, STAYED, Outside, Providers, use_providers
 from pebbo.providers.storage import provider_address
 from pebbo.restored import HEADER
 from pebbo.store import Person, Store
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
-QUESTION = "Hey Pebbo, warum ist der Himmel blau?"
-SENT = "Warum ist der Himmel blau?"
+QUESTION = "Hey Pebbo, frag draussen, warum der Himmel blau ist"
+SENT = "Warum der Himmel blau ist?"
+# The same without asking for a provider.
+UNASKED = "Hey Pebbo, warum ist der Himmel blau?"
 CONTROL = "/api/control/providers"
 HOME = Outside()
 FAILED = Outside(note=NOT_ANSWERED)
+KEPT = Outside(note=STAYED)
+
+
+class Devices:
+    """The integrations: they know the devices, or do not answer."""
+
+    def __init__(self, *names: str) -> None:
+        self.names: list[str] | None = list(names)
+
+    async def everything_at_home(self) -> list[str] | None:
+        return self.names
 
 
 class Home:
@@ -175,7 +189,7 @@ def test_the_provider_gets_exactly_what_the_preview_shows(home: Home, provider: 
     assert (shown["kind"], shown["url"]) == ("hard", f"{ADDRESS}/chat/completions")
     assert untouched(provider)  # A preview contacts nobody.
 
-    home.ask(known=["- Stehlampe im Wohnzimmer: an"])
+    home.ask()
     [received] = provider.requests
     assert received.content.decode() == shown["content"] and received.path == "/v1/chat/completions"
     assert received.body["messages"] == [
@@ -202,8 +216,16 @@ def test_what_pebbo_keeps_never_leaves(home: Home, provider: FakeProvider) -> No
     with home.store._lock, home.store._db as db:
         db.execute(
             "INSERT INTO handoffs (peer_name, direction, person_name, content, status, created_at) "
-            "VALUES ('Büro', 'out', 'Noemi', 'Kompass einpacken', 'pending', 0)"
+            "VALUES ('Observatorium', 'out', 'Noemi', 'Kompass einpacken', 'pending', 0)"
         )
+        db.execute("INSERT INTO voice_claims VALUES (1, 'Quirin', NULL, x'00', 0)")
+        db.execute(
+            "INSERT INTO phones (name, person_id, token_hash, created_at, notified_until) "
+            "VALUES ('Zeppelin', ?, 'x', 0, 0)",
+            (home.alex.id,),
+        )
+    ModelRouter(home.store, ComputeDevice(0, "", "", "", 0)).add("Marmor", "http://127.0.0.1:1/v1", "test")
+    home.providers.home = Devices("Glühbirne", "Papagei")
     for question in (
         "Warum blühen Orchideen nur einmal im Jahr?",
         "Wie funktioniert ein Teleskop?",
@@ -213,10 +235,70 @@ def test_what_pebbo_keeps_never_leaves(home: Home, provider: FakeProvider) -> No
         "Warum ist Sara blond?",
         "Warum mag ich keinen Regen?",
         "Warum flackert eine Glühbirne?",
+        "Warum können Papageien sprechen?",
+        "Wie funktioniert ein Observatorium?",
+        "Warum ist Quirin blond?",
+        "Wie funktioniert ein Zeppelin?",
+        "Wie entsteht ein Marmor?",
     ):
-        assert home.ask(question, known=["- Glühbirne im Flur: an"]) == HOME
-        if "Glühbirne" not in question:
-            assert home.preview(1, question)["kind"] == "private"
+        assert home.ask(f"Frag draussen: {question}") == KEPT
+        shown = home.preview(1, question)
+        assert (shown["kind"], shown["on_request"], shown["by_itself"]) == ("private", False, False)
+    assert untouched(provider)
+
+
+def test_a_missing_list_of_devices_keeps_every_question(home: Home, provider: FakeProvider) -> None:
+    home.turned_on()
+    home.providers.home = devices = Devices()
+    devices.names = None
+    assert home.ask() == KEPT and home.preview(1)["reason"] == "devices"
+    # Also if nobody told Pebbo where the devices are, but there is an integration.
+    home.providers.home = None
+    home.store.add_mcp_server("Zuhause", "http://127.0.0.1:1/mcp", "")
+    assert home.ask() == KEPT and untouched(provider)
+
+
+def test_nothing_goes_out_unasked_without_the_second_switch(home: Home, provider: FakeProvider) -> None:
+    number = home.turned_on()
+    person = f"{CONTROL}/{number}/people/{home.alex.id}"
+    [consent] = home.client.get(CONTROL).json()[0]["consents"]
+    assert consent["by_itself"] is False
+    assert home.ask(UNASKED) == HOME and untouched(provider)
+
+    assert home.client.patch(person, json={"by_itself": True}).json()["consents"][0]["by_itself"] is True
+    assert home.ask(UNASKED).answer and len(provider.requests) == 1
+    assert provider.requests[0].body["messages"][-1]["content"] == "Warum ist der Himmel blau?"
+    # Only hard questions, and nobody hears a word when another one stays.
+    for question in ("Wer hat Hamlet geschrieben?", "Warum bekommt man Brustkrebs?"):
+        assert home.ask(question) == HOME
+    assert home.ask("Frag draussen, wer Hamlet geschrieben hat").answer
+
+    assert home.client.patch(person, json={"by_itself": False}).status_code == 200
+    assert home.ask(UNASKED) == HOME and len(provider.requests) == 2
+    assert home.ask().answer
+    stranger = f"{CONTROL}/{number}/people/{home.people['Sara'].id}"
+    assert home.client.patch(stranger, json={"by_itself": True}).status_code == 404
+
+
+def test_the_preview_shows_both_ways(home: Home) -> None:
+    number = home.add()
+    for question, on_request, by_itself in (
+        (QUESTION, True, True),
+        (UNASKED, True, True),
+        ("Wer hat Hamlet geschrieben?", True, False),
+        ("Warum bekommt man Brustkrebs?", False, False),
+        ("Warum?", False, False),
+    ):
+        shown = home.preview(number, question)
+        assert (shown["on_request"], shown["by_itself"]) == (on_request, by_itself), question
+    # The request itself is not in what would be sent.
+    assert "raussen" not in home.preview(number)["content"]
+
+
+def test_only_someone_who_agreed_hears_that_a_question_stayed(home: Home, provider: FakeProvider) -> None:
+    home.turned_on()
+    private = "Frag draussen, warum man Brustkrebs bekommt"
+    assert home.ask(private) == KEPT and home.ask(private, "Sara") == HOME
     assert untouched(provider)
 
 
@@ -229,7 +311,7 @@ def test_a_question_that_cannot_be_checked_stays(
         raise RuntimeError("synthetic")
 
     monkeypatch.setattr(home.store, "all_memories", fails)
-    assert home.ask() == HOME and untouched(provider)
+    assert home.ask() == KEPT and untouched(provider)
 
 
 # Failures ------------------------------------------------------------------------------
@@ -308,11 +390,11 @@ def test_the_limit_of_the_day_counts_every_request(
     assert home.ask() == FAILED
     provider.status = 200
     assert home.ask().answer
-    assert home.ask() == HOME and len(provider.requests) == 2
+    assert home.ask() == KEPT and len(provider.requests) == 2
     assert home.client.get(CONTROL).json()[0]["consents"][0]["used_today"] == 2
     # Agreeing again gives no more questions, the next day does.
     assert home.agree(1, daily_limit=2).status_code == 200
-    assert home.ask() == HOME
+    assert home.ask() == KEPT
     monkeypatch.setattr(service, "start_of_day", lambda: time.time() + 1)
     assert home.ask().answer
 
@@ -330,11 +412,16 @@ def test_after_a_withdrawal_nothing_goes_out_and_the_key_is_gone(home: Home, pro
     assert home.client.delete(person).status_code == 204  # Twice is no error.
 
 
-@pytest.mark.parametrize("how", ["withdraw", "switch off", "remove", "remove person", "agree again"])
+@pytest.mark.parametrize(
+    "how", ["withdraw", "switch off", "remove", "remove person", "agree again", "only on request"]
+)
 def test_a_request_under_way_ends_at_once(home: Home, provider: FakeProvider, how: str) -> None:
     number = home.turned_on()
     if how == "remove person":
         assert home.agree(number, "Sara", "synthetic-key-of-sara").status_code == 200
+    if how == "only on request":
+        home.providers.let_go_by_itself(number, home.alex.id, True)
+    question = UNASKED if how == "only on request" else QUESTION
     name = "Sara" if how == "remove person" else "Alex"
     person = home.people[name].id
     arrived, done = threading.Event(), threading.Event()
@@ -349,7 +436,7 @@ def test_a_request_under_way_ends_at_once(home: Home, provider: FakeProvider, ho
 
     async def ask() -> None:
         # Noted here, because asyncio.run also waits for the thread that still reads.
-        answers.append(await home.providers.ask(home.people[name], QUESTION))
+        answers.append(await home.providers.ask(home.people[name], question))
         answered.set()
 
     asking = threading.Thread(target=lambda: asyncio.run(ask()))
@@ -364,6 +451,9 @@ def test_a_request_under_way_ends_at_once(home: Home, provider: FakeProvider, ho
             home.client.delete(f"{CONTROL}/{number}")
         elif how == "remove person":
             assert home.client.delete(f"/api/control/people/{person}").status_code == 204
+        elif how == "only on request":
+            only = home.client.patch(f"{CONTROL}/{number}/people/{person}", json={"by_itself": False})
+            assert only.status_code == 200
         else:
             assert home.agree(number, key="synthetic-new-key").status_code == 200
         assert answered.wait(5)  # Long before the provider answers.
@@ -378,6 +468,7 @@ def test_stopping_never_takes_the_encryption_off(home: Home) -> None:
     provider = home.providers.book.provider(home.turned_on())
     assert provider is not None
     call = wire.Call(provider, KEY, SENT, lambda: True)
+    assert KEY not in repr(call) and "Himmel" not in repr(call)
     ours, theirs = socket.socketpair()
     with trusting().wrap_socket(ours, server_hostname=HOST, do_handshake_on_connect=False) as wrapped, theirs:
         call._connection = SimpleNamespace(sock=wrapped)  # type: ignore[assignment]
@@ -393,12 +484,13 @@ def test_a_withdrawal_before_the_connection_sends_nothing(home: Home, provider: 
     home.turned_on()
     # While the name is looked up, and the same with what the caller checks, such as a pairing.
     provider.looking_up = lambda: home.providers.withdraw(1, home.alex.id)
-    assert home.ask() == HOME and not provider.requests
+    assert home.ask() == HOME and not provider.requests and not provider.connections
     assert home.agree(1).status_code == 200
     provider.looking_up = lambda: paired.clear()
     paired = threading.Event()
     paired.set()
     assert home.ask(allowed=paired.is_set) == HOME and not provider.requests
+    assert len(provider.looked_up) == 2 and not provider.connections
 
 
 def test_an_answer_that_arrives_with_a_withdrawal_is_not_used(home: Home, provider: FakeProvider) -> None:
@@ -453,6 +545,20 @@ def test_a_host_allowed_for_a_calendar_stays_allowed(home: Home) -> None:
         assert home.ask().answer and HOST in netguard._allowed_hosts
     finally:
         netguard.revoke((HOST,))
+
+
+def test_the_host_is_closed_also_when_nobody_can_say_who_else_needs_it(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pebbo.tools import mcp
+
+    def fails(_store: Store) -> None:
+        raise RuntimeError("synthetic")
+
+    home.turned_on()
+    monkeypatch.setattr(mcp, "wanted_public_hosts", fails)
+    assert home.ask().answer
+    assert HOST not in netguard._allowed_hosts and home.outcomes() == ["answered"]
 
 
 @pytest.mark.parametrize(

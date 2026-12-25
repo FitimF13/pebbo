@@ -113,6 +113,8 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
         providers: {
           turnedOn: providers.turnedOn,
           turnedOff: providers.turnedOff,
+          byItselfOn: providers.byItselfOn,
+          byItselfOff: providers.byItselfOff,
           withdrawn: providers.withdrawn,
           question: providers.removeQuestion,
           added: providers.added,

@@ -154,6 +154,17 @@ class Handoff:
     decided_at: float | None
 
 
+def known_by_handoffs(store: Store) -> tuple[list[str], list[str]]:
+    """The names of people and of other instances, and the texts of all handoffs, as stored here."""
+    db, lock = store.extension(SCHEMA)
+    with lock:
+        handoffs = db.execute("SELECT person_name, peer_name, content FROM handoffs").fetchall()
+        peers = db.execute("SELECT name FROM peers").fetchall()
+    names = [row["person_name"] for row in handoffs]
+    texts = [row[key] for row in handoffs for key in ("peer_name", "content")]
+    return names, [*texts, *(row["name"] for row in peers)]
+
+
 class PeerError(Exception):
     """Pairing or sending to another instance failed. The message is shown to the owner."""
 

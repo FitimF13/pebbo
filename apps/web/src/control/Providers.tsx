@@ -137,6 +137,18 @@ function ProviderEntry({ provider, people, run }: { provider: Provider; people: 
                   {t.providers.used(consent.used_today, consent.daily_limit)}
                   {consent.locked && <span className="entry-problem"> {t.providers.locked}</span>}
                 </span>
+                <Switch
+                  label={t.providers.byItself}
+                  item={`${person}, ${name}`}
+                  hint={t.providers.byItselfHint}
+                  checked={consent.by_itself}
+                  onChange={(byItself) =>
+                    void run(
+                      () => providersApi.letGoByItself(id, consent.person_id, byItself),
+                      byItself ? t.providers.byItselfOn(person) : t.providers.byItselfOff(person),
+                    )
+                  }
+                />
                 <ActionButton
                   label={t.providers.withdraw}
                   item={`${person}, ${name}`}
@@ -165,6 +177,7 @@ function Agreement({ provider, people, run, onDone }: { provider: Provider; peop
   const [personId, setPersonId] = useState(adults[0]?.id ?? 0);
   const [key, setKey] = useState('');
   const [limit, setLimit] = useState(String(DAILY_LIMIT));
+  const [byItself, setByItself] = useState(false);
   const contentId = useId();
   const dailyLimit = Number(limit);
   const person = ownerName(people, personId, t);
@@ -187,9 +200,15 @@ function Agreement({ provider, people, run, onDone }: { provider: Provider; peop
       </FormCard>
       {preview && (
         <div className="provider-preview">
-          <p>
-            {preview.reason === 'general' ? t.providers.goesOut : `${t.providers.staysHome} ${t.providers.reasons[preview.reason]}`}
-          </p>
+          <ul className="provider-ways" aria-label={t.providers.whatHappens}>
+            <li>
+              {t.providers.onRequest} <strong>{preview.on_request ? t.providers.goesOut : t.providers.staysHome}</strong>
+            </li>
+            <li>
+              {t.providers.unasked} <strong>{preview.by_itself ? t.providers.goesOut : t.providers.staysHome}</strong>
+            </li>
+          </ul>
+          {preview.reason !== 'general' && <p>{t.providers.reasons[preview.reason]}</p>}
           <p className="entry-meta" id={contentId}>
             {t.providers.contentFor(preview.url)}
           </p>
@@ -203,7 +222,10 @@ function Agreement({ provider, people, run, onDone }: { provider: Provider; peop
           submit={t.providers.agree}
           ready={personId !== 0 && key.trim() !== '' && Number.isInteger(dailyLimit) && dailyLimit >= 1 && dailyLimit <= MAX_DAILY_LIMIT}
           onSubmit={() =>
-            run(() => providersApi.agree(provider.id, personId, key.trim(), preview.seen, dailyLimit), t.providers.agreed(person))
+            run(
+              () => providersApi.agree(provider.id, personId, key.trim(), preview.seen, dailyLimit, byItself),
+              t.providers.agreed(person),
+            )
           }
           onDone={onDone}
           note={<p className="hint">{t.providers.agreeHint}</p>}
@@ -223,6 +245,7 @@ function Agreement({ provider, people, run, onDone }: { provider: Provider; peop
           <Field label={t.providers.limit}>
             <input type="number" value={limit} onChange={(event) => setLimit(event.target.value)} min={1} max={MAX_DAILY_LIMIT} />
           </Field>
+          <Switch label={t.providers.byItself} hint={t.providers.byItselfHint} checked={byItself} onChange={setByItself} />
         </FormCard>
       )}
     </>

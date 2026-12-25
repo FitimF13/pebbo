@@ -175,6 +175,7 @@ const KNOWN = new Map<string, Translation>([
   ),
   // Providers outside the home
   same('Diesen Anbieter gibt es nicht mehr.', 'This provider no longer exists.'),
+  same('Diese Person hat diesem Anbieter nicht zugestimmt.', 'This person has not agreed to this provider.'),
   same('Fragen von Kindern gehen nie an einen Anbieter.', 'Questions of children never go to a provider.'),
   same(
     'Sieh dir zuerst an, was dieser Anbieter bekäme. Die Vorschau gilt nicht mehr.',

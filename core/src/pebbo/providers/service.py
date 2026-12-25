@@ -2,8 +2,9 @@
 
 :meth:`Providers.ask` is called for an answer to a recognised person, before the model at home gets
 the question. It answers only if everything holds: the person agreed to a provider that is on, their
-limit of the day is not reached, and the question is a hard one with nothing private in it. In every
-other case, and whenever anything goes wrong, it says nothing and the model at home answers.
+limit of the day is not reached, they ask for a provider in this very sentence, and nothing private is
+in it. Whoever turned on the second switch does not have to ask for it when the question is a hard one.
+In every other case, and whenever anything goes wrong, the model at home answers.
 
 Choosing tools, memory, reminders, summaries, voices and devices never come here. The runtime network
 guard lets a provider's host through only while a question is on its way to it.
@@ -19,24 +20,27 @@ import ssl
 import threading
 import time
 import weakref
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import time as day_time
+from typing import Protocol
 
 from loguru import logger
 
 from pebbo import clock, netguard
-from pebbo.instances.peers import SCHEMA as HANDOFFS
 from pebbo.providers import wire
-from pebbo.providers.privacy import Judgement, judge, wording
+from pebbo.providers.foreign import usable
+from pebbo.providers.privacy import Judgement, asked_outside, judge, wording
 from pebbo.providers.storage import FAILED, Consent, Outcome, Provider, ProviderBook
 from pebbo.store import Person, Store
 
 # The model at home still has to answer after this, while the person waits.
 TIMEOUT_SECONDS = 12.0
 # Said after the answer from home when a provider was asked and did not do its part.
-NOT_ANSWERED = "Der Anbieter ausser Haus hat nicht geantwortet, das ist meine eigene Antwort."
+NOT_ANSWERED = "Der Anbieter ausser Haus hat keine brauchbare Antwort gegeben, das ist meine eigene."
+# Said after the answer from home when the person asked for a provider and nothing was sent.
+STAYED = "Diese Frage habe ich zu Hause behalten."
 
 
 @dataclass(frozen=True)
@@ -50,11 +54,22 @@ class Outside:
 AT_HOME = Outside()
 
 
+class HomeDevices(Protocol):
+    """Knows the home, such as :class:`pebbo.tools.mcp.McpTools`."""
+
+    async def everything_at_home(self) -> list[str] | None:
+        """The names of all devices, rooms and integrations, or None without a current list."""
+
+
 @dataclass(frozen=True)
 class Preview:
     """What a question would look like on its way out. Nothing was sent to make it."""
 
     judgement: Judgement
+    # Whether it would go if the person asks for a provider in the sentence, and without that if they
+    # turned on the second switch.
+    on_request: bool
+    by_itself: bool
     url: str
     # The content of the request, exactly as it would be sent.
     content: str
@@ -66,6 +81,13 @@ def seen(provider: Provider) -> str:
     """Changes with everything about a request that the question itself does not decide."""
     shown = [provider.id, provider.url, wire.content(provider, "").decode("utf-8")]
     return hashlib.sha256(json.dumps(shown).encode("utf-8")).hexdigest()
+
+
+def may_go(judgement: Judgement, *, on_request: bool) -> bool:
+    """Whether a question may leave: a hard one, or on request anything not private with a meaning."""
+    if on_request:
+        return judgement.kind != "private" and judgement.reason != "vague"
+    return judgement.kind == "hard"
 
 
 def start_of_day() -> float:
@@ -85,8 +107,8 @@ class Providers:
     ) -> None:
         self.store = store
         self.book = ProviderBook(store)
-        # Only read here, to know what is written in the handoffs.
-        self._handoffs = store.extension(HANDOFFS)
+        # Where the names of the home's devices come from.
+        self.home: HomeDevices | None = None
         self._resolve = resolve
         self._tls = tls
         self._timeout = timeout
@@ -98,72 +120,99 @@ class Providers:
     # Asking ------------------------------------------------------------------
 
     async def ask(
-        self,
-        person: Person | None,
-        text: str,
-        *,
-        known: Iterable[str] = (),
-        allowed: Callable[[], bool] = lambda: True,
+        self, person: Person | None, text: str, *, allowed: Callable[[], bool] = lambda: True
     ) -> Outside:
         """Ask a provider, if this question of this person may leave the home.
 
-        ``person`` is who surely asked, None for a guest or an unclear voice. ``known`` is what the
-        integrations said about the home for this turn. ``allowed`` is asked in other threads, right
-        before anything is sent and before an answer is used.
+        ``person`` is who surely asked, None for a guest or an unclear voice. ``allowed`` is asked in
+        other threads, right before anything is sent and before an answer is used.
         """
         if person is None:
             return AT_HOME
+        # Only for someone who agreed: nobody else hears a word about providers.
+        stays = AT_HOME
         try:
-            asked = self._begin(person.id, text, known, allowed)
+            question = asked_outside(text)
+            consent = self._consent(person.id, by_itself=question is None)
+            if consent is None:
+                return AT_HOME
+            if question is not None:
+                stays = Outside(note=STAYED)
+            judgement = await self.judge(question or text)
+            if not may_go(judgement, on_request=question is not None):
+                return stays
+            asked = self._begin(consent, question or wording(text), question is None, allowed)
         except Exception as error:  # Whatever goes wrong, the question stays at home.
             logger.warning("Could not check whether a question may leave: {}", type(error).__name__)
-            return AT_HOME
+            return stays
         if asked is None:
-            return AT_HOME
+            return stays
         try:
             return await self._ask(asked)
         except Exception as error:
             logger.warning("Asking the provider failed: {}", type(error).__name__)
             return AT_HOME
 
-    def judge(self, text: str, known: Iterable[str] = ()) -> Judgement:
-        """What kind of question this is, with everything Pebbo keeps about the household."""
+    async def judge(self, text: str) -> Judgement:
+        """What kind of question this is, with everything Pebbo keeps about the household and the home."""
+        judgement = self._judge(text, ())
+        if judgement.kind == "private":
+            return judgement  # Without waiting for the devices.
+        devices = await self._devices()
+        return Judgement("private", "devices") if devices is None else self._judge(text, devices)
+
+    async def _devices(self) -> list[str] | None:
+        """All devices of the home, also those this person may not see. None if they are not known."""
+        if self.home is not None:
+            return await self.home.everything_at_home()
+        return None if any(server.enabled for server in self.store.mcp_servers()) else []
+
+    def _judge(self, text: str, devices: Sequence[str]) -> Judgement:
         from pebbo.calendars.storage import calendar_book
+        from pebbo.instances.peers import known_by_handoffs
+        from pebbo.models_router import SCHEMA as COMPUTERS
         from pebbo.routines.storage import routine_book
 
-        entries = [memory.text for memory in self.store.all_memories()]
-        entries += [reminder.text for reminder in self.store.reminders(pending_only=False)]
-        entries += [event.title for event in calendar_book(self.store).events()]
-        entries += [source.name for source in calendar_book(self.store).sources()]
+        store = self.store
+        names = [person.name for person in store.people()]
+        names += [claim.claimed_name for claim in store.voice_claims()]
+        entries = [memory.text for memory in store.all_memories()]
+        entries += [reminder.text for reminder in store.reminders(pending_only=False)]
+        entries += [event.title for event in calendar_book(store).events()]
+        entries += [source.name for source in calendar_book(store).sources()]
         entries += [
-            part for routine in routine_book(self.store).routines() for part in (routine.name, routine.text)
+            part for routine in routine_book(store).routines() for part in (routine.name, routine.text)
         ]
-        entries += [device.name for device in self.store.devices()]
-        names = [person.name for person in self.store.people()]
-        db, lock = self._handoffs
+        entries += [device.name for device in store.devices()]
+        entries += [phone.name for phone in store.phones()]
+        entries += [server.name for server in store.mcp_servers()]
+        db, lock = store.extension(COMPUTERS)
         with lock:
-            for name, content in db.execute("SELECT person_name, content FROM handoffs").fetchall():
-                names.append(name)
-                entries.append(content)
-        return judge(text, names, [*entries, *known])
+            entries += [row["name"] for row in db.execute("SELECT name FROM compute_devices").fetchall()]
+        people, texts = known_by_handoffs(store)
+        return judge(text, [*names, *people], [*entries, *texts, *devices])
+
+    def _consent(self, person_id: int, *, by_itself: bool) -> Consent | None:
+        """The person's first consent that holds for a question they asked to send, or for any."""
+        consents = self.book.consents(person_id)
+        return next((c for c in consents if c.key and self.book.stands(c.mark, by_itself)), None)
 
     def _begin(
-        self, person_id: int, text: str, known: Iterable[str], allowed: Callable[[], bool]
+        self, consent: Consent, question: str, by_itself: bool, allowed: Callable[[], bool]
     ) -> _Asked | None:
-        """Check everything and note the request. None if the question stays at home."""
-        consent = next((c for c in self.book.consents(person_id) if c.key and self.book.stands(c.mark)), None)
-        if consent is None or self.judge(text, known).kind != "hard":
-            return None
+        """Note the request. None if the consent has ended or the limit of the day is reached."""
         with self._lock:
             # Under the lock a withdrawal takes as well, so it either comes first or finds the call.
-            number = self.book.begin(consent, start_of_day())
+            number = self.book.begin(consent, start_of_day(), by_itself)
             if number is None:
                 return None
 
             def may_go() -> bool:
-                return allowed() and self.book.stands(consent.mark)
+                return allowed() and self.book.stands(consent.mark, by_itself)
 
-            asked = _Asked(consent, number, wire.Call(consent.provider, consent.key, wording(text), may_go))
+            asked = _Asked(
+                consent, number, by_itself, wire.Call(consent.provider, consent.key, question, may_go)
+            )
             self._calls[asked] = None
             self._hosts.add(consent.provider.host)
             netguard.allow((consent.provider.host,))
@@ -197,6 +246,8 @@ class Providers:
                 outcome = "timeout"
             else:
                 answer, outcome, status = _result(work)
+                if outcome == "answered" and not (answer := usable(answer)):
+                    outcome = "empty"
         finally:
             # Also when the person interrupts and this is cancelled.
             stop()
@@ -207,44 +258,62 @@ class Providers:
 
     def _end(self, asked: _Asked, seconds: float, outcome: Outcome, status: int | None) -> None:
         asked.call.stop()
-        with self._lock:
-            self._calls.pop(asked, None)
-            if not self._calls:
-                hosts, self._hosts = self._hosts - self._hosts_of_others(), set()
-                if hosts:
-                    netguard.revoke(hosts)
-        self.book.finish(asked.number, seconds, outcome, status)
+        try:
+            with self._lock:
+                self._calls.pop(asked, None)
+                if not self._calls:
+                    hosts, self._hosts = self._hosts - self._hosts_of_others(), set()
+                    if hosts:
+                        netguard.revoke(hosts)
+        finally:
+            self.book.finish(asked.number, seconds, outcome, status)
         logger.info("Asked the provider at {}: {} after {:.1f} s", asked.call.provider.host, outcome, seconds)
 
     def _hosts_of_others(self) -> set[str]:
-        """Hosts the owner allowed for a calendar or an integration, which stay allowed."""
+        """Hosts the owner allowed for a calendar or an integration, which stay allowed.
+
+        Empty if that cannot be found out. Then the host is closed for them as well, until they are
+        changed or Pebbo starts again.
+        """
         from pebbo.calendars.storage import calendar_book
         from pebbo.calendars.sync import allowed_hosts
-        from pebbo.tools.mcp import beyond_assist, public_host
+        from pebbo.tools.mcp import wanted_public_hosts
 
-        servers = {
-            host
-            for server in self.store.mcp_servers()
-            if (host := public_host(server)) and not beyond_assist(self.store, server)
-        }
-        return servers | allowed_hosts(calendar_book(self.store))
+        try:
+            return wanted_public_hosts(self.store) | allowed_hosts(calendar_book(self.store))
+        except Exception as error:
+            logger.warning("Could not read who else needs the host: {}", type(error).__name__)
+            return set()
 
     # Changing ----------------------------------------------------------------
 
-    def preview(self, provider: Provider, text: str) -> Preview:
-        """What would leave the home for this question. Contacts nobody."""
+    async def preview(self, provider: Provider, text: str) -> Preview:
+        """What would leave the home for this question. Contacts no provider."""
+        question = asked_outside(text) or wording(text)
+        judgement = await self.judge(question)
         return Preview(
-            judgement=self.judge(text),
+            judgement=judgement,
+            on_request=may_go(judgement, on_request=True),
+            by_itself=may_go(judgement, on_request=False),
             url=provider.url,
-            content=wire.content(provider, wording(text)).decode("utf-8"),
+            content=wire.content(provider, question).decode("utf-8"),
             seen=seen(provider),
         )
 
-    def agree(self, provider: Provider, person_id: int, key: str, daily_limit: int) -> None:
+    def agree(
+        self, provider: Provider, person_id: int, key: str, daily_limit: int, by_itself: bool = False
+    ) -> None:
         """Store a person's consent, see :meth:`ProviderBook.agree`. Ends what runs under an earlier one."""
         with self._lock:
-            self.book.agree(provider, person_id, key, daily_limit)
+            self.book.agree(provider, person_id, key, daily_limit, by_itself)
         self.stop_ended()
+
+    def let_go_by_itself(self, provider_id: int, person_id: int, by_itself: bool) -> bool:
+        """Turn the second switch of a consent on or off. Off cuts off a question that went by itself."""
+        with self._lock:
+            found = self.book.let_go_by_itself(provider_id, person_id, by_itself)
+        self.stop_ended()
+        return found
 
     def withdraw(self, provider_id: int, person_id: int) -> bool:
         """Take a consent back and delete its key. A question under way is cut off."""
@@ -267,7 +336,9 @@ class Providers:
     def stop_ended(self) -> None:
         """Cut off every question whose consent does not hold any more, for example with its person."""
         with self._lock:
-            ended = [asked for asked in self._calls if not self.book.stands(asked.consent.mark)]
+            ended = [
+                asked for asked in self._calls if not self.book.stands(asked.consent.mark, asked.by_itself)
+            ]
         for asked in ended:
             asked.stop()
 
@@ -278,6 +349,8 @@ class _Asked:
 
     consent: Consent
     number: int
+    # Nobody asked for a provider in that sentence.
+    by_itself: bool
     call: wire.Call
     on_stop: Callable[[], object] = lambda: None
 

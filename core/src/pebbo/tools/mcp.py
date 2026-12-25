@@ -709,6 +709,15 @@ def allowed_host(server: McpServer) -> str | None:
     return host_name(urlsplit(server.url.strip()).hostname or "") or None
 
 
+def wanted_public_hosts(store: Store) -> set[str]:
+    """Every public host the network guard lets through because the owner allowed it for a server."""
+    return {
+        host
+        for server in store.mcp_servers()
+        if (host := public_host(server)) and not beyond_assist(store, server)
+    }
+
+
 # Asked before a tool call leaves in the session that is being opened, see ``McpTools.call``.
 _MAY_SEND: ContextVar[Callable[[], bool] | None] = ContextVar("may_send", default=None)
 
@@ -941,11 +950,7 @@ class McpTools:
 
     def _sync_public_hosts(self) -> None:
         """Let exactly the public hosts the owner allowed through the network guard."""
-        wanted = {
-            host
-            for server in self._store.mcp_servers()
-            if (host := public_host(server)) and not beyond_assist(self._store, server)
-        }
+        wanted = wanted_public_hosts(self._store)
         added, removed = wanted - self._public_hosts, self._public_hosts - wanted
         if added:
             netguard.allow(added)
@@ -1120,3 +1125,35 @@ class McpTools:
             if not live.task.done():
                 return None
         return live.overview if time.monotonic() - live.fetched_at < LIVE_SECONDS else None
+
+    async def everything_at_home(self) -> list[str] | None:
+        """The names of all integrations, devices and rooms, whoever may see them. Never raises.
+
+        Not for a model, but to check that a question names none of them (``pebbo.providers``). ``None``
+        if a list is missing or not current: an integration that is switched on is not connected, or its
+        devices could not be read within the last ``LIVE_SECONDS``.
+        """
+        servers = [server for server in self._store.mcp_servers() if server.enabled]
+        found = await asyncio.gather(*(self._everything_on(server) for server in servers))
+        lists = [names for names in found if names is not None]
+        return [name for names in lists for name in names] if len(lists) == len(servers) else None
+
+    async def _everything_on(self, server: McpServer) -> list[str] | None:
+        live = self._live.get(server.id)
+        if self.status(server.id).state != "connected":
+            return None
+        if live is None:
+            # An integration without devices, such as a list of recipes. The home itself has some.
+            return None if is_home(self._store, server) else [server.name]
+        if live.task is not None and not live.task.done():
+            await asyncio.wait({live.task}, timeout=CALL_TIMEOUT + 1)
+        if time.monotonic() - live.fetched_at >= LIVE_SECONDS:
+            if live.task is None or live.task.done():
+                live.task = asyncio.create_task(self._fetch_live(server.id, live))
+            await asyncio.wait({live.task}, timeout=CALL_TIMEOUT + 1)
+        devices = live.overview
+        if devices is None or time.monotonic() - live.fetched_at >= LIVE_SECONDS:
+            return None
+        if not devices and live.text:
+            return None  # The server answered with something Pebbo cannot read as a list of devices.
+        return [server.name, *(device.get(key, "") for device in devices for key in ("names", "areas"))]

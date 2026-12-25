@@ -145,6 +145,7 @@ def create_app(
         if chat is None:
             chat = TextChat(store, current_model(voice), registry=registry)
         providers = providers_for(store)
+        providers.home = integrations
         text_chat = chat
 
         def person_removed() -> None:

@@ -15,6 +15,7 @@ from pebbo.vault import NOT_STORED, VaultError
 
 NO_PROVIDER = "Diesen Anbieter gibt es nicht mehr."
 NO_PERSON = "Diese Person gibt es nicht."
+NO_CONSENT = "Diese Person hat diesem Anbieter nicht zugestimmt."
 NOT_FOR_CHILDREN = "Fragen von Kindern gehen nie an einen Anbieter."
 NOT_SEEN = "Sieh dir zuerst an, was dieser Anbieter bekäme. Die Vorschau gilt nicht mehr."
 
@@ -35,6 +36,8 @@ class ConsentOut(BaseModel):
     person_id: int
     agreed_at: float
     daily_limit: int
+    # Whether hard questions also go when the person does not ask for it in the sentence.
+    by_itself: bool
     used_today: int
     # The key cannot be read, so nothing is asked for this person.
     locked: bool
@@ -71,6 +74,9 @@ class PreviewOut(BaseModel):
     # What Pebbo would do with this question. The content is shown in every case.
     kind: Kind
     reason: Reason
+    # Whether it goes if the person asks for it in the sentence, and with the second switch without that.
+    on_request: bool
+    by_itself: bool
     url: str
     content: str
     seen: str
@@ -82,6 +88,12 @@ class ConsentIn(BaseModel):
     # From the preview, so the consent is for what was shown.
     seen: str = Field(max_length=100)
     daily_limit: int = Field(default=DAILY_LIMIT, ge=1, le=MAX_DAILY_LIMIT)
+    # Off unless the person turns it on themselves.
+    by_itself: bool = False
+
+
+class ConsentPatch(BaseModel):
+    by_itself: bool
 
 
 def _request(request: Request | None) -> RequestOut | None:
@@ -121,6 +133,7 @@ def provider_router(providers: Providers) -> APIRouter:
                     person_id=consent.person_id,
                     agreed_at=consent.agreed_at,
                     daily_limit=consent.daily_limit,
+                    by_itself=consent.by_itself,
                     used_today=book.used(consent.person_id, today),
                     locked=not consent.key,
                 )
@@ -159,12 +172,17 @@ def provider_router(providers: Providers) -> APIRouter:
             raise HTTPException(404, NO_PROVIDER)
 
     @router.post("/{provider_id}/preview")
-    def preview(provider_id: _Id, body: PreviewIn) -> PreviewOut:
-        """Exactly what the provider would get for a question. Sends nothing."""
-        shown = providers.preview(require(provider_id), body.question)
+    async def preview(provider_id: _Id, body: PreviewIn) -> PreviewOut:
+        """Exactly what the provider would get for a question. Sends nothing to it.
+
+        The devices are read from the integrations at home if the last reading is too old.
+        """
+        shown = await providers.preview(require(provider_id), body.question)
         return PreviewOut(
             kind=shown.judgement.kind,
             reason=shown.judgement.reason,
+            on_request=shown.on_request,
+            by_itself=shown.by_itself,
             url=shown.url,
             content=shown.content,
             seen=shown.seen,
@@ -181,13 +199,21 @@ def provider_router(providers: Providers) -> APIRouter:
         if body.seen != seen(provider):
             raise HTTPException(409, NOT_SEEN)
         try:
-            providers.agree(provider, person_id, body.key.get_secret_value(), body.daily_limit)
+            key = body.key.get_secret_value()
+            providers.agree(provider, person_id, key, body.daily_limit, body.by_itself)
         except ValueError as error:
             raise HTTPException(400, str(error)) from None
         except LookupError:
             raise HTTPException(409, NOT_SEEN) from None
         except VaultError:
             raise HTTPException(409, NOT_STORED) from None
+        return out(require(provider_id))
+
+    @router.patch("/{provider_id}/people/{person_id}")
+    def let_go_by_itself(provider_id: _Id, person_id: _Id, body: ConsentPatch) -> ProviderOut:
+        """The second switch of a consent. Counts at once, also for a question under way."""
+        if not providers.let_go_by_itself(provider_id, person_id, body.by_itself):
+            raise HTTPException(404, NO_CONSENT)
         return out(require(provider_id))
 
     @router.delete("/{provider_id}/people/{person_id}", status_code=204)

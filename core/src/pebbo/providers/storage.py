@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS provider_consents (
     mark TEXT NOT NULL,
     daily_limit INTEGER NOT NULL,
     agreed_at REAL NOT NULL,
+    -- Whether hard questions may also go without being asked to.
+    by_itself INTEGER NOT NULL DEFAULT 0,
     UNIQUE (provider_id, person_id)
 );
 CREATE TABLE IF NOT EXISTS provider_requests (
@@ -103,6 +105,8 @@ class Consent:
     mark: str
     daily_limit: int
     agreed_at: float
+    # Whether hard questions may also go when the person did not ask for it in that sentence.
+    by_itself: bool
     # Empty if it cannot be read, for example because the instance's key is missing.
     key: str = field(repr=False)
 
@@ -151,6 +155,7 @@ class ProviderBook:
     def __init__(self, store: Store) -> None:
         self._db, self._lock = store.extension(SCHEMA)
         self._vault = store.vault
+        self._prune()
 
     # Providers -------------------------------------------------------------
 
@@ -185,7 +190,9 @@ class ProviderBook:
 
     # Consents --------------------------------------------------------------
 
-    def agree(self, provider: Provider, person_id: int, key: str, daily_limit: int) -> None:
+    def agree(
+        self, provider: Provider, person_id: int, key: str, daily_limit: int, by_itself: bool = False
+    ) -> None:
         """Store a person's consent with their own key. An earlier one of theirs ends.
 
         Raises:
@@ -212,9 +219,29 @@ class ProviderBook:
                 (provider.id, person_id),
             )
             self._db.execute(
-                "INSERT INTO provider_consents (provider_id, person_id, key, mark, daily_limit, agreed_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (provider.id, person_id, seal(key), secrets.token_hex(16), daily_limit, time.time()),
+                "INSERT INTO provider_consents "
+                "(provider_id, person_id, key, mark, daily_limit, agreed_at, by_itself) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    provider.id,
+                    person_id,
+                    seal(key),
+                    secrets.token_hex(16),
+                    daily_limit,
+                    time.time(),
+                    int(by_itself),
+                ),
+            )
+
+    def let_go_by_itself(self, provider_id: int, person_id: int, by_itself: bool) -> bool:
+        """Change only whether hard questions go without being asked to. False without a consent."""
+        with self._lock, self._db:
+            return (
+                self._db.execute(
+                    "UPDATE provider_consents SET by_itself = ? WHERE provider_id = ? AND person_id = ?",
+                    (int(by_itself), provider_id, person_id),
+                ).rowcount
+                > 0
             )
 
     def withdraw(self, provider_id: int, person_id: int) -> bool:
@@ -231,7 +258,7 @@ class ProviderBook:
         """Every consent, or those of one person, in the order of the providers."""
         with self._lock:
             rows = self._db.execute(
-                "SELECT p.*, c.person_id, c.key, c.mark, c.daily_limit, c.agreed_at "
+                "SELECT p.*, c.person_id, c.key, c.mark, c.daily_limit, c.agreed_at, c.by_itself "
                 "FROM provider_consents c JOIN providers p ON p.id = c.provider_id "
                 "WHERE ? IS NULL OR c.person_id = ? ORDER BY p.id, c.person_id",
                 (person_id, person_id),
@@ -243,27 +270,32 @@ class ProviderBook:
                 mark=row["mark"],
                 daily_limit=row["daily_limit"],
                 agreed_at=row["agreed_at"],
+                by_itself=bool(row["by_itself"]),
                 key=self._vault.read(row["key"])[0],
             )
             for row in rows
         ]
 
-    def stands(self, mark: str) -> bool:
-        """Whether exactly this consent still holds: not withdrawn, provider on, no child."""
-        with self._lock:
-            return self._stands(mark)
+    def stands(self, mark: str, by_itself: bool) -> bool:
+        """Whether exactly this consent still holds: not withdrawn, provider on, no child.
 
-    def _stands(self, mark: str) -> bool:
+        ``by_itself`` is for a question that nobody asked to send, which needs the second switch too.
+        """
+        with self._lock:
+            return self._stands(mark, by_itself)
+
+    def _stands(self, mark: str, by_itself: bool) -> bool:
         found = self._db.execute(
             "SELECT 1 FROM provider_consents c JOIN providers p ON p.id = c.provider_id "
-            "JOIN people q ON q.id = c.person_id WHERE c.mark = ? AND p.enabled = 1 AND q.role <> 'child'",
-            (mark,),
+            "JOIN people q ON q.id = c.person_id WHERE c.mark = ? AND p.enabled = 1 AND q.role <> 'child' "
+            "AND (c.by_itself = 1 OR ? = 0)",
+            (mark, int(by_itself)),
         )
         return found.fetchone() is not None
 
     # Requests --------------------------------------------------------------
 
-    def begin(self, consent: Consent, since: float) -> int | None:
+    def begin(self, consent: Consent, since: float, by_itself: bool = False) -> int | None:
         """Note a request before it goes out. Returns its number, or None if it must not go out.
 
         ``since`` is the start of the day. Every request counts towards the limit of the day,
@@ -271,17 +303,25 @@ class ProviderBook:
         """
         now = time.time()
         with self._lock, self._db:
-            if not self._stands(consent.mark):
+            if not self._stands(consent.mark, by_itself):
                 return None
             if self._count(consent.person_id, since) >= consent.daily_limit:
                 return None
-            self._db.execute("DELETE FROM provider_requests WHERE at < ?", (now - LOG_SECONDS,))
+            self._delete_old(now)
             cursor = self._db.execute(
                 "INSERT INTO provider_requests (provider_id, person_id, host, at, outcome) "
                 "VALUES (?, ?, ?, ?, 'open')",
                 (consent.provider.id, consent.person_id, consent.provider.host, now),
             )
         return int(cursor.lastrowid or 0)
+
+    def _prune(self) -> None:
+        """Delete old lines also when nothing goes out any more: at the start and whenever they are read."""
+        with self._lock, self._db:
+            self._delete_old(time.time())
+
+    def _delete_old(self, now: float) -> None:
+        self._db.execute("DELETE FROM provider_requests WHERE at < ?", (now - LOG_SECONDS,))
 
     def finish(self, request_id: int, seconds: float, outcome: Outcome, status: int | None = None) -> None:
         with self._lock, self._db:
@@ -302,6 +342,7 @@ class ProviderBook:
 
     def requests(self, limit: int = 50) -> list[Request]:
         """The latest requests, newest first."""
+        self._prune()
         with self._lock:
             rows = self._db.execute(
                 "SELECT * FROM provider_requests ORDER BY id DESC LIMIT ?", (limit,)
@@ -310,6 +351,7 @@ class ProviderBook:
 
     def last(self, provider_id: int, outcomes: tuple[Outcome, ...]) -> Request | None:
         """The provider's latest request that ended in one of these ways."""
+        self._prune()
         places = ", ".join("?" for _ in outcomes)
         with self._lock:
             row = self._db.execute(

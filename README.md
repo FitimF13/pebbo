@@ -44,7 +44,7 @@ Pebbo holds natural spoken conversations in German on a PC or in its own body, r
 | [Push gateway](docs/push-gateway.md) | The separate gateway for encrypted notifications, so far checked against stand-in providers only |
 | [Office](docs/office.md) | A second instance with approved handoffs |
 | [Compute devices](docs/compute.md) | Where the language model runs and the fallback |
-| [Outside providers](docs/providers.md) | Optional, off by default: a hard question to a model on the internet, what goes out and what to check first |
+| [Outside providers](docs/providers.md) | Optional, off by default: a question to a model on the internet when a person asks for it, what goes out and what to check first |
 | [Release notes](docs/release-notes.md) | What each release contains |
 
 ## Contributing

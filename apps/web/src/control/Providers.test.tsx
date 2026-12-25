@@ -24,13 +24,15 @@ const provider: Provider = {
 const agreed: Provider = {
   ...provider,
   enabled: true,
-  consents: [{ person_id: 3, agreed_at: 1_766_000_000, daily_limit: 10, used_today: 4, locked: false }],
+  consents: [{ person_id: 3, agreed_at: 1_766_000_000, daily_limit: 10, by_itself: false, used_today: 4, locked: false }],
   last_answer: { person_id: 3, host: 'provider.example', at: 1_766_000_100, seconds: 1.44, outcome: 'answered', status: 200 },
   last_error: { person_id: 3, host: 'provider.example', at: 1_766_000_200, seconds: 0.2, outcome: 'refused', status: 401 },
 };
 const preview: Preview = {
   kind: 'hard',
   reason: 'general',
+  on_request: true,
+  by_itself: true,
   url: 'https://provider.example/v1/chat/completions',
   content: '{"model": "large"}',
   seen: 'shown-1',
@@ -63,10 +65,14 @@ test('consent comes only after the preview of what would go out, and never from 
   expect(screen.queryByLabelText('Own key (API key)')).toBeNull();
   fireEvent.click(button('Show preview'));
 
-  expect(await screen.findByText('This question could go out.')).toBeDefined();
+  const ways = await screen.findByRole('list', { name: 'What would happen with this question' });
+  expect(within(ways).getAllByRole('listitem').map((way) => way.textContent)).toEqual([
+    'With “Ask outside” in front: It would go out.',
+    'By itself, if that is turned on: It would go out.',
+  ]);
   expect(screen.getByText('{"model": "large"}')).toBeDefined();
   expect(screen.getByText('Exactly this would go to https://provider.example/v1/chat/completions:')).toBeDefined();
-  await core.received('POST', '/providers/4/preview', { question: 'Why is the sky blue during the day and red in the evening?' });
+  await core.received('POST', '/providers/4/preview', { question: 'Ask outside why the sky is blue during the day and red in the evening' });
 
   const person = screen.getByLabelText('For') as HTMLSelectElement;
   expect(within(person).getAllByRole('option').map((option) => option.textContent)).toEqual(['Alex', 'Robin']);
@@ -80,22 +86,29 @@ test('consent comes only after the preview of what would go out, and never from 
     expect(button('Agree').disabled, outside).toBe(true);
   }
   fireEvent.change(screen.getByLabelText('Questions per day'), { target: { value: '5' } });
+  // Off unless the person turns it on, with a clear word about what Pebbo cannot do.
+  const byItself = screen.getByRole('switch', { name: /^Hard questions also by itself/ }) as HTMLInputElement;
+  expect(byItself.checked).toBe(false);
+  expect(screen.getByText(/^Pebbo does not recognise everything private\./)).toBeDefined();
   fireEvent.click(button('Agree'));
 
-  await core.received('PUT', '/providers/4/people/3', { key: 'synthetic-key', seen: 'shown-1', daily_limit: 5 });
+  const consent = { key: 'synthetic-key', seen: 'shown-1', daily_limit: 5, by_itself: false };
+  await core.received('PUT', '/providers/4/people/3', consent);
   expect(await screen.findByText('The consent has been saved: Robin.')).toBeDefined();
   // The form goes, and the key with it.
   await waitFor(() => expect(screen.queryByLabelText('Own key (API key)')).toBeNull());
 });
 
 test('says why a question would stay at home', async () => {
-  mockCore({ '/providers': [provider], 'POST /providers/4/preview': { ...preview, kind: 'private', reason: 'name' } });
+  const stays = { ...preview, kind: 'private', reason: 'name', on_request: false, by_itself: false };
+  mockCore({ '/providers': [provider], 'POST /providers/4/preview': stays });
   renderPanel(<Providers people={people} />);
 
   await screen.findByText('Ausgeschaltet');
   press('Einwilligung geben: Beispiel');
   fireEvent.click(button('Vorschau zeigen'));
-  expect(await screen.findByText('Diese Frage bliebe zu Hause. Sie enthält den Namen einer Person aus deinem Haushalt.')).toBeDefined();
+  expect(await screen.findByText('Sie enthält einen Namen oder etwas, das wie einer aussieht.')).toBeDefined();
+  expect(screen.getAllByText('Sie bliebe zu Hause.')).toHaveLength(2);
 });
 
 test('a refused consent says why and keeps what was typed', async () => {
@@ -131,6 +144,21 @@ test('shows destination, use, the last answer and error, and withdraws at once',
   await core.received('DELETE', '/providers/4/people/3');
   expect(await screen.findByText('The consent has been withdrawn: Robin.')).toBeDefined();
   expect(await screen.findByText('Nobody has agreed yet. Nothing goes out.')).toBeDefined();
+});
+
+test('hard questions go by themselves only after a second switch', async () => {
+  const core = mockCore({ '/providers': [agreed] });
+  renderPanel(<Providers people={people} />, 'en');
+
+  const byItself = (await screen.findByRole('switch', { name: 'Hard questions also by itself: Robin, Beispiel' })) as HTMLInputElement;
+  expect(byItself.checked).toBe(false);
+  core.answers['/providers'] = [{ ...agreed, consents: [{ ...agreed.consents[0], by_itself: true }] }];
+  fireEvent.click(byItself);
+  await core.received('PATCH', '/providers/4/people/3', { by_itself: true });
+  expect(await screen.findByText('Hard questions now also go out by themselves: Robin.')).toBeDefined();
+  await waitFor(() => expect(byItself.checked).toBe(true));
+  fireEvent.click(byItself);
+  await core.received('PATCH', '/providers/4/people/3', { by_itself: false });
 });
 
 test('turns a provider off and removes it after a question', async () => {

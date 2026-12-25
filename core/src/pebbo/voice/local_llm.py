@@ -19,6 +19,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.services.ollama.llm import OLLamaLLMService
 
 from pebbo.local_http import local_addresses, server_url
+from pebbo.providers.service import AT_HOME, Outside
 
 # Like the client Pipecat would create: connections stay open, so an answer starts quickly.
 _LIMITS = httpx2.Limits(max_connections=1000, max_keepalive_connections=100, keepalive_expiry=None)
@@ -71,22 +72,28 @@ class LocalOllamaLLMService(OLLamaLLMService):
     """Pipecat's Ollama service with Pebbo's HTTP client instead of the OpenAI client's own.
 
     ``outside`` is asked before the model gets the context, and its answer, if there is one, is said
-    instead (see ``pebbo.providers``). It returns an empty text for everything that stays at home.
+    instead (see ``pebbo.providers``). Otherwise its note, if there is one, is said after the model's.
     """
 
     def __init__(
-        self, *, base_url: str, outside: Callable[[LLMContext], Awaitable[str]] | None = None, **kwargs: Any
+        self,
+        *,
+        base_url: str,
+        outside: Callable[[LLMContext], Awaitable[Outside]] | None = None,
+        **kwargs: Any,
     ) -> None:
         server_url(base_url)  # Refuses credentials before a library can repeat them in a log.
         super().__init__(base_url=base_url, **kwargs)
         self._outside = outside
 
     async def _process_context(self, context: LLMContext) -> None:
-        answer = await self._outside(context) if self._outside is not None else ""
-        if answer:
-            await self._push_llm_text(answer)
+        asked = await self._outside(context) if self._outside is not None else AT_HOME
+        if asked.answer:
+            await self._push_llm_text(asked.answer)
             return
         await super()._process_context(context)
+        if asked.note:
+            await self._push_llm_text(f" {asked.note}")
 
     # Pipecat's Ollama service declares it this way, its base class with more named arguments.
     def create_client(self, base_url: Any = None, **kwargs: Any) -> AsyncOpenAI:  # type: ignore[override]

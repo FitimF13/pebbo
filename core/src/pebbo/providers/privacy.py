@@ -1,9 +1,10 @@
 """Whether a question may leave the home: easy (local), hard, or private.
 
-Only a "hard" question may go to a provider. That needs a clear sign that it asks for general
-knowledge or an explanation, and no sign at all of anything private. The rules are plain word lists
-and patterns, so they can be read and tested, and no model decides about it. They are meant to keep
-too much at home rather than too little. What they cannot know is listed in ``docs/providers.md``.
+Nothing private ever goes to a provider. Of the rest, a question goes if the person asks for it in the
+same sentence (:func:`asked_outside`), and a "hard" one also by itself if they allowed that. The rules
+are plain word lists and patterns, so they can be read and tested, and no model decides about it. They
+are meant to keep too much at home rather than too little, and still cannot recognise everything
+private. What they cannot know is listed in ``docs/providers.md``.
 """
 
 from __future__ import annotations
@@ -20,7 +21,19 @@ from pebbo.voice.wake import GREETINGS, is_name, only_a_call
 
 Kind = Literal["local", "hard", "private"]
 # Why a question gets its kind. The control centre has a text for each.
-Reason = Literal["general", "everyday", "length", "contact", "personal", "topic", "name", "stored"]
+Reason = Literal[
+    "general",
+    "everyday",
+    "vague",  # Nothing that could be answered without the conversation.
+    "length",
+    "contact",
+    "command",
+    "personal",
+    "topic",
+    "name",
+    "stored",
+    "devices",  # It is not known right now which devices there are at home.
+]
 
 # A longer text is rarely one question. It may be a letter someone pasted.
 MAX_QUESTION = 500
@@ -43,31 +56,36 @@ def _words(folded: str) -> list[str]:
     return re.findall(r"[^\W_]+", folded)
 
 
+def _list(text: str) -> tuple[str, ...]:
+    return tuple(fold(text).split())
+
+
 def _set(text: str) -> frozenset[str]:
-    return frozenset(fold(text).split())
+    return frozenset(_list(text))
 
 
 # Words that say nothing about anyone. They may be in a question and in a stored entry alike.
 _COMMON = _set(
     """
-    aber alle allem allen aller alles als also am an ander andere anderen anderer anders auch auf aus bei
-    beim beide bevor bin bis bist bitte da dann darum das dass dem den denn der des die dies diese diesem
-    diesen dieser dieses doch dort du durch ein eine einem einen einer eines einfach einige er erst es etwa
-    etwas fast fuer ganz geben gegen gehen geht genau genug gern gerne gibt gilt gross grosse grossen gut
-    gute guten haben hat hatte haette hier hinter immer in ins ist ja jede jedem jeden jeder jedes jetzt
-    kann kannst kein keine keinen keiner klein kleine koennen koennte koenntest kommen kommt kurz lang lange
-    lassen laesst macht machen mag manche manchmal mehr mehrere meist meistens mit moechte muss muessen nach
-    nacheinander neben nein nicht nichts nie noch nun nur ob oben oder oft ohne ploetzlich schon sehr sein
-    seit selbst sich sind so sogar soll sollte sonst soviel statt trotz ueber ueberhaupt um und unter viel
-    viele vielen vom von vor waere waren warum was weder weil welche welchem welchen welcher welches wenig
-    weniger wenn wer werden weshalb wie wieder wieso wieviel wird wo wobei wodurch wohin worden wozu wurde
-    wurden wuerde zu zum zur zwischen zwei drei vier funktioniert funktionieren entsteht entstehen erklaer
-    erklaere erklaeren vergleich vergleiche vergleichen unterschied unterschiede bedeutet passiert
-    a about after all also an and any are as at be because been before between both but by can could did do
-    does each explain for from get gets had has have how if in into is it its just like many may mean means
-    more most much no not of off on one only or other out over should so some such than that the then there
-    these this those to too two under up very was were what when where which while who why will with would
-    you compare difference happen happens work works
+    aber alle allem allen aller alles als also am an ander andere anderen anderer anders auch auf aus
+    bei beim beide bevor bin bis bist bitte da dann darum das dass dem den denn der des die dies diese
+    diesem diesen dieser dieses doch dort du durch ein eine einem einen einer eines einfach einige er
+    erst es etwa etwas fast fuer ganz geben gegen gehen geht genau genug gern gerne gibt gilt gross
+    grosse grossen gut gute guten haben hat hatte haette hier hinter immer in ins ist ja jede jedem
+    jeden jeder jedes jetzt kann kannst kein keine keinen keiner klein kleine koennen koennte koenntest
+    kommen kommt kurz lang lange lassen laesst macht machen mag manche manchmal mehr mehrere meist
+    meistens mit moechte muss muessen nach nacheinander neben nein nicht nichts nie noch nun nur ob oben
+    oder oft ohne ploetzlich schon sehr sein seit selbst sich sind so sogar soll sollte sonst soviel
+    statt trotz ueber ueberhaupt um und unter viel viele vielen vom von vor waere waren warum was weder
+    weil welche welchem welchen welcher welches wenig weniger wenn wer werden weshalb wie wieder wieso
+    wieviel wird wo wobei wodurch wohin worden wozu wurde wurden wuerde zu zum zur zwischen zwei drei
+    vier funktioniert funktionieren entsteht entstehen erklaer erklaere erklaeren berechne beweise
+    beschreib beschreibe vergleich vergleiche vergleichen unterschied unterschiede bedeutet passiert
+    a about after all also an and any are as at be because been before between both but by can could did
+    do does each explain for from get gets had has have how if in into is it its just like many may mean
+    means more most much no not of off on one only or other out over should so some such than that the
+    then there these this those to too two under up very was were what when where which while who why
+    will with would you calculate prove describe compare difference happen happens work works
     """
 )
 
@@ -84,30 +102,115 @@ _PERSONAL = _set(
 )
 _PERSONAL_STEMS = tuple(fold("mein unser dein euer eure").split())
 
-# The beginnings of words about health, money, the law, love and access, which are nobody else's business
-# even in a general question, and about family, friends and the home.
-_TOPICS = tuple(
-    fold(
-        """
-        krank krebs depress schwanger geburtstag arzt ärzt medikament medizin therap psych symptom diagnos
-        schmerz blutdruck diabet allerg impf hiv aids sucht süchtig alkohol droge suizid selbstmord fieber
-        operation gehalt lohn schulden kredit steuer konto iban passwort kennwort pincode versicher
-        scheidung affäre sex schwul lesb anwalt anwält straf polizei gericht kündig arbeitslos
-        sick illness cancer pregnan birthday doctor medic therap disease diagnos pain addict alcohol drug
-        suicid salary wage debt loan mortgage tax bank password insurance divorce affair gay lawyer police
-        court unemploy fired
-        mama papa mutter vater eltern bruder schwester sohn tochter oma opa grossmutter grossvater onkel
-        tante cousin ehemann ehefrau freund nachbar chef kolleg familie verwandt
-        mother father mom dad parent brother sister daughter grandma grandpa grandmother grandfather uncle
-        aunt husband wife friend neighbo boss colleague coworker family relative
-        lampe heizung thermostat rolllad rollad storen timer wecker erinner termin kalender einkaufsliste
-        wohnzimmer schlafzimmer kinderzimmer badezimmer esszimmer küche keller zuhause daheim haushalt
-        wohnung alarmanlage kamera
-        lamp heating thermostat blinds alarm remind appointment calendar shopping livingroom bedroom bathroom
-        kitchen basement household apartment camera
-        """
-    ).split()
+# Words about health, money, the law, love, work, access, family and the home, which are nobody else's
+# business even in a general question. Folded like the question: "ä" is "ae", "ß" is "ss".
+#
+# Parts that are found anywhere in a word, so "Brustkrebs", "Schwiegermutter" and "grandparents" too.
+_ANYWHERE = re.compile(
+    "|".join(
+        _list(
+            """
+            krank krebs cancer tumor therap schmerz schwanger pregnan medikament medizin medicin medicat
+            operation operier diagnos symptom depress diabet allerg asthma rheuma arthr epilep demenz
+            dementia alzheimer parkinson autis adhs adhd migraen migraine infekt infect (?<!sch)impf
+            vaccin abtreib abort miscarr fehlgeburt schlaganfall infarkt heartattack burnout psych
+            suizid suicid selbstmord alkohol alcohol droge addict suechtig insomnia schlaflos
+            schlafstoer blutdruck bloodpressure verhuet contracept menstru wechseljahr menopaus
+            unfruchtbar infertil geburt birth arzt aerzt spital hospital klinik clinic surger surgeon
+            gesundheit verletz fieber headache kopfweh bauchweh brust durchfall erbrech behinder disabil
+            disease illness hormon panikattack stress geld money miete kredit credit schulden darlehen
+            hypothek mortgage konto passwor kennwort versicher insur gehaelter lohn(?!t|en) salar steuer
+            finanz invoice zahlung inkasso mahnung betreibung bankrott bankrupt insolven konkurs pfaend
+            erbschaft inherit testament sozialhilfe arbeitslos unemploy betrug vermoeg ehescheidung
+            divorc affaere affair sexu schwul lesb erotik porn orgas untreu fremdgeh heirat hochzeit
+            wedding verlobt beziehung partner liebeskummer anwalt anwaelt lawyer attorney polizei police
+            straf gericht anzeige kuendig vertrag geheim verstorben gestorben beerdig funeral todesfall
+            mutter mother vater father eltern grandparent stepparent bruder brueder brother schwester
+            sister tochter toechter daughter soehne stepson grandson geschwister sibling cousin schwager
+            schwaeger onkel ehemann ehefrau husband housewife exmann exfrau familie family verwandt
+            freund(?!lich) friend nachbar neighbo baby(?!lon) saeugling grosskind enkelkind schulkind
+            kleinkind pflegekind stiefkind einzelkind grandchild stepchild mitbewohn roommate flatmate
+            arbeitgeb arbeitnehm arbeitszeugnis arbeitsplatz arbeitsvertr arbeitskolleg arbeitszeit
+            arbeitsunf mitarbeit kolleg colleague coworker employ abmahn entlass vorgesetz mobbing
+            bewerbung lehrstelle befoerderung lohnerhoehung landlord tenant evict lampe heizung
+            heizkoerper thermost heating rollad rolllad rollo storen jalousi vorhang vorhaeng curtain
+            schalter steckdose geraet appliance sensor kamera camera alarm klingel doorbell fernseh
+            television lautsprecher staubsaug vacuumcleaner saugrobot waschmaschin geschirrspuel
+            dishwasher kuehlschrank fridge backofen ventilator klimaanlage kaffeemaschin haustuer
+            schluessel wasserhahn waschbecken toilette zimmer kueche kitchen buero bedroom bathroom
+            livingroom basement garage balkon balcony terrasse wohnung apartment haushalt household
+            hausordnung hauswart zuhause fenster kalender calendar einkaufsliste shoppinglist adress
+            telefonnummer handynummer kundennummer
+            """
+        )
+    )
 )
+# The beginnings of words. Inside a word they would also find "Unterscheidung", "transparent" or "Konstante".
+_STARTS = _list(
+    """
+    aids hiv sucht pille tablette angst anxiety panik diaet pflege wunde sick doctor drug fever penis
+    vagina gehalt schuld wage debt loan bank budget rente rentner pension rechnung aktie zins iban
+    pincode erbe scheidung sex gay lesbian justiz court lawsuit tante aunt neffe nephew niece enkel
+    grandma grandpa parent child kinder jugendlich teenager spouse fiance witwe widow sohn trennung chef
+    boss manager supervisor praktikum compan resign layoff customer workplace umzug einbrech einbruch
+    burglar mieter hausarbeit keller treppenhaus dachboden estrich timer wecker erinner termin remind
+    appointment shopping blinds router wlan wifi passport reisepass ausweis identitaetskarte secret
+    """
+)
+# Whole words. Longer ones only begin the same way: "Papagei", "painting", "taxi", "Firmament".
+_EXACT = _set(
+    """
+    kind kindes kid kids son sons uncle uncles wife wives nichte nichten ehe mama papa mami papi mom mum
+    dad oma omas opa opas pain pains painful weh ache stroke pill pills grippe flu covid corona nurse
+    pin pins tan code codes login account accounts tax taxes rent rents rental bill bills job jobs
+    career fired wg firma firmen kunde kunden lehrer lehrerin teacher licht lichter lichts light lights
+    lamp lamps leuchte tv pc radio radios handy laptop tablet smartphone switch lock locks key keys tuer
+    tueren door doors window windows schloss schloesser herd oven stove haus hause house home daheim
+    flur korridor hallway room rooms garten garden
+    """
+)
+# Compounds that end in one of these: "Magersucht", "Kellertür", "Zahnweh", "Nachtlicht", "Patenkind".
+_ENDS = re.compile(
+    r"\w(?:kinde?s?|kindern?|tuere?n?|(?<!sonnen)(?<!tages)(?<!mond)(?<!nord)(?<!polar)licht(?:er)?|weh|leuchte"
+    r"|(?<!ver)(?<!be)(?<!ge)(?<!unter)(?<!durch)sucht|(?<!be)rechnung|sohn|(?<!kons)(?<!dis)(?<!ins)tante)"
+)
+# "Was für ein ..." asks about a sort in English: "what kind of cloud".
+_KIND_OF = re.compile(r"\bkinds?\s+of\b")
+# "im Bad", but not "bad for the climate".
+_BATH = re.compile(r"\b(?:im|ins|das|dem|vom|zum|unser|mein)\s+bad\b")
+
+
+def _touches_a_topic(folded: str) -> bool:
+    if _BATH.search(folded):
+        return True
+    return any(
+        word in _EXACT or word.startswith(_STARTS) or _ANYWHERE.search(word) or _ENDS.fullmatch(word)
+        for word in _words(_KIND_OF.sub(" ", folded))
+    )
+
+
+# Something Pebbo should do, also in the middle of a question. Then nothing of the sentence leaves.
+_COMMAND = re.compile(
+    r"\b(?:schalte?|mach|oeffne|schliesse|merk|merke|vergiss|loesche?|dimme?|verriegle|entriegle|stoppe?"
+    r"|turn\s+(?:(?:it|them|the|that|this|everything)\s+)?(?:\w+\s+)?(?:on|off|up|down))\b"
+    # These have another meaning as well, so only where a request begins.
+    r"|(?:^|[.!?,;:]\s*|\b(?:bitte|dann|und|please|then|and)\s+)"
+    r"(?:stelle?|starte?|spiele?|drehe?|oeffnen|frag|sperre?|schick|schicke|ruf|rufe|schreib|schreibe|nimm"
+    r"|trag|notiere?|turn|switch|set|open|close|lock|unlock|play|stop|start|put|remember|remind|forget|delete"
+    r"|add|call|send|ask|dim)\b"
+)
+
+# A form of address, or two words in a row that are written like a name: "Peter Meier", "Frau Beispiel".
+# Names of places and famous people look the same and stay at home as well.
+_CAPITALS = re.compile(r"(?<![\w'’-])(?=([^\W\d_a-zäöü][\w'’-]*)\s+([^\W\d_a-zäöü][\w'’-]*))")
+_ADDRESSED = re.compile(r"\b(?:Herrn?|Frau|Dr|Prof|Mr|Mrs|Ms|Miss)\b\.?\s+[^\W\d_a-zäöü]")
+
+
+def _looks_like_a_name(text: str) -> bool:
+    if _ADDRESSED.search(text):
+        return True
+    return any(not _COMMON & {fold(first), fold(second)} for first, second in _CAPITALS.findall(text))
+
 
 # What makes a question a hard one: it asks for a reason, an explanation or a comparison.
 _HARD = re.compile(
@@ -134,10 +237,9 @@ _CONTACT = (
     re.compile(rf"\w*{_STREET}\b\.?\s*(?:nummer\s+)?\d"),
     re.compile(rf"\b\d+[a-z]?\s+(?:\w+\s+)?{_STREET}\b"),
     re.compile(r"\w{3,}(?:strasse|gasse)\b"),
-    # A phone number, a date of birth, a customer number: five digits, however they are grouped.
-    re.compile(r"\d(?:[\s./()+-]*\d){4,}"),
+    # A code, a phone number, a date of birth, a year as well: four digits, however they are grouped.
+    re.compile(r"\d(?:[\s./()+-]*\d){3,}"),
 )
-_POSTAL_CODE = re.compile(r"\b\d{4}\s+[^\W\d_a-zäöü]")
 _NUMBER_WORDS = _set(
     """
     null eins ein zwei zwo drei vier fuenf sechs sieben acht neun zehn elf zwoelf
@@ -178,6 +280,42 @@ def wording(text: str) -> str:
     return question[:1].upper() + question[1:]
 
 
+# The words with which a person asks for a provider, see ``docs/providers.md``. Only at the beginning, so
+# nobody says them in passing, and only before a question. They are not sent.
+_ASKED = re.compile(
+    r"(?:bitte\s+)?(?:frage?\s+(?:(?:bitte|doch|mal)\s+){0,2}draussen(?:\s+nach)?"
+    r"|(?:kannst|koenntest)\s+du\s+(?:(?:bitte|mal)\s+){0,2}draussen\s+(?:nach)?fragen)\b[\s,:.!-]*"
+    r"|(?:please\s+)?(?:ask|(?:can|could)\s+you\s+(?:please\s+)?ask)\s+outside\b[\s,:.!-]*"
+)
+_QUESTION = re.compile(
+    r"(?:warum|wieso|weshalb|was|wer|wem|wen|wessen|wie|wieviele?|wann|wo|woher|wohin|wodurch|womit|woraus|worin"
+    r"|wozu|welche[mnrs]?|ob|why|how|what|who|whose|when|where|which|whether|if)\b"
+)
+_TELL_ME = re.compile(r"(?:erklaere?|vergleiche?|berechne|explain|compare|calculate)\b")
+
+
+def asked_outside(text: str) -> str | None:
+    """The question of a sentence that asks for a provider, or None if it does not.
+
+    "Frag draussen, warum der Himmel blau ist" gives "Warum der Himmel blau ist?".
+    """
+    words = wording(text).split()
+    folded = [fold(word) for word in words]
+    # Folding can change the length, so the words are counted instead of the letters.
+    asked = _ASKED.match(" ".join(folded))
+    if asked is None:
+        return None
+    rest = words[len(asked[0].split()) :]
+    start = " ".join(folded[len(words) - len(rest) :])
+    is_question = _QUESTION.match(start) is not None
+    if not rest or not (is_question or _TELL_ME.match(start)):
+        return None
+    question = " ".join(rest)
+    if is_question:
+        question = question.rstrip(" .!") + ("" if question.rstrip().endswith("?") else "?")
+    return question[:1].upper() + question[1:]
+
+
 def _names_someone(words: list[str], names: Iterable[str]) -> bool:
     for name in names:
         for part in _words(fold(name)):
@@ -192,7 +330,7 @@ def _names_someone(words: list[str], names: Iterable[str]) -> bool:
     return False
 
 
-def _telling(words: Iterable[str]) -> set[str]:
+def telling_words(words: Iterable[str]) -> set[str]:
     """The words that can tell what an entry is about."""
     return {
         word
@@ -204,8 +342,8 @@ def _telling(words: Iterable[str]) -> set[str]:
 
 
 def _is_stored(words: list[str], entries: Iterable[str]) -> bool:
-    asked = _telling(words)
-    stored = {word for entry in entries for word in _telling(_words(fold(entry)))}
+    asked = telling_words(words)
+    stored = {word for entry in entries for word in telling_words(_words(fold(entry)))}
     if asked & stored:
         return True
     # "Honig" and "Honigs", "Velo" and "Velotour".
@@ -217,30 +355,33 @@ def _is_stored(words: list[str], entries: Iterable[str]) -> bool:
 def judge(text: str, names: Iterable[str], entries: Iterable[str]) -> Judgement:
     """Decide about one question of a recognised person.
 
-    ``names`` are the people of the household. ``entries`` is everything Pebbo keeps about anyone:
-    facts, summaries, reminders, appointments, routines and what the integrations said about devices.
+    ``names`` are the people Pebbo knows by name. ``entries`` is everything Pebbo keeps about anyone and
+    anything at home: facts, summaries, reminders, appointments, routines and the names of devices.
     """
     text = _visible(text)
     folded = fold(text)
     words = _words(folded)
     if len(text) > MAX_QUESTION:
         return Judgement("private", "length")
-    if (
-        any(pattern.search(folded) for pattern in _CONTACT)
-        or _POSTAL_CODE.search(text)
-        or _dictates_a_number(words)
-    ):
+    if any(pattern.search(folded) for pattern in _CONTACT) or _dictates_a_number(words):
         return Judgement("private", "contact")
     impersonal = _words(_POLITE.sub(lambda match: match["ask"] or "", folded))
     if any(word in _PERSONAL or word.startswith(_PERSONAL_STEMS) for word in impersonal):
         return Judgement("private", "personal")
-    if any(word.startswith(_TOPICS) for word in words):
+    if _COMMAND.search(folded):
+        return Judgement("private", "command")
+    if _touches_a_topic(folded):
         return Judgement("private", "topic")
     if _names_someone(words, names):
         return Judgement("private", "name")
     if _is_stored(words, entries):
         return Judgement("private", "stored")
-    asked = _words(fold(wording(text)))
-    if len(asked) < _MIN_WORDS or not _telling(asked) or not _HARD.search(folded):
+    question = wording(text)
+    if _looks_like_a_name(question):
+        return Judgement("private", "name")
+    asked = _words(fold(question))
+    if not telling_words(asked):
+        return Judgement("local", "vague")
+    if len(asked) < _MIN_WORDS or not _HARD.search(folded):
         return Judgement("local", "everyday")
     return Judgement("hard", "general")

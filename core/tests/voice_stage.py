@@ -60,6 +60,7 @@ from pebbo.config import VoiceConfig
 from pebbo.delivery import Said, delivery_for
 from pebbo.models_router import ComputeDevice
 from pebbo.people.speaker import SAMPLE_RATE, SpeakerRecognizer
+from pebbo.providers.service import AT_HOME, Outside
 from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
 from pebbo.store import Store
@@ -198,7 +199,7 @@ class _Answers(FrameProcessor):
     Like the real service it first asks ``outside`` whether a provider answers instead.
     """
 
-    def __init__(self, stage: Stage, outside: Callable[[Any], Awaitable[str]] | None = None) -> None:
+    def __init__(self, stage: Stage, outside: Callable[[Any], Awaitable[Outside]] | None = None) -> None:
         super().__init__()
         self._stage = stage
         self._outside = outside
@@ -209,11 +210,12 @@ class _Answers(FrameProcessor):
             await self.push_frame(frame, direction)
             return
         await self.push_frame(LLMFullResponseStartFrame())
-        answer = await self._outside(frame.context) if self._outside is not None else ""
-        if not answer:
+        asked = await self._outside(frame.context) if self._outside is not None else AT_HOME
+        if not asked.answer:
             self._stage.seen.append(str(frame.context.get_messages()))
-            answer = self._stage.answer
-        await self.push_frame(LLMTextFrame(answer))
+        await self.push_frame(LLMTextFrame(asked.answer or self._stage.answer))
+        if asked.note:
+            await self.push_frame(LLMTextFrame(f" {asked.note}"))
         await self.push_frame(LLMFullResponseEndFrame())
 
 

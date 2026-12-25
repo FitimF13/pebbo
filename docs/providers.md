@@ -1,6 +1,6 @@
 # Outside providers
 
-Pebbo thinks at home. This page is about the one exception you can allow: a hard question about the world ("Warum ist der Himmel blau?") may go to a language model of a provider on the internet. Everything about this is off until you turn it on.
+Pebbo thinks at home. This page is about the one exception you can allow: a question about the world may go to a language model of a provider on the internet, when you ask for it ("Frag draussen, warum der Himmel blau ist"). Everything about this is off until you turn it on.
 
 If you do nothing, nothing changes: without a provider, a switch that is on and a person's consent, Pebbo sends no request and contacts no new host.
 
@@ -13,6 +13,8 @@ All three, in the control centre under **Rechner** (Computers), **Anbieter ausse
 3. **The consent of each person** who wants to use it, with their own key from the provider. First they look at a preview of exactly what would be sent. Pebbo refuses a consent without that preview, or if the provider was changed since.
 
 Children cannot consent, and guests or a voice Pebbo is not sure about never reach a provider.
+
+The consent has a second switch, **Schwere Fragen auch von selbst** (Hard questions also by itself). It is off. See [when a question goes out](#when-a-question-goes-out).
 
 **Limit:** the control centre has no sign-in. Pebbo cannot check who sits in front of it, so only the person themselves should consent, with their own key.
 
@@ -32,40 +34,70 @@ Only this one question, a fixed instruction to answer briefly, the name of the m
 
 **Never:** the conversation before it, names of the household, memories, reminders, appointments, device states, recordings or voices. The provider does see the internet address of your connection and when you ask, like every site you visit.
 
+## When a question goes out
+
+**Only when you ask for it, in the same sentence.** The sentence begins with one of these, after "Hey Pebbo" if you like, and a question follows:
+
+| German | English |
+| --- | --- |
+| "Frag draussen, warum der Himmel blau ist" | "Ask outside why the sky is blue" |
+| "Kannst du draussen fragen, warum …" (also "könntest") | "Can you ask outside why …" (also "could") |
+
+"Bitte", "mal", "doch", "nach" and "please" may be in it: "Frag bitte mal draussen nach, warum …". Nothing else counts as asking. The question has to begin like one ("warum", "wie", "wer", "ob", "erklär", "why", "how", "who", "whether", "explain" and so on), so "Frag draussen den Nachbarn" is no request. The words you ask with are not sent. The provider gets only "Warum der Himmel blau ist?".
+
+**Hard questions also by themselves**, if you turn on the second switch of your consent. Then a question that asks for a reason, an explanation or a comparison goes out without being asked to. **Pebbo does not recognise everything private.** Word lists cannot, so with this switch a private question can go out without you noticing. Turning it on or off counts at once, also for a question under way.
+
+If you asked for a provider and the question stays, the model at home answers and Pebbo adds one short sentence: "Diese Frage habe ich zu Hause behalten."
+
 ## Which questions stay at home
 
-Pebbo decides with fixed word lists, not with a model. If in doubt, the question stays at home:
+Whichever way you choose, Pebbo checks each question with fixed word lists, not with a model. If in doubt, the question stays at home:
 
 | Question | What happens |
 | --- | --- |
-| Everyday talk, short questions, everything that does not ask for a reason, an explanation or a comparison | Stays at home |
-| Contains an address, an e-mail, a phone number or another long number | Stays at home |
+| Contains an address, an e-mail, a date, a phone number or any other number from four digits, such as a code or a year | Stays at home |
+| Asks Pebbo to do something as well ("… Schalte bitte das Licht aus.") | Stays at home as a whole |
 | Is about the person or someone they know ("ich", "mein", "sie", "gestern") | Stays at home |
-| Touches health, money, law, love, passwords, family or things in the home | Stays at home |
-| Contains the name of a person in Pebbo, also when it was slightly misheard | Stays at home |
-| Shares a telling word with something Pebbo has stored: a memory, a reminder, an appointment, a routine, a handoff or a device | Stays at home |
+| Touches health, money, law, love, work, passwords, family, or things and rooms in the home, also inside a longer word ("Brustkrebs", "Schwiegermutter") | Stays at home |
+| Contains a name Pebbo knows, also when it was slightly misheard, or something written like a name ("Peter Meier", "Frau Beispiel") | Stays at home |
+| Shares a telling word with something Pebbo has stored: a memory, a reminder, an appointment, a routine, a handoff, or the name of a computer, a phone, an integration or a Pebbo body | Stays at home |
+| Shares a telling word with any device or room of the home, whoever may see it | Stays at home |
+| Pebbo has no current list of the devices, because an integration that is switched on does not answer | Every question stays at home |
 | Longer than 500 characters | Stays at home |
-| "Warum ist der Himmel am Tag blau und am Abend rot?" | May go out |
+| Everyday questions and everything that does not ask for a reason, an explanation or a comparison ("Wer hat Hamlet geschrieben?") | Only when you ask for it |
+| "Warum ist der Himmel am Tag blau und am Abend rot?" | When you ask for it, or by itself with the second switch |
+
+The preview uses the same check and shows both: what happens when you ask for a provider, and what happens by itself.
 
 Actions, memory, reminders, timers, routines, voices and everything with devices in the home are always decided on your own computer, also when the answer to a sentence comes from a provider.
 
-**Limits:** a word list does not understand a question. It cannot know the name of someone who is not in Pebbo, and it keeps many harmless questions at home. The preview judges a question without the names of the home's devices, because only a real turn knows them, so a question can stay at home although the preview would have let it out. If the integrations do not answer at that moment, their device names are not known to the check either. Whoever wants to be sure does not consent.
+**Limits:**
+
+- A word list does not understand a question. It cannot know the first name of someone who is not in Pebbo, a full name that speech recognition wrote in small letters, or a private matter in ordinary words. It also keeps many harmless questions at home, for example about famous people and places, because their names look like any other.
+- Pebbo knows the devices an integration tells it about. Home Assistant only lists what is released for Assist. An integration that is connected and has no list of devices is taken to have none, unless you named it as the Home Assistant of the home.
+- Whoever wants to be sure does not consent.
+
+## What Pebbo does with the answer
+
+A provider knows nothing about your home and does nothing in it. So Pebbo passes on at most three sentences of an answer, the same when it speaks and in the chat. It leaves out every sentence that speaks as "ich" or "I", that says something was done or is on, off, open or locked at home, that asks something, or that wants you to say yes. If nothing is left, the model at home answers.
+
+What is left stays marked in the conversation as the words of a provider. The part of Pebbo that chooses tools, checks consent and remembers never gets it. If you only say "Ja" or "Mach das" after such an answer, no tool runs and nothing is remembered. Say in a whole sentence what you want.
 
 ## When something goes wrong
 
-- **No answer, an error, an empty or a refused answer:** the model at home answers instead. You get one answer, never two. In the app chat Pebbo adds one short sentence that the provider did not answer. Aloud it says nothing about it.
+- **No answer, an error, an empty or a refused answer:** the model at home answers instead. You get one answer, never two. After it Pebbo adds one short sentence that the provider gave no useful answer, in the app chat and aloud.
 - **It takes too long:** Pebbo waits at most 12 seconds and is silent meanwhile. Then the model at home answers.
-- **Limit per day:** 10 questions per person and day unless they choose another number (1 to 200). Every question that went out counts, also one without an answer. After that everything stays at home until midnight.
+- **Limit per day:** 10 questions per person and day unless they choose another number (1 to 200). Every attempt counts, also one that got no answer or was stopped before anything was sent. After that everything stays at home until midnight.
 
 ## Withdraw
 
-**Widerrufen** (Withdraw) next to the person ends the consent at once and deletes the key in Pebbo. A question under way is cut off, and an answer that still arrives is thrown away. What the provider already received cannot be taken back. The same happens when you turn the provider off, remove it or remove the person. Turning a provider off keeps the consents and keys, so turning it on again uses them again.
+**Widerrufen** (Withdraw) next to the person ends the consent at once and deletes the key in Pebbo. A question under way is cut off, and an answer that still arrives is thrown away. What the provider already received cannot be taken back. The same happens when you turn the provider off, remove it or remove the person. Turning a provider off keeps the consents and keys, so turning it on again uses them again. Turning off only the second switch cuts off a question that went out by itself.
 
 Delete the key on the provider's side as well if you do not need it any more.
 
 ## What Pebbo writes down
 
-One line per question that went out: who, when, which host, how long and how it ended. Never the question, the answer or the key. The lines are kept for 90 days and are shown under **Protokoll** (Log).
+One line per attempt to send a question, also if it was stopped before anything was sent: who, when, which host, how long and how it ended. Never the question, the answer or the key. The lines are kept for 90 days. Older ones are deleted when Pebbo starts, when the log or the list of providers is read and with the next question. They are shown under **Protokoll** (Log).
 
 Keys are stored encrypted like other credentials (see [architecture](architecture.md#data-and-separation)). No page, log line or message shows one again. After [restoring a backup](backup.md) every provider is off, and every consent and key is gone. Each person consents again.
 
@@ -73,7 +105,7 @@ Keys are stored encrypted like other credentials (see [architecture](architectur
 
 - Only `https://` with the full name of a server on the internet, checked against the normal certificates. No address made of numbers, no user name or password and no additions with `?` or `#`.
 - A name that leads to a computer at home is refused, a redirect is not followed, and proxy settings of the computer are ignored.
-- Pebbo's network guard lets exactly this host through, only while a question is on its way.
+- Pebbo's network guard lets exactly this host through, only while a question is on its way. The exception is a host that a calendar or an integration of yours uses as well, which stays allowed for them. While it is open, the host is open for the whole Pebbo process, not only for this one request.
 
 The service must offer an interface compatible with OpenAI's `chat/completions`. Pebbo adds that path itself, so the address usually ends in `/v1`.
 

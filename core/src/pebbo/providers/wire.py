@@ -14,7 +14,7 @@ import json
 import socket
 import ssl
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -93,30 +93,17 @@ def public_addresses(host: str, port: int) -> list[Address]:
     return addresses
 
 
-class _ProviderConnection(_Connection):
-    def __init__(
-        self,
-        host: str,
-        port: int,
-        addresses: list[Address],
-        timeout: float,
-        allowed: Callable[[], bool],
-        tls: ssl.SSLContext,
-    ) -> None:
-        super().__init__(host, port, addresses, timeout, True, allowed)
-        self._tls = tls
-
-
 @dataclass
 class Call:
     """One request on its way. ``stop`` can be called from any thread and ends it at once."""
 
     provider: Provider
-    key: str
-    question: str
+    # Neither may end up in a log or an error through the text of this object.
+    key: str = field(repr=False)
+    question: str = field(repr=False)
     allowed: Callable[[], bool]
     stopped: bool = False
-    _connection: _ProviderConnection | None = None
+    _connection: _Connection | None = None
 
     def stop(self) -> None:
         # In this order: the connection checks ``stopped`` after it has its socket and before it
@@ -145,7 +132,9 @@ class Call:
         parts = urlsplit(self.provider.url)
         host, port = parts.hostname or "", parts.port or 443
         addresses = resolve(host, port)
-        connection = _ProviderConnection(host, port, addresses, timeout, self._may_go, tls)
+        if not self._may_go():  # The look-up takes a moment. Not even a connection after a withdrawal.
+            raise PermissionError
+        connection = _Connection(host, port, addresses, timeout, True, self._may_go, tls)
         self._connection = connection
         try:
             body = content(self.provider, self.question)
