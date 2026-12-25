@@ -31,6 +31,8 @@ from pebbo.config import VoiceConfig
 from pebbo.delivery import Allowed, Said, delivery_for
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import SpeakerRecognizer
+from pebbo.providers.service import providers_for
+from pebbo.providers.voice import OutsideFirst
 from pebbo.reminders import ReminderScheduler
 from pebbo.store import Person, Store
 from pebbo.timers import LocalTimers
@@ -161,9 +163,10 @@ class VoiceServices:
             return self.router.current()
         return ComputeDevice(0, "Dieser Rechner", self.config.llm_base_url, self.config.llm_model, 0)
 
-    def llm(self, device: ComputeDevice) -> LocalOllamaLLMService:
+    def llm(self, device: ComputeDevice, outside: OutsideFirst | None = None) -> LocalOllamaLLMService:
         return LocalOllamaLLMService(
             base_url=device.base_url,
+            outside=outside,
             settings=LocalOllamaLLMService.Settings(
                 model=device.model,
                 max_completion_tokens=160,
@@ -350,7 +353,9 @@ async def run_conversation(
             stt,
             user_aggregator,
             personal,
-            services.llm(device),
+            services.llm(
+                device, OutsideFirst(providers_for(services.store), state, lambda: personal.question)
+            ),
             gate,
             EmotionTagProcessor(on_emotion),
             StageNoteFilter(),

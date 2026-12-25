@@ -147,6 +147,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
     from pebbo.calendars import storage as calendars
     from pebbo.delivery import book as delivery
     from pebbo.instances import peers
+    from pebbo.providers import storage as providers
     from pebbo.routines import storage as routines
 
     for schema in (
@@ -159,6 +160,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
         delivery.SCHEMA,
         peers.SCHEMA,
         models_router.SCHEMA,
+        providers.SCHEMA,
         briefing.SCHEMA,
         restored.SCHEMA,
     ):
@@ -226,6 +228,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     """Remove what must not have an effect any more. What people told Pebbo stays."""
     from pebbo.approvals.storage import void_in
     from pebbo.delivery.book import adopt_earlier_in
+    from pebbo.providers.storage import end_all_in
     from pebbo.routines.storage import forget_starts_in, stop_all_in
     from pebbo.store import forget_voices_in
 
@@ -246,6 +249,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     handoffs = _close_handoffs(db, now)
     voices, questions = forget_voices_in(db)
     homes = _forget_moved_homes(db)
+    switched, consents = end_all_in(db)
     requests = void_in(db, now)
     routines = stop_all_in(db, now)
     if restored.found_in(db) is not None:
@@ -284,6 +288,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
             "with a routine is gone. Resume each in the control centre, which approves it as it is then.",
         ),
         *([Item("homes", "ok", _MOVED.format(homes))] if homes else []),
+        *([Item("providers", "ok", _PROVIDERS.format(switched, consents))] if switched or consents else []),
     ]
 
 
@@ -319,6 +324,10 @@ _HANDOFFS = (
 _MOVED = (
     "Removed: the word that {} server(s) are the home's Home Assistant. It was said for another address or "
     "for a server that is gone, and must not count again if that address comes back."
+)
+_PROVIDERS = (
+    "Switched off: {} provider(s) outside the home. Removed: {} consent(s) with their keys. A backup does "
+    "not know who has withdrawn since, so nothing is asked outside until each person agrees again."
 )
 
 
@@ -661,6 +670,7 @@ _REVIEWED = (
     "mcp_servers",
     "calendar_sources",
     "compute_devices",
+    "providers",
 )
 
 
@@ -682,6 +692,7 @@ def _review(db: sqlite3.Connection, data_dir: Path, mark: str) -> _Review:
         *_integrations(db),
         *_calendars(db),
         *_computers(db),
+        *_providers(db),
         *_settings(path, content, data_dir),
     ]
     secret = set(vault.SECRET_COLUMNS)
@@ -850,6 +861,20 @@ def _computers(db: sqlite3.Connection) -> list[_Entry]:
         remove = ("DELETE FROM compute_devices WHERE id = ?", (row["id"],))
         entries.append(_Entry(Item(f"computer-{number}", "warning", message), (remove,)))
     return entries or [_Entry(Item("computers", "ok", "No other computer thinks for Pebbo."))]
+
+
+def _providers(db: sqlite3.Connection) -> list[_Entry]:
+    """Providers outside the home. The restore switched them off and removed every consent and key."""
+    entries = []
+    for number, row in enumerate(db.execute("SELECT * FROM providers ORDER BY id").fetchall(), 1):
+        where, _here = _address(row["base_url"])
+        message = (
+            f'"{_shown(row["name"])}" at {where} is a provider outside the home. It is switched off and '
+            "nobody has agreed to it. It gets nothing until someone agrees again in the control centre."
+        )
+        remove = ("DELETE FROM providers WHERE id = ?", (row["id"],))
+        entries.append(_Entry(Item(f"provider-{number}", "ok", message), (remove,)))
+    return entries
 
 
 def _can_be_a_path(value: str) -> bool:

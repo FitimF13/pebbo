@@ -193,20 +193,27 @@ class _Recognition(_Passes):
 
 
 class _Answers(FrameProcessor):
-    """Stands in for the conversation model: answers every turn with the next scripted answer."""
+    """Stands in for the conversation model: answers every turn with the next scripted answer.
 
-    def __init__(self, stage: Stage) -> None:
+    Like the real service it first asks ``outside`` whether a provider answers instead.
+    """
+
+    def __init__(self, stage: Stage, outside: Callable[[Any], Awaitable[str]] | None = None) -> None:
         super().__init__()
         self._stage = stage
+        self._outside = outside
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if not isinstance(frame, LLMContextFrame):
             await self.push_frame(frame, direction)
             return
-        self._stage.seen.append(str(frame.context.get_messages()))
         await self.push_frame(LLMFullResponseStartFrame())
-        await self.push_frame(LLMTextFrame(self._stage.answer))
+        answer = await self._outside(frame.context) if self._outside is not None else ""
+        if not answer:
+            self._stage.seen.append(str(frame.context.get_messages()))
+            answer = self._stage.answer
+        await self.push_frame(LLMTextFrame(answer))
         await self.push_frame(LLMFullResponseEndFrame())
 
 
@@ -579,7 +586,7 @@ class Stage:
             ),
             device=lambda: ComputeDevice(0, "Test", self._url, "test", 0),
             stt=_Recognition,
-            llm=lambda _device: _Answers(self),
+            llm=lambda _device, outside=None: _Answers(self, outside),
             tts=lambda honest, announcements: _Voice(self, honest, announcements),
         )
         ready = asyncio.Event()

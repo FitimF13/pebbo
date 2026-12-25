@@ -10,10 +10,12 @@ exactly the addresses that were checked.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx2
 from openai import AsyncOpenAI
+from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.services.ollama.llm import OLLamaLLMService
 
 from pebbo.local_http import local_addresses, server_url
@@ -66,11 +68,25 @@ def home_client() -> httpx2.AsyncClient:
 
 
 class LocalOllamaLLMService(OLLamaLLMService):
-    """Pipecat's Ollama service with Pebbo's HTTP client instead of the OpenAI client's own."""
+    """Pipecat's Ollama service with Pebbo's HTTP client instead of the OpenAI client's own.
 
-    def __init__(self, *, base_url: str, **kwargs: Any) -> None:
+    ``outside`` is asked before the model gets the context, and its answer, if there is one, is said
+    instead (see ``pebbo.providers``). It returns an empty text for everything that stays at home.
+    """
+
+    def __init__(
+        self, *, base_url: str, outside: Callable[[LLMContext], Awaitable[str]] | None = None, **kwargs: Any
+    ) -> None:
         server_url(base_url)  # Refuses credentials before a library can repeat them in a log.
         super().__init__(base_url=base_url, **kwargs)
+        self._outside = outside
+
+    async def _process_context(self, context: LLMContext) -> None:
+        answer = await self._outside(context) if self._outside is not None else ""
+        if answer:
+            await self._push_llm_text(answer)
+            return
+        await super()._process_context(context)
 
     # Pipecat's Ollama service declares it this way, its base class with more named arguments.
     def create_client(self, base_url: Any = None, **kwargs: Any) -> AsyncOpenAI:  # type: ignore[override]

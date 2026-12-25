@@ -218,7 +218,8 @@ Each Pebbo has a settings page where the owner manages where thinking and speech
 - **Add a compute device:** install a small Pebbo worker on another machine (for example a gaming PC) and pair it with a short-lived code. The worker reports what it can run and how fast.
 - **Remove a compute device:** unpair it. Its access ends immediately.
 - **Model providers:** local runtimes and optional external providers. External providers are off by default and clearly marked.
-- **Routing rules:** which provider handles quick chat, hard questions and private topics, and the fallback order when a device is offline. Private topics never leave the house unless the owner allows it.
+- **Routing rules:** quick chat, private topics and everything Pebbo does stay on the computers at home. Only a hard question about the world may go to an outside provider, and only for a person who consented. Private topics never leave the house.
+- **Outside providers today:** an own `https` address with an own key per person, a preview of exactly what goes out, a limit per day, withdrawal with immediate effect and a log without content. If the provider fails, the model at home answers. Tested only against a stand-in, see [outside providers](providers.md). Named providers and subscriptions are not available.
 - **Transparency:** for every answer, which device produced it, how long it took and whether anything left the local network.
 
 The same pairing flow is used for phones, Pebbo bodies and the second instance.

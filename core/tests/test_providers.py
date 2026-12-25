@@ -1,0 +1,606 @@
+"""Providers outside the home: off by default, only after consent, one question at a time (decision 166).
+
+Every provider here is a stand-in on 127.0.0.1, see ``fake_provider``.
+"""
+
+import asyncio
+import json
+import socket
+import ssl
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from clients import local_client
+from fake_provider import ADDRESS, HOST, KEY, MODEL, FakeProvider, fake_provider, says, trusting
+from fastapi.testclient import TestClient
+from loguru import logger
+
+from pebbo import netguard, vault
+from pebbo.app import create_app
+from pebbo.calendars.storage import calendar_book
+from pebbo.providers import service, wire
+from pebbo.providers.api import NOT_FOR_CHILDREN, NOT_SEEN
+from pebbo.providers.service import NOT_ANSWERED, Outside, Providers, use_providers
+from pebbo.providers.storage import provider_address
+from pebbo.restored import HEADER
+from pebbo.store import Person, Store
+
+pytestmark = pytest.mark.usefixtures("only_stand_in_models")
+
+QUESTION = "Hey Pebbo, warum ist der Himmel blau?"
+SENT = "Warum ist der Himmel blau?"
+CONTROL = "/api/control/providers"
+HOME = Outside()
+FAILED = Outside(note=NOT_ANSWERED)
+
+
+class Home:
+    """An instance with an owner, another adult and a child, and a provider nobody has turned on."""
+
+    def __init__(self, path: Path, provider: FakeProvider, timeout: float = 10.0) -> None:
+        self.path = path
+        self.provider = provider
+        self.store = Store(path)
+        self.people = {p.name: p for p in self.store.people()} or {
+            name: self.store.add_person(name, role)  # type: ignore[arg-type]
+            for name, role in (("Alex", "owner"), ("Sara", "adult"), ("Tim", "child"))
+        }
+        self.providers = use_providers(
+            self.store, Providers(self.store, resolve=provider.resolve, tls=trusting, timeout=timeout)
+        )
+        self.client: TestClient = local_client(create_app(store=self.store))
+
+    @property
+    def alex(self) -> Person:
+        return self.people["Alex"]
+
+    def add(self) -> int:
+        added = self.client.post(CONTROL, json={"name": "Extern", "base_url": ADDRESS, "model": MODEL})
+        assert added.status_code == 201, added.text
+        return int(added.json()["id"])
+
+    def preview(self, number: int, question: str = QUESTION) -> dict[str, Any]:
+        shown = self.client.post(f"{CONTROL}/{number}/preview", json={"question": question})
+        assert shown.status_code == 200, shown.text
+        return dict(shown.json())
+
+    def agree(self, number: int, name: str = "Alex", key: str = KEY, **more: Any) -> Any:
+        body = {"key": key, "seen": self.preview(number)["seen"], **more}
+        return self.client.put(f"{CONTROL}/{number}/people/{self.people[name].id}", json=body)
+
+    def switch(self, number: int, on: bool) -> None:
+        assert self.client.patch(f"{CONTROL}/{number}", json={"enabled": on}).status_code == 200
+
+    def turned_on(self, **more: Any) -> int:
+        number = self.add()
+        assert self.agree(number, **more).status_code == 200
+        self.switch(number, True)
+        return number
+
+    def ask(self, text: str = QUESTION, name: str = "Alex", **more: Any) -> Outside:
+        return asyncio.run(self.providers.ask(self.people[name], text, **more))
+
+    def outcomes(self) -> list[str]:
+        return [request["outcome"] for request in self.client.get(f"{CONTROL}/requests").json()]
+
+
+@pytest.fixture
+def provider() -> Iterator[FakeProvider]:
+    with fake_provider() as fake:
+        yield fake
+
+
+@pytest.fixture
+def home(tmp_path: Path, provider: FakeProvider) -> Iterator[Home]:
+    home = Home(tmp_path / "pebbo.sqlite3", provider)
+    yield home
+    home.store.close()
+
+
+def untouched(provider: FakeProvider) -> bool:
+    return not provider.requests and not provider.connections and not provider.looked_up
+
+
+# Off unless everything is there --------------------------------------------------------
+
+
+def test_nothing_leaves_before_every_step_was_taken(home: Home, provider: FakeProvider) -> None:
+    assert home.ask() == HOME
+    number = home.add()
+    assert home.client.get(CONTROL).json()[0]["enabled"] is False
+    assert home.ask() == HOME
+    home.switch(number, True)  # On, but nobody agreed.
+    assert home.ask() == HOME
+    home.switch(number, False)
+    assert home.agree(number).status_code == 200  # Agreed, but off.
+    assert home.ask() == HOME
+    # Not even the name of the host was looked up.
+    assert untouched(provider) and home.outcomes() == [] and HOST not in netguard._allowed_hosts
+
+    home.switch(number, True)
+    assert home.ask().answer == "Wegen der Streuung."
+    assert len(provider.requests) == 1
+
+
+def test_a_consent_counts_for_one_person_only(home: Home, provider: FakeProvider) -> None:
+    number = home.turned_on()
+    assert home.ask(name="Sara") == HOME
+    assert asyncio.run(home.providers.ask(None, QUESTION)) == HOME  # A guest or an unclear voice.
+    assert untouched(provider)
+
+    # Each person has a key of their own.
+    shared = home.agree(number, "Sara")
+    assert shared.status_code == 400 and "anderen Person" in shared.json()["detail"]
+    assert home.agree(number, "Sara", "synthetic-key-of-sara").status_code == 200
+    assert home.ask(name="Sara").answer
+    assert provider.requests[0].headers["Authorization"] == "Bearer synthetic-key-of-sara"
+
+
+def test_children_are_refused_also_with_a_consent_from_elsewhere(home: Home, provider: FakeProvider) -> None:
+    number = home.turned_on()
+    refused = home.agree(number, "Tim", "synthetic-key-of-tim")
+    assert (refused.status_code, refused.json()["detail"]) == (403, NOT_FOR_CHILDREN)
+    with home.store._lock, home.store._db:
+        home.store._db.execute("UPDATE provider_consents SET person_id = ?", (home.people["Tim"].id,))
+    assert home.ask(name="Tim") == HOME and untouched(provider)
+
+
+def test_a_consent_needs_the_preview_of_exactly_this_provider(home: Home) -> None:
+    number = home.add()
+    person = f"{CONTROL}/{number}/people/{home.alex.id}"
+    assert home.client.put(person, json={"key": KEY}).status_code == 422
+    unseen = home.client.put(person, json={"key": KEY, "seen": "something"})
+    assert (unseen.status_code, unseen.json()["detail"]) == (409, NOT_SEEN)
+
+    seen = home.preview(number)["seen"]
+    assert home.client.delete(f"{CONTROL}/{number}").status_code == 204
+    # The database gives the number away again, to a provider nobody has looked at.
+    other = {"name": "Extern", "base_url": "https://other.example/v1", "model": MODEL}
+    assert home.client.post(CONTROL, json=other).json()["id"] == number
+    assert home.client.put(person, json={"key": KEY, "seen": seen}).status_code == 409
+
+
+# What goes out -------------------------------------------------------------------------
+
+
+def test_the_provider_gets_exactly_what_the_preview_shows(home: Home, provider: FakeProvider) -> None:
+    number = home.turned_on()
+    shown = home.preview(number)
+    assert (shown["kind"], shown["url"]) == ("hard", f"{ADDRESS}/chat/completions")
+    assert untouched(provider)  # A preview contacts nobody.
+
+    home.ask(known=["- Stehlampe im Wohnzimmer: an"])
+    [received] = provider.requests
+    assert received.content.decode() == shown["content"] and received.path == "/v1/chat/completions"
+    assert received.body["messages"] == [
+        {"role": "system", "content": wire.INSTRUCTION},
+        {"role": "user", "content": SENT},
+    ]
+    assert set(received.headers) == {
+        "Host",
+        "Accept-Encoding",
+        "Content-Length",
+        "Authorization",
+        "Content-Type",
+        "Accept",
+    }
+
+
+def test_what_pebbo_keeps_never_leaves(home: Home, provider: FakeProvider) -> None:
+    from datetime import datetime
+
+    home.turned_on()
+    home.store.add_memory(home.people["Sara"].id, "fact", "Züchtet Orchideen", source="said")
+    home.store.add_reminder(home.alex.id, "Teleskop putzen", time.time() + 1000)
+    calendar_book(home.store).add_event(None, "Vulkan-Vortrag", datetime.now().astimezone())
+    with home.store._lock, home.store._db as db:
+        db.execute(
+            "INSERT INTO handoffs (peer_name, direction, person_name, content, status, created_at) "
+            "VALUES ('Büro', 'out', 'Noemi', 'Kompass einpacken', 'pending', 0)"
+        )
+    for question in (
+        "Warum blühen Orchideen nur einmal im Jahr?",
+        "Wie funktioniert ein Teleskop?",
+        "Wie entsteht ein Vulkan?",
+        "Wie funktioniert ein Kompass?",
+        "Warum ist Noemi blond?",
+        "Warum ist Sara blond?",
+        "Warum mag ich keinen Regen?",
+        "Warum flackert eine Glühbirne?",
+    ):
+        assert home.ask(question, known=["- Glühbirne im Flur: an"]) == HOME
+        if "Glühbirne" not in question:
+            assert home.preview(1, question)["kind"] == "private"
+    assert untouched(provider)
+
+
+def test_a_question_that_cannot_be_checked_stays(
+    home: Home, provider: FakeProvider, monkeypatch: Any
+) -> None:
+    home.turned_on()
+
+    def fails(*_arguments: Any, **_options: Any) -> None:
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(home.store, "all_memories", fails)
+    assert home.ask() == HOME and untouched(provider)
+
+
+# Failures ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "reply", "outcome"),
+    [
+        (500, says("Nein"), "error"),
+        (401, says("Nein"), "error"),
+        (200, b"no JSON", "error"),
+        (200, {"choices": []}, "error"),
+        (200, [], "error"),
+        (200, b" " * (300 * 1024), "error"),
+        (200, says(f"Dein Schlüssel ist {KEY}."), "error"),
+        (200, says("  \n"), "empty"),
+        (200, {"choices": [{"message": {"content": None}}]}, "empty"),
+        (200, {"choices": [{"message": {"content": "", "refusal": "No."}}]}, "refused"),
+        (200, says("Teil", finish_reason="content_filter"), "refused"),
+    ],
+)
+def test_without_a_proper_answer_the_model_at_home_answers(
+    home: Home, provider: FakeProvider, status: int, reply: Any, outcome: str
+) -> None:
+    home.turned_on()
+    provider.status, provider.reply = status, reply
+    assert home.ask() == FAILED
+    assert len(provider.requests) == 1 and home.outcomes() == [outcome]  # Asked once, not again.
+    [listed] = home.client.get(CONTROL).json()
+    assert listed["last_error"]["outcome"] == outcome and listed["last_answer"] is None
+    assert listed["last_error"]["status"] == (status if status != 200 else None)
+
+
+def test_a_redirect_is_not_followed(home: Home, provider: FakeProvider) -> None:
+    home.turned_on()
+    provider.status, provider.location = 307, "https://elsewhere.example/v1/chat/completions"
+    assert home.ask() == FAILED
+    assert len(provider.requests) == 1 and provider.looked_up == [HOST]
+
+
+def test_a_slow_provider_is_not_waited_for(tmp_path: Path, provider: FakeProvider) -> None:
+    home = Home(tmp_path / "slow.sqlite3", provider, timeout=0.5)
+    home.turned_on()
+    done = threading.Event()
+    provider.before = lambda: done.wait(20)
+    started = time.monotonic()
+    try:
+        assert home.ask() == FAILED and home.outcomes() == ["timeout"]
+        assert time.monotonic() - started < 10
+    finally:
+        done.set()
+        home.store.close()
+
+
+def test_a_certificate_for_nobody_we_trust_ends_the_request(home: Home, provider: FakeProvider) -> None:
+    home.turned_on()
+    home.providers._tls = ssl.create_default_context
+    assert home.ask() == FAILED and home.outcomes() == ["error"]
+    assert provider.connections == 1 and not provider.requests
+
+
+def test_proxies_from_the_environment_are_not_used(
+    home: Home, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "HTTP_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:1")
+    home.turned_on()
+    assert home.ask().answer
+
+
+def test_the_limit_of_the_day_counts_every_request(
+    home: Home, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home.turned_on(daily_limit=2)
+    provider.status = 500
+    assert home.ask() == FAILED
+    provider.status = 200
+    assert home.ask().answer
+    assert home.ask() == HOME and len(provider.requests) == 2
+    assert home.client.get(CONTROL).json()[0]["consents"][0]["used_today"] == 2
+    # Agreeing again gives no more questions, the next day does.
+    assert home.agree(1, daily_limit=2).status_code == 200
+    assert home.ask() == HOME
+    monkeypatch.setattr(service, "start_of_day", lambda: time.time() + 1)
+    assert home.ask().answer
+
+
+# Withdrawing ---------------------------------------------------------------------------
+
+
+def test_after_a_withdrawal_nothing_goes_out_and_the_key_is_gone(home: Home, provider: FakeProvider) -> None:
+    number = home.turned_on()
+    assert home.ask().answer
+    person = f"{CONTROL}/{number}/people/{home.alex.id}"
+    assert home.client.delete(person).status_code == 204
+    assert home.ask() == HOME and len(provider.requests) == 1
+    assert home.store._db.execute("SELECT COUNT(*) FROM provider_consents").fetchone()[0] == 0
+    assert home.client.delete(person).status_code == 204  # Twice is no error.
+
+
+@pytest.mark.parametrize("how", ["withdraw", "switch off", "remove", "remove person", "agree again"])
+def test_a_request_under_way_ends_at_once(home: Home, provider: FakeProvider, how: str) -> None:
+    number = home.turned_on()
+    if how == "remove person":
+        assert home.agree(number, "Sara", "synthetic-key-of-sara").status_code == 200
+    name = "Sara" if how == "remove person" else "Alex"
+    person = home.people[name].id
+    arrived, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        arrived.set()
+        done.wait(20)
+
+    provider.before = hold
+    answered = threading.Event()
+    answers: list[Outside] = []
+
+    async def ask() -> None:
+        # Noted here, because asyncio.run also waits for the thread that still reads.
+        answers.append(await home.providers.ask(home.people[name], QUESTION))
+        answered.set()
+
+    asking = threading.Thread(target=lambda: asyncio.run(ask()))
+    asking.start()
+    try:
+        assert arrived.wait(20)
+        if how == "withdraw":
+            home.client.delete(f"{CONTROL}/{number}/people/{person}")
+        elif how == "switch off":
+            home.switch(number, False)
+        elif how == "remove":
+            home.client.delete(f"{CONTROL}/{number}")
+        elif how == "remove person":
+            assert home.client.delete(f"/api/control/people/{person}").status_code == 204
+        else:
+            assert home.agree(number, key="synthetic-new-key").status_code == 200
+        assert answered.wait(5)  # Long before the provider answers.
+        assert answers == [HOME] and home.outcomes() == ["stopped"]
+    finally:
+        done.set()
+        asking.join(20)
+    assert home.outcomes() == ["stopped"] and HOST not in netguard._allowed_hosts
+
+
+def test_stopping_never_takes_the_encryption_off(home: Home) -> None:
+    provider = home.providers.book.provider(home.turned_on())
+    assert provider is not None
+    call = wire.Call(provider, KEY, SENT, lambda: True)
+    ours, theirs = socket.socketpair()
+    with trusting().wrap_socket(ours, server_hostname=HOST, do_handshake_on_connect=False) as wrapped, theirs:
+        call._connection = SimpleNamespace(sock=wrapped)  # type: ignore[assignment]
+        call.stop()
+        # Without it, what another thread writes at this moment would go out in the clear.
+        assert wrapped._sslobj is not None  # type: ignore[attr-defined]
+        with pytest.raises(OSError):
+            wrapped.sendall(KEY.encode())
+        assert theirs.recv(100) == b""
+
+
+def test_a_withdrawal_before_the_connection_sends_nothing(home: Home, provider: FakeProvider) -> None:
+    home.turned_on()
+    # While the name is looked up, and the same with what the caller checks, such as a pairing.
+    provider.looking_up = lambda: home.providers.withdraw(1, home.alex.id)
+    assert home.ask() == HOME and not provider.requests
+    assert home.agree(1).status_code == 200
+    provider.looking_up = lambda: paired.clear()
+    paired = threading.Event()
+    paired.set()
+    assert home.ask(allowed=paired.is_set) == HOME and not provider.requests
+
+
+def test_an_answer_that_arrives_with_a_withdrawal_is_not_used(home: Home, provider: FakeProvider) -> None:
+    home.turned_on()
+    provider.before = lambda: home.providers.book.withdraw(1, home.alex.id)
+    assert home.ask() == HOME and home.outcomes() == ["stopped"]
+
+
+def test_an_interrupted_question_is_dropped(home: Home, provider: FakeProvider) -> None:
+    home.turned_on()
+    arrived, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        arrived.set()
+        done.wait(20)
+
+    provider.before = hold
+
+    async def interrupt() -> None:
+        asking = asyncio.create_task(home.providers.ask(home.alex, QUESTION))
+        assert await asyncio.to_thread(arrived.wait, 20)
+        asking.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asking
+        assert home.outcomes() == ["stopped"] and not home.providers._calls
+
+    try:
+        asyncio.run(interrupt())
+    finally:
+        done.set()
+
+
+# The network guard -----------------------------------------------------------------------
+
+
+def test_the_guard_lets_the_host_through_only_during_a_question(home: Home, provider: FakeProvider) -> None:
+    seen: list[bool] = []
+    provider.looking_up = lambda: seen.append(HOST in netguard._allowed_hosts)
+    home.turned_on()
+    assert HOST not in netguard._allowed_hosts
+    home.ask()
+    assert seen == [True] and HOST not in netguard._allowed_hosts
+
+
+def test_a_host_allowed_for_a_calendar_stays_allowed(home: Home) -> None:
+    book = calendar_book(home.store)
+    source = book.add_source(None, "Verein", f"https://{HOST}/feed.ics", HOST, external=True)
+    book.allow_external(source.id, True)
+    netguard.allow((HOST,))
+    try:
+        home.turned_on()
+        assert home.ask().answer and HOST in netguard._allowed_hosts
+    finally:
+        netguard.revoke((HOST,))
+
+
+@pytest.mark.parametrize(
+    "address", ["127.0.0.1", "192.168.1.5", "100.64.0.1", "::ffff:10.0.0.1", "224.0.0.1"]
+)
+def test_a_name_that_leads_home_is_no_provider(monkeypatch: pytest.MonkeyPatch, address: str) -> None:
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    found = [(socket.AF_INET, 1, 6, "", ("8.8.8.8", 443)), (family, 1, 6, "", (address, 443))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: found)
+    with pytest.raises(OSError, match="public internet"):
+        wire.public_addresses(HOST, 443)
+    del found[1]
+    assert wire.public_addresses(HOST, 443) == [(socket.AF_INET, ("8.8.8.8", 443))]
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://provider.example/v1",
+        "provider.example/v1",
+        "https://user:synthetic-marker@provider.example/v1",
+        "https://provider.example/v1?key=synthetic-marker",
+        "https://provider.example/v1#x",
+        "https://127.0.0.1/v1",
+        "https://127.1/v1",
+        "https://0x7f.0.0.1/v1",
+        "https://[::1]/v1",
+        "https://8.8.8.8/v1",
+        "https://localhost/v1",
+        "https://nas/v1",
+        "https://nas.local/v1",
+        "https://provider.example./v1",
+        "https://provider.example/../v1",
+        "https://provider.example/v 1",
+        "https://pröv.example/v1",
+        "https://provider.example:port/v1",
+        "https://",
+    ],
+)
+def test_only_a_plain_https_address_outside_is_taken(home: Home, address: str) -> None:
+    refused = home.client.post(CONTROL, json={"name": "Extern", "base_url": address, "model": MODEL})
+    assert refused.status_code == 400 and "synthetic-marker" not in refused.text
+    assert home.client.get(CONTROL).json() == []
+
+
+def test_an_address_is_stored_in_one_form() -> None:
+    assert provider_address(" https://Provider.Example:443/v1/ ") == ADDRESS
+    assert provider_address("https://provider.example:8443") == "https://provider.example:8443"
+
+
+# Keys, restart and the log ----------------------------------------------------------------
+
+
+def test_the_key_and_the_question_appear_nowhere(home: Home, provider: FakeProvider) -> None:
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level="TRACE")
+    try:
+        home.turned_on()
+        home.ask()
+        provider.status = 500
+        home.ask()
+        answers = [home.client.get(path).text for path in (CONTROL, f"{CONTROL}/requests")]
+        answers.append(home.agree(1).text)
+        bad = home.agree(1, key=f"{KEY} with a space")
+        assert bad.status_code == 400
+        answers += [bad.text, home.client.put(f"{CONTROL}/1/people/1", json={"key": KEY}).text]
+    finally:
+        logger.remove(sink)
+    text = "".join([*logged, *answers, *map(repr, home.providers.book.consents())])
+    assert KEY not in text and "Himmel" not in text and "Streuung" not in text
+    [stored] = home.store._db.execute("SELECT key FROM provider_consents").fetchone()
+    assert vault.is_sealed(stored) and home.store.vault.open(stored) == KEY
+    [sent] = {request["host"] for request in home.client.get(f"{CONTROL}/requests").json()}
+    assert sent == HOST
+
+
+def test_the_log_says_who_when_where_how_long_and_how_it_ended(home: Home) -> None:
+    home.turned_on()
+    before = time.time()
+    home.ask()
+    [entry] = home.client.get(f"{CONTROL}/requests").json()
+    assert before - 1 <= entry.pop("at") <= time.time() + 1 and 0 <= entry.pop("seconds") < 10
+    assert entry == {"person_id": home.alex.id, "host": HOST, "outcome": "answered", "status": None}
+
+
+def test_a_restart_keeps_what_was_agreed_and_what_was_withdrawn(
+    tmp_path: Path, provider: FakeProvider
+) -> None:
+    path = tmp_path / "pebbo.sqlite3"
+    home = Home(path, provider)
+    number = home.turned_on()
+    home.store.close()
+    home = Home(path, provider)
+    assert HOST not in netguard._allowed_hosts and home.ask().answer
+    home.client.delete(f"{CONTROL}/{number}/people/{home.alex.id}")
+    home.store.close()
+    home = Home(path, provider)
+    assert home.ask() == HOME and len(provider.requests) == 1
+    home.store.close()
+
+
+def test_without_the_key_file_nothing_is_asked(tmp_path: Path, provider: FakeProvider) -> None:
+    path = tmp_path / "pebbo.sqlite3"
+    home = Home(path, provider)
+    home.turned_on()
+    home.store.close()
+    (path.parent / vault.KEY_DIR / vault.KEY_FILE).unlink()
+    home = Home(path, provider)
+    assert home.ask() == HOME and untouched(provider)
+    assert home.client.get(CONTROL).json()[0]["consents"][0]["locked"] is True
+    home.store.close()
+
+
+def test_a_restored_copy_asks_nobody_until_someone_agrees_again(
+    tmp_path: Path, provider: FakeProvider
+) -> None:
+    import sqlite3
+
+    from pebbo.setup import restore
+
+    path = tmp_path / "pebbo.sqlite3"
+    home = Home(path, provider)
+    number = home.turned_on()
+    home.ask()
+    home.store.close()
+    with closing(sqlite3.connect(path)) as db:
+        db.row_factory = sqlite3.Row
+        restore._bring_up_to_date(db)
+        with db:
+            items = {item.id: item.message for item in restore._take_out(db, time.time(), time.time())}
+            shown = {entry.item.id: entry.item.message for entry in restore._providers(db)}
+            # As after the owner's release.
+            db.execute("UPDATE restored_from_backup SET state = 'released'")
+    assert "1 consent(s) with their keys" in items["providers"]
+    assert "switched off" in shown["provider-1"] and HOST in shown["provider-1"]
+
+    home = Home(path, provider)
+    page = home.client.get(CONTROL)
+    home.client.headers[HEADER] = page.headers[HEADER]  # As the control centre does.
+    [listed] = page.json()
+    assert listed["enabled"] is False and listed["consents"] == [] and home.outcomes() == ["answered"]
+    home.switch(number, True)  # On alone is no consent.
+    assert home.ask() == HOME and len(provider.requests) == 1
+    assert home.agree(number).status_code == 200
+    assert home.ask().answer
+    home.store.close()
+
+
+def test_the_content_is_valid_json_for_any_question(home: Home) -> None:
+    shown = home.preview(home.add(), 'Warum heisst "Quark" so?')
+    assert json.loads(shown["content"])["messages"][1]["content"] == 'Warum heisst "Quark" so?'

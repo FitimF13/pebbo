@@ -790,6 +790,17 @@ class ActionAgent:
         return actions
 
 
+@dataclass(frozen=True)
+class Question:
+    """What the language model is about to answer, and who surely asked it."""
+
+    context: LLMContext
+    person: Person
+    text: str
+    # What the tool sources said about the home for this turn.
+    known: list[str]
+
+
 class PersonalContext(FrameProcessor):
     """Puts Pebbo's context message into the conversation and acts on each sentence.
 
@@ -874,6 +885,8 @@ class PersonalContext(FrameProcessor):
         self._answers: _Part | None = None
         self._speaking = False
         self._context: LLMContext | None = None
+        # Only of a recognised person's new turn, for ``pebbo.providers.voice``.
+        self.question: Question | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -980,6 +993,9 @@ class PersonalContext(FrameProcessor):
                 self._said_in, self._answers = self._part, None
         system: LLMContextMessage = {"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{text}"}
         seen = LLMContext([system, *self._view(context)], context.tools, context.tool_choice)
+        self.question = None
+        if new and self._speaker is not None and self._turn is not None:
+            self.question = Question(seen, self._speaker, str(self._turn["content"]), extra)
         await self.push_frame(LLMContextFrame(seen), direction)
 
     def _gone(self, context: LLMContext) -> bool:
