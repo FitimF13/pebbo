@@ -5,23 +5,23 @@ import { describe, expect, test } from 'vitest';
 import {
   announced,
   answerDialog,
+  button,
   CREDENTIALS,
   dialog,
   FakePebbo,
   later,
   memoryStore,
+  openTab,
   openUrl,
+  QR,
   setInBackground,
   setPhoneLanguage,
+  settle,
   startApp,
+  type,
   vibrations,
 } from './test/phone';
 
-const button = (name: string) => screen.getByRole('button', { name });
-const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-const openTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${name}`) }));
-
-const QR = 'pebbo://pair?address=http://192.168.1.20:8100&code=042817';
 const WRONG_QR = 'pebbo://pair?address=http://192.168.1.20:8100&code=111111';
 const REMOVED = 'Dieses Handy wurde im Kontrollzentrum entkoppelt. Kopple es neu, um weiter mit Pebbo zu chatten.';
 const READ = 'Der QR-Code ist gelesen. Prüf den Namen und tipp auf «Koppeln».';
@@ -50,9 +50,6 @@ function hold(pebbo: FakePebbo) {
 function answerAtOnce(pebbo: FakePebbo) {
   pebbo.gate = undefined;
 }
-
-/** Let everything that has arrived take effect, before checking that nothing happened. */
-const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
 
 /** Leave the app and come back, which asks for due reminders at once. */
 async function comeBack() {

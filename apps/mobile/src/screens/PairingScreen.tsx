@@ -20,6 +20,8 @@ export type NoticeReason = keyof Strings['notices'];
 /** An object, so the same reason given again is also said again. */
 export interface PairingNotice {
   reason: NoticeReason;
+  /** The screen reader has said it before, so it is only shown. */
+  said?: boolean;
 }
 
 interface Props {
@@ -30,9 +32,10 @@ interface Props {
   fetch: Fetch;
   store: ValueStore;
   onPaired(credentials: Credentials): void;
+  onDemo(): void;
 }
 
-export function PairingScreen({ target, notice, fetch, store, onPaired }: Props) {
+export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }: Props) {
   const theme = useTheme();
   const strings = useStrings();
   const texts = strings.pairing;
@@ -46,6 +49,14 @@ export function PairingScreen({ target, notice, fetch, store, onPaired }: Props)
   const latest = useLatestStrings();
   const latestTarget = useRef(target);
   latestTarget.current = target;
+  const left = useRef(false);
+
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!target) return;
@@ -56,7 +67,7 @@ export function PairingScreen({ target, notice, fetch, store, onPaired }: Props)
   }, [target, latest]);
 
   useEffect(() => {
-    if (notice) announce(latest.current.notices[notice.reason]);
+    if (notice && !notice.said) announce(latest.current.notices[notice.reason]);
   }, [notice, latest]);
 
   const ready = address.trim() !== '' && code.length === 6 && !busy;
@@ -71,6 +82,8 @@ export function PairingScreen({ target, notice, fetch, store, onPaired }: Props)
       announce(latest.current.pairing.done(credentials.person.name));
       onPaired(credentials);
     } catch (cause) {
+      // The demo was opened in the same moment. It must not hear of an attempt that failed.
+      if (left.current) return;
       setBusy(false);
       // Another code scanned meanwhile is in the form now, and it is not the one that failed. The
       // same one scanned again is, and every scan is a new object.
@@ -149,6 +162,14 @@ export function PairingScreen({ target, notice, fetch, store, onPaired }: Props)
             <NativeButton wide label={busy ? texts.busy : texts.submit} disabled={!ready} onPress={() => void submit()} />
           </Card>
           <Muted centred>{texts.privacy}</Muted>
+          {!target && (
+            <Card>
+              <Title>{strings.demo.offerTitle}</Title>
+              <Muted>{strings.demo.offer}</Muted>
+              {/* An attempt to pair that is under way must not end in the middle of the demo. */}
+              <NativeButton kind="quiet" wide label={strings.demo.start} disabled={busy} onPress={onDemo} />
+            </Card>
+          )}
         </ScrollView>
       </SafeAreaView>
     </KeyboardAvoidingView>
