@@ -177,7 +177,7 @@ During Wi-Fi setup the body runs an open hotspot with a web page. Someone within
 | Faces and font | 1,430,237 | `cfc66f53b19e5a11d5f4028b19aeb4d8d4d12bef2bcbe2aad14e6ac162575853` |
 | Image | 9,818,845 | `47bebe85ca15461562c8f2c0ce74522f5bcb33659670ec0c0ce0e5111549bdaf` |
 
-This image was built once, without network, from the sources and components of the build before it. `--from` did not exist yet, so a script outside the repository did the same. The check against `dependencies.lock` came later as well: all 21 components of this build pass it, and nothing that goes into the image has changed since. Whether a build can be repeated was checked with an earlier image, from the same pinned sources, components and settings: a second build in another new folder on the same computer gave exactly the same image, byte for byte. Other computers and systems were not compared. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.
+This image was built twice in different new folders on the same computer and came out the same, byte for byte. The second time it was built as described above, without network, with `--from` and the work folder of the first build. While it was built, all its programs were watched for connections, about every 8 milliseconds, and only connections within the computer were seen. Watching like this can miss a very short connection, and it cannot tell which program asked for a server's name. Other computers and systems were not compared. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.
 
 ## The simulator
 
