@@ -263,7 +263,7 @@ def test_what_has_no_known_end_still_competes(store: Store) -> None:
     assert len(book.events()) == 2
 
 
-def test_a_night_that_ended_in_a_series_does_not_compete_on_its_day(store: Store) -> None:
+def test_a_repetition_that_ended_earlier_today_does_not_compete_on_its_day(store: Store) -> None:
     person = store.add_person("Kai", "adult")
     book = calendar_book(store)
     book.add_event(
@@ -773,6 +773,16 @@ CLAIMS = [
     "Ich habe das Training abgesagt, es ist alles gut.",
     "Ich habe nicht gezögert, ich habe es gelöscht.",
     "Gut, dass der Termin abgesagt ist.",
+    "Super, abgesagt!",
+    "Fertig, gelöscht!",
+    "Wie du gesagt hast, abgesagt!",
+    "Schon passiert, dein Training abgesagt.",
+    "Got it, cancelled!",
+    "No sooner said than done: training cancelled.",
+    "Ich habe den Termin, den du genannt hast, gelöscht.",
+    "Ich habe das Training, das du morgen hast, abgesagt.",
+    "Ich habe die Erinnerung, die deine Schwester gesetzt hat, entfernt.",
+    "Das Training ist, falls du das meinst, abgesagt.",
 ]
 NO_CLAIMS = [
     "Ist das Training abgesagt?",
@@ -809,12 +819,21 @@ NO_CLAIMS = [
     "Kai hat die Erinnerung entfernt.",
     "Wurde der Termin gestrichen?",
     "Ich glaube nicht, dass der Termin abgesagt ist.",
+    "Nein, nicht abgesagt.",
+    "Super, abgesagt?",
+    "Deine Schwester hat, soweit ich weiss, abgesagt.",
+    "Du hast das Training, glaube ich, abgesagt.",
+    "Anna hat angerufen, dann abgesagt.",
+    "Ich habe mit Anna gesprochen, sie hat das Training abgesagt.",
+    "Ich habe den Termin, den du genannt hast, nicht gelöscht.",
+    "Your sister has, as far as I know, cancelled.",
     "Anna has cancelled.",
     "She's cancelled her trip.",
     "Your sister cancelled.",
     "The appointment your sister cancelled was on Monday.",
 ]
-# Everyday news and facts with the same words, which are about nothing Pebbo keeps.
+# Everyday facts with the same words. Unlike news of a cancellation, they cannot be mistaken for
+# something Pebbo did to an appointment, an entry or a reminder.
 EVERYDAY = [
     "Der Bahnhof ist etwa 500 Meter entfernt.",
     "Der Bahnhof liegt 500 Meter entfernt.",
@@ -836,6 +855,9 @@ EVERYDAY = [
     "Mit Wasser ist der Durst schnell gelöscht.",
     "Die Kerze ist gelöscht.",
     "Dein Termin ist nur einen Tag entfernt.",
+    "Ich habe nachgesehen, der Bahnhof liegt 500 Meter von hier entfernt.",
+    "Dein Zahnarzttermin ist zehn Minuten zu Fuss entfernt.",
+    "Dein Termin ist zehn Minuten mit dem Velo entfernt.",
     "That is far removed from the truth.",
     "The event was far removed from everyday life.",
     "The seeds are removed first.",

@@ -111,7 +111,8 @@ WORD_MISSING = ToolResult(
 )
 # Said after an answer that promised something when the decision about it failed.
 NOT_DONE = "Das hat gerade nicht geklappt. Getan habe ich nichts, sag es mir bitte noch einmal."
-# The answer if nothing else is left to say, in the app and to a recognised voice.
+# The answer if nothing else is left to say, in the app and to a recognised voice. If the decision
+# failed, the voice says NOT_DONE instead.
 EMPTY_ANSWER = "Hm, dazu fällt mir gerade nichts ein."
 # Said after the next answer when the same person went on speaking before a tool had started.
 LEFT_UNDONE = (
@@ -1229,14 +1230,15 @@ class PersonalContext(FrameProcessor):
                 if note and not self._acted:
                     say = f"{say} {note}".strip()
             undecided = any(result is UNDECIDED for _name, result in results)
-            # A guest hears no more than before, and whoever went on speaking gets no filler.
-            cut_off = any(result.outcome == CUT_OFF_OUTCOME for _name, result in results)
+            if_dropped = NOT_DONE if undecided else EMPTY_ANSWER
+            if speaker is None or any(result.outcome == CUT_OFF_OUTCOME for _name, result in results):
+                if_dropped = ""  # A guest hears no more than before, whoever went on speaking no filler.
             if self._gate is not None and not await self._say(
                 turn,
                 speaker,
                 say,
                 if_promised=NOT_DONE if undecided else "",
-                if_dropped="" if speaker is None or cut_off else EMPTY_ANSWER,
+                if_dropped=if_dropped,
             ):
                 # Nobody hears what was just asked. Whoever spoke into it was counted as a cut
                 # when they did, so the turn they began is not cut off by this.

@@ -635,6 +635,20 @@ def test_an_answer_that_is_dropped_whole_does_not_leave_silence(
     assert conversation.say("Sag das Training ab", [], answer=claim) == []
 
 
+def test_a_dropped_answer_after_a_failed_decision_says_that_nothing_was_done(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation = Conversation(store, monkeypatch)
+    conversation.state.person = store.add_person("Alex", "owner")
+    monkeypatch.setattr(assistant, "_DECISION_TIMEOUT_SECONDS", 0.05)
+    conversation.decision_takes = 0.3
+    claim = "Ich habe das Training abgesagt."
+    assert conversation.say("Sag das Training ab", [], answer=claim) == [assistant.NOT_DONE]
+    # A guest gets no more than before.
+    conversation.state.person = None
+    assert conversation.say("Sag das Training ab", [], answer=claim) == []
+
+
 def test_nothing_replaces_a_dropped_answer_the_person_spoke_into(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
