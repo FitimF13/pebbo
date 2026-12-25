@@ -140,6 +140,7 @@ Pebbo learns voices gradually in everyday use. Only the owner adds people.
 ## Music
 
 - Music runs through Music Assistant, whose players appear as media players in Home Assistant and are controlled through Home Assistant's MCP server.
+- Pebbo starts something only on one available player that the request names or places in a room. Otherwise it asks or says why not, see [choosing a player](smart-home.md#choosing-a-player).
 - Spotify and YouTube Music, each person with their own account.
 - Playback targets: a Bluetooth box, Pebbo's own speaker, or network speakers (Sonos, Chromecast, AirPlay).
 - Each person sets a default target and room names ("spiel meine Playlist im Wohnzimmer", play my playlist in the living room).

@@ -22,7 +22,8 @@ from test_approvals import set_role
 
 from pebbo import netguard
 from pebbo.app import create_app
-from pebbo.approvals.service import ASK_OWNER, UNKNOWN_DEVICE, Approvals
+from pebbo.approvals.policy import PLAYER_PROBLEMS
+from pebbo.approvals.service import ASK_OWNER, Approvals
 from pebbo.store import McpServer, Store
 from pebbo.tools.mcp import (
     DONE,
@@ -451,7 +452,7 @@ def test_approvals_judge_calls_by_a_current_device_overview(store: Store, server
     # A lamp of the overview is switched at once. A device that is not in it is not passed on.
     assert asyncio.run(registry.call(turn_on, lamp, member)).ok
     missing = asyncio.run(registry.call(turn_on, {"name": "Kellerlicht"}, member))
-    assert (missing.say, missing.outcome) == (UNKNOWN_DEVICE, "refused")
+    assert (missing.say, missing.outcome) == (PLAYER_PROBLEMS["unknown target"], "refused")
     # A tool Pebbo does not know is held, whatever its server says about it.
     for name in ("home_assistant_Greeting", "home_assistant_Broken"):
         assert asyncio.run(registry.call(name, {}, member)).outcome == "held"
