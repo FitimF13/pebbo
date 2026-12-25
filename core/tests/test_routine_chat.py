@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -25,6 +25,7 @@ from pebbo.chat import (
     NOT_POSSIBLE,
     NOTHING_DONE,
     ONLY_THE_ROUTINE,
+    ROLE_CHANGED,
     TRY_AGAIN,
     ChatModel,
     NotPaired,
@@ -102,7 +103,7 @@ class Home:
         self.scheduler = RoutineScheduler(store, self.registry, self._speak)
         self.book: RoutineBook = routine_book(store)
 
-    async def _speak(self, text: str) -> int:
+    async def _speak(self, text: str, _allowed: Callable[[], bool]) -> int:
         self.spoken.append(text)
         return 1
 
@@ -736,6 +737,10 @@ def test_a_role_lost_after_the_question_counts(home: Home, store: Store, sara: P
         return think(kind, body)
 
     home.ollama.brain = demoted_meanwhile
+    # The message was begun as the owner, so its answer is not shown either (decision 138).
+    assert phone.says("Ja", YES) == ROLE_CHANGED
+    assert home.statuses() == ["active"]
+    # Nor does the yes count when it is said again in the new role.
     assert phone.says("Ja", YES) == NOTHING_OPEN
     assert home.statuses() == ["active"]
 

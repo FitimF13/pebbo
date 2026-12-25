@@ -48,7 +48,7 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 PERMIT = ".helper-"
 PERMIT_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16}")
 TAKEN = ".taken"
-_CLAIM_ATTEMPTS = 25
+_ATTEMPTS = 25
 
 
 class SnapshotError(Exception):
@@ -93,9 +93,20 @@ def give_up(permit: Path) -> None:
 
     The file goes first, and the folder stays if that fails: without the folder, a file that is
     still there could be used.
+
+    Windows deletes no file that another program has open, such as one that asks for the status. That
+    mostly lasts for a moment, so this waits for it. One that is still refused at the end raises.
     """
-    permit.unlink(missing_ok=True)
-    taken_by(permit).rmdir()
+    for attempt in range(_ATTEMPTS):
+        if attempt:
+            time.sleep(0.2)
+        try:
+            permit.unlink(missing_ok=True)
+            taken_by(permit).rmdir()
+            return
+        except PermissionError:
+            if attempt == _ATTEMPTS - 1:
+                raise
 
 
 def claim(root: Path, name: str) -> Path:
@@ -104,7 +115,7 @@ def claim(root: Path, name: str) -> Path:
     if not PERMIT_NAME.fullmatch(name):
         raise SnapshotError(gone)
     permit = root / (PERMIT + name)
-    for attempt in range(_CLAIM_ATTEMPTS):
+    for attempt in range(_ATTEMPTS):
         if attempt:
             time.sleep(0.2)
         try:
