@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useI18n } from '../i18n';
 import type { Person } from './api';
 import { calendarApi, type CalendarOccurrence, type CalendarSource } from './calendarApi';
@@ -8,26 +8,31 @@ import { useResource, type Run } from './useResource';
 
 const REFRESH_MS = 4000;
 
-const readCalendar = async () => {
-  const [zone, events, sources] = await Promise.all([calendarApi.zone(), calendarApi.events(), calendarApi.sources()]);
-  return { timeZone: zone.time_zone, events, sources };
-};
-
 /**
- * Pebbo's local calendar for the next two weeks and read-only ICS subscriptions. All of it is in the
- * household's time zone, because the browser can be in another one.
+ * Pebbo's local calendar for the next two weeks or one selected day, and read-only ICS subscriptions.
+ * All of it is in the household's time zone, because the browser can be in another one.
  */
 export function Calendar({ people }: { people: Person[] }) {
   const { t } = useI18n();
+  const [day, setDay] = useState('');
+  const readCalendar = useCallback(async () => {
+    const [zone, events, sources] = await Promise.all([calendarApi.zone(), calendarApi.events(day), calendarApi.sources()]);
+    return { timeZone: zone.time_zone, events, sources, loadedDay: day };
+  }, [day]);
   const resource = useResource(readCalendar, REFRESH_MS);
   return (
     <Panel area={t.control.sections.calendar.label} resource={resource}>
-      {({ timeZone, events, sources }) => (
+      {({ timeZone, events, sources, loadedDay }) => (
         <>
           {timeZone !== new Intl.DateTimeFormat().resolvedOptions().timeZone && (
             <p className="hint">{t.calendar.zone(timeZone)}</p>
           )}
-          <Agenda events={events} timeZone={timeZone} people={people} run={resource.run} />
+          <Field label={t.calendar.showDay}>
+            <input type="date" value={day} onChange={(event) => setDay(event.target.value)} />
+          </Field>
+          {loadedDay === day && (
+            <Agenda events={events} timeZone={timeZone} people={people} run={resource.run} singleDay={!!day} />
+          )}
           <EventForm timeZone={timeZone} people={people} run={resource.run} />
           <section className="group" aria-label={t.calendar.sources}>
             <h2>{t.calendar.sources}</h2>
@@ -53,15 +58,16 @@ interface AgendaProps {
   timeZone: string;
   people: Person[];
   run: Run;
+  singleDay: boolean;
 }
 
 /** Day by day, each with its whole days first and then by the moment of the start. */
-function Agenda({ events, timeZone, people, run }: AgendaProps) {
+function Agenda({ events, timeZone, people, run, singleDay }: AgendaProps) {
   const { t, format } = useI18n(timeZone);
   if (events.length === 0) {
     return (
       <FaceNote face="happy" title={t.calendar.emptyTitle}>
-        {t.calendar.empty}
+        {singleDay ? t.calendar.emptyDay : t.calendar.empty}
       </FaceNote>
     );
   }
@@ -92,8 +98,8 @@ function Agenda({ events, timeZone, people, run }: AgendaProps) {
                   <RemoveButton
                     label={t.common.delete}
                     item={event.title}
-                    question={t.calendar.deleteQuestion(event.title)}
-                    onRemove={() => run(() => calendarApi.deleteEvent(event.event_id), t.common.deleted)}
+                    question={event.recurring ? t.calendar.deleteSeriesQuestion(event.title) : t.calendar.deleteQuestion(event.title)}
+                    onRemove={() => run(() => calendarApi.deleteEvent(event), t.common.deleted)}
                   />
                 )
               }

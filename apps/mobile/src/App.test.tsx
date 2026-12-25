@@ -93,7 +93,7 @@ describe('pairing', () => {
     type('Adresse von Pebbo', '192.168.1.20');
     type('Code', '042817');
     fireEvent.click(button('Koppeln'));
-    expect((await screen.findByRole('alert')).textContent).toMatch(/nicht erreichbar/);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/^Dieses Handy ist nicht gekoppelt/);
     pebbo.offline = false;
     fireEvent.click(button('Koppeln'));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/nicht sicher speichern/));
@@ -549,9 +549,9 @@ describe('settings and signing out', () => {
     const pebbo = new FakePebbo();
     pebbo.status = 401;
     const { services } = await startApp({ pebbo });
-    expect((await screen.findByRole('alert')).textContent).toMatch(/im Kontrollzentrum entkoppelt/);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/nicht mehr mit Pebbo gekoppelt/);
     await waitFor(() => expect(services.credentials.value).toBeNull());
-    expect(announced).toEqual([expect.stringMatching(/im Kontrollzentrum entkoppelt/)]);
+    expect(announced).toEqual([expect.stringMatching(/nicht mehr mit Pebbo gekoppelt/)]);
   });
 
   test('ignores a stored address outside the home network', async () => {

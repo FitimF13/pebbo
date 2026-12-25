@@ -75,6 +75,8 @@ STILL_WAITING = "Die Freigabe dafür ist noch offen."
 REFUSED = "Das darf ich nicht."
 GUEST = "Das geht nur mit einer Freigabe, und dafür muss ich dich kennen."
 NO_APPROVER = "Das braucht eine Freigabe, und gerade kann sie niemand geben."
+# The reason in the log for a tool whose selection an approval cannot store (``Tool.prepare``).
+NOT_APPROVABLE = "not approvable"
 TOO_MANY = "Es warten schon zu viele Freigaben von dir. Entscheide zuerst die offenen."
 
 
@@ -170,6 +172,11 @@ class Approvals:
             return ToolResult(ok=False, outcome="denied")
         if verdict.policy == "refuse":
             return self._refuse(tool, verdict, requester, context.origin)
+        if tool.prepare is not None:
+            # Nobody could approve what was selected, so nothing is asked for that cannot happen.
+            person_id = requester.id if requester else None
+            self._refused(tool, verdict, person_id, context.origin, NOT_APPROVABLE)
+            return ToolResult(tool.not_approvable, ok=False, outcome="refused")
         if actor is None or requester is None:
             self._refused(tool, verdict, None, context.origin, "guest")
             return ToolResult(GUEST, ok=False, outcome="refused")
@@ -414,6 +421,8 @@ class Approvals:
         """
         if tool is None or tool is not listed:
             return "tool"
+        if tool.prepare is not None:
+            return NOT_APPROVABLE
         if actor is None or requester is None:
             return "person"
         if not self._pairing_stands(approval, requester):
@@ -650,11 +659,13 @@ class Approvals:
         """Who is meant to approve: the person who asked, if a rule allows that, otherwise the owner.
 
         A person confirms their own request only when it runs with their own permissions, their
-        role allows it and they have a phone to confirm on. The owner can use the control centre.
+        role allows it and they have a phone to confirm on, one that has used its access. The owner
+        can use the control centre.
         """
         own = policy == "confirm" and requester.id == actor.id and requester.role in CONFIRMING_ROLES
         if own and (
-            requester.role == "owner" or any(p.person_id == requester.id for p in self.store.phones())
+            requester.role == "owner"
+            or any(p.person_id == requester.id and p.last_seen_at is not None for p in self.store.phones())
         ):
             return requester
         return next((person for person in self.store.people() if person.role == "owner"), None)

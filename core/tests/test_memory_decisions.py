@@ -616,6 +616,61 @@ def test_a_correction_is_confirmed_as_one_change() -> None:
     assert confirmation([("forget", deleted), ("remember", unclear)]) == f"{deleted.say} {unclear.say}"
 
 
+def test_an_answer_that_is_dropped_whole_does_not_leave_silence(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation = Conversation(store, monkeypatch)
+    conversation.state.person = store.add_person("Alex", "owner")
+    claim = "[happy] Ich habe das Training abgesagt! Der Termin ist gelöscht."
+
+    assert conversation.say("Sag das Training ab", [], answer=claim) == [assistant.EMPTY_ANSWER]
+    # The voice says nothing of these either, so there is one sentence and not two, and no silence.
+    for answer in ("Got it—cancelled!", "Okay... abgesagt!"):
+        assert not HonestSpeech().speak(answer)
+        assert conversation.say("Sag das Training ab", [], answer=answer) == [assistant.EMPTY_ANSWER]
+    # Something of the answer is said, or the model had nothing to say, for example after a stop.
+    for answer in (f"Schade! {claim}", "", "[neutral]", "..."):
+        assert conversation.say("Sag das Training ab", [], answer=answer) == []
+    # What a tool did is the answer.
+    remember: Decision = [("remember", {"text": "Mag Tee"})]
+    assert conversation.say("Ich mag Tee", remember, answer=claim) == ["Hab ich mir gemerkt: Mag Tee."]
+    # A guest gets no more than before.
+    conversation.state.person = None
+    assert conversation.say("Sag das Training ab", [], answer=claim) == []
+
+
+def test_a_dropped_answer_after_a_failed_decision_says_that_nothing_was_done(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation = Conversation(store, monkeypatch)
+    conversation.state.person = store.add_person("Alex", "owner")
+    monkeypatch.setattr(assistant, "_DECISION_TIMEOUT_SECONDS", 0.05)
+    conversation.decision_takes = 0.3
+    claim = "Ich habe das Training abgesagt."
+    assert conversation.say("Sag das Training ab", [], answer=claim) == [assistant.NOT_DONE]
+    # A guest gets no more than before.
+    conversation.state.person = None
+    assert conversation.say("Sag das Training ab", [], answer=claim) == []
+
+
+def test_nothing_replaces_a_dropped_answer_the_person_spoke_into(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation = Conversation(store, monkeypatch)
+    conversation.state.person = store.add_person("Alex", "owner")
+
+    async def run() -> None:
+        await conversation.hear("Sag das Training ab", [])
+        await conversation.answer(
+            LLMFullResponseStartFrame(), LLMTextFrame("Das Training ist abgesagt."), InterruptionFrame()
+        )
+        await conversation.answer(LLMFullResponseEndFrame())
+        await conversation.processor.wait_for_decisions()
+
+    asyncio.run(run())
+    assert conversation.spoken_after() == []
+
+
 def test_a_failing_decision_still_lets_the_answer_through(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

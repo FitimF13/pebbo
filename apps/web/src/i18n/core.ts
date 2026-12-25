@@ -82,6 +82,19 @@ const KNOWN = new Map<string, Translation>([
     'Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal.',
     'What exactly to do then was not understood. Please say it again.',
   ),
+  same(
+    'Eine Grenze pro Woche kann ich noch nicht. Ein kleineres Tageslimit geht, zum Beispiel einmal am Tag. Wie oft am Tag soll die Routine höchstens laufen?',
+    'A limit per week is not possible yet. A lower daily limit is, for example once a day. How often may the routine run per day at most?',
+  ),
+  same('Eine Bedingung habe ich nicht verstanden.', 'One of the conditions was not understood.'),
+  same(
+    'Abstände wie «jeden zweiten Montag» oder «alle zwei Stunden» kann ich noch nicht. Feste Wochentage gehen, zum Beispiel jeden Montag. Wann soll die Routine laufen?',
+    'Intervals such as “every second Monday” or “every two hours” are not possible yet. Fixed days of the week are, for example every Monday. When should the routine run?',
+  ),
+  same(
+    'Feiertage, Ferien und einzelne Kalendertage kenne ich noch nicht. Feste Wochentage gehen, zum Beispiel Montag bis Freitag. Wann soll die Routine laufen?',
+    'Public holidays, school holidays and single dates are not known yet. Fixed days of the week are possible, for example Monday to Friday. When should the routine run?',
+  ),
   same('Diese Routine gibt es nicht mehr.', 'This routine no longer exists.'),
   same(
     'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.',
@@ -123,6 +136,10 @@ const KNOWN = new Map<string, Translation>([
   same('Diesen Kalender gibt es nicht mehr.', 'This calendar no longer exists.'),
   same('Der Termin konnte nicht gelesen werden.', 'The appointment could not be read.'),
   same('Diesen Termin gibt es nicht mehr.', 'This appointment no longer exists.'),
+  same('Dieser Termin hat sich geändert. Bitte prüfe ihn noch einmal.', 'This appointment has changed. Please check it again.'),
+  same('Bitte bestätige das Löschen der ganzen Serie.', 'Please confirm that the whole series is to be deleted.'),
+  same('Diesen Termin kannst du nur im Kontrollzentrum löschen.', 'You can only delete this appointment in the control centre.'),
+  same('Dieses Datum kann ich nicht anzeigen.', 'This date cannot be shown.'),
   same('Termine aus einem abonnierten Kalender sind nur lesbar.', 'Appointments from a subscribed calendar are read-only.'),
   same('Der Kalender konnte nicht gelesen werden.', 'The calendar could not be read.'),
   same('Der Kalender ist zu gross.', 'The calendar is too large.'),
