@@ -75,7 +75,7 @@ python hardware/firmware/notices.py --build hardware/firmware/build/xiaozhi
 python hardware/firmware/read_build.py --build hardware/firmware/build/xiaozhi --check
 ```
 
-The build needs checked sources and no network. `python hardware/firmware/fetch_firmware.py` fetches them once, and `--from <work folder of an earlier build>` with another `--work` uses those of an earlier build, see [building the firmware](devices.md#building-the-firmware).
+The build needs checked sources and is set up to use no network. `python hardware/firmware/fetch_firmware.py` fetches them once, and `--from <work folder of an earlier build>` with another `--work` uses those of an earlier build, see [building the firmware](devices.md#building-the-firmware).
 
 The second command compares the build offline with the image for which the [licence notices](../hardware/firmware/notices/README.md) were checked. It stops at every new object file. The third reads the build's own records again and stops if the headers read, those with code in the image, or the wording of a licence text differ, or if the notice of a source file is not in the entry of its object. Before an image is passed on, both `read_build.py --build ... --check` and `notices.py --build ... --release` must succeed for its build. Neither runs the other. The latter fails while a point is open or a licence is only recorded as a finding. Accepting a finding or choosing between offered licences needs a decision and a change of the check.
 

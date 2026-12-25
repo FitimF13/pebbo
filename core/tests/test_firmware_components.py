@@ -6,18 +6,25 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
 import threading
 import time
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address
 from pathlib import Path
 from types import ModuleType
 from typing import Any, NamedTuple
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 FIRMWARE = Path(__file__).parents[2] / "hardware" / "firmware"
 FILES = {"CMakeLists.txt": "build\n", "src/one.c": "int one;\n", "src/two.h": "int two;\n"}
@@ -227,12 +234,7 @@ def test_a_link_to_a_file_is_refused(compiled: Any, source: Path, tmp_path: Path
 def test_a_link_to_a_folder_is_refused(compiled: Any, source: Path, tmp_path: Path) -> None:
     inside = source / "managed_components" / PORTAL / "src"
     inside.replace(tmp_path / "src")
-    if sys.platform == "win32":
-        import _winapi
-
-        _winapi.CreateJunction(str(tmp_path / "src"), str(inside))
-    else:
-        inside.symlink_to(tmp_path / "src", target_is_directory=True)
+    make_link(inside, tmp_path / "src")
     with pytest.raises(SystemExit, match="link"):
         compiled()
 
@@ -350,7 +352,7 @@ def test_the_build_takes_the_sources_from_the_checked_folder(
     started: list[tuple[list[str], Any]] = []
     monkeypatch.setattr(builder, "run", lambda command, _place, env=None: started.append((command, env)))
     monkeypatch.setattr(builder, "output", lambda *_command: builder.COMMIT)
-    builder.checkout(tmp_path / "next", str(source), "file")
+    builder.checkout(tmp_path / "next", str(source), {"GIT_ALLOW_PROTOCOL": "file"})
     assert not [word for command, _env in started for word in command if "://" in word]
     [(fetch, env)] = [(command, env) for command, env in started if "fetch" in command]
     assert fetch[-2:] == [str(source), builder.COMMIT]
@@ -396,6 +398,92 @@ def test_a_build_without_checked_sources_names_the_command_that_fetches_them(
     assert processes == []
 
 
+def contents(folder: Path) -> dict[str, bytes | None]:
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes() if path.is_file() else None
+        for path in folder.rglob("*")
+    }
+
+
+def make_link(link: Path, folder: Path) -> None:
+    """To a folder. On Windows a junction, which needs no rights."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(folder), str(link))
+    else:
+        link.symlink_to(folder, target_is_directory=True)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["other files", "own clone", "file", "link", "link in its own folder", "in the sources", "around them"],
+)
+def test_a_build_touches_no_folder_that_is_not_its_own(
+    builder: ModuleType,
+    source: Path,
+    processes: list[Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    work, sources = tmp_path / "mine", source.parent
+    if case == "other files":
+        write(work / "xiaozhi" / "notes.txt", "not saved elsewhere\n")
+    elif case == "own clone":
+        clone = work / "xiaozhi"
+        write(clone / "main.cc", "int main;\n")
+        subprocess.run(["git", "init", "-q"], cwd=clone, check=True)  # noqa: S607
+        write(clone / "main.cc", "int my_change;\n")
+    elif case == "file":
+        write(work, "a file\n")
+    elif case.startswith("link"):
+        write(tmp_path / "elsewhere" / "notes.txt", "not saved elsewhere\n")
+        work.mkdir()
+        if case == "link in its own folder":
+            builder.claim(work)
+        make_link(work / "xiaozhi", tmp_path / "elsewhere")
+    elif case == "in the sources":
+        work = sources / "next"
+    else:
+        work = tmp_path
+    # The result of an earlier build stays where it is, too.
+    write(tmp_path / "out" / "pebbo-box-3-check.bin", "earlier\n")
+    processes.clear()
+    before = contents(tmp_path)
+    monkeypatch.setattr(builder, "HERE", tmp_path)
+    options = ["--core", "127.0.0.1", "--work", str(work), "--from", str(sources)]
+    monkeypatch.setattr(sys, "argv", ["build_firmware.py", *options])
+    with pytest.raises(SystemExit, match="--work"):
+        builder.main()
+    assert contents(tmp_path) == before
+    assert processes == []
+
+
+def test_a_build_uses_its_own_folder_again(builder: ModuleType, source: Path, tmp_path: Path) -> None:
+    for work in (tmp_path / "new", tmp_path / "empty"):
+        if work.name == "empty":
+            work.mkdir()
+        builder.check_work(work, source.parent)
+        builder.claim(work)
+        write(work / "xiaozhi" / "build" / "left.txt", "from the last build\n")
+        builder.check_work(work, source.parent)
+    # Being the folder of a build says nothing about its components.
+    with pytest.raises(SystemExit, match=r"fetch_firmware\.py"):
+        builder.check_sources(tmp_path / "new")
+
+
+def test_checking_out_never_starts_in_a_foreign_folder(
+    builder: ModuleType, processes: list[Any], tmp_path: Path
+) -> None:
+    write(tmp_path / "mine" / "xiaozhi" / "notes.txt", "not saved elsewhere\n")
+    before = contents(tmp_path / "mine")
+    with pytest.raises(SystemExit, match="--work"):
+        builder.checkout(tmp_path / "mine", "anywhere", dict(os.environ))
+    assert contents(tmp_path / "mine") == before
+    assert processes == []
+
+
 def test_a_build_does_not_work_in_the_folder_it_takes_from(
     builder: ModuleType, source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -414,6 +502,7 @@ class Answer(NamedTuple):
     content: bytes = b""
     status: int = 200
     location: str = ""
+    login: bool = False  # Asks for a name and a password.
     cut: bool = False  # The connection ends in the middle.
     pause: float = 0
 
@@ -449,6 +538,7 @@ class Registry:
 
     def __init__(self) -> None:
         self.asked: list[str] = []
+        self.logins: list[str | None] = []
         self.answers: dict[str, Answer] = {}
         for name in ("portal", "radio"):
             version = {
@@ -474,6 +564,9 @@ def registry() -> Iterator[Registry]:
             stand_in.asked.append(self.path)
             answer = stand_in.answers.get(self.path, Answer(status=404))
             self.send_response(answer.status)
+            stand_in.logins.append(self.headers.get("Authorization"))
+            if answer.login:
+                self.send_header("WWW-Authenticate", 'Basic realm="synthetic"')
             if answer.location:
                 self.send_header("Location", answer.location)
             self.send_header("Content-Length", str(len(answer.content)))
@@ -492,6 +585,7 @@ def registry() -> Iterator[Registry]:
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    stand_in.server = server  # type: ignore[attr-defined]
     stand_in.address = f"http://127.0.0.1:{server.server_address[1]}"  # type: ignore[attr-defined]
     yield stand_in
     server.shutdown()
@@ -539,7 +633,7 @@ def test_fetched_sources_are_checked_and_can_be_built_from(
     assert "/older" not in registry.asked
     # Exactly what the build takes: the components and the commit.
     builder.check_sources(folder)
-    source = builder.checkout(tmp_path / "work", str(folder / "xiaozhi"), "file")
+    source = builder.checkout(tmp_path / "work", str(folder / "xiaozhi"), dict(os.environ))
     assert (source / "main.cc").read_text() == "int main;\n"
     assert sorted(path.name for path in tmp_path.iterdir() if "sources" in path.name) == ["sources"]
     # What is there is never replaced.
@@ -641,13 +735,189 @@ def test_another_commit_is_not_taken(
     assert not (tmp_path / "sources").exists()
 
 
-def test_git_uses_no_settings_of_the_owner_while_fetching(
+def test_git_uses_no_environment_of_the_owner_while_fetching(
     fetcher: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A redirect, a proxy or switched-off certificates in them would lead elsewhere."""
+    """A redirect, a proxy or switched-off certificates in it would lead elsewhere."""
     monkeypatch.setenv("https_proxy", "http://proxy.example.com:3128")
     monkeypatch.setenv("GIT_SSL_NO_VERIFY", "1")
+    monkeypatch.setenv("SSH_ASKPASS", "synthetic")
     env = fetcher.git_environment()
-    assert not [name for name in env if name.upper().endswith("_PROXY") or name == "GIT_SSL_NO_VERIFY"]
-    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert not [name for name in env if name.upper().endswith("_PROXY") or name.endswith("ASKPASS")]
+    assert "GIT_SSL_NO_VERIFY" not in env
     assert env["GIT_TERMINAL_PROMPT"] == "0"
+
+
+@pytest.fixture
+def owners_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Settings of the computer and of the owner that would send git elsewhere or log in."""
+    asked = tmp_path / "helper-was-asked"
+    helper = f"!f() {{ echo asked > '{asked.as_posix()}'; echo username=owner; echo password=synthetic; }}; f"
+    settings = tmp_path / "gitconfig"
+    values = {
+        "credential.helper": helper,
+        "http.sslVerify": "false",
+        "http.proxy": "http://127.0.0.1:9",
+        "http.sslCAInfo": (tmp_path / "authority.pem").as_posix(),
+        "url.http://127.0.0.1:9/.insteadOf": "http",
+        "init.templateDir": (tmp_path / "template").as_posix(),
+    }
+    if os.name == "nt":  # As in the settings that git for Windows brings along.
+        values["http.sslBackend"] = "openssl"
+    write(tmp_path / "template" / "config", "[http]\n\tproxy = http://127.0.0.1:9\n")
+    for name, value in values.items():
+        subprocess.run(["git", "config", "--file", str(settings), name, value], check=True)  # noqa: S603, S607
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(settings))
+    monkeypatch.delenv("GIT_CONFIG_NOSYSTEM", raising=False)
+    home = tmp_path / "home"
+    write(home / ".netrc", "machine 127.0.0.1 login owner password synthetic\n")
+    shutil.copy(home / ".netrc", home / "_netrc")
+    monkeypatch.setenv("HOME", str(home))
+    return asked
+
+
+def test_a_server_that_asks_for_a_login_gets_none(
+    fetcher: ModuleType, registry: Any, owners_git: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = "/firmware.git/info/refs?service=git-upload-pack"
+    registry.answers[page] = Answer(status=401, login=True)
+    monkeypatch.setattr(fetcher, "PROTOCOL", "http")
+    monkeypatch.setattr(fetcher, "REPOSITORY", f"{registry.address}/firmware.git")
+    with pytest.raises(SystemExit, match="xiaozhi-esp32"):
+        fetcher.fetch(tmp_path / "sources")
+    # The server itself was asked, not the one that the settings put in its place.
+    assert set(registry.asked) == {page}
+    assert set(registry.logins) == {None}
+    assert not owners_git.exists()
+
+
+def certificate(folder: Path) -> ssl.SSLContext:
+    """A certificate for 127.0.0.1 that no computer knows."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "synthetic")])
+    now = datetime.now(UTC)
+    made = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    (folder / "server.pem").write_bytes(made.public_bytes(serialization.Encoding.PEM))
+    secret = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    (folder / "server.key").write_bytes(secret)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(folder / "server.pem", folder / "server.key")
+    return context
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_git_talks_only_to_a_server_with_a_known_certificate(
+    fetcher: ModuleType,
+    registry: Any,
+    owners_git: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    known: bool,
+) -> None:
+    """Also when the computer's settings switch the check off. Its list of authorities still counts."""
+    context = certificate(tmp_path)
+    if known:
+        shutil.copy(tmp_path / "server.pem", tmp_path / "authority.pem")
+    else:
+        other = tmp_path / "other"
+        other.mkdir()
+        certificate(other)
+        shutil.copy(other / "server.pem", tmp_path / "authority.pem")
+    registry.server.socket = context.wrap_socket(registry.server.socket, server_side=True)
+    monkeypatch.setattr(fetcher, "PROTOCOL", "https")
+    monkeypatch.setattr(fetcher, "REPOSITORY", f"{registry.address.replace('http:', 'https:')}/firmware.git")
+    with pytest.raises(SystemExit, match="xiaozhi-esp32"):
+        fetcher.fetch(tmp_path / "sources")
+    assert bool(registry.asked) is known
+
+
+CHILD = """
+import pathlib, sys, time
+with open(sys.argv[1], "w") as held:
+    held.write("held")
+    held.flush()
+    for beat in range(600):
+        pathlib.Path(sys.argv[2]).write_text(str(beat))
+        time.sleep(0.05)
+"""
+PARENT = """
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, *sys.argv[1:]])
+if "leaves" not in sys.argv[0]:
+    time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("parent", ["stays", "leaves"])
+def test_stopping_git_also_stops_what_it_started(
+    fetcher: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parent: str
+) -> None:
+    write(tmp_path / "child.py", CHILD)
+    write(tmp_path / f"{parent}.py", PARENT)
+    beat, held = tmp_path / "beat", tmp_path / "partial" / "held"
+    held.parent.mkdir()
+    bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+    def too_large(_folder: Path) -> int:
+        return fetcher.SOURCES_BYTES + 1 if beat.exists() else 0
+
+    monkeypatch.setattr(fetcher, "folder_bytes", too_large)
+    monkeypatch.setattr(fetcher, "SOURCES_SECONDS", 30)
+    command = [
+        sys.executable,
+        str(tmp_path / f"{parent}.py"),
+        str(tmp_path / "child.py"),
+        str(held),
+        str(beat),
+    ]
+    try:
+        if parent == "stays":
+            with pytest.raises(fetcher.Refused, match="too large"):
+                fetcher.run_git(command, held.parent)
+        else:
+            monkeypatch.setattr(fetcher, "folder_bytes", lambda _folder: 0)
+            fetcher.run_git(command, held.parent)
+        last = beat.read_text() if beat.exists() else None
+        fetcher.delete(held.parent)
+        assert not held.parent.exists()
+        time.sleep(0.5)
+        assert (beat.read_text() if beat.exists() else None) == last
+        assert bystander.poll() is None
+    finally:
+        bystander.kill()
+        bystander.wait()
+
+
+def test_the_reason_is_not_lost_when_something_stays(
+    fetcher: ModuleType,
+    registry: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    registry.answers["/radio/files.tgz"] = WRONG["one file more"]
+    write(tmp_path / "sources.partial-other" / "notes.txt", "not ours\n")
+
+    def refuse(*_folder: Any, **_options: Any) -> None:
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(fetcher.shutil, "rmtree", refuse)
+    monkeypatch.setattr(fetcher, "PATIENCE", 0.1)
+    with pytest.raises(SystemExit, match="synthetic/radio"):
+        fetcher.fetch(tmp_path / "sources")
+    [left] = [path for path in tmp_path.glob("sources.partial-*") if path.name != "sources.partial-other"]
+    assert str(left) in capsys.readouterr().err
+    assert (tmp_path / "sources.partial-other" / "notes.txt").exists()

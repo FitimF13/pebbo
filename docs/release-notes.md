@@ -40,7 +40,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 ### Body
 
-- A Pebbo body built from an ESP32-S3-BOX-3 with open xiaozhi-esp32 firmware and Pebbo's board code, a printable case with glowing wings, and a shopping list. The firmware is built without network from pinned sources, whose files are checked before anything of them runs, and connects only to the core that was named when it was built. Its own code is tested against the core in a simulator, but it has not run on a real body yet. The body shows a pause in red and in words, dims at night, laughs when it is tapped and shows a new code when it was removed. See [hardware](../hardware/README.md) and [Pebbo bodies](devices.md).
+- A Pebbo body built from an ESP32-S3-BOX-3 with open xiaozhi-esp32 firmware and Pebbo's board code, a printable case with glowing wings, and a shopping list. The firmware is built from pinned sources, which are fetched and checked in a step of their own before anything of them runs, and connects only to the core that was named when it was built. Its own code is tested against the core in a simulator, but it has not run on a real body yet. The body shows a pause in red and in words, dims at night, laughs when it is tapped and shows a new code when it was removed. See [hardware](../hardware/README.md) and [Pebbo bodies](devices.md).
 - Removing a body in the control centre stops its conversation at once, also in the middle of a sentence, and nothing that was asked for through it is started any more. A body that connects again replaces its earlier connection, and the core limits what bodies can send and how many talk at the same time. See [connections](devices.md#connections).
 
 ### Phone

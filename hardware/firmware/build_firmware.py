@@ -23,7 +23,7 @@ What it does:
 6. Adds Pebbo's faces and writes out/pebbo-box-3.bin and a record of the build next to it.
    Both are there only if everything above succeeded.
 
-It never writes to a device and needs no network. The firmware itself can reach only the core.
+It never writes to a device, needs no network and is set up to use none. The firmware itself can reach only the core.
 
 With a core on 127.0.0.1 the build is for checking only: such a body can reach nothing at all,
 and the image is named pebbo-box-3-check.bin so that nobody flashes it by mistake.
@@ -61,6 +61,8 @@ ASSETS_OFFSET = 0x800000  # the "assets" partition in partitions/v2/16m.csv, the
 ASSETS_SIZE = 0x800000
 # Nothing answers there. Whatever would use the network while building ends here.
 NOWHERE = "http://127.0.0.1:9"
+# In the work folder of a build. It says only that the folder may be written to.
+MARK = ".pebbo-firmware-build"
 FONT = "managed_components/78__xiaozhi-fonts/cbin/font_noto_sans_common_20_4.bin"
 
 HOME_NETWORKS = tuple(
@@ -139,21 +141,52 @@ def check_sources(folder: Path) -> None:
     component_files.check(folder / "xiaozhi" / "managed_components", OVERLAY)
 
 
-def checkout(work: Path, origin: str, protocol: str, run_fetch: Callable[..., None] | None = None) -> Path:
-    """xiaozhi-esp32 at exactly the pinned commit, with nothing left from an earlier build.
+def is_link(path: Path) -> bool:
+    """Windows has two kinds of links, and only one of them is a symbolic link."""
+    expected = os.path.join(os.path.realpath(path.parent), path.name)
+    return path.is_symlink() or os.path.normcase(os.path.realpath(path)) != os.path.normcase(expected)
 
-    Git may use only this ``protocol``, "file" for a folder.
-    """
+
+def check_own(work: Path) -> None:
+    """A build replaces everything below its work folder, so that must be a new one or its own."""
+    if is_link(work / "xiaozhi"):
+        raise SystemExit(f"{work / 'xiaozhi'} is a link. Name a new folder with --work.")
+    if not os.path.lexists(work):
+        return
+    if work.is_dir() and ((work / MARK).is_file() or not any(work.iterdir())):
+        return
+    raise SystemExit(f"{work} was not made by this script, so nothing in it is touched. Name a new folder with --work.")
+
+
+def check_work(work: Path, sources: Path) -> None:
+    for other in (sources, (sources / "xiaozhi").resolve()):
+        if work == other or work in other.parents or other in work.parents:
+            raise SystemExit("--work must name another folder than --from, and neither may be inside the other.")
+    check_own(work)
+
+
+def claim(work: Path) -> None:
+    """Mark the folder as one of this script, before anything else is written into it."""
+    check_own(work)
+    work.mkdir(parents=True, exist_ok=True)
+    if not (work / MARK).exists():
+        with (work / MARK).open("x", encoding="utf-8") as file:
+            file.write("build_firmware.py made this folder. The next build here replaces what is in it.\n")
+
+
+def checkout(work: Path, origin: str, env: dict[str, str], run_fetch: Callable[..., None] | None = None) -> Path:
+    """xiaozhi-esp32 at exactly the pinned commit, with nothing left from an earlier build."""
     source = work / "xiaozhi"
+    if os.path.lexists(source):
+        check_own(work)
     if not (source / ".git").exists():
         source.mkdir(parents=True, exist_ok=True)
-        run(["git", "init", "--quiet"], source)
+        run(["git", "init", "--quiet", "--template="], source, env)
     # The same bytes on every system, and no scripts and no redirects from outside.
     git = ["git", "-c", "core.autocrlf=false", "-c", f"core.hooksPath={os.devnull}", "-c", "http.followRedirects=false"]
-    env = {**os.environ, "GIT_ALLOW_PROTOCOL": protocol}
     (run_fetch or run)([*git, "fetch", "--quiet", "--depth=1", origin, COMMIT], source, env)
-    run([*git, "checkout", "--quiet", "--force", "--detach", COMMIT], source)
-    run([*git, "clean", "-ffdxq"], source)
+    run([*git, "checkout", "--quiet", "--force", "--detach", COMMIT], source, env)
+    run([*git, "clean", "-ffdxq"], source, env)
     if output(["git", "rev-parse", "HEAD"], source) != COMMIT:
         raise SystemExit("The firmware sources are not the pinned commit.")
     return source
@@ -355,7 +388,7 @@ def save(path: Path, content: bytes) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--core", required=True, help="address of the Pebbo core on the home network")
-    parser.add_argument("--work", type=Path, default=HERE / "build", help="where the firmware sources go")
+    parser.add_argument("--work", type=Path, default=HERE / "build", help="where to build: a new folder, or one of an earlier build")
     parser.add_argument(
         "--from",
         dest="sources",
@@ -369,8 +402,7 @@ def main() -> None:
     ota_url = ota_address(arguments.core)
     work = arguments.work.resolve()
     sources = arguments.sources.resolve()
-    if sources == work:
-        raise SystemExit("--work must name another folder than --from.")
+    check_work(work, sources)
     checking = ipaddress.ip_address(urlsplit(ota_url).hostname or "").is_loopback
     name = "pebbo-box-3-check" if checking else "pebbo-box-3"
     out = HERE / "out"
@@ -378,7 +410,8 @@ def main() -> None:
     set_aside(out, name)
     check_sources(sources)
     idf = check_idf()
-    source = checkout(work, str(sources / "xiaozhi"), "file")
+    claim(work)
+    source = checkout(work, str(sources / "xiaozhi"), {**os.environ, "GIT_ALLOW_PROTOCOL": "file"})
     install_overlay(source, ota_url)
     storage = work / "component-storage"
     take_components(sources / "xiaozhi", source, storage)

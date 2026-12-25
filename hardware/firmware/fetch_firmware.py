@@ -8,20 +8,24 @@ and every file of every component by the checksums in xiaozhi/dependencies.lock
 (component_files.py). Otherwise it is deleted. build_firmware.py builds from such a folder.
 
 Contacted are github.com, by git, and components-file.espressif.com, the store of the ESP
-component registry. Both only over https, without a proxy, and a redirect to another server is
-refused.
+component registry. Both only over https, without a proxy and without a login, and a redirect to another
+server is refused.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import http.client
 import json
 import os
 import re
 import shutil
+import signal
 import stat
+import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -50,6 +54,8 @@ SECONDS = 1800
 SOURCES_BYTES = 200 * 2**20
 SOURCES_SECONDS = 900
 SILENT_SECONDS = 30
+# How long to wait for programs to end and for files to become free.
+PATIENCE = 10
 
 
 class Refused(Exception):
@@ -149,34 +155,124 @@ def fetch_component(name: str, locked: component_files.Locked, managed: Path) ->
 
 
 def git_environment() -> dict[str, str]:
-    """Nothing of the owner's git settings, and no way around the check of certificates."""
+    """Git without the settings of the owner and of the computer, and without their logins.
+
+    Those could name a proxy or another server, switch the check of certificates off or hand out
+    a password. Only where the known certificates are is taken over from the computer's settings,
+    because git for Windows finds them only there.
+    """
+    settings = {"credential.helper": "", "gc.auto": "0", "maintenance.auto": "false"}
+    for name, kind in (
+        ("http.sslBackend", []),
+        ("http.sslCAInfo", ["--type=path"]),
+        ("http.sslCAPath", ["--type=path"]),
+    ):
+        found = subprocess.run(["git", "config", "--system", *kind, "--get", name], capture_output=True, text=True)
+        if value := found.stdout.strip():
+            settings[name] = value
     env = {
         name: value
         for name, value in os.environ.items()
-        if not name.upper().endswith("_PROXY") and not name.upper().startswith("GIT_")
+        if not name.upper().endswith("_PROXY")
+        and not name.upper().startswith("GIT_")
+        and name.upper() not in ("SSH_ASKPASS", "XDG_CONFIG_HOME")
     }
-    return env | {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": PROTOCOL}
+    # Without a home, a file with passwords (.netrc) is not found either.
+    env |= {"HOME": os.devnull, "USERPROFILE": os.devnull}
+    env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_COUNT": str(len(settings))}
+    for number, (name, value) in enumerate(settings.items()):
+        env |= {f"GIT_CONFIG_KEY_{number}": name, f"GIT_CONFIG_VALUE_{number}": value}
+    return env | {"GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": PROTOCOL}
 
 
-def run_git(command: list[str], source: Path, _env: Any = None) -> None:
+def run_git(command: list[str], source: Path, env: dict[str, str] | None = None) -> None:
     """Load the commit, with a limit for its size and for the time. Git itself has none."""
     print("$", " ".join(command), flush=True)
     end = time.monotonic() + SOURCES_SECONDS
-    with subprocess.Popen(command, cwd=source, env=git_environment()) as process:
-        try:
-            while True:
-                ended = process.poll() is not None
-                if folder_bytes(source) > SOURCES_BYTES:
-                    raise Refused("it is too large")
-                if time.monotonic() > end:
-                    raise Refused("it takes too long")
-                if ended:
-                    break
-                time.sleep(0.2)
-        finally:
-            process.kill()
-    if process.returncode:
-        raise Refused(f"git ended with {process.returncode}")
+    with Group(command, source, env) as group:
+        while True:
+            code = group.process.poll()
+            if folder_bytes(source) > SOURCES_BYTES:
+                raise Refused("it is too large")
+            if time.monotonic() > end:
+                raise Refused("it takes too long")
+            if code is not None:
+                break
+            time.sleep(0.2)
+    if code:
+        raise Refused(f"git ended with {code}")
+
+
+class Group:
+    """A program with everything it starts. When it is left, all of them have ended, and nothing else."""
+
+    # On Windows a job holds them. The program starts only after it is in the job: until then this waits.
+    WAIT = (
+        "import subprocess, sys\n"
+        "if sys.stdin.buffer.read(1) != b'G': sys.exit(1)\n"
+        "sys.exit(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL))"
+    )
+
+    def __init__(self, command: list[str], folder: Path, env: dict[str, str] | None) -> None:
+        self._job: Any = None
+        if sys.platform != "win32":
+            self.process = subprocess.Popen(
+                command, cwd=folder, env=env, stdin=subprocess.DEVNULL, start_new_session=True
+            )
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        self._windows = windows = ctypes.WinDLL("kernel32", use_last_error=True)
+        windows.CreateJobObjectW.restype = wintypes.HANDLE
+        windows.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        windows.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        windows.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        windows.CloseHandle.argtypes = [wintypes.HANDLE]
+        kind = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+        windows.SetInformationJobObject.argtypes = kind
+        windows.QueryInformationJobObject.argtypes = [*kind, wintypes.LPVOID]
+        self._job = windows.CreateJobObjectW(None, None)
+        # JOBOBJECT_EXTENDED_LIMIT_INFORMATION: its programs end when this one does.
+        limits = ctypes.create_string_buffer(144 if sys.maxsize > 2**32 else 112)
+        struct.pack_into("<I", limits, 16, 0x2000)
+        if not self._job or not windows.SetInformationJobObject(self._job, 9, limits, len(limits)):
+            raise Refused("Windows gives no job for git")
+        # The program itself, not the starter in a virtual environment.
+        python = getattr(sys, "_base_executable", None) or sys.executable
+        self.process = subprocess.Popen(
+            [python, "-I", "-S", "-c", self.WAIT, *command], cwd=folder, env=env, stdin=subprocess.PIPE
+        )
+        held = windows.AssignProcessToJobObject(self._job, int(self.process._handle))  # type: ignore[attr-defined]
+        assert self.process.stdin
+        with self.process.stdin as start:
+            if held:
+                start.write(b"G")
+        if not held:
+            self.process.wait()
+            raise Refused("Windows does not take git into a job")
+
+    def __enter__(self) -> Group:
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        if self._job is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self.process.pid, signal.SIGKILL)
+        else:
+            self._windows.TerminateJobObject(self._job, 1)
+            end = time.monotonic() + PATIENCE
+            while self._running() and time.monotonic() < end:
+                time.sleep(0.05)
+            self._windows.CloseHandle(self._job)
+        self.process.wait()
+
+    def _running(self) -> int:
+        import ctypes
+
+        counts = ctypes.create_string_buffer(48)  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+        self._windows.QueryInformationJobObject(self._job, 1, counts, len(counts), None)
+        return int(struct.unpack_from("<I", counts, 40)[0])
 
 
 def folder_bytes(folder: Path) -> int:
@@ -212,32 +308,52 @@ def step(what: str, work: Callable[[], object]) -> None:
         raise SystemExit(f"{what} could not be fetched, nothing is kept: {error or type(error).__name__}") from error
 
 
+def patiently(action: Callable[[], object]) -> None:
+    """Windows refuses for a moment what another program, such as a virus scanner, still reads."""
+    end = time.monotonic() + PATIENCE
+    while True:
+        try:
+            action()
+            return
+        except OSError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.2)
+
+
 def delete(folder: Path) -> None:
-    def writable(_function: Any, path: str, _error: Any) -> None:
+    def writable(function: Any, path: str, _error: Any) -> None:
         # Git writes its objects read-only, and Windows does not delete such files.
+        if os.name != "nt" or function is not os.unlink:
+            raise
         os.chmod(path, stat.S_IWRITE)
         os.unlink(path)
 
     if folder.exists():
-        shutil.rmtree(folder, onerror=writable)
+        patiently(lambda: shutil.rmtree(folder, onerror=writable))
 
 
 def fetch(folder: Path) -> None:
     """Put the checked sources into a new folder. It gets its name only when all of it is right."""
-    if folder.exists():
+    if os.path.lexists(folder):
         raise SystemExit(f"{folder} exists already. Name another folder, or delete this one first.")
     folder.parent.mkdir(parents=True, exist_ok=True)
     partial = Path(tempfile.mkdtemp(prefix=f"{folder.name}.partial-", dir=folder.parent))
     try:
-        step("xiaozhi-esp32", lambda: build_firmware.checkout(partial, REPOSITORY, PROTOCOL, run_git))
+        step("xiaozhi-esp32", lambda: build_firmware.checkout(partial, REPOSITORY, git_environment(), run_git))
         lock = (build_firmware.OVERLAY / "dependencies.lock").read_text(encoding="utf-8")
         managed = partial / "xiaozhi" / "managed_components"
         for name, locked in component_files.read_lock(lock).items():
             step(name, lambda name=name, locked=locked: fetch_component(name, locked, managed))
         build_firmware.check_sources(partial)
-        partial.rename(folder)
-    finally:
-        delete(partial)
+        step("the folder", lambda: patiently(lambda: partial.rename(folder)))
+    except BaseException:
+        # Whatever stopped it is what the owner needs to read, also if this fails too.
+        try:
+            delete(partial)
+        except OSError as error:
+            print(f"Not used, but could not be deleted: {partial} ({error}). Delete it yourself.", file=sys.stderr)
+        raise
     print(f"Fetched and checked: {folder}")
 
 
