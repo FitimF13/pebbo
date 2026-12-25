@@ -533,7 +533,8 @@ async function check(call, run) {
   await open('devices', 'vanish');
   await click('.entries .button-danger');
   removed.add(run.name);
-  await until('the refresh', () => evaluate(() => document.querySelectorAll('.entry').length === 2));
+  // The bodies are the first list. The phones and their open codes below have entries of their own.
+  await until('the refresh', () => evaluate(() => document.querySelector('.entries').querySelectorAll('.entry').length === 1));
   await key('Escape', 27);
   const place = () => evaluate(() => document.activeElement.matches('.entry') && document.activeElement.querySelector('.entry-title').innerText);
   await until(`${run.name}: the focus on the next entry`, async () => String(await place()).startsWith('Test'));
