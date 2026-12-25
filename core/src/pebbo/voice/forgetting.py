@@ -1055,9 +1055,9 @@ class Request:
             return False
         if named := self._named(fact):
             # All of "Adresse ist Seeweg 1, 3000 Bern" is about the address.
-            about = " ".join(_said(fact)).split(" be ")
-            single = len(about) == 2 and named.issuperset(
-                filter(content_words, re.findall(r"\w\w+", about[0]))
+            about, *value = " ".join(_said(fact)).split(" be ")
+            single = len(value) == 1 and named.issuperset(
+                word for word in re.findall(r"\w\w+", about) if content_words(word)
             )
             return not single and _lists_more(fact, named)
         return any(_is_like(statement.text, fact) for statement in self.complete)
@@ -1191,8 +1191,8 @@ def read_request(text: str) -> Request:
     wish, last = False, ""
     for index, clause in enumerate(besides):
         # "Ich habe Angst vor Hunden | Katzen. Vergiss das."
-        here, told = " ".join(clause), last if index < before and not wish else ""
-        goes_on = told != "" and any(told in s and here in s for s in sentences)
+        here, begun_with = " ".join(clause), last if index < before and not wish else ""
+        goes_on = begun_with != "" and any(begun_with in s and here in s for s in sentences)
         last = here
         # "Merk dir nicht, dass ich Tennis spiele": what goes on with a wish belongs to it.
         wish = (
