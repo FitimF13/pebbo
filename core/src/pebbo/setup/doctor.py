@@ -449,16 +449,39 @@ def _servers(database: Path, report: Report) -> list[Item]:
     if not servers:
         return [Item("home_assistant", "skipped", "No smart home is connected. This is optional.")]
     report.secrets += [server.token for server in servers]
-    return [asyncio.run(_server(server)) for server in servers]
+    try:
+        homes = home.saved_homes(database)
+    except sqlite3.Error:
+        return [Item("home_assistant", "skipped", "The database cannot be read.")]
+    return [asyncio.run(_server(server, homes.get(server.id, ""))) for server in servers]
 
 
-async def _server(server: McpServer) -> Item:
+async def _server(server: McpServer, word: str = "") -> Item:
+    """Check one integration. ``word`` is what the approvals book holds for it, if anything."""
     from pebbo.tools import mcp
 
     # The owner chose the name, so the report uses the number the core logs as well.
     name = f"integration_{server.id}"
     if not server.enabled:
         return Item(name, "skipped", "This integration is switched off.")
+    if mcp.refused_word(word, server):
+        # The core does not connect to it either, so doctor does not.
+        return Item(
+            name,
+            "error",
+            f"This integration is or was named as the home's Home Assistant but uses "
+            f"{mcp.EVERY_ENTITY_PATH}, which reaches every entity. Pebbo does not connect to it.",
+            f"In the control centre, change its address to end in {mcp.ASSIST_PATH}, the devices "
+            "exposed to Assist, and name it as the home's Home Assistant again.",
+        )
+    if not mcp.clear_address(server.url):
+        # The core does not connect to it either, and nothing is looked up for it.
+        return Item(
+            name,
+            "error",
+            "This integration's address can be read as more than one server. Pebbo does not connect to it.",
+            f"In the control centre, write it as {mcp.CLEAR_FORM}.",
+        )
     if server.allow_public:
         return Item(name, "skipped", "Its public address is allowed, so doctor does not contact it.")
     where = models.address(server.url)

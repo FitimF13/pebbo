@@ -97,6 +97,18 @@ const KNOWN = new Map<string, Translation>([
     'This address is not on the home network. Allow the public address explicitly if you trust it.',
   ),
   same('Die Adresse muss mit http:// oder https:// beginnen.', 'The address must start with http:// or https://.'),
+  same(
+    'Diese Adresse lässt sich nicht eindeutig lesen. Schreibe sie in der Form http://host:port/pfad: als Host einen Namen aus Buchstaben, Ziffern, Punkten, Bindestrichen und Unterstrichen oder eine IP-Adresse in üblicher Schreibweise, ohne Rückstrich.',
+    'This address cannot be read in one way only. Write it as http://host:port/path: as the host a name of letters, digits, dots, hyphens and underscores or an IP address in its usual notation, without a backslash.',
+  ),
+  same(
+    'Diese Adresse erreicht in Home Assistant alle Entitäten. Verwende die Adresse, die auf /api/mcp/assist endet: Sie enthält nur die Geräte, die für Assist freigegeben sind.',
+    'In Home Assistant this address reaches every entity. Use the address that ends in /api/mcp/assist: it holds only the devices exposed to Assist.',
+  ),
+  same(
+    'Der gespeicherte Zugangstoken gilt nur für die bisherige Adresse. Gib den Zugangstoken für die neue Adresse neu ein.',
+    'The stored access token is only for the previous address. Enter the access token for the new address again.',
+  ),
   same('Diese Adresse finde ich nicht.', 'This address cannot be found.'),
   same(
     'Nicht erreichbar. Läuft der Server und stimmt die Adresse?',

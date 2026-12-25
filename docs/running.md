@@ -25,7 +25,7 @@ uv run pebbo setup --download-models   # the only setup step that downloads
 uv run pebbo doctor
 ```
 
-`pebbo setup` creates the data directory, `settings.json` and the database. With `--dry-run` it only shows what would change, without looking up any host name. It never downloads or deletes anything on its own, and a second run keeps your settings and data. `pebbo doctor` checks the instance without changing it and says how to fix each problem. It contacts only Pebbo and Ollama at their configured addresses and the MCP servers you added, and skips servers with an allowed public address.
+`pebbo setup` creates the data directory, `settings.json` and the database. With `--dry-run` it only shows what would change, without looking up any host name. It never downloads or deletes anything on its own, and a second run keeps your settings and data. `pebbo doctor` checks the instance without changing it and says how to fix each problem. It contacts only Pebbo and Ollama at their configured addresses and the MCP servers you added, and skips servers with an allowed public address. It does not contact a server the core does not connect to either, and reports it as an error with the correction: the home's Home Assistant with the address for every entity, and an address that can be read as more than one server, see [smart home](smart-home.md#the-address-of-the-homes-home-assistant).
 
 If the data directory is missing, `doctor` stops without probing services or models. `download-models` and `serve` create a missing directory before starting work. It can remain even if a download fails. This keeps a [concurrent restore](backup.md#restore-a-backup) from becoming the instance of a command that already started.
 

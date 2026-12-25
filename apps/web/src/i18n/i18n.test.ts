@@ -72,6 +72,10 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
       ...texts(t.errors, name).map(([key, text]): [string, string] => [`error.${label}.${key}`, `${label}: ${text}`]),
     ]),
     ['calendar.synced', syncedCount(7)],
+    // The field that gets the focus, with the address that is in it. A host can be called anything.
+    ['integrations.address', `${integrations.newAddress}, http://${name}.local:8123/api/mcp/assist`],
+    // The field for a new token gets the focus too. It is empty then.
+    ['integrations.token', integrations.newToken],
     // The focus goes back to such a button after "no".
     ...[common.remove, common.delete, phones.unpair, instances.disconnect].map((action): [string, string] => [
       `button.${action}`,
