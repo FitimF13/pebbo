@@ -202,6 +202,7 @@ COPIES = "credential_copies"
 KILLED = """
 import os, sqlite3, sys
 from pathlib import Path
+from pebbo import files
 from pebbo.setup import credentials
 
 connect, reseal = sqlite3.connect, credentials._reseal
@@ -228,7 +229,8 @@ if moment == "values":
 elif moment == "cleanup":
     credentials._clean_up = die_while_rewriting
 elif moment == "copy":
-    os.rename = lambda *_: os._exit(9)
+    # The step that gives the copy its name. Which call of the system that is depends on the system.
+    files.give_name = lambda *_: os._exit(9)
 credentials.run(action, Path(data_dir))
 """
 
