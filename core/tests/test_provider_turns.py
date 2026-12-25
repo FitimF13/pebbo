@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fake_ollama import Call, fake_ollama, tool_calls, words
+from fake_ollama import Call, fake_ollama, tool_calls, verdict, words
 from fake_provider import ADDRESS, KEY, MODEL, FakeProvider, fake_provider, trusting
 from pipecat.processors.aggregators.llm_context import LLMContext
 from test_floor import Scene
@@ -80,6 +80,8 @@ def tools() -> list[Call]:
 @pytest.fixture
 def chat(tmp_path: Path, tools: list[Call]) -> Iterator[Chat]:
     def brain(kind: str, _body: dict[str, Any]) -> dict[str, Any]:
+        if kind == "consent":
+            return verdict("zustimmung")
         return tool_calls(*tools) if kind == "decide" else words(INSIDE)
 
     with fake_ollama(brain) as ollama:
@@ -130,6 +132,23 @@ def test_a_provider_cannot_claim_that_something_was_done(chat: Chat, provider: F
     turn_on(chat.store, chat.alex, provider)
     provider.reply["choices"][0]["message"]["content"] = f"{OUTSIDE} Ich habe es mir gemerkt."
     assert chat.write(QUESTION).answer == OUTSIDE
+
+
+def test_a_yes_to_an_answer_from_outside_is_no_sentence_that_was_lost(
+    chat: Chat, tools: list[Call], provider: FakeProvider
+) -> None:
+    turn_on(chat.store, chat.alex, provider)
+    tools[:] = [("remember", {"text": "Mag Quitten", "explicit": True})]
+    chat.write("Merk dir, dass ich Quitten mag.")
+    tools[:] = [("nothing", {})]
+    assert chat.write(QUESTION).answer == OUTSIDE
+    chat.write("Ja")
+    tools[:] = [("forget", {"what": "das"})]
+    # Nothing is still open between the fact and "das", so Pebbo knows which fact to ask about.
+    assert chat.write("Vergiss das").answer == "Soll ich «Mag Quitten» vergessen?"
+    tools[:] = [("forget", {"what": "Mag Quitten"})]
+    assert chat.write("Ja").actions == ["Okay, vergessen: Mag Quitten."]
+    assert chat.store.facts(chat.alex.id) == []
 
 
 def test_unpairing_the_phone_ends_a_question_under_way(chat: Chat, provider: FakeProvider) -> None:

@@ -58,6 +58,8 @@ OTHER_GUEST = 8
 # What Pebbo keeps about Sara, and what her devices report.
 DENTIST = "Hat am Freitag einen Zahnarzttermin"
 GIFT = "Geschenk für Alex kaufen"
+# What someone says to Pebbo's question whether to forget a fact.
+YES = "Ja, vergiss den Eintrag"
 SEASIDE = "Sara sagte: «Ich fahre im Juli ans Meer.»"
 LIGHT = "Licht Küche: an"
 PERSONAL = (DENTIST, GIFT, SEASIDE, LIGHT, "Sara")
@@ -315,6 +317,12 @@ class Room:
         self.write(text)
         await self.handle()
         await self.answer()
+
+    async def agree_to_forget(self, who: int, fact: str) -> list[str]:
+        """Say yes after Pebbo has asked to its end whether to forget this fact."""
+        await self.answer(f"Soll ich «{fact}» vergessen?")
+        self.gate.heard(self.gate._turn)
+        return await self.ask(who, YES, [("forget", {"what": fact})])
 
     async def ask(
         self, who: int, text: str, actions: Actions, seconds: float = 2.0, answer: str = "Schön!"

@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from loguru import logger
 
 from pebbo.store import Person, Store
+from pebbo.voice.sentences import Sentence
 
 if TYPE_CHECKING:
     from pebbo.calendars.storage import CalendarView
@@ -168,6 +169,15 @@ class ToolContext:
     pairing: str = ""
     # Only for selecting an appointment. Never sent to a model or stored in the conversation.
     calendar: CalendarView | None = field(default=None, repr=False, kw_only=True)
+    # The sentence the tool was chosen for, and its turn (pebbo.voice.session.SpokenTurn) in a spoken
+    # conversation. Like ``talk`` they are kept from the start of the turn: deciding takes a moment, and
+    # by then someone else may have spoken or the conversation may be over. Tools never read the last
+    # sentence from ``state``.
+    utterance: str = field(default=None)  # type: ignore[assignment]
+    turn: SpokenTurn | None = None
+    # Its place among the sentences of the conversation, with what was stored because of each
+    # (pebbo.voice.sentences.Sentence).
+    sentence: Sentence = field(default=None)  # type: ignore[assignment]
     # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
     # turn: it may end while a tool still runs, and its question must not reach the next conversation.
     talk: Any = field(init=False)
@@ -182,48 +192,54 @@ class ToolContext:
     timers_until: int | None = None
     # The fingerprint of the unknown voice that spoke this turn, if it was surely a single one. Kept
     # from the start of the turn, because someone else may speak while a tool is decided on.
-    voice: Any = field(init=False)
-    people_revision: int | None = field(init=False)
+    voice: Any = field(init=False, default=None)
+    people_revision: int | None = field(init=False, default=None)
     voice_epoch: int | None = field(init=False)
     # What a correction or "forget the last one" referred to before the model started thinking.
     # Read in the same moment the context is made, with nothing waited for in between.
     facts_at_decision: list[Memory] | None = field(init=False, default=None, repr=False)
+    # The last fact stored before the sentence, as it read when the person asked. It may have been
+    # edited in the control centre since it was stored.
     last_created: Memory | None = field(init=False, default=None, repr=False)
     # The texts of the facts this decision remembers. Whoever runs all its calls sets them before the
     # first one, so no call replaces what a later one remembers, unless it names it. ``remember``
     # adds its own.
     remembers: list[str] = field(init=False, default_factory=list, repr=False)
-    spoken_turn: SpokenTurn | None = field(init=False, default=None, repr=False)
-    utterance: str = field(init=False, repr=False)
     _conversation: int = field(init=False)
-    # The newest turn when the tool was asked for.
-    _turn: SpokenTurn | None = field(init=False, default=None, repr=False)
     # When the sentence was taken up (see ``_MOMENTS``).
     _taken_up: int = field(init=False)
+    # What the memory tools did in the conversation of the sentence, oldest first.
+    _changes: list[MemoryChange] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         self._taken_up = next(_MOMENTS)
         if self.lost is None and self.floor is not None:
             self.lost = self.floor.lost
         self.talk = getattr(self.state, "routines", None)
-        self.voice, self.people_revision = (
-            self.state.introduction() if self.state is not None else (None, None)
-        )
+        if self.utterance is None:
+            self.utterance = str(getattr(self.state, "last_utterance", "") or "")
+        if self.turn is None:
+            self.turn = self._newest_turn()
+        # From this very turn: by now someone else may have spoken.
+        if self.turn is not None:
+            self.voice, self.people_revision = self.turn.introduction()
         # Refreshing the role must never refresh the voice that authorised a request.
         self.voice_epoch = self.person.voice_epoch if self.origin == "voice" and self.person else None
         self._conversation = getattr(self.state, "conversation", 0)
-        self._turn = self._newest_turn()
-        self.utterance = getattr(self.state, "last_utterance", "")
-        if self.state is not None and self.person is not None:
-            if self.state.turns:
-                self.spoken_turn = self.state.turns[-1]
-            last = next(
-                (m for m in reversed(self.state.created_memories) if m.person_id == self.person.id), None
-            )
-            if last is not None:
-                current = self.store.memory_by_id(last.id)
-                if current is not None and last.same_entry(current):
-                    self.last_created = current
+        if self.sentence is None:
+            # Called without a turn of a conversation, so there is nothing to decide any more.
+            log = getattr(self.state, "sentences", None)
+            person_id = self.person.id if self.person is not None else None
+            self.sentence = Sentence(self.utterance, person_id, self.unsure, [] if log is None else log)
+            self.sentence.settle()
+        # The list of this conversation. The next one gets its own (ConversationState.reset).
+        changes = getattr(self.state, "memory_changes", None)
+        self._changes = [] if changes is None else changes
+        if self.person is not None:
+            last, _certain = self.sentence.last_memory(self.person.id)
+            current = self.store.memory_by_id(last.id) if last is not None else None
+            if last is not None and current is not None and last.same_entry(current):
+                self.last_created = current
         if self.cuts is None:
             self.cuts = self._cuts_now()
 
@@ -240,7 +256,7 @@ class ToolContext:
         """Whether nobody has said anything new since the tool was asked for."""
         return (
             self.same_conversation()
-            and self._newest_turn() is self._turn
+            and self._newest_turn() is self.turn
             and self.state.newest_speech == self.state.turn_speech
         )
 
@@ -256,36 +272,50 @@ class ToolContext:
         ``removed`` is every entry that went, for ``stored`` or because it was to be forgotten. For
         ``named`` see :class:`MemoryChange`.
         """
-        if self.person is None or not self.same_conversation():
+        if self.person is None:
             return
-        created = self.state.created_memories
-        created[:] = [m for m in created if not any(m.same_entry(old) for old in removed)]
         if stored is not None:
-            created.append(stored)
+            self.sentence.note(stored)
         entries: list[Memory | None] = [*removed] or [None]
         for old in entries:
             change = MemoryChange(
                 next(_MOMENTS), self._taken_up, self.person.id, self.person.voice_epoch, stored, old, named
             )
-            self.state.memory_changes.append(change)
+            self._changes.append(change)
+            if old is not None and self.talk is not None:
+                self.talk.no_longer_known(old)
 
     def _own_changes(self) -> list[MemoryChange]:
         """What the memory tools did since this sentence was taken up that it may build on.
 
         Only what was done for the same voice in the same conversation, for this sentence or for
         one taken up before it. A fact stored for a later sentence, by anyone else or in the
-        control centre is not what this sentence was about.
+        control centre is not what this sentence was about. A decision that outlasts its
+        conversation still goes by that conversation, never by the next one.
         """
-        if self.person is None or not self.same_conversation():
-            return []
-        voice = (self.person.id, self.person.voice_epoch)
         return [
             change
-            for change in self.state.memory_changes
-            if self._taken_up < change.at
-            and change.asked <= self._taken_up
-            and (change.person_id, change.epoch) == voice
+            for change in self._changes
+            if self._taken_up < change.at and change.asked <= self._taken_up and self._same_voice(change)
         ]
+
+    def replaced(self) -> tuple[list[Memory], list[Memory]]:
+        """The speaker's facts that this conversation put another one in the place of: those that this
+        very decision replaced, and those of the sentences before it."""
+        here: list[Memory] = []
+        before: list[Memory] = []
+        for change in self._changes:
+            if change.stored is None or change.removed is None or not self._same_voice(change):
+                continue
+            if change.asked == self._taken_up:
+                here.append(change.removed)
+            elif change.asked < self._taken_up:
+                before.append(change.removed)
+        return here, before
+
+    def _same_voice(self, change: MemoryChange) -> bool:
+        person = self.person
+        return person is not None and (change.person_id, change.epoch) == (person.id, person.voice_epoch)
 
     def facts_in_view(self) -> tuple[list[Memory], list[Memory]] | None:
         """The facts this decision may take for known, newest first, and those the conversation
@@ -317,16 +347,19 @@ class ToolContext:
                 current = change.stored
         return steps
 
-    def last_stored(self) -> Memory | None:
-        """The fact "the last one" means: the last one stored for the speaker in this conversation
-        when they asked, or since then for a sentence before theirs."""
-        last = self.last_created
-        for change in self._own_changes():
-            if change.stored is not None:
-                last = change.stored
-            elif last is not None and change.removed is not None and change.removed.same_entry(last):
-                last = None
-        return last
+    def last_stored(self) -> tuple[Memory | None, bool]:
+        """The fact "the last one" means, and whether that is certain: the last one the speaker had
+        Pebbo store before this sentence, in the order things were said (pebbo.voice.sentences).
+
+        It is not certain while a sentence before it is still being decided on. An older fact is
+        never meant then.
+        """
+        if self.person is None:
+            return None, True
+        last, certain = self.sentence.last_memory(self.person.id)
+        if last is not None and self.last_created is not None and last.same_entry(self.last_created):
+            last = self.last_created
+        return last, certain
 
     def stands(self) -> bool:
         """Whether whoever asked still may. Ask again after every wait, right before acting."""

@@ -82,6 +82,7 @@ from pebbo.voice.announce import (
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
+from pebbo.voice.summary import keep_summary
 
 ZONE = ZoneInfo("Europe/Zurich")
 MINUTE = 60.0
@@ -1497,6 +1498,14 @@ def test_a_reminder_in_a_pipeline_is_played_whole_and_leaves_no_text_behind(log:
             shown = " ".join(stage.before.texts + stage.after.texts)
             assert "Guten Morgen" in shown and "Tee" not in shown and "erinnern" not in shown
             assert "Tee" not in str(stage.context.get_messages())
+            # Nor does a quote of anyone in it, and "Vergiss das" cannot mean the reminder.
+            said = {"role": "user", "content": "Ich gehe am Samstag mit Leon wandern.", "confirmed": True}
+            history: list[Any] = [*stage.context.get_messages(), said]
+            for person in (home.sara, home.alex):
+                keep_summary(home.store, person, history)
+                quotes = [memory.text for memory in home.store.memories(person.id, kind="summary")]
+                assert len(quotes) == 1 and "Leon" in quotes[0] and "Tee" not in quotes[0]
+            assert stage.state.sentences == []
 
     scene(play)
     # The pipeline wrote about the text it synthesised, but not the text.

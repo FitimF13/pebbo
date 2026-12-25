@@ -17,6 +17,7 @@ from pebbo import clock
 from pebbo.delivery import delivery_for
 from pebbo.people.speaker import merged
 from pebbo.store import ClaimAnswer, Device, Memory, Person, Reminder, Role, Store, VoiceClaim
+from pebbo.voice.summary import withdraw_outdated
 
 
 class PersonOut(BaseModel):
@@ -44,8 +45,8 @@ class MemoryOut(BaseModel):
     text: str
     # Where the memory comes from: "said" (asked to remember), "learned" (in passing),
     # "quoted" (conversation summary in the person's words), "withdrawn" (such a summary from before
-    # the person asked to forget something) or "summary" (written by the model in older versions),
-    # both no longer used in answers, or "control centre" (added there).
+    # the person asked to forget something or a fact was corrected) or "summary" (written by the
+    # model in older versions), both no longer used in answers, or "control centre" (added there).
     source: str
     created_at: float
 
@@ -255,7 +256,14 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
 
     @router.patch("/memories/{memory_id}", status_code=204)
     def update_memory(memory_id: int, body: MemoryPatch) -> None:
+        before = store.memory_by_id(memory_id)
         store.update_memory(memory_id, body.text)
+        after = store.memory_by_id(memory_id)
+        if before is None or after is None or before.text == after.text:
+            return
+        if before.person_id is not None and before.kind != "summary":
+            # An old quote must not bring back what was just corrected.
+            withdraw_outdated(store, before.person_id, before.text, after.text)
 
     @router.delete("/memories/{memory_id}", status_code=204)
     def delete_memory(memory_id: int) -> None:

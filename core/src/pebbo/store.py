@@ -34,7 +34,8 @@ MemoryKind = Literal["fact", "preference", "summary"]
 # deletable, but only summaries that quote the person are given to the language model.
 LEGACY_SUMMARY = "summary"
 QUOTED_SUMMARY = "quoted"
-# A quoted summary from before the person asked to forget something. Kept, but no longer used.
+# A quoted summary from before the person asked to forget something or a fact in it was corrected.
+# Kept, but no longer used.
 WITHDRAWN_SUMMARY = "withdrawn"
 ROLES: tuple[Role, ...] = ("owner", "adult", "child", "colleague")
 # Voice requests below this number are from a version that counted them up from one and left them
@@ -255,6 +256,10 @@ class Store:
         self._ended_pairings: dict[int, EndedPairing] = {}
         # The number of each person's newest pairing since the start, however long ago it ended.
         self._newest_pairings: dict[int, int] = {}
+        # Services of this instance that know the database, themselves or through who uses them, by
+        # name. They end with it. A table in their module would keep both for good, even one with
+        # weak keys, because its values hold the key.
+        self.services: dict[str, object] = {}
         # Before an introduction is transcribed we cannot know which name it will mention.
         self._people_revision = 0
         with self._lock:
@@ -649,17 +654,24 @@ class Store:
         if epoch is not None and person_id is not None and self._voice_epochs.get(person_id, 0) != epoch:
             raise LookupError("The voice this was recognised by was deleted.")
 
-    def withdraw_summaries(self, person_id: int, *, epoch: int | None = None) -> None:
-        """Stop using a person's quoted summaries. They stay visible until someone deletes them.
+    def withdraw_summaries(
+        self, person_id: int, quotes: Sequence[Memory] | None = None, *, epoch: int | None = None
+    ) -> None:
+        """Stop using a person's quoted summaries, all of them or only ``quotes``.
 
-        With ``epoch``, raises ``LookupError`` like :meth:`add_memory`.
+        They stay visible until someone deletes them. With ``epoch``, raises ``LookupError`` like
+        :meth:`add_memory`.
         """
+        query = "UPDATE memories SET source = ? WHERE person_id = ? AND kind = 'summary' AND source = ?"
+        values = (WITHDRAWN_SUMMARY, person_id, QUOTED_SUMMARY)
         with self._lock, self._db:
             self.check_voice_epoch_locked(person_id, epoch)
-            self._db.execute(
-                "UPDATE memories SET source = ? WHERE person_id = ? AND kind = 'summary' AND source = ?",
-                (WITHDRAWN_SUMMARY, person_id, QUOTED_SUMMARY),
-            )
+            if quotes is None:
+                self._db.execute(query, values)
+                return
+            # The number of a deleted quote may be another one's by now.
+            same = [q.id for q in quotes if self._memory_generations.get(q.id, 0) == q.generation]
+            self._db.executemany(f"{query} AND id = ?", [(*values, number) for number in same])
 
     def prune_summaries(self, person_id: int, keep: int = 20, *, epoch: int | None = None) -> None:
         """Keep the newest quoted summaries. Those no longer in use are never removed here."""

@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from loguru import logger
 from pipecat.frames.frames import (
+    BotStoppedSpeakingFrame,
     Frame,
     InterruptionFrame,
     LLMContextFrame,
@@ -116,6 +117,11 @@ class Conversation:
         asyncio.run(run())
         return [frame.text for frame in self.through_gate if isinstance(frame, TTSSpeakFrame)]
 
+    def heard(self) -> None:
+        """Pebbo has spoken to its end, also what it said after its answer."""
+        asyncio.run(self.processor.process_frame(BotStoppedSpeakingFrame(), FrameDirection.UPSTREAM))
+        self.gate.heard(self.gate._turn)
+
     def handle(self) -> None:
         asyncio.run(self.processor._handle_context(LLMContextFrame(self.context), FrameDirection.DOWNSTREAM))
 
@@ -187,7 +193,7 @@ def test_the_confirmation_names_each_effect_as_it_happened(
     store.add_memory(alex.id, "fact", "Spielt Gitarre")
 
     spoken = conversation.say(
-        "Ich trinke meinen Kaffee jetzt ohne Zucker, und Gitarre spiele ich nicht mehr",
+        "Ich trinke meinen Kaffee jetzt ohne Zucker, und vergiss das mit der Gitarre",
         [
             (
                 "remember",
@@ -197,13 +203,17 @@ def test_the_confirmation_names_each_effect_as_it_happened(
         ],
     )
 
-    # Only a part of the old fact was given, so no entry was changed. The guitar was forgotten.
+    # Only a part of the old fact was given, so no entry was changed. The guitar goes after a yes.
+    asked = "Soll ich «Spielt Gitarre» vergessen?"
+    assert spoken == [f"Hab ich mir gemerkt: Trinkt Kaffee ohne Zucker. {UNCLEAR_OLD_FACT} {asked}"]
+    assert "Spielt Gitarre" in {m.text for m in store.memories(alex.id)}
+    conversation.heard()
+    monkeypatch.setattr(assistant, "check_consent", lambda *_a, **_k: "given")
+    spoken = conversation.say("Ja, bitte", [("forget", {"what": "Spielt Gitarre"})])
+    assert spoken == ["Okay, vergessen: Spielt Gitarre."]
     assert sorted(m.text for m in store.memories(alex.id)) == [
         "Trinkt Kaffee mit Zucker",
         "Trinkt Kaffee ohne Zucker",
-    ]
-    assert spoken == [
-        f"Hab ich mir gemerkt: Trinkt Kaffee ohne Zucker. {UNCLEAR_OLD_FACT} Okay, vergessen: Spielt Gitarre."
     ]
 
 
