@@ -68,6 +68,8 @@ class Home:
         ]
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.readable = True
+        # Whether it answers with an error in ordinary text, which the protocol does not mark as one.
+        self.refuses = False
         # Whether it offers the tool that lists its devices.
         self.lists_devices = lists_devices
         # Each runs once, in this order, right before the devices are read. One may also be waited for.
@@ -115,6 +117,8 @@ class Home:
             rows = [f"{key}: {value}" for key, value in device.items() if value]
             lines += [f"- {rows[0]}", *(f"  {row}" for row in rows[1:])]
         text = json.dumps({"success": True, "result": "\n".join(lines)})
+        if self.refuses:
+            text = json.dumps({"success": False, "error": "Synthetic error"})
         return CallToolResult(content=[TextContent(type="text", text=text)], is_error=not self.readable)
 
     def decide(self, waiting: ToolResult, by: Person | None = None, phone: int = 0) -> str:
@@ -488,6 +492,23 @@ def test_a_second_reading_that_fails_is_answered_like_a_list_that_cannot_be_read
     assert (home.sent, home.before_reads) == ([], [])
     # Logged once, although the last check was asked more than once.
     assert [(e.event, e.detail) for e in home.approvals.audit() if e.event == expected[0]] == [expected]
+
+
+def test_an_error_in_plain_text_at_the_second_reading_is_not_a_home_without_the_player(
+    home: Home, adult: Person
+) -> None:
+    home.before_reads = [nothing, lambda: setattr(home, "refuses", True)]
+    result = home.ask(adult, name="Desk Speaker")
+    assert (result.say, result.outcome) == (UNREADABLE, "refused")
+    assert (home.sent, home.before_reads) == ([], [])
+
+
+def test_the_owner_decides_about_a_lamp_while_the_home_answers_with_an_error_in_plain_text(
+    home: Home, adult: Person
+) -> None:
+    home.refuses = True
+    lamp = home.ask(adult, "HassTurnOn", name="Desk Lamp")
+    assert (lamp.say, lamp.outcome, home.sent) == (ASK_OWNER, "held", [])
 
 
 # What a request can name, at a home where each of these gets another answer without a rule.

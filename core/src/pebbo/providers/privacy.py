@@ -292,7 +292,8 @@ def _sentences(text: str) -> list[str]:
         inside = [match.span() for match in _NO_STOP.finditer(line)]
         start = 0
         for stop in _STOP.finditer(line):
-            if not any(first <= stop.start() < last for first, last in inside):
+            # "Was heisst z. B.?" is over: only the full stop belongs to the short form.
+            if not any(first <= stop.start() and stop.end() <= last for first, last in inside):
                 found.append(line[start : stop.end()])
                 start = stop.end()
         found.append(line[start:])
@@ -317,6 +318,8 @@ def wording(text: str) -> str:
     sentences = _sentences(text) or [_visible(text)]
     while len(sentences) > 1 and _asks_nothing(sentences[-1]):
         sentences.pop()
+    while len(sentences) > 1 and _asks_nothing(sentences[0]):
+        sentences.pop(0)
     words = " ".join(sentences).split()
     for length in (3, 2, 1):
         start = words[:length]

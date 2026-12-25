@@ -45,11 +45,11 @@ Only this one question, a fixed instruction to answer briefly, the name of the m
 
 "Bitte", "mal", "doch", "nach" and "please" may be in it: "Frag bitte mal draussen nach, warum …". Nothing else counts as asking. The question has to begin like one ("warum", "wie", "wer", "ob", "erklär", "why", "how", "who", "whether", "explain" and so on), so "Frag draussen den Nachbarn" is no request. The words you ask with are not sent. The provider gets only "Warum der Himmel blau ist?".
 
-**One sentence.** If another sentence follows the question, or stands before it, everything stays at home, also if you pasted the text. A semicolon and a new line begin another sentence too. Only "Danke", "Bitte" and "Hey Pebbo" may stand beside the question, and thanks after it are not sent. "z. B.", "Dr.", "3.5" and "im 5. Jahrhundert" end no sentence. Any other full stop does, so the question stays if in doubt. Without a full stop, for example because speech recognition left it out, Pebbo cannot tell two sentences apart.
+**One sentence.** If another sentence follows the question, or stands before it, everything stays at home, also if you pasted the text. A semicolon and a new line begin another sentence too. Only "Danke", "Bitte" and "Hey Pebbo" may stand beside the question, and they are not sent. The full stop in a number such as "3.5", in "im 5. Jahrhundert" (also "Jahrtausend" and "Weltkrieg") and in a few abbreviations ("z. B.", "d. h.", "bzw.", "ca.", "vgl.", "vs.", "Dr.", "Prof.", "Nr.", "e. g.", "i. e.") ends no sentence. Any other one does, so the question stays if in doubt. Without a full stop, for example because speech recognition left it out, Pebbo cannot tell two sentences apart.
 
 **Hard questions also by themselves**, if you turn on the second switch of your consent. Then a question that asks for a reason, an explanation or a comparison goes out without being asked to. **Pebbo does not recognise everything private.** Word lists cannot, so with this switch a private question can go out without you noticing. Turning it on or off counts at once, also for a question under way.
 
-If you asked for a provider and the question stays, the model at home answers and Pebbo adds one short sentence: "Diese Frage habe ich zu Hause behalten." It says so only to a person whose consent holds. For anyone else the model at home just answers.
+If you asked for a provider and the question stays, the model at home answers and Pebbo adds one short sentence: "Diese Frage habe ich zu Hause behalten." It says so only to a person whose consent holds, and only if the request stands at the beginning ("Ich habe eine Frage. Frag draussen, warum …" is no request). For anyone else the model at home just answers.
 
 ## Which questions stay at home
 
@@ -79,6 +79,7 @@ Actions, memory, reminders, timers, routines, voices and everything with devices
 
 - A word list does not understand a question. It cannot know the first name of someone who is not in Pebbo, a full name that speech recognition wrote in small letters, or a private matter in ordinary words. It also keeps many harmless questions at home, for example about famous people and places, because their names look like any other.
 - Pebbo knows the devices an integration tells it about. Home Assistant only lists what is released for Assist. An integration that is connected and has no list of devices is taken to have none, unless you named it as the Home Assistant of the home or it offers one of Home Assistant's actions for devices (`HassTurnOn`, `HassTurnOff`, `HassSetPosition`, `HassLightSet`). Then every question stays at home.
+- A day with its month is only known in common forms such as those in the table. "Der erste August" and "the third of May" are not recognised.
 - Whoever wants to be sure does not consent.
 
 ## What Pebbo does with the answer

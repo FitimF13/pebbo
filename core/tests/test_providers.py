@@ -316,6 +316,9 @@ def test_a_second_sentence_never_goes_along(home: Home, provider: FakeProvider) 
     more = "Warum scheitert die Fusion im Herbst?"
     assert home.ask(f"{QUESTION}. {more}") == KEPT and home.ask(f"{QUESTION}\n{more}") == KEPT
     assert home.ask(f"{UNASKED} {more}") == HOME and untouched(provider)
+    # A short form at the end of a question does not hide that the question is over.
+    for short in ("d. h.?", "z. B.?", "bzw.?", "vgl.!"):
+        assert home.ask(f"Frag draussen, was bedeutet {short} {more}") == KEPT and untouched(provider), short
     assert home.ask(f"{QUESTION}. Danke, Pebbo!").answer
     assert provider.requests[0].body["messages"][-1]["content"] == SENT
 

@@ -971,9 +971,8 @@ class PersonalContext(FrameProcessor):
                 self._speech.allow_claims(False)
             view = self._view(context)
             said = [dict(m) for m in self._foreign.left_out(view) if isinstance(m, dict)]
-            # What the choice of tools sees decides what a "Ja" answers. Whoever has said nothing before, such
-            # as a guest, can only mean what everyone just heard.
-            after_foreign = self._foreign.just_answered(view) or (just_heard and len(view) == 1)
+            # A "Ja" answers what this person was told last, or what everyone just heard.
+            after_foreign = just_heard or self._foreign.just_answered(view)
             # Taken here, not when the task starts: whoever speaks from now on cuts this turn off.
             cuts = self._state.routines.cuts
             lost = self._floor.lost if self._floor is not None else None

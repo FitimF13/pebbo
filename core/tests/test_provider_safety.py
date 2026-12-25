@@ -151,6 +151,17 @@ HEADING = "Live Context: An overview of the areas and the devices in this smart 
             json.dumps({"success": True, "result": f"{HEADING}\n- names: Nautilus"}),
             ["Zuhause", "Nautilus", ""],
         ),
+        # Home Assistant wraps a long line, as YAML allows.
+        (
+            json.dumps(
+                {
+                    "success": True,
+                    "result": f"{HEADING}\n- names: Nautilus,\n    Kraken\n  areas: 'Tiefe\n    See'\n"
+                    "  attributes:\n    brightness: '180'\n",
+                }
+            ),
+            ["Zuhause", "Nautilus, Kraken", "Tiefe See"],
+        ),
     ],
 )
 def test_an_answer_that_is_no_list_does_not_mean_no_devices(
@@ -223,12 +234,17 @@ def test_a_spoken_yes_to_a_provider_does_nothing(
     play(scene)
 
 
+@pytest.mark.parametrize("spoke_before", [False, True])
 def test_a_guests_yes_to_a_provider_does_nothing_either(
     play: Any,  # noqa: F811
     provider: FakeProvider,  # noqa: F811
+    spoke_before: bool,
 ) -> None:
     async def scene(stage: Stage) -> None:
         turn_on(stage.store, stage.sara, provider)
+        if spoke_before:
+            await stage.say(GUEST, "Hey Pebbo, wie klingt eigentlich ein Kontrabass")
+            await stage.silence()
         await stage.say(stage.sara.id, f"Hey Pebbo, {ASKED}")
         await stage.silence()
         decided = len(stage._ollama.asked("decide"))

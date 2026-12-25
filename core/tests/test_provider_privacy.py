@@ -233,6 +233,8 @@ def test_a_second_sentence_keeps_everything_at_home(said: str) -> None:
         ("Hey Pebbo! Frag draussen: warum ist der Himmel blau? Bitte, danke.", "Warum ist der Himmel blau?"),
         ("Ask outside why the sky is blue. Thank you very much!", "Why the sky is blue?"),
         ("Frag draussen. Warum ist der Himmel blau?", "Warum ist der Himmel blau?"),
+        ("Danke. Frag draussen, warum der Himmel blau ist", "Warum der Himmel blau ist?"),
+        ("Frag draussen, was bedeutet z. B.?", "Was bedeutet z. B.?"),
         # No end of a sentence.
         ("Frag draussen, warum z. B. Eis auf Wasser schwimmt", "Warum z. B. Eis auf Wasser schwimmt?"),
         ("Frag draussen, warum z.B. Eis auf Wasser schwimmt", "Warum z.B. Eis auf Wasser schwimmt?"),

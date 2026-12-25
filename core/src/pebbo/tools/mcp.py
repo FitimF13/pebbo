@@ -514,17 +514,26 @@ def _devices(text: str) -> list[dict[str, str]]:
     """Parse the YAML list in Home Assistant's live context without a YAML library."""
     devices: list[dict[str, str]] = []
     current: dict[str, str] | None = None
+    # The value being read and how far its key is indented. Deeper lines after it go on with it: Home
+    # Assistant wraps long ones, such as a device's many names.
+    name, value, depth = "", "", 0
     for line in text.splitlines():
         stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if current is not None and value and stripped and indent > depth:
+            value = f"{value} {stripped}"
+            current[name] = _value(value)
+            continue
         if line.startswith("- "):
             current = {}
             devices.append(current)
             stripped = line[2:].strip()
         elif current is None or not line.startswith(" "):
             continue
-        key, separator, value = stripped.partition(":")
-        if separator and value.strip():
-            current[key.strip()] = _value(value)
+        key, separator, rest = stripped.partition(":")
+        name, value, depth = key.strip(), rest.strip(), max(indent, 2)
+        if separator and value:
+            current[name] = _value(value)
     return [device for device in devices if device.get("names")]
 
 
@@ -1039,7 +1048,7 @@ class McpTools:
         if live is None:
             return None
         result: CallToolResult = await client.call_tool(live.tool, {})
-        return None if result.is_error else live_devices(_text(result))
+        return None if result.is_error else readable_devices(_text(result))
 
     def _runner(
         self, server_id: int, name: str, registered: str, *, acts: bool = True
@@ -1151,8 +1160,9 @@ class McpTools:
         """The names of all integrations, devices and rooms, whoever may see them. Never raises.
 
         Not for a model, but to check that a question names none of them (``pebbo.providers``). ``None``
-        if a list is missing or not current: an integration that is switched on is not connected, or its
-        devices could not be read within the last ``LIVE_SECONDS``.
+        if a list is missing or not current: an integration that is switched on is not connected, it
+        switches devices without listing any, or no readable list of them came within the last
+        ``LIVE_SECONDS``.
         """
         servers = [server for server in self._store.mcp_servers() if server.enabled]
         found = await asyncio.gather(*(self._everything_on(server) for server in servers))

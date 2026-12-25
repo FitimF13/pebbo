@@ -3,7 +3,7 @@ import { request, send } from './api';
 
 export type Outcome = 'open' | 'answered' | 'error' | 'timeout' | 'empty' | 'refused' | 'stopped';
 
-/** A question that went out. The core never notes what was asked or answered. */
+/** An attempt to ask, also one stopped before it was sent. The core never notes what was asked or answered. */
 export interface ProviderRequest {
   person_id: number | null;
   host: string;
