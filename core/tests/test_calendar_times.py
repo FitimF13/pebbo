@@ -224,8 +224,7 @@ def test_subscribed_appointments_tell_a_repeated_hour_apart_too(monkeypatch: pyt
         source = book.add_source(None, "Schule", "http://127.0.0.1/feed.ics", "127.0.0.1", external=False)
         starts = [datetime.fromisoformat(f"2027-10-31T0{hour}:30Z") for hour in (0, 1, 2)]
         book.replace_source_events(
-            source.id,
-            None,
+            source,
             [IcsEvent(str(start), "Testkurs", start, None, all_day=False) for start in starts],
         )
         events = local_client(create_app(store=store)).get(EVENTS).json()

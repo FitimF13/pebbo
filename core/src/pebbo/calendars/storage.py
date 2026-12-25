@@ -115,6 +115,7 @@ class CalendarView:
 @dataclass(frozen=True)
 class CalendarSource:
     id: int
+    created_at: float
     person_id: int | None
     name: str
     url: str
@@ -294,12 +295,12 @@ class CalendarBook:
                 found.append(Occurrence(event, local, local + duration if event.ends_at else None))
         return sorted(found, key=lambda o: (not o.all_day, o.start.timestamp()))
 
-    def replace_source_events(self, source_id: int, person_id: int | None, events: list[IcsEvent]) -> int:
+    def replace_source_events(self, source: CalendarSource, events: list[IcsEvent]) -> int:
         """Swap the events of a subscription for freshly read ones."""
         rows = [
             (
-                person_id,
-                source_id,
+                source.person_id,
+                source.id,
                 event.uid,
                 event.title,
                 event.start.timestamp(),
@@ -313,11 +314,17 @@ class CalendarBook:
             for event in events
         ]
         with self._lock, self._db:
-            self._db.execute("DELETE FROM calendar_events WHERE source_id = ?", (source_id,))
+            self._db.execute("BEGIN IMMEDIATE")
+            self._require_source(source)
+            self._db.execute("DELETE FROM calendar_events WHERE source_id = ?", (source.id,))
             self._db.executemany(
                 "INSERT INTO calendar_events (person_id, source_id, uid, title, starts_at, ends_at, all_day, "
                 "time_zone, rrule, exdates, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
+            )
+            self._db.execute(
+                "UPDATE calendar_sources SET last_synced_at = ?, last_error = NULL WHERE id = ?",
+                (time.time(), source.id),
             )
         return len(rows)
 
@@ -354,17 +361,33 @@ class CalendarBook:
                 "UPDATE calendar_sources SET allow_external = ? WHERE id = ?", (int(allowed), source_id)
             )
 
-    def synced(self, source_id: int, error: str | None) -> None:
+    def _require_source(self, source: CalendarSource) -> None:
+        """Under the store lock. A deleted subscription's number can be reused."""
+        row = self._db.execute(
+            "SELECT * FROM calendar_sources WHERE id = ? AND created_at = ?",
+            (source.id, source.created_at),
+        ).fetchone()
+        if row is None:
+            raise PermissionError("Diesen Kalender gibt es nicht mehr.")
+        current = self._source(row)
+        if (current.external and not current.allow_external) or (
+            current.person_id,
+            current.url,
+            current.host,
+            current.external,
+            current.locked,
+        ) != (source.person_id, source.url, source.host, source.external, source.locked):
+            raise PermissionError("Externer Host nicht freigegeben.")
+
+    def check_source(self, source: CalendarSource) -> None:
+        with self._lock:
+            self._require_source(source)
+
+    def sync_failed(self, source: CalendarSource, error: str) -> None:
         with self._lock, self._db:
-            if error is None:
-                self._db.execute(
-                    "UPDATE calendar_sources SET last_synced_at = ?, last_error = NULL WHERE id = ?",
-                    (time.time(), source_id),
-                )
-            else:
-                self._db.execute(
-                    "UPDATE calendar_sources SET last_error = ? WHERE id = ?", (error, source_id)
-                )
+            self._db.execute("BEGIN IMMEDIATE")
+            self._require_source(source)
+            self._db.execute("UPDATE calendar_sources SET last_error = ? WHERE id = ?", (error, source.id))
 
     def delete_source(self, source_id: int) -> bool:
         with self._lock, self._db:
@@ -374,6 +397,7 @@ class CalendarBook:
         url, locked = self._vault.read(row["url"])
         return CalendarSource(
             id=row["id"],
+            created_at=row["created_at"],
             person_id=row["person_id"],
             name=row["name"],
             url=url,
