@@ -72,6 +72,8 @@ describe('what became of it', () => {
     ['changed', /eine Regel, eine Rolle, ein Gerät/],
     ['approver', /Wer freigegeben hat, darf das nicht mehr/],
     ['pairing', /von dem die Anfrage kam/],
+    ['routine', /Die Routine wurde seit der Anfrage geändert, pausiert oder gelöscht/],
+    ['voice', /Die Stimme, durch die es zur Anfrage kam, wurde in Pebbo gelöscht/],
     ['', /hat sich etwas geändert/],
     ['a reason of a later version', /hat sich etwas geändert/],
     ['toString', /hat sich etwas geändert/],
