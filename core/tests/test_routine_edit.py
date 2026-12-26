@@ -127,7 +127,8 @@ def test_a_new_start_or_step_ends_the_approval(
 
 def test_an_edit_during_a_run_ends_it(home: Home, sara: Person) -> None:
     # A run waits for a tool, but not for words that are being said.
-    steps = [{"type": "tool", "tool": "slow", "arguments": {}}, {"type": "say", "text": "Zwei"}]
+    slow_step: dict[str, Any] = {"type": "tool", "tool": "slow", "arguments": {}}
+    steps = [slow_step, {"type": "say", "text": "Zwei"}]
     home.book.add(sara.id, "Alt", "", FOUR, [], steps, status="active", cooldown_minutes=0, daily_limit=5)
     [view] = views(home.client)
 
