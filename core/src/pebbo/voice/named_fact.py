@@ -194,12 +194,16 @@ def _own_statement(sentence: str, new: str, facts: set[str], known: set[str]) ->
     # "Does not like dogs", "Never eats meat"
     verb = next((word for word in _WORD.findall(new.lower()) if word not in _BEFORE_VERB), "")
     own, stated = _CORRECTS.match(text) is not None, ""
+    before: list[str] = []  # Words that lead in and end with a comma: "Also, I live in Basel".
     for clause in _CLAUSE_END.split(text):
         words = _WORD.findall(clause)
         start = next((i for i, word in enumerate(words) if not _LEADS_IN.fullmatch(word)), len(words))
         lead, rest = words[:start], words[start:]
-        if _AS_WELL.search(" ".join(rest)) or ("also" in lead and rest[:1] in (["i"], ["my"])):
+        before = [*before, *lead]
+        if _AS_WELL.search(" ".join(rest)) or ("also" in before and rest[:1] in (["i"], ["my"])):
             return ""
+        if rest:
+            before = []
         named = content_words(" ".join(rest))
         if _is_own(lead, rest, verb, known):
             own = True
