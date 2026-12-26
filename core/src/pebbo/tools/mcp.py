@@ -39,6 +39,7 @@ import ipaddress
 import json
 import re
 import socket
+import sqlite3
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -893,12 +894,16 @@ class McpTools:
             return
         book = approval_book(self._store)
         definitions = {}
-        for name in {rule.tool for rule in book.rules() if rule.policy == "allow" and rule.tool}:
-            tool, info = self._registry.get(name), self.describe(name)
-            if tool and info:
-                previous = replace(info, config=info.previous_config)
-                definitions[name] = (definition(tool, previous), definition(tool, info))
-        book.bind_previous_tools(self._attempted, set(self._names), definitions)
+        try:
+            for name in {rule.tool for rule in book.rules() if rule.tool}:
+                tool, info = self._registry.get(name), self.describe(name)
+                if tool and info:
+                    previous = replace(info, config=info.previous_config)
+                    definitions[name] = (definition(tool, previous), definition(tool, info))
+            book.bind_previous_tools(self._attempted, set(self._names), definitions)
+        except sqlite3.Error as error:
+            # Another command holds the database. Until the next listing older steps stay blocked.
+            logger.warning("Older routines were not matched to their tools: {}", type(error).__name__)
 
     def forget(self, server_id: int) -> None:
         """Remove a server's tools, for example after the owner deleted it."""
