@@ -16,6 +16,14 @@ describe('pairing link', () => {
     expect(parsePairingLink(link)).toEqual({ address: 'http://192.168.1.20:8100', code: '042817' });
   });
 
+  test('carries the identity of the instance, and refuses a damaged one', () => {
+    const target = { address: 'http://192.168.1.20:8100', code: '042817', identity: 'a1'.repeat(32) };
+    const link = pairingLink(target);
+    expect(parsePairingLink(link)).toEqual(target);
+    expect(parsePairingLink(link.slice(0, -1))).toBeUndefined();
+    expect(parsePairingLink(link.replace(/identity=.*/, 'identity='))).toBeUndefined();
+  });
+
   test('rejects links that are not Pebbo pairings', () => {
     expect(parsePairingLink('https://example.org/pair?address=x&code=123456')).toBeUndefined();
     expect(parsePairingLink('pebbo://other?address=http://10.0.0.2:8100&code=123456')).toBeUndefined();

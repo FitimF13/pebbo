@@ -5,10 +5,9 @@ phone is on the home network, "remote" when it came from outside through a trust
 ``None`` when the way it came says nothing.
 
 Whoever serves the phone API decides this from the connection itself, never from anything
-the request claims: :func:`local_reach` for the core's own listener. A relay (decision 38)
-will bring the phone's requests in over a connection of its own and report them as "remote"
-through the same interface (:class:`ReachOf`), after the core has checked the phone's token
-as for every other request.
+the request claims: :func:`local_reach` for the core's own listener. The relay (decisions 38
+and 169) brings the phone's requests in over a connection of its own, and ``pebbo.remote.gate``
+marks them in the scope, which no request can write to. :func:`app_reach` answers for both.
 """
 
 from __future__ import annotations
@@ -23,6 +22,15 @@ from pebbo.delivery.whereabouts import Reach
 # Tells how a request of the phone app arrived. It is called only for requests whose token
 # was checked, and it must judge by the connection, not by headers or the body.
 ReachOf = Callable[[Request], Reach | None]
+
+
+# Set to True in the scope of a request that came over the relay, by ``pebbo.remote.gate`` alone.
+FROM_RELAY = "pebbo.from_relay"
+
+
+def app_reach(request: Request) -> Reach | None:
+    """How a request of the phone app reached the core, over the relay or its own listener."""
+    return "remote" if request.scope.get(FROM_RELAY) is True else local_reach(request)
 
 
 def local_reach(request: Request) -> Reach | None:
