@@ -164,6 +164,8 @@ class ToolContext:
     by_clock: bool = False
     # The version of the routine that runs. Its number alone could be another routine's by now.
     routine_version: str = ""
+    # For a step that reached a protected device when the owner reviewed it: the call must still match.
+    reviewed_step: str = ""
     # For a routine: the recognised voices that let it run, see ``pebbo.approvals.storage.Voices``.
     # What it asks an approval for ends with them.
     voices: list[dict[int, int]] = field(default_factory=list)

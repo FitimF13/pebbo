@@ -237,8 +237,10 @@ class ApprovalBook:
 
     def rules(self) -> list[Rule]:
         with self._lock:
-            rows = self._db.execute("SELECT * FROM approval_rules ORDER BY seq").fetchall()
-        return [_rule(row) for row in rows]
+            return self._rules_locked()
+
+    def _rules_locked(self) -> list[Rule]:
+        return [_rule(row) for row in self._db.execute("SELECT * FROM approval_rules ORDER BY seq")]
 
     def set_rule(
         self, tool: str, device: str, policy: Policy, domain: str, definition: str, source: str
@@ -290,7 +292,13 @@ class ApprovalBook:
     # Routines ---------------------------------------------------------------
 
     def approve_routine(
-        self, shown: Routine, digests: set[str], approved_by: int, now: float
+        self,
+        shown: Routine,
+        digests: set[str],
+        approved_by: int,
+        now: float,
+        *,
+        checked: tuple[int, list[Rule]] | None = None,
     ) -> Routine | None:
         """Activate a routine the owner approved and replace what they approved with it.
 
@@ -298,7 +306,20 @@ class ApprovalBook:
         longer the version the owner approved. Then nothing changes.
         """
         with self._lock, self._db:
-            routine = activate_in(self._db, shown, approved_by)
+            if checked is not None:
+                # Keep another writer from changing the owner or rules after the comparison.
+                self._db.execute("BEGIN IMMEDIATE")
+                epoch, rules = checked
+                owner = self._db.execute(
+                    "SELECT id FROM people WHERE id = ? AND role = 'owner'", (approved_by,)
+                ).fetchone()
+                if (
+                    not owner
+                    or epoch != self._store.voice_epoch_locked(approved_by)
+                    or rules != self._rules_locked()
+                ):
+                    return None
+            routine = activate_in(self._db, shown, approved_by, reviewed=checked is not None)
             if routine is None:
                 return None
             self._db.execute("DELETE FROM approval_grants WHERE routine_id = ?", (shown.id,))
@@ -307,7 +328,7 @@ class ApprovalBook:
                 "VALUES (?, ?, ?, ?)",
                 [(shown.id, digest, approved_by, now) for digest in sorted(digests)],
             )
-            if digests:
+            if digests or checked is not None:
                 self._add_log("routine", person_id=approved_by, via=f"routine:{shown.id}", now=now)
         return routine
 

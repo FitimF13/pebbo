@@ -140,6 +140,9 @@ class FakeHome:
             return None
         return ToolInfo(tool.removeprefix(self.prefix).lower(), self.config, self.judged)
 
+    def cached_overview(self, tool: str) -> list[dict[str, str]] | None:
+        return self.devices
+
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         self.fresh_reads += int(fresh)
         # Reading takes a moment, in which another decision can arrive.
