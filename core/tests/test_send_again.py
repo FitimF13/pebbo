@@ -472,8 +472,10 @@ def test_what_someone_else_deletes_leaves_my_answer(home: Stage) -> None:
 
 def test_no_more_answers_are_kept_than_the_chat_remembers(home: Stage) -> None:
     _, token = home.pair(home.alex)
-    for number in range(KEPT_ANSWERS + 2):
+    for number in range(KEPT_ANSWERS):
         home.send(token, f"Hallo {number}", message_id=f"message-number-{number:04d}")
+    assert home.send(token, "Hallo 0", message_id="message-number-0000", again=9).status_code == 200
+    home.send(token, "Hallo 5", message_id="message-number-0005")
     assert len(kept(home)) == KEPT_ANSWERS == 5
     assert home.send(token, "Hallo 0", message_id="message-number-0000", again=9).status_code == 409
 

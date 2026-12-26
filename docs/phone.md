@@ -204,7 +204,7 @@ If the answer to a chat message gets lost, Pebbo may have done what it asked for
 
 - **If Pebbo is still at it,** the phone gets that answer once it is there. If it is done, the same answer comes again.
 - **If Pebbo never got the message,** it carries it out now.
-- **If nobody can tell,** Pebbo does nothing. That is so if it was restarted in between, if something unexpected failed, if more than five messages were answered since, or if it dropped the message from its list. The app says that it is unclear and where to look. **Neu schreiben** (**Write it again**) puts the words into the field below. Sent from there, they are a new message.
+- **If nobody can tell,** Pebbo does nothing. That is so if it was restarted in between, if something unexpected failed, if five or more messages were answered since, or if it dropped the message from its list. The app says that it is unclear and where to look. **Neu schreiben** (**Write it again**) puts the words into the field below. Sent from there, they are a new message.
 - **If something changed meanwhile,** such as an entry the person deleted, their role or an integration, Pebbo says only that it has dealt with the message, without the earlier answer.
 
 Writing the same words again is always a new message. An id counts only for the pairing it came from, and ends with it. For each phone the core stores at most 100 ids for seven days, as hashes that do not give away the words. An older one goes with the next message. The answers are only in memory, the last five per phone.
@@ -267,12 +267,12 @@ All routes are under `/api/app/` and, except pairing, need `Authorization: Beare
 | Route | Purpose |
 | --- | --- |
 | `POST /pair` `{code, name}` | Exchange a pairing code for a token. Returns `{token, phone, person}`. The first request with the token completes the pairing. `404` for every code that cannot be used, without the reason. |
-| `GET /me` | The phone's person, the phone, the core's version and the name of the instance |
+| `GET /me` | The phone's person, the phone, the core's version and the name of the instance. `chat_once` is `true` if `POST /chat` knows `message_id`; an older core leaves it out. |
 | `DELETE /me` | Unpair this phone |
 | `GET /relay` | What the phone needs to reach this Pebbo over the [relay](relay.md), only on the home network |
 | `GET /reminders`, `DELETE /reminders/{id}` | The person's open reminders, cancel one |
 | `GET /memories`, `DELETE /memories/{id}` | The person's memories, delete one |
-| `POST /chat` `{text}` | Pebbo's answer `{answer, emotion, actions}`. `actions` are the confirmations of what Pebbo did. `text` has 1 to 1000 characters after trimming. |
+| `POST /chat` `{text}` | Pebbo's answer `{answer, emotion, actions}`. `actions` are the confirmations of what Pebbo did. `text` has 1 to 1000 characters after trimming. With `message_id` (16 to 64 letters, digits or hyphens, new for every message) the message is carried out at most once, see [sending a message again](#sending-a-message-again). A repeat has the same id and text, and in `repeated_after` the seconds since it was first sent. `409` if nobody can tell whether it was carried out; the repeat then did nothing. `422` for an id that came with another text. Both fields are optional. |
 | `GET /notifications` | The person's outbox of due reminders |
 | `POST /notifications/ack` `{ids}` | Acknowledge the entries with these numbers, as far as this phone was given them |
 | `GET /voice`, `POST /voice/agree`, `POST /voice/pause`, `POST /voice/resume`, `DELETE /voice` | What Pebbo may do with the person's own voice, with the types in [`voice.ts`](../packages/contracts/src/voice.ts). `agree` names the text the person read; the core refuses any other. `DELETE` takes the consent back and deletes the voice. Every change checks the pairing again as it is stored. |

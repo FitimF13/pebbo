@@ -54,7 +54,10 @@ export type ErrorCode =
 export const isLost = (code: ErrorCode) => LOST.includes(code);
 const LOST: ErrorCode[] = ['offline', 'timeout', 'relayDown', 'relayVersion', 'relayUntrusted'];
 
-/** Pebbo certainly did nothing: it said so, or the request never left the phone. */
+/**
+ * The message can be sent again without asking: Pebbo said that it was not available, or the request never
+ * left the phone. A core that knows the id of a message still refuses one that may have had an effect.
+ */
 export const didNothing = (code: ErrorCode) => NOTHING_DONE.includes(code);
 const NOTHING_DONE: ErrorCode[] = ['unavailable', 'onlyAtHome', 'relayDown', 'relayVersion', 'relayUntrusted'];
 
