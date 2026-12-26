@@ -192,7 +192,7 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 | Idle life | Random blinking, looking around, yawning, a wink or a hum when nothing happens for a while |
 | Touch | Giggles when someone taps its head |
 
-- The mouth moves only while Pebbo speaks and follows its voice.
+- The PC app and control centre move the mouth with Pebbo's sound, including up to 200 ms after the speaking status ends. The mouth nearly closes between syllables. Interruption, sleep and connection loss end speech movement immediately.
 - The language model adds an emotion tag to each reply. The tag is never spoken.
 - Pebbo falls asleep after a while without anyone nearby.
 - **Never by colour or motion alone:** on the PC, every state shows in the light, the posture, the face and a text. Sleeping, listening, thinking, muted and no connection also have a sign on the screen. A mute wins over every other state. Failures say what is missing and what to do (decision 105).
