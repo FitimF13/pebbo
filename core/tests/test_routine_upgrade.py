@@ -187,17 +187,16 @@ def test_restart_after_a_reviewed_step_does_not_repeat_it(
     earlier(database, stand_in, monkeypatch)
     with closing(Store(database)) as store:
         house = House(store, stand_in, monkeypatch)
-        actions = [*house.routine().actions, {"type": "say", "text": "Gute Nacht"}]
+        actions = [*house.routine().actions, {"type": "remind", "text": "Tee"}]
         sql(store, "UPDATE routines SET actions = ?", json.dumps(actions))
         assert house.client.patch("/api/control/integrations/1", json={"home_assistant": True}).is_success
         house.connect()
         decide(house, preview(house)["preview"], 200)
 
-        async def interrupt(*args: Any) -> int:
+        def interrupt(*args: Any, **kwargs: Any) -> int:
             raise asyncio.CancelledError
 
-        house.scheduler.engine.speak = interrupt
-        monkeypatch.setattr("pebbo.clock.in_quiet_hours", lambda moment: False)
+        monkeypatch.setattr(store, "add_reminder", interrupt)
         with pytest.raises(asyncio.CancelledError):
             house.four_o_clock()
         assert stand_in.locked == ["Haustür"]
