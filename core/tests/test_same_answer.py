@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -26,7 +27,7 @@ from voice_stage import Stage
 
 from pebbo import clock
 from pebbo.store import Person, Store, forget_voices_in
-from pebbo.tools import builtin_tools
+from pebbo.tools import builtin_tools, memory
 from pebbo.tools.registry import ToolContext, ToolResult
 from pebbo.voice.session import ConversationState, SpokenTurn, Voice
 
@@ -208,8 +209,13 @@ def usual_answers() -> dict[str, list[list[Any]]]:
 @pytest.mark.parametrize("language", ["de", "en"])
 @pytest.mark.parametrize("state", OTHERS)
 def test_a_voice_hears_the_same_whoever_has_the_name(
-    tmp_path: Path, usual_answers: dict[str, list[list[Any]]], state: str, language: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    usual_answers: dict[str, list[list[Any]]],
+    state: str,
+    language: str,
 ) -> None:
+    monkeypatch.setattr(memory, "ANSWER_AFTER", 0.0)  # Its own test follows.
     if language not in usual_answers:
         (tmp_path / "nobody").mkdir()
         usual_answers[language] = heard_in(tmp_path / "nobody", NOBODY, language)
@@ -264,6 +270,37 @@ def test_a_voice_is_stored_only_with_its_permission_and_never_for_nobody_in_part
     assert len(store.voice_claims()) == before[0] + kept
     # And nobody is recognised by it before someone has confirmed whose voice it is.
     assert (store.voiceprints().keys(), store.people()) == before[1:]
+
+
+@pytest.mark.parametrize("state", ["a child", NOBODY])
+def test_storing_a_request_does_not_show_in_the_time_until_the_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """Nothing is stored for a child. For a name nobody has, a request is, here on a slow disk."""
+    store = prepared(tmp_path / "state.db", state)
+    waited: list[float] = []
+    now, add, sleep = 0.0, store.add_voice_claim, asyncio.sleep
+
+    def slowly(*arguments: Any, **options: Any) -> Any:
+        nonlocal now
+        claim = add(*arguments, **options)
+        now += 0.15
+        return claim
+
+    async def waits(seconds: float, *rest: Any) -> None:
+        waited.append(now + seconds)
+        await sleep(0, *rest)
+
+    monkeypatch.setattr(store, "add_voice_claim", slowly)
+    monkeypatch.setattr(
+        memory,
+        "asyncio",
+        SimpleNamespace(sleep=waits, get_running_loop=lambda: SimpleNamespace(time=lambda: now)),
+    )
+    hears(conversation(store), "Ich bin Mia und du darfst dir meine Stimme merken")
+    assert len(store.voice_claims()) == (state == NOBODY)
+    assert waited == [pytest.approx(memory.ANSWER_AFTER)]
+    store.close()
 
 
 def test_a_no_right_after_a_repeated_introduction_takes_it_back(store: Store) -> None:

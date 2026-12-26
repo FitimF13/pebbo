@@ -102,7 +102,7 @@ class ReminderScheduler:
         """
         saying: list[asyncio.Task[bool]] = []
         for speak in list(self._speakers):
-            if not allowed():
+            if self._delivery.router.stopping or not allowed():
                 break
             # It begins now, not after the next question.
             task = asyncio.Task(_heard(speak, text), loop=asyncio.get_running_loop(), eager_start=True)

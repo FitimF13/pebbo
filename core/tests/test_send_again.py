@@ -25,7 +25,8 @@ from test_relay_channel import opened, reachable
 from pebbo import phones
 from pebbo.app import create_app
 from pebbo.chat import ALREADY_ANSWERED, ChatModel, TextChat
-from pebbo.sent_messages import KEPT_ANSWERS, KEPT_IDS, KEPT_SECONDS, sent_messages_for
+from pebbo.routines.storage import routine_book
+from pebbo.sent_messages import KEPT_ANSWERS, KEPT_IDS, KEPT_SECONDS, SentMessages, sent_messages_for
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import Tool, ToolContext, ToolResult
@@ -212,6 +213,41 @@ def test_a_repeat_waits_for_the_message_that_still_runs(home: Stage) -> None:
     assert len(home.effects.home.calls) == 1
 
 
+def test_a_repeat_that_waited_does_not_get_what_was_deleted_meanwhile(
+    home: Stage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only who asked first gets the answer as it was written."""
+    _, token = home.pair(home.alex)
+    fact = home.store.add_memory(home.alex.id, "fact", "Mag Tee", "told")
+    reply, written = home.chat.reply, asyncio.Event()
+
+    async def slowly(*arguments: Any) -> Any:
+        answer = await reply(*arguments)
+        await written.wait()
+        home.store.delete_memory(fact.id)
+        return answer
+
+    monkeypatch.setattr(home.chat, "reply", slowly)
+
+    async def test() -> list[httpx.Response]:
+        async with home.mobile() as phone:
+
+            def post(**more: Any) -> asyncio.Task[httpx.Response]:
+                body = {"text": "Was weisst du?", "message_id": FIRST, **more}
+                return asyncio.create_task(phone.post("/api/app/chat", json=body, headers=bearer(token)))
+
+            first = post()
+            await until(lambda: bool(home.chat._running))
+            second = post(repeated_after=0)
+            await asyncio.sleep(0.1)
+            written.set()
+            return [await first, await second]
+
+    first, second = asyncio.run(test())
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert first.json()["answer"] != ALREADY_ANSWERED["de"] == second.json()["answer"]
+
+
 def test_it_is_noted_before_anything_has_an_effect(home: Stage) -> None:
     _, token = home.pair(home.alex)
     noted: list[int] = []
@@ -394,6 +430,26 @@ def test_a_message_from_before_the_update_counts_as_unknown(home: Stage) -> None
     assert home.send(token, "Licht an", LAMP, SECOND, again=known).status_code == 200, "never arrived"
 
 
+def test_the_note_about_earlier_messages_comes_with_the_table_or_not_at_all(
+    home: Stage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The computer goes off in the middle of the update. The next start must still know of them."""
+    _, token = home.pair(home.alex)
+    home.send(token, "Licht an", LAMP, message_id=None)
+    db, lock = home.store.extension("")
+    with lock, db:
+        db.execute("DROP TABLE sent_messages")
+    with monkeypatch.context() as cut:
+        cut.setattr("pebbo.sent_messages._FROM_BEFORE", "SELECT ? FROM no_such_table")
+        store = Store(home.path)
+        with pytest.raises(sqlite3.OperationalError):
+            SentMessages(store)
+        store.close()
+    home.restart()
+    assert home.send(token, "Licht an", LAMP, again=0).status_code == 409
+    assert len(home.effects.home.calls) == 1
+
+
 # What an id is good for ------------------------------------------------------------------------------
 
 
@@ -477,7 +533,19 @@ def kept(home: Stage) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "change", ["fact", "fact text", "reminder", "role", "integration", "routine", "appointment", "forgot"]
+    "change",
+    [
+        "fact",
+        "fact text",
+        "reminder",
+        "role",
+        "integration",
+        "integration address",
+        "routine",
+        "routine name",
+        "appointment",
+        "forgot",
+    ],
 )
 def test_an_answer_goes_with_what_it_may_be_about(home: Stage, change: str) -> None:
     sara = home.store.add_person("Sara", "adult")
@@ -515,8 +583,13 @@ def test_an_answer_goes_with_what_it_may_be_about(home: Stage, change: str) -> N
         set_role(home.store, sara, "child")
     elif change == "integration":
         home.store.remove_mcp_server(server.id)
+    elif change == "integration address":
+        home.store.update_mcp_server(server.id, shown=server.url, url="http://192.168.1.51:8123/mcp")
     elif change == "routine":
         sql("DELETE FROM routines")
+    elif change == "routine name":
+        [routine] = routine_book(home.store).routines()
+        assert routine_book(home.store).set_status(routine, "active") is not None
     elif change == "appointment":
         sql("DELETE FROM calendar_events")
     else:
@@ -566,6 +639,26 @@ def test_what_changes_while_the_answer_is_written_is_not_repeated(
     again = home.send(token, "Was weisst du?", LAMP, again=0)
     assert again.status_code == 200 and again.json()["answer"] == ALREADY_ANSWERED["de"]
     assert len(home.effects.home.calls) == 1
+
+
+def test_no_phone_is_unpaired_between_the_check_and_what_it_stores(
+    home: Stage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another process has the same database open, for example a command of ``pebbo``."""
+    phone, token = home.pair(home.alex)
+    check = home.store.check_pairing_locked
+    tried: list[str] = []
+
+    def meanwhile(*arguments: Any) -> None:
+        check(*arguments)
+        with closing(sqlite3.connect(home.path, timeout=0)) as other, pytest.raises(sqlite3.OperationalError):
+            other.execute("DELETE FROM phones WHERE id = ?", (phone,))
+        tried.append("unpair")
+
+    monkeypatch.setattr(home.store, "check_pairing_locked", meanwhile)
+    pairing = phones.token_hash(token)
+    kept = home.store.add_memory(home.alex.id, "fact", "Mag Tee", origin=f"phone:{phone}", pairing=pairing)
+    assert tried == ["unpair"] and home.store.facts(home.alex.id) == [kept]
 
 
 def test_the_answers_of_another_phone_stay_when_one_is_unpaired(home: Stage) -> None:

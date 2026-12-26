@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import socket
 import sys
+from types import FrameType
 from typing import Any
 
 import uvicorn
@@ -24,16 +25,27 @@ class Server(uvicorn.Server):
         super().__init__(uvicorn.Config(app, **options))
         self._app = app
 
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        # The server looks for the signal only a moment later. A handler may only set flags.
+        self._app.state.begin_nothing()
+        super().handle_exit(sig, frame)
+
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
-        try:
-            await self._app.state.stop_planned()
-        except Exception as error:
-            logger.error("Could not stop everything Pebbo had planned: {}", type(error).__name__)
+        # Side by side: a tool that takes long to end must not keep the open pages waiting.
+        # The core itself waits for all that was planned before it closes (pebbo.app).
+        planned = asyncio.create_task(self._stop_planned())
         ending = asyncio.create_task(self._end_conversations())
         try:
             await super().shutdown(sockets)
         finally:
             ending.cancel()
+            await planned
+
+    async def _stop_planned(self) -> None:
+        try:
+            await self._app.state.stop_planned()
+        except Exception as error:
+            logger.error("Could not stop everything Pebbo had planned: {}", type(error).__name__)
 
     async def _end_conversations(self) -> None:
         await asyncio.sleep(CONVERSATION_SECONDS)

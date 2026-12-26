@@ -1143,7 +1143,9 @@ class McpTools:
     def _comes_back(self, server_id: int) -> bool:
         """Whether Pebbo connects again by itself: to a server that is away and has to prove who it is."""
         server = self._store.mcp_server(server_id)
-        return server is not None and server.enabled and self.status(server_id).away and encrypted(server.url)
+        if server is None or not server.enabled or self._registry.stopping:
+            return False
+        return self.status(server_id).away and encrypted(server.url)
 
     def _retry_later(self, server_id: int) -> None:
         task = self._retries.get(server_id)
