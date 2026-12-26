@@ -1207,6 +1207,25 @@ def test_a_body_whose_token_got_lost_shows_a_new_code(core: Core, make_body: Cal
     assert token_of(body) == core.store.devices()[0].token_hash != hash_of_token(lost)
 
 
+def test_a_body_that_was_flashed_again_replaces_itself(core: Core, paired: Callable[..., Body]) -> None:
+    body = paired()
+    token, name = str(body.setting("websocket", "token")), body.setting("board", "uuid")
+    before = core.store.devices()[0]
+    core.store.rename_device(before.id, "Küche")
+    body.unplug()
+    body.flash.write_text("", encoding="utf-8")
+    body.plug_in()
+    code = shown_code(body)
+    assert body.setting("board", "uuid") not in (None, name)
+    assert core.store.device_by_token(token) is not None  # Until the owner enters the new code.
+    core.pair(code)
+    body.until_state("listening")
+    core.conversation(2)
+    [after] = core.store.devices()
+    assert (after.id, after.name, after.token_hash) == (before.id, "Küche", token_of(body))
+    assert core.store.device_by_token(token) is None
+
+
 def older_core(core: Core, answer: dict[str, Any]) -> list[tuple[str, float]]:
     """Puts a core in its place that knows no secret and gives this answer. Notes each question and when."""
     asked: list[tuple[str, float]] = []

@@ -500,6 +500,8 @@ export const de = {
     pair: 'Koppeln',
     paired: 'Gerät gekoppelt.',
     waiting: 'Ein Gerät wartet gerade auf die Kopplung.',
+    replaces: (name: string) =>
+      `Ein wartendes Gerät meldet sich als dieser gekoppelte Körper: ${name}. Sein Code ersetzt die bisherige Kopplung, der Name bleibt. Gib nur den Code ein, den du auf dem Bildschirm des Körpers siehst.`,
     hint: 'Ein neuer Pebbo-Körper zeigt beim Start einen sechsstelligen Code und sagt ihn an. Gib ihn hier ein, dann verbindet er sich nur noch mit diesem Pebbo. Wie du ein Gerät einrichtest, steht in der Anleitung unter hardware/README.md.',
   },
 

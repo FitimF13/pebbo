@@ -296,6 +296,71 @@ def test_the_owner_can_always_pair_again(
     assert len(owner.listed()) == 1
 
 
+NEW_NAME = {"Client-Id": "synthetic-after-erasing"}
+NEIGHBOUR = {"Device-Id": "02:00:00:00:00:02", "Client-Id": "synthetic-neighbour"}
+
+
+def test_a_body_whose_flash_was_erased_replaces_itself(store: Store, owner: Owner) -> None:
+    """It comes back with the same Device-Id and a new Client-Id, which it makes up."""
+    owner.enter(owner.code(**NEIGHBOUR))
+    neighbour = owner.token(**NEIGHBOUR)
+    paired = owner.enter(owner.code())
+    token = owner.token()
+    assert paired is not None and neighbour and token
+    store.rename_device(paired["id"], "Küche")
+    before = store.devices()
+
+    code = owner.code(OTHER_SECRET, **NEW_NAME)
+    # Anyone can ask like this. Nothing changes, and the owner sees what the code would replace.
+    assert store.devices() == before and store.device_by_token(token) is not None
+    waiting = [
+        each for each in owner.client.get("/api/control/devices").json() if each["status"] == "pending"
+    ]
+    assert [each["replaces"] for each in waiting] == ["Küche"]
+    assert not owner.token(OTHER_SECRET, **NEW_NAME)
+
+    again = owner.enter(code)
+    assert again is not None and (again["id"], again["name"]) == (paired["id"], "Küche")
+    assert store.device_by_token(token) is None
+    latest = owner.token(OTHER_SECRET, **NEW_NAME)
+    assert (
+        latest and store.device_by_token(latest) is not None and store.device_by_token(neighbour) is not None
+    )
+    assert [(each.id, each.name) for each in store.devices()] == [
+        (before[0].id, "Pebbo"),
+        (before[1].id, "Küche"),
+    ]
+    assert owner.code(shown=token)  # Whoever still has the earlier token gets nothing for it.
+
+
+def test_only_the_last_confirmed_pairing_of_a_body_counts(store: Store, owner: Owner) -> None:
+    owner.enter(owner.code())
+    owner.enter(owner.code(OTHER_SECRET, **NEW_NAME))
+    assert not owner.confirmed() and owner.token() is None
+    assert owner.token(OTHER_SECRET, **NEW_NAME) and len(store.devices()) == 1
+
+
+def test_a_body_that_an_earlier_core_paired_twice_becomes_one(store: Store, owner: Owner) -> None:
+    rows = [
+        ("client-1", "Alt", 100.0, "a"),
+        ("client-2", "Küche", 300.0, "b"),
+        ("client-3", "Früher", None, "c"),
+    ]
+    with store._db:
+        store._db.executemany(
+            "INSERT INTO devices (device_id, client_id, name, board, status, last_seen_at, token_hash, "
+            "created_at) VALUES (?, ?, ?, 'box', 'paired', ?, ?, 1)",
+            [(IDS["Device-Id"].lower(), *row) for row in rows],
+        )
+    owner.enter(owner.code())
+    # The one that was here last gives its name and number.
+    assert [(each.id, each.name, each.client_id) for each in store.devices()] == [
+        (2, "Küche", IDS["Client-Id"])
+    ]
+    assert not any(store.is_paired_by_hash(token_hash) for *_, token_hash in rows)
+    assert owner.token() and len(store.devices()) == 1
+
+
 def everything_in(folder: Path) -> bytes:
     """Each file of the database as it is on the disk, whatever is left beside it."""
     return b"".join(path.read_bytes() for path in sorted(folder.iterdir()))

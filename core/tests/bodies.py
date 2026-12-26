@@ -11,10 +11,13 @@ from pebbo.store import Device, Store, hash_of_token
 _tokens: dict[str, str] = {}
 
 
-def pair_body(store: Store, number: int = 1) -> Device:
-    """Body ``number`` shows a code, the owner enters it, and the body fetches its token."""
+def pair_body(store: Store, number: int = 1, client: str = "") -> Device:
+    """Body ``number`` shows a code, the owner enters it, and the body fetches its token.
+
+    ``client`` is the name that the body made up for itself. With an erased flash it has another one.
+    """
     code, secret = f"{number:06d}", hash_of_token(f"synthetic secret {number}")
-    names = f"02:00:00:00:00:{number:02x}", f"client-{number}"
+    names = f"02:00:00:00:00:{number:02x}", client or f"client-{number}"
     store.request_pairing(*names, "box", code, 1e12, secret)
     assert gateway.pair(store, code) is not None
     handed = store.hand_over(*names, secret)

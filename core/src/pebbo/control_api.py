@@ -88,6 +88,8 @@ class DeviceOut(BaseModel):
     status: Literal["pending", "paired"]
     online: bool
     last_seen_at: float | None
+    # The name of the paired body whose place a waiting one would take.
+    replaces: str | None = None
 
 
 class PairDevice(BaseModel):
@@ -288,7 +290,13 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
         # Nothing can be done with a waiting body but enter its code, so its number names no device.
         waiting = [
             DeviceOut(
-                id=-body.id, name="Pebbo", board=body.board, status="pending", online=False, last_seen_at=None
+                id=-body.id,
+                name="Pebbo",
+                board=body.board,
+                status="pending",
+                online=False,
+                last_seen_at=None,
+                replaces=earlier.name if (earlier := store.replaced_by(body)) else None,
             )
             for body in store.waiting_bodies()
         ]

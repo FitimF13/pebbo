@@ -307,6 +307,15 @@ test('pairs, renames and removes a body', async () => {
   await core.received('DELETE', '/devices/3');
 });
 
+test('says which paired body a waiting one would replace', async () => {
+  const [paired, waiting] = household['/devices'];
+  mockCore({ ...household, '/devices': [paired, { ...waiting, replaces: 'Wohnzimmer' }, { ...waiting, id: -5, replaces: 'Wohnzimmer' }] });
+  open('devices');
+  const note = await screen.findByText(/meldet sich als dieser gekoppelte Körper: Wohnzimmer/);
+  expect(note.textContent?.match(/Wohnzimmer/g)).toHaveLength(1);
+  expect(note.getAttribute('role')).toBe('status');
+});
+
 test('asks for the owner on first use and shows nothing else', async () => {
   const core = mockCore();
   open('calendar');

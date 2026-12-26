@@ -150,7 +150,7 @@ If the process was killed or the power failed, run the same command again. It fi
 3. Copy the copy from `backups` to `pebbo.sqlite3`, on Linux with `cp -p` so it stays readable for your user only. Copy it instead of moving it, so you still have it if something goes wrong. Never use a file that ends in `.unfinished`.
 4. Leave the `keys` directory as it is.
 
-What you changed in Pebbo after the copy was made is not in it.
+What you changed in Pebbo after the copy was made is not in it. This also holds for pairings: a Pebbo body that you removed since then is paired again. Therefore remove all bodies in the control centre afterwards and [pair them again](devices.md#pairing), and check the list of phones as well.
 
 What the command cannot clean up:
 

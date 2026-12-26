@@ -961,8 +961,9 @@ class Store:
     def pair_device(self, code: str, handover_until: float) -> Device | None:
         """Pair the body that shows this code, if the code is still valid.
 
-        A body that was paired before keeps its number and name, but its earlier token ends.
-        Until the given time the body can fetch its new one (``hand_over``). It does not exist before.
+        A body that was paired before keeps its number and name, but its earlier token ends. This is
+        also so if it made up another ``client_id`` since then, as after its flash was erased.
+        Until the given time the body can fetch its new token (``hand_over``). It does not exist before.
         """
         with self._lock, self._db:
             row = self._db.execute(
@@ -974,18 +975,42 @@ class Store:
                 return None
             # Of several that call themselves alike, only the last one confirmed gets a token.
             self._db.execute(
-                "DELETE FROM body_pairings "
-                "WHERE code IS NULL AND device_id = ? AND client_id = ? AND id <> ?",
-                (row["device_id"], row["client_id"], row["id"]),
+                "DELETE FROM body_pairings WHERE code IS NULL AND device_id = ? AND id <> ?",
+                (row["device_id"], row["id"]),
             )
-            device = self._db.execute(
-                "INSERT INTO devices (device_id, client_id, name, board, status, created_at) "
-                "VALUES (?, ?, 'Pebbo', ?, 'paired', ?) ON CONFLICT (device_id, client_id) DO UPDATE SET "
-                "board = excluded.board, status = 'paired', pairing_code = NULL, code_expires_at = NULL, "
-                "token_hash = NULL RETURNING *",
-                (row["device_id"], row["client_id"], row["board"], time.time()),
-            ).fetchone()
+            earlier = self._paired_as(row["device_id"], row["client_id"])
+            self._db.execute(
+                "DELETE FROM devices WHERE device_id = ? AND id IS NOT ?",
+                (row["device_id"], earlier["id"] if earlier else None),
+            )
+            names = (row["client_id"], row["board"])
+            if earlier:
+                device = self._db.execute(
+                    "UPDATE devices SET client_id = ?, board = ?, token_hash = NULL WHERE id = ? RETURNING *",
+                    (*names, earlier["id"]),
+                ).fetchone()
+            else:
+                device = self._db.execute(
+                    "INSERT INTO devices (device_id, client_id, name, board, status, created_at) "
+                    "VALUES (?, ?, 'Pebbo', ?, 'paired', ?) RETURNING *",
+                    (row["device_id"], *names, time.time()),
+                ).fetchone()
         return self._device(device)
+
+    def replaced_by(self, body: WaitingBody) -> Device | None:
+        """The paired body whose place this one takes if the owner enters its code."""
+        with self._lock:
+            row = self._paired_as(body.device_id, body.client_id)
+        return self._device(row) if row else None
+
+    def _paired_as(self, device_id: str, client_id: str) -> sqlite3.Row | None:
+        # Earlier versions could pair a body twice. Then the one that was here last counts.
+        found: sqlite3.Row | None = self._db.execute(
+            "SELECT * FROM devices WHERE device_id = ? AND status = 'paired' "
+            "ORDER BY client_id = ? DESC, last_seen_at DESC, id LIMIT 1",
+            (device_id, client_id),
+        ).fetchone()
+        return found
 
     def awaits_token(self, device_id: str, client_id: str, secret_hash: str) -> bool:
         """Whether the owner entered the code of this body and its token was not handed over yet."""
@@ -1044,13 +1069,10 @@ class Store:
     def remove_device(self, row_id: int) -> bool:
         with self._lock, self._db:
             row = self._db.execute(
-                "DELETE FROM devices WHERE id = ? RETURNING device_id, client_id", (row_id,)
+                "DELETE FROM devices WHERE id = ? RETURNING device_id", (row_id,)
             ).fetchone()
             if row is not None:  # If it did not fetch its token yet, it gets none.
-                self._db.execute(
-                    "DELETE FROM body_pairings WHERE code IS NULL AND device_id = ? AND client_id = ?",
-                    tuple(row),
-                )
+                self._db.execute("DELETE FROM body_pairings WHERE code IS NULL AND device_id = ?", tuple(row))
         return row is not None
 
     @staticmethod

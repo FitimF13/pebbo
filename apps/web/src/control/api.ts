@@ -43,6 +43,8 @@ export interface Device {
   status: 'pending' | 'paired';
   online: boolean;
   last_seen_at: number | null;
+  /** The name of the paired body whose place a waiting one would take. */
+  replaces?: string | null;
 }
 
 const BASE = '/api/control';

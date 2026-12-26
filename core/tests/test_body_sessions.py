@@ -182,9 +182,9 @@ class Core:
         finally:
             conversation.over = True
 
-    def pair(self, number: int = 1) -> Device:
+    def pair(self, number: int = 1, client: str = "") -> Device:
         """Body ``number`` shows a code and the owner enters it."""
-        return pair_body(self.store, number)
+        return pair_body(self.store, number, client)
 
     def line(self, device: Device, **headers: str) -> "Line":
         line = Line(self, device, headers)
@@ -960,12 +960,16 @@ def test_a_connection_the_server_cancels_is_released(scene: Callable[..., None])
     scene(play)
 
 
-def test_pairing_a_body_again_ends_its_earlier_connection(scene: Callable[..., None]) -> None:
+@pytest.mark.parametrize("client", ["", "client-after-erasing"])
+def test_pairing_a_body_again_ends_its_earlier_connection(scene: Callable[..., None], client: str) -> None:
     async def play(core: Core) -> None:
         old, other = core.pair(1), core.pair(2)
         line, talk = await core.talk(old)
         neighbour, _ = await core.talk(other)
-        new = core.pair(1)
+        core.store.request_pairing(old.device_id, client or old.client_id, "box", "999999", 1e12, "0" * 64)
+        core.sessions.end_unpaired()
+        assert core.sessions.online(old) and not line.served.done()  # Asking alone ends nothing.
+        new = core.pair(1, client)
         assert new.id == old.id and new.token_hash != old.token_hash
         assert await line.end() == sessions.NOT_PAIRED and talk.over
         assert await core.line(old).end() == sessions.NOT_PAIRED

@@ -26,6 +26,7 @@ export function Devices() {
         {(items) => {
           const paired = items.filter((device) => device.status === 'paired');
           const waiting = items.some((device) => device.status === 'pending');
+          const replaced = [...new Set(items.flatMap((device) => device.replaces ?? []))];
           return (
             <>
               {paired.length === 0 ? (
@@ -47,6 +48,7 @@ export function Devices() {
                   <>
                     <p className="waiting" role="status">
                       {waiting && t.devices.waiting}
+                      {replaced.map((name) => ` ${t.devices.replaces(name)}`)}
                     </p>
                     <p className="hint">{t.devices.hint}</p>
                   </>
