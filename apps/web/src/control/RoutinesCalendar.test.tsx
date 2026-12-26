@@ -70,6 +70,73 @@ const responses: Record<string, unknown> = {
   ],
 };
 
+test.each(['de', 'en'] as const)('requires a new look at each device before approval in %s', async (language) => {
+  const { common, routines: t } = MESSAGES[language];
+  const old = { ...routine, id: 3, version: 'old', name: 'Abends', status: 'paused', needs_owner: true, needs_review: true, description: 'Um vier schliessen.' };
+  const step = { text: 'Haustür abschliessen', tool: 'haus_HassTurnOn', targets: [{ name: 'Haustür', area: 'Flur', domain: 'lock', kind: '' }] };
+  const review = 'POST /routines/3/preview';
+  const core = mockCore({
+    '/routines': [old],
+    '/routine-runs': [],
+    [review]: { preview: null, steps: [{ ...step, text: 'Garage öffnen', blocked: true, unchecked_selectors: ['floor'] }] },
+    'POST /routines/3/status': refuse(409, 'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.'),
+  });
+  renderPanel(<Routines people={people} />, language);
+  await screen.findByText(t.reviewNeeded);
+  const approve = common.actionOn(t.approveReview, old.name);
+  expect(screen.queryByText(t.status.active)).toBeNull();
+  expect(screen.queryByRole('button', { name: common.actionOn(t.resume, old.name) })).toBeNull();
+  press(common.actionOn(t.review, old.name));
+  await screen.findByText(t.recreate);
+  expect(screen.getByText('Garage öffnen')).toBeDefined();
+  expect(screen.getByText(/floor/).textContent).toMatch(language === 'de' ? /prüfen/ : /check/);
+  expect(screen.queryByRole('button', { name: approve })).toBeNull();
+  const cover = { text: 'Tor schliessen', tool: 'haus_HassCloseCover', targets: [], asks_each_time: true };
+  core.answers[review] = { preview: 'first', steps: [step, cover] };
+  press(common.actionOn(t.review, old.name));
+  await screen.findByText(step.text);
+  expect(screen.getByText(language === 'de' ? /fragt jedes Mal/ : /asks every time/)).toBeDefined();
+  for (const value of ['Flur', 'lock', step.tool]) expect(document.body.textContent).toContain(value);
+  await core.received('POST', '/routines/3/preview', { version: 'old' });
+  core.answers[review] = { preview: 'second', steps: [{ ...step, targets: [{ ...step.targets[0], area: 'Garage' }] }] };
+  await waitFor(() => expect(button(approve).disabled).toBe(false));
+  press(approve);
+  await core.received('POST', '/routines/3/status', { version: 'old', status: 'active', preview: 'first' });
+  await screen.findByText(/Garage/);
+  expect(core.calls.filter(({ url }) => url.endsWith('/status'))).toHaveLength(1);
+  expect(screen.queryByText(/Flur/)).toBeNull();
+});
+
+test('shows an unavailable device list without claiming an older routine is paused', async () => {
+  const old = { ...routine, id: 3, name: 'Abends', status: 'active', review_unavailable: true };
+  mockCore({ '/routines': [old], '/routine-runs': [] });
+  renderPanel(<Routines people={people} />);
+  await screen.findByText(/noch nicht prüfbar/i);
+  expect(screen.queryByText('Pausiert')).toBeNull();
+  expect(screen.getByText(MESSAGES.de.routines.status.active)).toBeDefined();
+  expect(button('Pausieren: Abends')).toBeDefined();
+});
+
+test.each(['paused', 'draft'])('an unavailable overview does not prevent activating a %s routine', async (status) => {
+  const waiting = status === 'draft';
+  const old = { ...routine, id: 3, version: 'old', name: 'Abends', status, waiting_for_owner: waiting, review_unavailable: true };
+  const core = mockCore({ '/routines': [old], '/routine-runs': [] });
+  renderPanel(<Routines people={people} />);
+  await screen.findByText(/noch nicht prüfbar/i);
+  const { common, routines: t } = MESSAGES.de;
+  press(common.actionOn(waiting ? t.approve : t.resume, old.name));
+  await core.received('POST', '/routines/3/status', { version: 'old', status: 'active' });
+});
+
+test('keeps the pause action and the active status next to a review notice', async () => {
+  const old = { ...routine, id: 3, version: 'old', name: 'Abends', status: 'active', needs_review: true };
+  const core = mockCore({ '/routines': [old], '/routine-runs': [] });
+  renderPanel(<Routines people={people} />);
+  await screen.findByText(MESSAGES.de.routines.status.active);
+  press('Pausieren: Abends');
+  await core.received('POST', '/routines/3/status', { version: 'old', status: 'paused' });
+});
+
 test('lists routines, approves, pauses, tries and shows the run log', async () => {
   const core = mockCore(responses);
   renderPanel(<Routines people={people} />);
@@ -121,6 +188,22 @@ test('pausing, resuming and approving keep the keyboard focus', async () => {
   press('Freigeben: Alex kommt');
   await waitFor(() => expect(screen.queryByText('Wartet auf Freigabe')).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(screen.getByText(/^Alex kommt/).closest('li')));
+});
+
+test('explains how to distinguish the possible servers of an older routine', async () => {
+  const run = (responses['/routine-runs'] as object[])[0]!;
+  const text = 'Der Server ist nicht eindeutig. Verbinde die passenden Server erneut, um ihre Werkzeuge zu prüfen. Bleibt der Name mehrdeutig, gib den Servern unterschiedliche Namen.';
+  mockCore({
+    ...responses,
+    '/routine-runs': [{ ...run, result: 'skipped', conditions: [{ text, ok: false }], actions: [] }],
+  });
+  renderPanel(<Routines people={people} />, 'en');
+  const { common, routines } = MESSAGES.en;
+  await screen.findByText(routines.status.waiting);
+  fireEvent.click(button(common.actionOn(routines.log, 'Guten Morgen')));
+  expect(screen.getByRole('list', { name: routines.log }).textContent).toContain(
+    'Reconnect the matching servers to check their tools. If the name is still ambiguous, give the servers distinct names.',
+  );
 });
 
 test.each([

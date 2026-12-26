@@ -146,6 +146,16 @@ class Routine:
     def waiting_for_owner(self) -> bool:
         return self.status == "draft" and self.confirmed_at is not None
 
+    @property
+    def unmarked(self) -> bool:
+        """Only a current device list can tell whether an older call guards the home."""
+        return any(step["type"] == "tool" and "guarded" not in step for step in self.actions)
+
+    @property
+    def reviewed(self) -> bool:
+        """An older routine already approved with a preview. Renewals need one too."""
+        return any("reviewed_step" in step for step in self.actions)
+
 
 @dataclass(frozen=True)
 class RoutineRun:
@@ -207,6 +217,16 @@ class RoutineBook:
     ) -> Routine:
         with self._lock, self._db:
             self._store.check_voice_epoch_locked(person_id, epoch)
+            # The short name alone can later refer to a different MCP operation.
+            bound = []
+            for action in actions:
+                if action.get("type") == "tool" and "binding" not in action:
+                    binding = self._db.execute(
+                        "SELECT binding FROM mcp_tool_names WHERE name = ?", (action.get("tool"),)
+                    ).fetchone()
+                    if binding is not None:
+                        action = {**action, "binding": binding["binding"]}
+                bound.append(action)
             now = time.time()
             cursor = self._db.execute(
                 "INSERT INTO routines (person_id, name, text, trigger, conditions, actions, report, status, "
@@ -219,7 +239,7 @@ class RoutineBook:
                     text.strip(),
                     json.dumps(trigger, ensure_ascii=False),
                     json.dumps(conditions, ensure_ascii=False),
-                    json.dumps(actions, ensure_ascii=False),
+                    json.dumps(bound, ensure_ascii=False),
                     int(report),
                     status,
                     int(needs_owner),
@@ -467,14 +487,20 @@ def _change(db: sqlite3.Connection, shown: Routine, assignments: str, *values: o
     return _routine(rows[0]) if rows else None
 
 
-def activate_in(db: sqlite3.Connection, shown: Routine, approved_by: int | None) -> Routine | None:
+def activate_in(
+    db: sqlite3.Connection, shown: Routine, approved_by: int | None, *, reviewed: bool = False
+) -> Routine | None:
     """Activate a routine within the caller's transaction, see ``ApprovalBook.approve_routine``."""
     return _change(
         db,
         shown,
-        "status = 'active', confirmed_at = COALESCE(confirmed_at, ?), approved_by = COALESCE(?, approved_by)",
+        "status = 'active', confirmed_at = COALESCE(confirmed_at, ?), "
+        "approved_by = COALESCE(?, approved_by), needs_owner = needs_owner OR ?, "
+        "actions = COALESCE(?, actions)",
         time.time(),
         approved_by,
+        reviewed,
+        json.dumps(shown.actions, ensure_ascii=False) if reviewed else None,
     )
 
 

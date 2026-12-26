@@ -18,6 +18,7 @@ test('shows the order, moves a computer up, adds and removes one', async () => {
   expect(screen.queryByRole('button', { name: 'Remove: Dieser Computer' })).toBeNull();
   fireEvent.click(button('Move up: Dieser Computer'));
   expect(await screen.findByText('Moved up one place: Dieser Computer.')).toBeDefined();
+  expect(core.calls.find((call) => call.method === 'PATCH')?.body).toEqual({ position: 0 });
 
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Laptop' } });
   fireEvent.change(screen.getByLabelText('Address with Ollama'), { target: { value: 'http://192.168.1.40' } });
@@ -30,6 +31,14 @@ test('shows the order, moves a computer up, adds and removes one', async () => {
 
   clickAndConfirm('Remove: Gaming-PC');
   expect(await screen.findByText('Removed.')).toBeDefined();
+});
+
+test('moving the third computer up targets the second position', async () => {
+  const core = mockCore({ '/compute': [...devices, { ...devices[0], id: 3, name: 'Laptop' }] });
+  renderPanel(<Compute />, 'en');
+  fireEvent.click(await screen.findByRole('button', { name: 'Move up: Laptop' }));
+  expect(await screen.findByText('Moved up one place: Laptop.')).toBeDefined();
+  expect(core.calls.find((call) => call.method === 'PATCH')?.body).toEqual({ position: 1 });
 });
 
 test('a computer whose stored address is no longer accepted gets its address entered again', async () => {

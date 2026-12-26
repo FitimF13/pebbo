@@ -2,8 +2,8 @@
 
 The owner adds MCP servers in the control centre (name, URL, access token, permission).
 Pebbo connects to each enabled server over Streamable HTTP, lists its tools and registers
-every one in the :class:`~pebbo.tools.registry.ToolRegistry` under the source
-``mcp:<server name>``, with the server's name as a prefix so tool names stay unique. The
+each unambiguous one in the :class:`~pebbo.tools.registry.ToolRegistry` under the source
+``mcp:<server name>``, with the server's name as a prefix. The
 action agent then picks them by their descriptions like Pebbo's own tools, and the registry
 checks the server's permission before a tool runs. No command words are involved.
 
@@ -34,17 +34,21 @@ milliseconds and avoids stale sessions after the server restarts.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import re
 import socket
+import sqlite3
+import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
+from weakref import WeakValueDictionary
 
 import httpx2
 from loguru import logger
@@ -54,13 +58,19 @@ from mcp.types import CallToolResult, Implementation, TextContent
 from mcp.types import Tool as McpTool
 
 from pebbo import __version__, netguard
-from pebbo.approvals.policy import OPENING, ToolInfo, secured
+from pebbo.approvals.policy import OPENING, ToolInfo, definition, secured
 from pebbo.approvals.storage import approval_book
+from pebbo.mcp_names import slug as slug
+from pebbo.mcp_names import tool_name as tool_name
 from pebbo.store import McpServer, Store
 from pebbo.tools.registry import ContextSource, Preview, Tool, ToolContext, ToolRegistry, ToolResult
 
 DONE = "Erledigt."
 FAILED = "Das hat nicht geklappt."
+AMBIGUOUS_NAMES = (
+    "Werkzeuge mit mehrdeutigen Namen wurden übersprungen. "
+    "Gib Servern oder Werkzeugen am Anfang unterschiedliche Namen und verbinde sie erneut."
+)
 NOT_LOCAL = (
     "Diese Adresse liegt nicht im Heimnetz. Erlaube die öffentliche Adresse ausdrücklich, "
     "wenn du ihr vertraust."
@@ -142,20 +152,6 @@ class _Live:
     overview: list[dict[str, str]] | None = None
     fetched_at: float = -LIVE_SECONDS
     task: asyncio.Task[None] | None = None
-
-
-def slug(name: str) -> str:
-    """A short ASCII prefix for tool names, for example ``home_assistant`` for "Home Assistant"."""
-    text = name.lower()
-    for umlaut, plain in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
-        text = text.replace(umlaut, plain)
-    text = re.sub(r"[^a-z0-9]+", "_", text).strip("_")
-    return text[:24].rstrip("_") or "mcp"
-
-
-def tool_name(server_name: str, name: str) -> str:
-    """The name the action agent sees, unique across servers and valid as a function name."""
-    return re.sub(r"[^a-zA-Z0-9_-]", "_", f"{slug(server_name)}_{name}")[:64]
 
 
 def source_of(server: McpServer) -> str:
@@ -862,12 +858,17 @@ class McpTools:
         self._registry = registry
         self._session = session
         self._status: dict[int, ServerStatus] = {}
+        self._attempted: dict[int, float] = {}
+        self._refreshing_all = 0
+        self._guard_lock = threading.Lock()
+        # A contended lock belongs to its event loop. Keep it only while a refresh holds or awaits it.
+        self._refresh_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self._sources: dict[int, str] = {}
         self._live: dict[int, _Live] = {}
         # The servers that offer an intent for devices, whether or not they list any.
         self._switching: set[int] = set()
-        # Each registered tool with its server and its own name there, in lower case.
-        self._names: dict[str, tuple[int, str]] = {}
+        # Each registered tool with its server, intent and exact original name.
+        self._names: dict[str, tuple[int, str, str]] = {}
         self._public_hosts: set[str] = set()
 
     def status(self, server_id: int) -> ServerStatus:
@@ -878,19 +879,53 @@ class McpTools:
         known = {server.id for server in self._store.mcp_servers()}
         for server_id in set(self._sources) - known:
             self.forget(server_id)
-        for server_id in sorted(known):
-            await self.refresh_server(server_id)
+        self._attempted.clear()
+        self._refreshing_all += 1
+        try:
+            for server_id in sorted(known):
+                await self.refresh_server(server_id)
+        finally:
+            self._refreshing_all -= 1
+        self._bind_previous()
+
+    def _bind_previous(self) -> None:
+        """Never treat a server still waiting for its turn as an unreachable one."""
+        if self._refreshing_all or not self._names:
+            return
+        book = approval_book(self._store)
+        definitions = {}
+        try:
+            for name in {rule.tool for rule in book.rules() if rule.tool}:
+                tool, info = self._registry.get(name), self.describe(name)
+                if tool and info:
+                    previous = replace(info, config=info.previous_config)
+                    definitions[name] = (definition(tool, previous), definition(tool, info))
+            book.bind_previous_tools(self._attempted, set(self._names), definitions)
+        except sqlite3.Error as error:
+            # Another command holds the database. Until the next listing older steps stay blocked.
+            logger.warning("Older routines were not matched to their tools: {}", type(error).__name__)
 
     def forget(self, server_id: int) -> None:
         """Remove a server's tools, for example after the owner deleted it."""
         self._drop(server_id)
+        self._attempted.pop(server_id, None)
         self._status.pop(server_id, None)
-        self._sync_public_hosts()
+        self.refresh_guard()
 
     async def refresh_server(self, server_id: int) -> ServerStatus:
         """List the server's tools again and register them. Never raises."""
+        # Withdrawal must take effect even if a previous listing has not come back yet.
+        self.refresh_guard()
+        lock = self._refresh_locks.setdefault(server_id, asyncio.Lock())
+        async with lock:
+            self._attempted.pop(server_id, None)
+            status = await self._refresh_server(server_id)
+            self._bind_previous()
+            return status
+
+    async def _refresh_server(self, server_id: int) -> ServerStatus:
         self._drop(server_id)
-        self._sync_public_hosts()
+        self.refresh_guard()
         server = self._store.mcp_server(server_id)
         if server is None:
             self._status.pop(server_id, None)
@@ -902,13 +937,15 @@ class McpTools:
         try:
             async with asyncio.timeout(LIST_TIMEOUT):
                 tools = await self._list(server)
+            status = self._register(server, tools)
         except Exception as error:
+            self._drop(server_id)
             status = ServerStatus("error", describe(error), checked_at=time.time())
             logger.warning("MCP server {} is not available: {}", server.id, type(error).__name__)
-            self._status[server_id] = status
-            return status
-        status = self._register(server, tools)
-        logger.info("MCP server {} offers {} tools", server.id, len(status.tools))
+        else:
+            logger.info("MCP server {} offers {} tools", server.id, len(status.tools))
+        # Cancellation never reaches here. A failed attempt, unlike a pending one, counts.
+        self._attempted[server_id] = server.created_at
         self._status[server_id] = status
         return status
 
@@ -937,6 +974,7 @@ class McpTools:
         self._sources[server.id] = source
         names: list[str] = []
         live: str | None = None
+        offered: dict[str, tuple[McpTool, str] | None] = {}
         for tool in tools:
             # Home Assistant prefixes tools with their set, for example "homeassistant__GetLiveContext".
             key = tool.name.rsplit("__", 1)[-1].lower()
@@ -948,9 +986,26 @@ class McpTools:
             if key in _DEVICE_INTENTS:
                 self._switching.add(server.id)
             name = tool_name(server.name, tool.name)
+            # Neither tool in an ambiguous listing should win by coming first.
+            offered[name] = None if name in offered else (tool, key)
+
+        # Bind a routine to the exact remote operation, not just its shortened label.
+        # Editing the entry does not replace it. Approval requests also check the full config.
+        bindings = {
+            name: hashlib.sha256(
+                json.dumps([server.id, server.created_at, candidate[0].name]).encode()
+            ).hexdigest()
+            for name, candidate in offered.items()
+            if candidate is not None and self._registry.get(name) is None
+        }
+        owned = self._store.claim_tool_names(server, bindings, set(offered))
+        for name, candidate in offered.items():
+            if candidate is None or name not in bindings or name not in owned:
+                continue
+            tool, key = candidate
             description = " ".join((tool.description or tool.title or tool.name).split())[:MAX_DESCRIPTION]
             only_reads = tool.annotations is not None and tool.annotations.read_only_hint is True
-            self._registry.register(
+            registered = self._registry.register_new(
                 Tool(
                     name=name,
                     description=f"{server.name}: {description}",
@@ -958,18 +1013,21 @@ class McpTools:
                     run=self._runner(server.id, tool.name, name, acts=not only_reads),
                     permission=server.permission,
                     source=source,
+                    binding=bindings[name],
                     consent=not only_reads,
                     preview=self._previewer(server.id, key),
                 )
             )
-            names.append(name)
-            self._names[name] = (server.id, key)
+            if registered:
+                names.append(name)
+                self._names[name] = (server.id, key, tool.name)
         if live is not None:
             self._live[server.id] = _Live(live)
             self._registry.add_context(
                 ContextSource(source, self._context_runner(server.id), permission=server.permission)
             )
-        return ServerStatus("connected", "", names, live is not None, time.time())
+        warning = AMBIGUOUS_NAMES if len(names) < len(offered) else ""
+        return ServerStatus("connected", warning, names, live is not None, time.time())
 
     def _drop(self, server_id: int) -> None:
         source = self._sources.pop(server_id, None)
@@ -979,16 +1037,15 @@ class McpTools:
         self._switching.discard(server_id)
         self._names = {name: known for name, known in self._names.items() if known[0] != server_id}
 
-    def _sync_public_hosts(self) -> None:
+    def refresh_guard(self) -> None:
         """Let exactly the public hosts the owner allowed through the network guard."""
-        wanted = wanted_public_hosts(self._store)
-        added, removed = wanted - self._public_hosts, self._public_hosts - wanted
-        if added:
-            netguard.allow(added)
-            logger.info("Network guard allows the public integration hosts {}", sorted(added))
-        if removed:
-            netguard.revoke(removed)
-        self._public_hosts = wanted
+        with self._guard_lock:
+            wanted = wanted_public_hosts(self._store)
+            added = wanted - self._public_hosts
+            self._store.public_hosts.update("integrations", wanted)
+            if added:
+                logger.info("Network guard allows the public integration hosts {}", sorted(added))
+            self._public_hosts = wanted
 
     def public_hosts(self) -> set[str]:
         return set(self._public_hosts)
@@ -1106,6 +1163,24 @@ class McpTools:
         await asyncio.wait({live.task}, timeout=LIVE_WAIT_SECONDS)
         return live.text
 
+    def cached_overview(self, tool: str) -> list[dict[str, str]] | None:
+        """For routine notices only. Share a background refresh with the live context."""
+        known = self._names.get(tool)
+        if known is None:
+            return None
+        server_id = known[0]
+        live = self._live.get(server_id)
+        if live is None:
+            return None
+        devices = live.overview if live.overview is not None else live.devices or None
+        if time.monotonic() - live.fetched_at >= LIVE_SECONDS and (live.task is None or live.task.done()):
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return devices
+            live.task = loop.create_task(self._fetch_live(server_id, live))
+        return devices
+
     async def _fetch_live(self, server_id: int, live: _Live) -> None:
         server = self._store.mcp_server(server_id)
         text, devices, overview = "", live.devices, None
@@ -1128,11 +1203,28 @@ class McpTools:
         if known is None or server is None or not server.enabled:
             return None
         # The settings a call runs with. The token is left out: it must not end up in a fingerprint.
-        config = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
+        config = json.dumps(
+            [
+                server.id,
+                server.created_at,
+                server.name,
+                server.url,
+                server.permission,
+                server.allow_public,
+                known[2],
+            ]
+        )
         # Offering Home Assistant's tool names and a device list does not make a server one. Its
         # tools are judged by them only if the owner said that this is the home's Home Assistant.
         home = is_home(self._store, server)
-        return ToolInfo(intent=known[1], config=config, judged=home and server.id in self._live, home=home)
+        previous = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
+        return ToolInfo(
+            intent=known[1],
+            config=config,
+            judged=home and server.id in self._live,
+            home=home,
+            previous_config=previous,
+        )
 
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         """The devices of a tool source, or ``None`` without a current overview. Never raises.
