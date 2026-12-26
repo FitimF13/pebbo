@@ -4,9 +4,8 @@ import { FACES, type EyeShape, type FaceName, type WebFaceParams } from './expre
 
 interface FaceProps {
   face: FaceName;
-  /** Loudness of Pebbo's voice from 0 to 1, drives the mouth while speaking. */
-  level?: number;
-  speaking?: boolean;
+  /** Speech opening from 0 (nearly closed) to 1, or undefined for the expression's mouth. */
+  mouthLevel?: number | undefined;
   /** Accessible name. Without it the face is decoration next to a text that says the same. */
   label?: string;
   /** Position inside another drawing. */
@@ -20,7 +19,7 @@ const EYE_Y = 50;
  * Pebbo's glowing screen face. Every eye is one stroke and every mouth one outline with the same
  * commands, so the browser can melt one expression into the next.
  */
-export function Face({ face: name, level = 0, speaking = false, label, frame }: FaceProps) {
+export function Face({ face: name, mouthLevel, label, frame }: FaceProps) {
   const face = FACES[name];
   const { reduced } = useMotion();
   const lids = useBlink(face.eyes === 'open' && !face.otherEye && !reduced);
@@ -46,7 +45,7 @@ export function Face({ face: name, level = 0, speaking = false, label, frame }: 
           <Eye x={200 - EYE_X} shape={other.shape} scale={other.scale} shut={lids !== 'open'} mirrored />
           <Cheek x={EYE_X - 21} face={face} />
           <Cheek x={200 - EYE_X + 21} face={face} mirrored />
-          <Mouth shape={speaking ? 'open' : face.mouth} {...(speaking ? { level: reduced ? 0.4 : level } : {})} />
+          <Mouth shape={face.mouth} level={mouthLevel} />
         </g>
         <Sign face={name} />
       </g>
@@ -129,7 +128,7 @@ function spoken(level: number): MouthParams {
   return opening(10 + loud * 5, -2 - loud * 2, -3 - loud * 3, 5 + loud * 24);
 }
 
-function Mouth({ shape, level }: { shape: WebFaceParams['mouth']; level?: number }) {
+function Mouth({ shape, level }: { shape: WebFaceParams['mouth']; level: number | undefined }) {
   const { half, corners, upper, lower } = level === undefined ? MOUTHS[shape] : spoken(level);
   const bend = half * 0.75;
   const d =
