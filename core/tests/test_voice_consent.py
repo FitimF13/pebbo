@@ -15,6 +15,7 @@ import pytest
 from clients import local_client
 from consents import agree, known_by_voice, pause
 from fastapi.testclient import TestClient
+from number_reuse import give_numbers_again
 from test_phones import bearer, pair
 from test_turn_speakers import GUEST, Decisions, Room, decisions, scene
 from test_voice_claims import CLAIMS, PEOPLE, confirm, conversation, earlier_database, introduced, voice
@@ -979,6 +980,7 @@ def test_removing_a_person_removes_their_consent(store: Store) -> None:
     store.add_person("Alex", "owner")
     sara = known_by_voice(store, store.add_person("Sara", "adult"), voice(1))
     store.remove_person(sara.id)
+    give_numbers_again(store)
     assert store.add_person("Mia", "adult").id == sara.id
     assert now(store, sara).voice_status == "off" and rows(store, "SELECT * FROM voice_consents") == []
 

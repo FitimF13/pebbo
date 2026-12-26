@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from clients import local_client
 from fastapi.testclient import TestClient
+from number_reuse import give_numbers_again
 
 from pebbo import phones
 from pebbo.app import create_app
@@ -933,6 +934,7 @@ def test_a_fact_that_someone_deletes_and_stores_again_stops_only_the_next_decisi
     assert begun[0].remember(morning, replaces=noon).say == changed(morning)
     [own] = store.facts(alex.id)
     assert store.delete_memory(own.id)
+    give_numbers_again(store)
     again = store.add_memory(alex.id, "fact", morning)
     assert again.id == own.id
 

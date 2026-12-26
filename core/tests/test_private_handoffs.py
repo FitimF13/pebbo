@@ -14,6 +14,7 @@ from clients import local_client
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from loguru import logger
+from number_reuse import give_numbers_again
 
 from pebbo import voice_consent
 from pebbo.app import create_app
@@ -223,6 +224,7 @@ def test_a_replacement_with_the_same_number_and_name_does_not_inherit_a_handoff(
     store = offices.work if side == "work" else offices.home
     [original] = store.people()
     store.remove_person(original.id)
+    give_numbers_again(store)
     assert store.add_person(original.name, original.role).id == original.id
     response = offices.decide(number)
     assert not response.is_success or response.json()["status"] == "failed"

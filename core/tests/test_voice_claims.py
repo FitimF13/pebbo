@@ -19,6 +19,7 @@ import withdrawals
 from clients import local_client
 from consents import agree, known_by_voice
 from fastapi.testclient import TestClient
+from number_reuse import give_numbers_again
 from withdrawals import end
 
 from pebbo.app import create_app
@@ -348,6 +349,7 @@ def test_a_restart_brings_nothing_back(tmp_path: Path, how: str) -> None:
     try:
         assert store.voice_claims() == []
         if now is None:
+            give_numbers_again(store)
             now = store.add_person("Sara", "adult")
             assert now.id == sara.id
         agree(store, now)
