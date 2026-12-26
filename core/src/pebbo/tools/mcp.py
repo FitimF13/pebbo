@@ -54,7 +54,7 @@ from mcp.types import CallToolResult, Implementation, TextContent
 from mcp.types import Tool as McpTool
 
 from pebbo import __version__, netguard
-from pebbo.approvals.policy import OPENING, ToolInfo, secured
+from pebbo.approvals.policy import OPENING, ToolInfo, by_device, secured
 from pebbo.approvals.storage import approval_book
 from pebbo.store import McpServer, Store
 from pebbo.tools.registry import ContextSource, Preview, Tool, ToolContext, ToolRegistry, ToolResult
@@ -1075,9 +1075,10 @@ class McpTools:
             try:
                 # Set by the registry, and by the approvals for a call that was approved.
                 withdrawn = context.still_stands or (context.interrupted if acts else None)
-                # While Pebbo connects, a player can go away or its name can come to mean another one.
+                # A device or room can change while Pebbo connects. The same last check now
+                # judges every device action by the inventory of the connection sending it.
                 info = self.describe(registered)
-                again = judge_by if info is not None and info.plays_at_home else None
+                again = judge_by if by_device(info) or (info is not None and info.plays_at_home) else None
                 result = await self.call(server_id, name, arguments, withdrawn, again, sending)
             except Exception as error:
                 # No traceback: it could carry the arguments or the request headers.

@@ -2,7 +2,7 @@
 
 A server on this computer stands in for Home Assistant. Something can happen there at three
 moments: while the client connects, after that, when it only has to tell the server that it is
-ready, and, for a request to play something, while the devices are read again before the call.
+ready, and while the devices are read again before the call.
 The tests change something in that moment and then look at what arrived at the server.
 """
 
@@ -72,10 +72,13 @@ class Watched:
             body, more = body + part.get("body", b""), part.get("more_body", False)
         request = json.loads(body)
         self.messages.append(request["method"])
-        away = self.redirect and scope["path"] == "/mcp" and self.redirected in ("", request["method"])
-        if not away and request["method"] == "tools/call" and request["params"]["name"] != "GetLiveContext":
+        action = request["method"] == "tools/call" and request["params"]["name"] != "GetLiveContext"
+        redirect = self.redirected in ("", request["method"]) or (self.redirected == "action" and action)
+        away = self.redirect and scope["path"] == "/mcp" and redirect
+        if not away and action:
             self.sent.append(request["params"]["name"])
-        here = request["method"] == self.moment and not (away and self.where_answered)
+        match = action if self.moment == "action" else request["method"] == self.moment
+        here = match and not (away and self.where_answered)
         if here and self.happens is not None:
             happens, self.happens = self.happens, None
             happens()
@@ -292,7 +295,7 @@ def test_an_approved_call_is_sent_once_while_everything_stands(house: House, mom
 def test_what_ends_after_an_approved_call_was_sent_does_not_call_it_unsent(house: House) -> None:
     approval = house.held()
     # The server has the call, but has not answered it yet.
-    house.while_it_runs(approval, "tools/call", lose_the_asking_phone)
+    house.while_it_runs(approval, "action", lose_the_asking_phone)
 
     after = house.approve(approval)
 
@@ -432,7 +435,7 @@ def test_a_held_step_that_was_approved_is_only_sent_for_the_routine_as_it_ran(
     assert house.log()[-1] == (ended if change else ("executed", "done"))
 
 
-# A request to play something, for which the devices are read again in the same session ------
+# Device actions use the inventory read in the same session -------------------------------
 
 
 def lose_the_player(house: House) -> None:
@@ -441,6 +444,25 @@ def lose_the_player(house: House) -> None:
 
 # The first call of the session that sends the request is the one that reads the devices.
 SESSION = pytest.mark.parametrize("moment", ["initialize", "notifications/initialized", "tools/call"])
+
+
+@SESSION
+@pytest.mark.parametrize("approved", [True, False])
+def test_a_lamp_that_moved_while_connecting_never_gets_the_action(
+    house: House, monkeypatch: pytest.MonkeyPatch, moment: str, approved: bool
+) -> None:
+    def move(_house: House) -> None:
+        monkeypatch.setattr(test_mcp, "LIVE", test_mcp.LIVE.replace("Wohnzimmer", "Keller"))
+
+    if approved:
+        number = house.held()
+        house.while_it_runs(number, moment, move)
+        decision = house.approve(number)
+        assert (decision.status, decision.outcome) == ("invalid", "changed")
+    else:
+        house.meanwhile(moment, move)
+        assert house.ask().outcome == "changed"
+    assert house.watched.happens is None and house.watched.sent == []
 
 
 @SESSION
@@ -536,8 +558,8 @@ def test_a_call_without_an_approval_follows_a_redirect_as_well(
 def carried_out(house: House) -> None:
     """The lamp's call arrived once and its answer was used, whatever ended while it ran."""
     assert house.watched.happens is None and house.watched.sent == ["HassTurnOn"]
-    # Its answer is only given out after another message, which is sent on as well.
-    assert house.watched.messages[-4:] == ["tools/call"] * 2 + ["tools/list"] * 2
+    # The inventory now comes first, so the session already knows the tools before the action.
+    assert house.watched.messages[-6:] == ["tools/call"] * 2 + ["tools/list"] * 2 + ["tools/call"] * 2
     assert house.integrations._live[house.server.id].fetched_at == -LIVE_SECONDS
 
 
@@ -548,7 +570,7 @@ def test_an_approved_call_that_was_redirected_and_sent_ends_as_done(
 ) -> None:
     approval = house.held()
     house.watched.redirect, house.watched.where_answered = status, True
-    house.while_it_runs(approval, "tools/call", change)
+    house.while_it_runs(approval, "action", change)
 
     after = house.approve(approval)
 
@@ -562,7 +584,7 @@ def test_a_redirected_call_without_an_approval_that_was_sent_ends_as_done(
     house: House, status: int, change: Callable[[House], None]
 ) -> None:
     house.watched.redirect, house.watched.where_answered = status, True
-    house.meanwhile("tools/call", change)
+    house.meanwhile("action", change)
 
     result = house.ask()
 
@@ -577,7 +599,7 @@ def test_a_redirected_step_of_a_routine_ends_with_its_people_only_until_it_was_s
 ) -> None:
     routine = approved_routine(house)
     house.watched.redirect, house.watched.where_answered = status, sent
-    house.meanwhile("tools/call", the_approving_owner_leaves)
+    house.meanwhile("action", the_approving_owner_leaves)
 
     run = asyncio.run(RoutineEngine(house.store, house.registry).run(routine, Firing("18:00", by_clock=True)))
 
@@ -591,7 +613,9 @@ def test_a_redirected_step_of_a_routine_ends_with_its_people_only_until_it_was_s
 
 
 @pytest.mark.parametrize("status", [307, 308])
-@pytest.mark.parametrize("redirected", ["", "tools/call"], ids=["everything", "the call"])
+@pytest.mark.parametrize(
+    "redirected", ["", "tools/call", "action"], ids=["everything", "inventory", "action"]
+)
 def test_a_redirect_to_another_host_is_refused(house: House, status: int, redirected: str) -> None:
     other = Watched(fake_home_assistant().streamable_http_app(stateless_http=True, json_response=True))
     with mcp_url(other) as url:
@@ -600,7 +624,8 @@ def test_a_redirect_to_another_host_is_refused(house: House, status: int, redire
 
         result = house.ask()
 
-    assert (result.ok, result.outcome) == (False, "failed")
+    # The inventory could not be confirmed, or the connection for the action failed.
+    assert (result.ok, result.outcome) == (False, "changed" if redirected == "tools/call" else "failed")
     assert other.messages == [] and house.watched.sent == []
 
 
@@ -612,12 +637,16 @@ def test_a_broken_connection_before_the_action_body_is_not_a_lost_reply(
 ) -> None:
     approval = house.held()
     send_head = AsyncHTTP11Connection._send_request_headers
+    heads = 0
 
     async def break_after_head(connection: AsyncHTTP11Connection, request: Any) -> None:
+        nonlocal heads
         await send_head(connection, request)
         found = house.approvals.book.approval(approval)
         if "trace" in request.extensions and found is not None and found.status == "executing":
-            raise ConnectionError("Connection closed before sending the body")
+            heads += 1
+            if heads == 2:  # The inventory went through, only the action breaks off.
+                raise ConnectionError("Connection closed before sending the body")
 
     monkeypatch.setattr(AsyncHTTP11Connection, "_send_request_headers", break_after_head)
     after = house.approve(approval)
@@ -642,13 +671,14 @@ def test_an_approved_call_can_still_be_stopped_before_its_content_is_sent(
         # Only the requests of a call are watched, at each address it is sent to.
         if "trace" in request.extensions and found is not None and found.status == "executing":
             heads.append(request.url.target)
-            if request.url.target == last:
+            if request.url.target == last and heads.count(last) == 2:
                 change(house)
 
     monkeypatch.setattr(AsyncHTTP11Connection, "_send_request_headers", then_change)
     after = house.approve(approval)
 
-    assert heads == ([b"/mcp", b"/mcp/"] if status else [b"/mcp"]), "the head of the call was on its way"
+    # First the inventory, then the head of the action itself.
+    assert heads == ([b"/mcp", b"/mcp/"] if status else [b"/mcp"]) * 2
     if change is nothing:
         assert after.status == "done" and house.watched.sent == ["HassTurnOn"]
     else:
