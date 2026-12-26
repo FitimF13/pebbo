@@ -69,6 +69,8 @@ class VoiceRequests:
         # Only changed in the thread: the latest request for each name, and the newest with its turn.
         self._made: dict[str, VoiceClaim] = {}
         self._newest: tuple[int, int] | None = None
+        # How often somebody said no, and how many of these the thread has dealt with.
+        self._refusals = self._settled = 0
 
     def keep(
         self,
@@ -107,6 +109,9 @@ class VoiceRequests:
             return "failed"
         # Also for a request that was open already: a no right after this sentence takes it back.
         self._newest = claim.id, turn
+        # A no that was said meanwhile comes right after this and decides. A later one finds it above.
+        if self._refusals == self._settled:
+            self._store.show_voice_claim(claim.id)
         logger.info("Voice claim {} is open", claim.id)
         return "pending" if claim.id in before else "claimed"
 
@@ -120,6 +125,7 @@ class VoiceRequests:
         every = voice_consent.takes_back(said, right_after=False)
         if not newest and not every:
             return None
+        self._refusals += 1
         # From this moment nobody can confirm them any more. The thread also finds one still on its way.
         self._store.end_voice_claims(self._meant(turn, newest, every))
         return self._thread.submit(self._take_back, turn, newest, every)
@@ -136,6 +142,10 @@ class VoiceRequests:
         except sqlite3.Error as error:
             # They stay ended, and the next write deletes them.
             logger.error("Voice requests could not be deleted yet: {}", type(error).__name__)
+        self._settled += 1
+        if self._refusals == self._settled:
+            for claim in self._made.values():  # Those it did not mean.
+                self._store.show_voice_claim(claim.id)
 
 
 @dataclass(eq=False)

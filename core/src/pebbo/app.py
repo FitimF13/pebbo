@@ -120,6 +120,8 @@ def create_app(
             finally:
                 if approvals is not None:
                     approvals.stop()
+                if store is not None:
+                    await asyncio.to_thread(store.finish_withdrawals)
 
     def begin_nothing() -> None:
         """From now on no tool, reminder, routine, end of a timer or planned check begins. The signal

@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -374,6 +374,8 @@ class Store:
         self._rejected_claims: dict[int, int | None] = {}
         # Those a voice took back, until they are deleted. They count as gone from the moment of the no.
         self._withdrawn_claims: set[int] = set()
+        # Those just stored, until it is sure that nobody said no and the body is still paired.
+        self._held_claims: set[int] = set()
         self._memory_generations: dict[int, int] = {}
         # Until when each open phone pairing lasts, measured by ``steady``.
         self._pairings_until: dict[int, float] = {}
@@ -420,9 +422,7 @@ class Store:
         self.vault = Vault(None if memory else key_dir or default_key_dir(Path(path)), self._db, self._lock)
 
     def close(self) -> None:
-        if self._withdrawn_claims:
-            with suppress(sqlite3.Error):
-                self.withdraw_voice_claims(())
+        self.finish_withdrawals()
         with self._lock:
             self._db.close()
         self.public_hosts.close()
@@ -693,6 +693,7 @@ class Store:
                 self._db.rollback()
                 raise
             self._withdrawn_claims.difference_update(withdrawn)
+            self._held_claims.difference_update(withdrawn)
 
     @contextmanager
     def _begun_beside(self) -> Iterator[None]:
@@ -706,11 +707,14 @@ class Store:
             time.sleep(0.02)
 
     def _begin_now(self, *, last: bool) -> bool:
-        """Begin a transaction if nobody else writes. The ``last`` attempt raises instead."""
+        """Begin a transaction if nobody else uses the database. The ``last`` attempt raises instead.
+
+        Exclusive, so its end does not have to wait for another program that is still reading.
+        """
         [waits] = self._db.execute("PRAGMA busy_timeout").fetchone()
         self._db.execute("PRAGMA busy_timeout = 0")
         try:
-            self._db.execute("BEGIN IMMEDIATE")
+            self._db.execute("BEGIN EXCLUSIVE")
         except sqlite3.OperationalError:
             if last:
                 raise
@@ -830,7 +834,8 @@ class Store:
 
         ``earlier`` holds the latest request of the same conversation for each name, also this one from now
         on. While one for this name is open, it stays the only one. Once it was rejected, saying the name
-        again must not ask the same question again. All of this, whom the name means included, is decided
+        again must not ask the same question again. Nobody sees a new one before :meth:`show_voice_claim`.
+        All of this, whom the name means included, is decided
         under the write lock, so a refusal waits for the database like a request.
         """
         with self._writing(beside=True):
@@ -868,6 +873,8 @@ class Store:
                     claim.agreed_to,
                 ),
             )
+            if earlier is not None:
+                self._held_claims.add(claim.id)
         if earlier is not None:
             earlier[called] = claim
         return claim
@@ -879,8 +886,15 @@ class Store:
         return [
             VoiceClaim(row["id"], row["claimed_name"], row["person_id"], row["created_at"], row["agreed_to"])
             for row in rows
-            if row["id"] not in self._withdrawn_claims
+            if not self._claim_hidden(row["id"])
         ]
+
+    def _claim_hidden(self, claim_id: int) -> bool:
+        return claim_id in self._withdrawn_claims or claim_id in self._held_claims
+
+    def show_voice_claim(self, claim_id: int) -> None:
+        """From now on the request can be seen and confirmed."""
+        self._held_claims.discard(claim_id)
 
     def claim_candidates(self, claim: VoiceClaim) -> list[int]:
         """The people this request can be confirmed for right now, as :meth:`confirm_voice_claim` decides."""
@@ -914,6 +928,19 @@ class Store:
         self.end_voice_claims(claim_ids)
         with self._writing(beside=True):
             pass  # It deletes them, and whatever could not be deleted earlier.
+
+    def finish_withdrawals(self) -> None:
+        """Before Pebbo ends: delete what a voice took back while the database could not be written."""
+        if not self._withdrawn_claims:
+            return
+        try:
+            self.withdraw_voice_claims(())
+        except sqlite3.Error:
+            logger.error(
+                "The database could not be written, so {} voice requests that were taken back are still "
+                "stored. Reject the open requests in the control centre after the next start.",
+                len(self._withdrawn_claims),
+            )
 
     def _claim_state(self, claim_id: int) -> ClaimState:
         """What became of a request made since the core started. The caller holds the lock."""
@@ -960,7 +987,7 @@ class Store:
         if person is None:
             return "no_person"
         claim = self._db.execute("SELECT * FROM voice_claims WHERE id = ?", (claim_id,)).fetchone()
-        if claim is None or claim_id in self._withdrawn_claims:
+        if claim is None or self._claim_hidden(claim_id):
             return "gone"
         refused = self._claim_refused(
             claim_id, claim["claimed_name"], claim["person_id"], claim["agreed_to"], person
