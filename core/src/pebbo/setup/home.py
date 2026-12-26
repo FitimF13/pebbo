@@ -188,6 +188,21 @@ def check_local(url: str) -> None:
         ) from None
 
 
+USE_HTTPS = (
+    "Set up HTTPS in Home Assistant, then give its https:// address and a new access token. "
+    "See docs/smart-home.md."
+)
+NOT_ENCRYPTED = f"Pebbo sends no credentials over http://. Nothing was stored. {USE_HTTPS}"
+
+
+def check_encrypted(url: str) -> None:
+    """Refuse to store an access token for an address without HTTPS."""
+    from pebbo.tools.mcp import in_clear
+
+    if in_clear(url, token=True):
+        raise SetupError(NOT_ENCRYPTED)
+
+
 def connect(
     servers: list[McpServer], url: str, token: str | None, homes: Mapping[int, str] | None = None
 ) -> tuple[str, str, Callable[[Store], None] | None]:
@@ -199,12 +214,13 @@ def connect(
     (``homes`` are the entries named so far, see :func:`saved_homes`). Pebbo then judges its
     device tools by the devices they reach instead of holding each call for an approval.
     """
-    from pebbo.tools.mcp import home_anchor
+    from pebbo.tools.mcp import blocked, corrected, home_anchor, in_clear
 
     entry = existing_entry(servers, url)
     if entry is None:
         if token is None:
             raise SetupError("A new Home Assistant needs an access token. Use --home-assistant-token-file.")
+        check_encrypted(url)
         new_token = token
         return (
             "created",
@@ -215,6 +231,19 @@ def connect(
     if moved and token is None and _origin(entry.url) != _origin(url):
         # Never send a stored token to a different host.
         raise SetupError("A different Home Assistant address needs its own --home-assistant-token-file.")
+    if not moved and token is None and blocked(entry):
+        return (
+            "unchanged",
+            f"{NAME} at {url} is stored but blocked: Pebbo sends no credentials over http://. {USE_HTTPS}",
+            None,
+        )
+    if in_clear(url, bool(token) or bool(entry.token) or entry.locked):
+        raise SetupError(NOT_ENCRYPTED)
+    if token is not None and token == entry.token and blocked(entry):
+        raise SetupError(
+            "This is the token of the http:// address. Create a new one in Home Assistant for the "
+            "https:// address and delete the old one there."
+        )
     if not moved and token in (None, entry.token):
         if (homes or {}).get(entry.id) == home_anchor(entry):
             return "unchanged", f"{NAME} at {url} is already connected.", None
@@ -227,7 +256,11 @@ def connect(
 
     def change(store: Store) -> None:
         store.update_mcp_server(
-            entry.id, url=url if moved else None, token=token, allow_public=False if moved else None
+            entry.id,
+            url=url if moved else None,
+            token=token,
+            allow_public=False if moved else None,
+            same_server=corrected(entry.url, url),
         )
         _name_home(store, entry.id)
 

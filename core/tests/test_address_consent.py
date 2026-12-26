@@ -24,7 +24,7 @@ from test_assist_address import ALL, ASSIST, OTHER_TOKEN, ROUTE, refused, stored
 from test_mcp import TOKEN
 
 from pebbo import netguard
-from pebbo.integrations_api import TOKEN_STAYS, integrations_router
+from pebbo.integrations_api import CLEARTEXT_NOT_STORED, TOKEN_STAYS, integrations_router
 from pebbo.setup import doctor
 from pebbo.setup.home import SetupError, assist_url, connect
 from pebbo.setup.report import Report
@@ -202,9 +202,7 @@ def test_the_owner_can_allow_the_other_host_with_the_change(at_home: Home) -> No
     assert opened == [THERE] and sorted(guard) == [("allow", [OTHER]), ("revoke", [HOST])]
 
 
-@pytest.mark.parametrize(
-    "address", [f"https://{HOST}/other", f"https://{HOST}:8443/mcp", f"http://{HOST}/mcp"]
-)
+@pytest.mark.parametrize("address", [f"https://{HOST}/other", f"https://{HOST}:8443/mcp"])
 def test_the_same_host_stays_allowed(at_home: Home, address: str) -> None:
     entry = at_home.add(token=TOKEN, allow_public=True)
     at_home.seen.take()
@@ -212,6 +210,15 @@ def test_the_same_host_stays_allowed(at_home: Home, address: str) -> None:
     assert moved.status_code == 200 and moved.json()["status"]["message"] == UNREACHABLE
     assert allowed(at_home, entry) == (True, HOST, {HOST})
     assert at_home.seen.take() == ([address], [])
+
+
+def test_the_same_host_without_https_is_refused(at_home: Home) -> None:
+    entry = at_home.add(token=TOKEN, allow_public=True)
+    before = stored(at_home.store, entry["id"])
+    at_home.seen.take()
+    assert refused(at_home.change(entry, url=f"http://{HOST}/mcp", token=OTHER_TOKEN), CLEARTEXT_NOT_STORED)
+    assert stored(at_home.store, entry["id"]) == before
+    assert allowed(at_home, entry) == (True, HOST, {HOST}) and at_home.seen.take() == ([], [])
 
 
 def test_a_refused_change_leaves_address_token_and_permission_together(at_home: Home) -> None:
@@ -363,6 +370,9 @@ def test_an_address_like_this_from_earlier_is_not_used_and_breaks_nothing(
     # Nothing that would use it gets through to a server or to the network guard.
     for change in ({"enabled": True}, {"token": OTHER_TOKEN}, {"allow_public": True}, {"url": address}):
         answer = home.client.patch(path, json=change)
+        if address == "http://0x7f.1/mcp" and change.keys() & {"token", "url"}:
+            assert refused(answer, CLEARTEXT_NOT_STORED)  # Readable enough to see that it is not HTTPS.
+            continue
         assert answer.status_code == 200 and answer.json()["status"]["message"] == UNCLEAR, change
     again = home.client.post(f"{path}/refresh").json()
     assert again["status"]["message"] == UNCLEAR and again["public_host"] is None

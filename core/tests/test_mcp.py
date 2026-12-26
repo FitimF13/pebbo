@@ -18,7 +18,7 @@ from clients import local_client
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, ListToolsResult, TextContent, ToolAnnotations
 from mcp.types import Tool as McpTool
-from mcp_server import mcp_url
+from mcp_server import https_url, mcp_url
 from ports import silent_port
 from starlette.types import ASGIApp, Receive, Scope, Send
 from test_approvals import give_phone, set_role
@@ -145,7 +145,7 @@ class RequireToken:
 def server_url() -> Iterator[str]:
     mcp_server = fake_home_assistant()
     app = RequireToken(mcp_server.streamable_http_app(stateless_http=True, json_response=True))
-    with mcp_url(app) as url:
+    with https_url(app) as url:
         yield url
 
 
@@ -1101,7 +1101,7 @@ def test_a_dead_or_refusing_server_never_raises(store: Store, server_url: str) -
     # A server that goes away after listing answers with a short sentence.
     good = store.add_mcp_server("Home Assistant", server_url, TOKEN)
     asyncio.run(integrations.refresh_server(good.id))
-    store.update_mcp_server(good.id, url=f"http://127.0.0.1:{silent_port()}/mcp")
+    store.update_mcp_server(good.id, url=f"https://127.0.0.1:{silent_port()}/mcp")
     result = asyncio.run(registry.call("home_assistant_Greeting", {}, context(store, "owner")))
     assert (result.say, result.ok) == (FAILED, False)
 

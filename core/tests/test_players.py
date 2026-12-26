@@ -84,7 +84,7 @@ class Home:
         self.approvals = self.registry.guard = Approvals(
             store, self.registry, self.tools, now=lambda: self.clock[0]
         )
-        self.server = store.add_mcp_server("Home", "http://127.0.0.1:9/mcp", "stand-in-token")
+        self.server = store.add_mcp_server("Home", "https://127.0.0.1:9/mcp", "stand-in-token")
         set_home(store, self.server, named)
         asyncio.run(self.tools.refresh_server(self.server.id))
 

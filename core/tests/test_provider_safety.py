@@ -81,7 +81,7 @@ def assistant() -> Assistant:
 
 def connected(store: Store, assistant: Assistant) -> McpTools:
     """The home's devices, which only the owner may see."""
-    store.add_mcp_server("Zuhause", "http://127.0.0.1:1/api/mcp/assist", "synthetic", permission="owner")
+    store.add_mcp_server("Zuhause", "https://127.0.0.1:1/api/mcp/assist", "synthetic", permission="owner")
     devices = McpTools(store, ToolRegistry(), assistant.session)
     asyncio.run(devices.refresh())
     return devices
@@ -125,7 +125,7 @@ def test_the_devices_are_known_only_if_every_integration_that_is_on_answers(assi
     names = known()
     assert names is not None and {"Zuhause", "Nautilus", "Observatorium"} <= set(names)
     # Another one that was never connected, until the owner switches it off.
-    other = store.add_mcp_server("Rezepte", "http://127.0.0.1:1/mcp", "synthetic")
+    other = store.add_mcp_server("Rezepte", "https://127.0.0.1:1/mcp", "synthetic")
     assert known() is None
     store.update_mcp_server(other.id, enabled=False)
     assert known() is not None

@@ -252,7 +252,8 @@ export const en: Messages = {
     list: 'Routines',
     emptyTitle: 'No routines yet',
     empty: 'Try saying “Pebbo, jeden Werktag um sieben sagst du mir guten Morgen” (say good morning to me every weekday at seven).',
-    status: { active: 'Active', paused: 'Paused', waiting: 'Waiting for approval', draft: 'Draft' },
+    status: { active: 'Active', blocked: 'Blocked', paused: 'Paused', waiting: 'Waiting for approval', draft: 'Draft' },
+    blocked: (names) => `Steps with “${names}” are blocked and do nothing. The integrations section says what to do.`,
     needsOwner: 'only with the owner’s approval',
     lastRun: (when) => `last run ${when}`,
     everyDay: 'every day',
@@ -653,7 +654,7 @@ export const en: Messages = {
     allowPublicHint: 'Only needed if the server is not on the home network. Pebbo then lets exactly this address through its network guard.',
     added: (name) => `Added and connected: ${name}.`,
     addedOnly: (name) => `Added but not connected yet: ${name}. The entry says why.`,
-    hint: 'Pebbo uses the tools of an MCP server like its own and decides by itself when they fit. In Home Assistant, enable the “Model Context Protocol Server” integration, expose the devices you want to Assist and create a long-lived access token. The address is then, for example, http://homeassistant.local:8123/api/mcp/assist. Music from Music Assistant runs through Home Assistant’s media players. The full guide is in docs/smart-home.md.',
+    hint: 'Pebbo uses the tools of an MCP server like its own and decides by itself when they fit. In Home Assistant, enable the “Model Context Protocol Server” integration, expose the devices you want to Assist and create a long-lived access token. The address is then, for example, https://home.example.net:8123/api/mcp/assist. Pebbo sends a token over https:// only. Music from Music Assistant runs through Home Assistant’s media players. The full guide is in docs/smart-home.md.',
   },
 
   compute: {

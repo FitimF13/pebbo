@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from loguru import logger
@@ -1437,8 +1437,12 @@ class Store:
         permission: IntegrationPermission | None = None,
         enabled: bool | None = None,
         allow_public: bool | None = None,
+        same_server: bool = False,
     ) -> None:
         """Change the given fields. A ``token`` of ``None`` keeps the stored one.
+
+        With another address the routines that use the server wait for the owner, in the same
+        write. ``same_server`` says that only the path was corrected, see ``mcp.corrected``.
 
         Raises ``VaultError`` if a new token cannot be stored safely. Nothing is changed then.
         """
@@ -1457,6 +1461,10 @@ class Store:
         with self.vault.writing() as seal:
             if token is not None:
                 changes["token"] = seal(token)
+            row = self._db.execute("SELECT url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
+            moved = url is not None and row is not None and row["url"].rstrip("/") != url.strip().rstrip("/")
+            if moved and not same_server:
+                mcp_names.ask_owner_again(self._db, server_id, time.time())
             self._db.execute(
                 f"UPDATE mcp_servers SET {assignments} WHERE id = ?",  # noqa: S608 (fixed column names)
                 (*changes.values(), server_id),
@@ -1487,6 +1495,11 @@ class Store:
             }
             mcp_names.record_listing(self._db, server.id, offered)
             return owned
+
+    def servers_of(self, actions: list[dict[str, Any]]) -> set[int]:
+        """The entries whose tools a routine's steps use."""
+        with self._lock:
+            return mcp_names.servers_of(self._db, actions)
 
     def tool_newer_than(self, name: str, created_at: float) -> bool:
         with self._lock:

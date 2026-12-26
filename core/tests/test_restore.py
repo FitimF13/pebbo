@@ -330,7 +330,7 @@ def test_a_backup_becomes_an_instance_only_after_its_review(
         "computer-1": "warning",
         "settings": "ok",
     }
-    assert services.url in message(review, "home-1")
+    assert services.secure_url in message(review, "home-1")
     assert message(review, "person-2") == "Mia, role adult. Voice recognition is off for this person."
     assert release(cli, into)[0] == 0
 
@@ -1498,7 +1498,7 @@ def waiting_copy(database: Path, data_dir: Path, target: Path, into: Path, cli: 
         person = store.add_person("Sam", "owner")
         store.add_reminder(person.id, "During release", 150)
         store.add_reminder(person.id, "After release", 201)
-        store.add_mcp_server("Test", "http://127.0.0.1:9001/mcp", "synthetic-only")
+        store.add_mcp_server("Test", "https://127.0.0.1:9001/mcp", "synthetic-only")
         ModelRouter(store, ComputeDevice(0, "", "", "", 0)).add("Test", "http://127.0.0.1:9002", "m")
     backed_up_and_restored(cli, data_dir, target, into)
     return into

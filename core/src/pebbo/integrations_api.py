@@ -23,9 +23,12 @@ from pebbo.tools.mcp import (
     allowed_host,
     assist_on_the_same_server,
     beyond_assist,
+    blocked,
     clear_address,
+    corrected,
     every_entity,
     forget_home,
+    in_clear,
     is_home,
     public_host,
     refused_word,
@@ -40,6 +43,16 @@ _URL = r"^https?://\S+$"
 TOKEN_STAYS = (
     "Der gespeicherte Zugangstoken gilt nur für die bisherige Adresse. "  # noqa: S105 (a message)
     "Gib den Zugangstoken für die neue Adresse neu ein."
+)
+
+
+CLEARTEXT_NOT_STORED = (
+    "Über http:// sendet Pebbo keine Zugangsdaten, darum wurde nichts gespeichert. Richte auf dem Server "
+    "HTTPS ein und verwende seine https://-Adresse mit einem neuen Zugangstoken."
+)
+TOKEN_NOT_NEW = (
+    "Das ist der bisherige Zugangstoken. Erstelle auf dem Server einen neuen für die https://-Adresse "  # noqa: S105
+    "und lösche dort den alten."
 )
 
 
@@ -187,6 +200,22 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             return
         raise HTTPException(400, TOKEN_STAYS)
 
+    def check_encrypted(body: IntegrationPatch, server: McpServer) -> None:
+        """Refuse an address or a token with which credentials would go over plain HTTP.
+
+        Pebbo does not connect to such an entry (:func:`blocked`). One from an earlier version
+        stays as it is, and what sends nothing can still be changed: its name, who may use it,
+        the switch and removing the token. It moves to HTTPS with a token of its own.
+        """
+        if body.url is None and body.token is None:
+            return
+        url = body.url if body.url is not None else server.url
+        given = body.token.strip() if body.token is not None else None
+        if in_clear(url, bool(given) if given is not None else bool(server.token) or server.locked):
+            raise HTTPException(400, CLEARTEXT_NOT_STORED)
+        if given and given == server.token and blocked(server):
+            raise HTTPException(400, TOKEN_NOT_NEW)
+
     @router.get("")
     def list_integrations() -> list[IntegrationOut]:
         return [out(server) for server in store.mcp_servers()]
@@ -197,6 +226,8 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             raise HTTPException(400, UNCLEAR)
         if body.home_assistant and every_entity(body.url):
             raise HTTPException(400, EVERY_ENTITY)
+        if in_clear(body.url, bool(body.token.strip())):
+            raise HTTPException(400, CLEARTEXT_NOT_STORED)
         check_name(body.name)
         try:
             server = store.add_mcp_server(
@@ -224,6 +255,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
         book = approval_book(store)
         word = check_address(body, server)
         check_token(body, server)
+        check_encrypted(body, server)
         if body.name is not None:
             check_name(body.name, server_id)
         try:
@@ -235,6 +267,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
                 permission=body.permission,
                 enabled=body.enabled,
                 allow_public=public_after(body, server),
+                same_server=body.url is not None and corrected(server.url, body.url),
             )
         except sqlite3.IntegrityError as error:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.") from error

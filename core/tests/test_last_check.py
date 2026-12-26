@@ -53,6 +53,8 @@ class Watched:
         self.happens: Callable[[], object] | None = None
         # Every message that arrives here, also one that is only sent on to another address.
         self.messages: list[str] = []
+        # Every request of any kind.
+        self.requests = 0
         # Send messages to ``location`` instead of answering them, all of them or only one kind.
         self.redirect = 0
         self.location = "/mcp/"
@@ -61,6 +63,7 @@ class Watched:
         self.where_answered = False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        self.requests += scope["type"] == "http"
         if scope["type"] != "http" or scope["method"] != "POST":
             await self._app(scope, receive, send)
             return
@@ -114,6 +117,11 @@ class House:
     phones: dict[str, int]
     # The time as the approvals see it.
     clock: list[float]
+
+    def stored(self) -> McpServer:
+        server = self.store.mcp_server(self.server.id)
+        assert server is not None
+        return server
 
     def rule(self, policy: Policy, tool: str = TURN_ON) -> None:
         asyncio.run(self.approvals.set_rule(tool, "", policy))

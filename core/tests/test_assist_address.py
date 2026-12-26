@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from clients import local_client
 from fastapi.testclient import TestClient
-from mcp_server import mcp_url
+from mcp_server import https_url
 from starlette.types import ASGIApp, Receive, Scope, Send
 from test_mcp import TOKEN, fake_home_assistant
 
@@ -113,7 +113,7 @@ def serve(token: str) -> Iterator[StandIn]:
     stand_in = StandIn("")
     inner = fake_home_assistant().streamable_http_app(stateless_http=True, json_response=True)
     # On a port the system chose, with the socket kept: no other test process gets the same one.
-    with mcp_url(Counted(inner, stand_in, token)) as url:
+    with https_url(Counted(inner, stand_in, token)) as url:
         stand_in.base = url.removesuffix("/mcp")
         # Measured instead of written down, so the count stays exact when the MCP client changes.
         store = Store(":memory:")
@@ -530,7 +530,7 @@ def test_an_entry_saved_earlier_stays_for_correction_without_any_contact(
             home.url(CUSTOM),
             home.url(f"{ASSIST}?set=all"),
             home.url(ASSIST).replace("127.0.0.1", "localhost"),
-            home.url(ASSIST).replace("http://", "https://"),
+            home.url(ASSIST).replace("https://", "http://"),
         ):
             assert refused(client.patch(path, json={"url": target}), TOKEN_STAYS), target
         assert stored(store, server_id) == before
@@ -676,10 +676,10 @@ def test_a_stored_token_does_not_follow_an_entry_to_another_address(
     # An old page, and the address field of a new one, send nothing but the address.
     for target in (
         elsewhere.url("/mcp"),  # another port
-        f"http://localhost:{port}/mcp",  # another host name
-        f"http://127.0.0.2:{port}/mcp",  # another host
-        f"https://127.0.0.1:{port}/mcp",  # another scheme
-        f"http://someone@127.0.0.1:{port}/mcp",  # a user name
+        f"https://localhost:{port}/mcp",  # another host name
+        f"https://127.0.0.2:{port}/mcp",  # another host
+        f"http://127.0.0.1:{port}/mcp",  # another scheme
+        f"https://someone@127.0.0.1:{port}/mcp",  # a user name
         home.url("/other"),  # another path on the same server
         home.url("/mcp/"),
         home.url("/mcp?set=all"),
@@ -747,7 +747,6 @@ def test_nothing_is_listed_previewed_or_done_while_the_address_is_refused(
     assert home.take() == home.listed(ALL)
     waiting = asyncio.run(registry.call(turn_on, lamp, member))
     assert (waiting.say, waiting.outcome) == (ASK_OWNER, "held")
-    asyncio.run(approvals.decide(waiting.data["approval_id"], False, by=None, via="control centre"))
     assert home.take() == []
 
     # The word reaches the database another way, for example with a backup of an earlier version,
@@ -757,11 +756,14 @@ def test_nothing_is_listed_previewed_or_done_while_the_address_is_refused(
     assert asyncio.run(integrations.live_context(server.id)) == ""
     with pytest.raises(Exception, match="Assist"):
         asyncio.run(integrations.call(server.id, "HassTurnOn", lamp))
-    # Not even the owner's yes sends it: without a device list nothing is judged or done.
-    held = asyncio.run(registry.call(turn_on, lamp, member))
-    assert (held.say, held.outcome) == (ASK_OWNER, "held")
-    decided = asyncio.run(approvals.decide(held.data["approval_id"], True, by=None, via="control centre"))
-    assert decided.status == "failed"
+    # The first refusal takes the tools away, so nobody is asked about a new call.
+    shown = integrations.status(server.id)
+    assert (shown.state, shown.message, registry.tools()) == ("error", EVERY_ENTITY, [])
+    again = asyncio.run(registry.call(turn_on, lamp, member))
+    assert (again.ok, again.outcome) == (False, "unknown")
+    # Not even the owner's yes to the one that waits sends it.
+    decided = asyncio.run(approvals.decide(waiting.data["approval_id"], True, by=None, via="control centre"))
+    assert decided.status != "done"
     assert home.take() == []
 
     status = asyncio.run(integrations.refresh_server(server.id))

@@ -278,7 +278,7 @@ function AddIntegration({ run }: { run: Run }) {
           maxLength={300}
           inputMode="url"
           autoComplete="off"
-          placeholder="http://homeassistant.local:8123/api/mcp/assist"
+          placeholder="https://home.example.net:8123/api/mcp/assist"
         />
       </Field>
       <Field label={t.integrations.token} grow>

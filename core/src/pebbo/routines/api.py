@@ -22,6 +22,7 @@ from pebbo.routines.model import RoutineError, on_days, with_text
 from pebbo.routines.storage import Routine, RoutineRun
 from pebbo.routines.tools import dry_run, routine_text, shown_version
 from pebbo.store import Person, Store
+from pebbo.tools.mcp import blocked_for
 
 GONE = "Diese Routine gibt es nicht mehr."
 OUTDATED = "Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann."
@@ -42,6 +43,8 @@ class RoutineOut(BaseModel):
     needs_owner: bool
     needs_review: bool
     review_unavailable: bool
+    # The integrations it needs that are blocked. It stays as it is, but those steps do nothing.
+    blocked: list[str]
     trigger: dict[str, Any]
     conditions: list[dict[str, Any]]
     actions: list[dict[str, Any]]
@@ -132,6 +135,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
             needs_owner=routine.needs_owner,
             needs_review=review == "required",
             review_unavailable=review == "unavailable",
+            blocked=blocked_for(store, routine.actions),
             trigger=routine.trigger,
             conditions=routine.conditions,
             actions=routine.actions,

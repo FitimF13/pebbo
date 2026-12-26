@@ -349,6 +349,7 @@ def _managed_steps(options: SetupOptions, stack: HomeStack | None, report: Repor
         )
     database = options.data_dir / DATABASE
     url = home.assist_url(stack.url)
+    home.check_encrypted(url)  # Before anything is installed that could not be connected.
     entry = home.existing_entry(home.saved_servers(database), url)
     if entry is not None and entry.url.rstrip("/") != url:
         raise SetupError(
