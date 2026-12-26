@@ -13,7 +13,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 - Pebbo aims for one or two short sentences, longer when you ask for more, and leaves out closing phrases.
 - Interruptions work, "mhm" and "ja" do not stop Pebbo, "stopp" does.
 - The captions of the PC app show a sentence once Pebbo takes it up, and what Pebbo says. What the microphone hears besides that is neither shown nor sent to the page. An echo that Pebbo takes for speech is shown and can do what a guest may do, see [limits](delivery.md#limits).
-- In the PC app and control centre, Pebbo's mouth follows the sound it receives, including the last syllable when it arrives just after the speaking status ends.
+- The PC app and control centre show Pebbo's last received syllable and a nearly closed mouth during pauses.
 
 ### Remember
 

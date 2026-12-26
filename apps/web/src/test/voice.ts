@@ -8,7 +8,7 @@ export function pebboWith(change: Partial<Omit<Pebbo, 'state'>> & { state?: Part
     status: 'idle',
     muted: false,
     level: 0,
-    mouthLevel: 0,
+    mouthLevel: undefined,
     heard: '',
     says: '',
     start: vi.fn(async () => undefined),

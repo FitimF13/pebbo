@@ -11,6 +11,12 @@ const EMOTION_LINGER_MS = 3000;
 const MOUTH_TAIL_MS = 200;
 const STILL_MOUTH_LEVEL = 0.4;
 const QUIET_LEVEL = 0.05;
+const SILENT_LEVELS = { body: 0, mouth: 0 };
+
+/** Re-render only on visible changes, with silence always shown immediately. */
+function visibleLevel(previous: number, measured: number): number {
+  return measured === 0 || Math.abs(measured - previous) > 0.05 ? measured : previous;
+}
 
 /** Captions show what Pebbo says without markdown emphasis or emojis. */
 export function cleanCaption(text: string): string {
@@ -27,8 +33,8 @@ export interface Pebbo {
   state: PebboState;
   muted: boolean;
   level: number;
-  /** Mouth opening for received speech. Zero shows the expression's resting shape. */
-  mouthLevel: number;
+  /** Speech level. Undefined shows the expression's own mouth. */
+  mouthLevel: number | undefined;
   heard: string;
   says: string;
   start(): Promise<void>;
@@ -51,7 +57,7 @@ export function usePebbo(): Pebbo {
   const [problem, setProblem] = useState<VoiceProblem>();
   const [state, setState] = useState<PebboState>(initialState);
   const [muted, setMuted] = useState(false);
-  const [level, setLevel] = useState(0);
+  const [levels, setLevels] = useState(SILENT_LEVELS);
   // After speech stops, the number is the deadline for buffered audio to still move the mouth.
   const [mouthWindow, setMouthWindow] = useState<'speaking' | number>();
   const { reduced } = useMotion();
@@ -128,7 +134,7 @@ export function usePebbo(): Pebbo {
     cancelAnimationFrame(meter.current.frame);
     void meter.current.context.close();
     meter.current = undefined;
-    setLevel(0);
+    setLevels(SILENT_LEVELS);
   }, []);
 
   const startMeter = useCallback(
@@ -139,17 +145,17 @@ export function usePebbo(): Pebbo {
       analyser.fftSize = 512;
       context.createMediaStreamSource(stream).connect(analyser);
       const samples = new Uint8Array(analyser.fftSize);
-      let lastLevel = 0;
+      let last = SILENT_LEVELS;
       const tick = () => {
         analyser.getByteTimeDomainData(samples);
         let sum = 0;
         for (const sample of samples) sum += ((sample - 128) / 128) ** 2;
         const measured = Math.min(1, Math.sqrt(sum / samples.length) * 5);
-        const next = measured > QUIET_LEVEL ? measured : 0;
-        // Re-render only on visible changes, not on every animation frame.
-        if (Math.abs(next - lastLevel) > 0.05 || (next === 0 && lastLevel !== 0)) {
-          lastLevel = next;
-          setLevel(next);
+        const body = visibleLevel(last.body, measured);
+        const mouth = visibleLevel(last.mouth, measured > QUIET_LEVEL ? measured : 0);
+        if (body !== last.body || mouth !== last.mouth) {
+          last = { body, mouth };
+          setLevels(last);
         }
         if (meter.current) meter.current.frame = requestAnimationFrame(tick);
       };
@@ -234,6 +240,6 @@ export function usePebbo(): Pebbo {
   }, [stopMeter]);
 
   const mouthActive = mouthWindow === 'speaking' || (mouthWindow !== undefined && !reduced);
-  const mouthLevel = status === 'connected' && mouthActive ? (reduced ? STILL_MOUTH_LEVEL : level) : 0;
-  return { status, problem, state, muted, level, mouthLevel, heard, says, start, stop, toggleMute };
+  const mouthLevel = status === 'connected' && mouthActive ? (reduced ? STILL_MOUTH_LEVEL : levels.mouth) : undefined;
+  return { status, problem, state, muted, level: levels.body, mouthLevel, heard, says, start, stop, toggleMute };
 }

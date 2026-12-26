@@ -7,7 +7,7 @@ interface RobotProps {
   mode: Mode;
   face: FaceName;
   level: number;
-  mouthLevel: number;
+  mouthLevel: number | undefined;
   speaking: boolean;
   label: string;
 }

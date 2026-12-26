@@ -231,14 +231,17 @@ async function conversationWithAudio(view: 'stage' | 'control centre') {
   message('server-message', { type: 'wake', state: 'awake' });
   act(() => peer.ontrack({ streams: [stream] }));
   const face = view === 'stage' ? '.robot .face' : '.rail-pebbo .face';
+  const mouth = () => container.querySelector(`${face} .mouth`)!;
   return {
     message,
     block(ms: number, sampleAmplitude: number) {
       amplitude = sampleAmplitude;
       act(() => vi.advanceTimersByTime(ms));
     },
-    showsSpeech: () => container.querySelector(`${face} .mouth`)?.getAttribute('data-speaking') === 'true',
-    mouthShape: () => container.querySelector(`${face} .mouth`)?.getAttribute('d'),
+    mouth,
+    showsSpeech: () => mouth().getAttribute('data-speaking') === 'true',
+    mouthShape: () => mouth().getAttribute('d')!,
+    bodyLevel: () => container.querySelector<SVGElement>('.robot')!.style.getPropertyValue('--level'),
     mode: () => container.querySelector('.stage')?.getAttribute('data-mode'),
     peer,
   };
@@ -258,21 +261,14 @@ test.each(['stage', 'control centre'] as const)('the mouth follows the last audi
   expect(mouthShape()).not.toBe(loud);
 
   block(32, 0);
-  expect(showsSpeech()).toBe(false);
+  expect(showsSpeech()).toBe(true);
   block(140, 0);
   expect(showsSpeech()).toBe(false);
 });
 
-test('quiet blocks close the mouth and a late stop cannot extend the audio tail', async () => {
+test('the mouth follows received audio with the mic muted, and a late stop cannot extend the tail', async () => {
   const { message, block, showsSpeech, mouthShape } = await conversationWithAudio('stage');
   message('bot-started-speaking');
-  block(32, 0);
-  expect(showsSpeech()).toBe(false);
-  block(32, 2);
-  expect(showsSpeech()).toBe(true);
-  block(32, 1);
-  expect(showsSpeech()).toBe(false);
-
   press('Mute');
   block(32, 20);
   expect(showsSpeech()).toBe(true);
@@ -285,6 +281,53 @@ test('quiet blocks close the mouth and a late stop cannot extend the audio tail'
   const rest = mouthShape();
   block(32, 30);
   expect(mouthShape()).toBe(rest);
+});
+
+/** Distance between the two cubic lips at the centre, in SVG units. */
+function mouthOpening(path: string): number {
+  const [, upper, lower] = path.split('C');
+  const middle = (lip: string) => {
+    const [, firstY, , secondY] = lip.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+    return (firstY! + secondY!) * 3 / 8;
+  };
+  // The contributions from the endpoints cancel because both lips share the corners.
+  return middle(lower!) - middle(upper!);
+}
+
+test('a happy mouth nearly closes between syllables and keeps the path for the expression transition', async () => {
+  const { message, block, mouth, mouthShape } = await conversationWithAudio('stage');
+  message('server-message', { type: 'emotion', emotion: 'happy' });
+  message('bot-started-speaking');
+  block(32, 12);
+  const path = mouth();
+  expect(mouthOpening(mouthShape())).toBeGreaterThan(6);
+
+  block(32, 0);
+  expect(mouthOpening(mouthShape())).toBe(6);
+  block(32, 20);
+  expect(mouthOpening(mouthShape())).toBeGreaterThan(6);
+
+  message('bot-stopped-speaking');
+  block(32, 0);
+  expect(mouthOpening(mouthShape())).toBe(6);
+  block(218, 0);
+  expect(mouthOpening(mouthShape())).toBe(19.5);
+  expect(mouth()).toBe(path);
+});
+
+test('the mouth threshold leaves the quiet level for the head and light ring', async () => {
+  const { message, block, mouthShape, bodyLevel } = await conversationWithAudio('stage');
+  message('bot-started-speaking');
+  block(32, 10);
+  expect(bodyLevel()).toBe('0.39');
+  block(32, 1);
+  expect(bodyLevel()).toBe('0.04');
+  block(32, 0);
+  block(32, 2);
+  expect(mouthOpening(mouthShape())).toBeGreaterThan(6);
+  block(32, 1);
+  expect(mouthOpening(mouthShape())).toBe(6);
+  expect(bodyLevel()).toBe('0.08');
 });
 
 test.each([false, true])('an interruption cuts off the mouth, even with queued audio (already stopped: %s)', async (stopped) => {
