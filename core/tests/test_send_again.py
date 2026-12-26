@@ -221,10 +221,14 @@ def test_a_repeat_that_waited_does_not_get_what_was_deleted_meanwhile(
     fact = home.store.add_memory(home.alex.id, "fact", "Mag Tee", "told")
     reply, written, waits = home.chat.reply, asyncio.Event(), asyncio.Event()
 
+    found: list[Any] = []
+
     class Running(dict[Any, Any]):
         def get(self, key: Any, default: Any = None) -> Any:
             if (first := super().get(key, default)) is not None:
-                waits.set()  # From here to the wait nothing else runs.
+                found.append(first)  # The first request finds itself, the second one is the repeat.
+                if len(found) == 2:
+                    waits.set()  # From here to the wait nothing else runs.
             return first
 
     monkeypatch.setattr(home.chat, "_running", Running())
@@ -245,10 +249,11 @@ def test_a_repeat_that_waited_does_not_get_what_was_deleted_meanwhile(
                 return asyncio.create_task(phone.post("/api/app/chat", json=body, headers=bearer(token)))
 
             first = post()
-            await until(lambda: bool(home.chat._running))
+            await until(lambda: bool(found))
+            assert not waits.is_set()
             second = post(repeated_after=0)
             await asyncio.wait_for(waits.wait(), 20)
-            assert not first.done()
+            assert not first.done() and found[0] is found[1]
             written.set()
             return [await first, await second]
 

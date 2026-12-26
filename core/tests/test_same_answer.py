@@ -315,6 +315,9 @@ def test_no_answer_waits_until_the_database_can_be_written(
     with closing(sqlite3.connect(tmp_path / "state.db", isolation_level=None)) as busy:
         busy.execute("BEGIN IMMEDIATE")
         kept = agrees(talk)
+        # Whatever else asks the store meanwhile, for example whether the body is still paired, goes on.
+        assert store._lock.acquire(timeout=2)
+        store._lock.release()
         taken_back = talk.voice_requests.take_back("Nein, doch nicht", turn=talk.turn_count + 1)
         assert taken_back is not None and not taken_back.done()
         busy.execute("ROLLBACK")
@@ -342,6 +345,58 @@ def test_a_full_disk_does_not_show_in_the_answer(
     assert agrees(talk) == usual
     settled(talk)
     store.close()
+
+
+def test_an_unclear_name_is_refused_under_the_write_lock_like_any_other(store: Store) -> None:
+    """The next sentence waits as long after it as after a request that is kept."""
+    for name in ("Mia Keller", "Mia Huber"):
+        store.add_person(name, "adult")
+    steps: list[list[str]] = []
+    for name in ("Mia", "Tom"):
+        written: list[str] = []
+        talk = conversation(store)
+        store._db.set_trace_callback(written.append)
+        outcome = talk.voice_requests.keep(name, voice(1), revision=None, turn=1).result(20)
+        store._db.set_trace_callback(None)
+        assert outcome == ("refused" if name == "Mia" else "claimed")
+        steps.append([text.split()[0] for text in written if not text.startswith("PRAGMA")])
+    assert [each[0] for each in steps] == ["BEGIN", "BEGIN"]
+    assert "SELECT" in steps[0] and "INSERT" not in steps[0]
+
+
+def test_nobody_confirms_a_request_once_the_voice_said_no(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also while the deletion waits, and after it failed. The next write makes up for it."""
+    store = Store(tmp_path / "state.db")
+    monkeypatch.setattr("pebbo.store.BUSY_SECONDS", 0.2)
+    mia, talk = store.add_person("Mia", "adult"), conversation(store)
+    talk.voice_requests.keep("Mia", voice(1), revision=None, turn=1)
+    settled(talk)
+    [claim] = store.voice_claims()
+    with closing(sqlite3.connect(tmp_path / "state.db", isolation_level=None)) as busy:
+        busy.execute("BEGIN IMMEDIATE")
+        assert talk.voice_requests.take_back("Nein, doch nicht", turn=2) is not None
+        assert store.voice_claims() == []
+        settled(talk)
+        busy.execute("ROLLBACK")
+    row = "SELECT count(*) FROM voice_claims"
+    assert store._db.execute(row).fetchone()[0] == 1  # The deletion failed.
+    assert store.confirm_voice_claim(claim.id, mia.id, lambda _old, _n, new: (new, 1)) == "gone"
+    # The voice may agree again, and with that write the earlier request goes.
+    talk.voice_requests.keep("Mia", voice(1), revision=None, turn=3)
+    settled(talk)
+    [new] = store.voice_claims()
+    assert new.id != claim.id and store._db.execute(row).fetchone()[0] == 1
+    store.close()
+
+
+@pytest.mark.parametrize("answers", [[False], [True, False]], ids=["before", "while it is stored"])
+def test_a_body_removed_meanwhile_leaves_no_request(store: Store, answers: list[bool]) -> None:
+    talk, asked = conversation(store), iter(answers)
+    kept = talk.voice_requests.keep("Mia", voice(1), revision=None, turn=1, stands=lambda: next(asked))
+    assert kept.result(20) == "refused" and store.voice_claims() == []
+    assert store._db.execute("SELECT count(*) FROM voice_claims").fetchone()[0] == 0
 
 
 def test_all_requests_of_a_conversation_are_taken_back_at_once(store: Store) -> None:

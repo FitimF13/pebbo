@@ -97,13 +97,24 @@ def home_hosts(book: CalendarBook) -> set[str]:
     return {s.host for s in book.sources() if not s.external}
 
 
-def sync_source(store: Store, source: CalendarSource, fetch: Fetch = fetch_url) -> int:
-    """Read a subscription again. Returns the number of events, raises on failure."""
+def sync_source(
+    store: Store,
+    source: CalendarSource,
+    fetch: Fetch = fetch_url,
+    *,
+    still_wanted: Callable[[], bool] = lambda: True,
+) -> int:
+    """Read a subscription again. Returns the number of events, raises on failure.
+
+    ``still_wanted`` is asked right before the request goes out. If not, nothing is read or changed.
+    """
     book = calendar_book(store)
     book.check_source(source)
     if source.locked:
         book.sync_failed(source, LOCKED)
         raise CalendarAddressError(LOCKED)
+    if not still_wanted():
+        return 0
     try:
         events = parse_ics(fetch(source.url), clock.timezone())
     except Exception as error:
@@ -168,8 +179,7 @@ class CalendarSync:
                 logger.warning("Calendar source {} could not be synced: {}", source.id, type(error).__name__)
 
     def _sync_planned(self, source: CalendarSource) -> None:
-        if not self.stopping:
-            sync_source(self._store, source, self._fetch)
+        sync_source(self._store, source, self._fetch, still_wanted=lambda: not self.stopping)
 
     def start(self) -> None:
         if self._task is None:

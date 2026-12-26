@@ -66,25 +66,39 @@ class VoiceRequests:
     def __init__(self, store: Store) -> None:
         self._store = store
         self._thread = ThreadPoolExecutor(1, thread_name_prefix="voice-requests")
-        # Only used in the thread: the latest request for each name, and the newest with its turn.
+        # Only changed in the thread: the latest request for each name, and the newest with its turn.
         self._made: dict[str, VoiceClaim] = {}
         self._newest: tuple[int, int] | None = None
 
-    def keep(self, name: str, voice: np.ndarray, *, revision: int | None, turn: int) -> Future[str]:
+    def keep(
+        self,
+        name: str,
+        voice: np.ndarray,
+        *,
+        revision: int | None,
+        turn: int,
+        stands: Callable[[], bool] = lambda: True,
+    ) -> Future[str]:
         """Keep the voice of a turn that agreed, until someone confirms whose it is, or keep nothing.
 
-        Returns how the log calls the outcome. Nobody in the conversation may learn it.
+        ``stands`` says whether the body it was heard at is still paired and connected. Returns how the
+        log calls the outcome. Nobody in the conversation may learn it.
         """
-        return self._thread.submit(self._keep, name, voice, revision, turn)
+        return self._thread.submit(self._keep, name, voice, revision, turn, stands)
 
-    def _keep(self, name: str, voice: np.ndarray, revision: int | None, turn: int) -> str:
+    def _keep(
+        self, name: str, voice: np.ndarray, revision: int | None, turn: int, stands: Callable[[], bool]
+    ) -> str:
+        before = {claim.id for claim in self._made.values()}
         try:
-            known = self._store.person_called(name)
-            key = known.name if known else name
-            earlier = self._made.get(key)
+            if not stands():
+                return "refused"
             claim = self._store.add_voice_claim(
-                name, voice, revision=revision, agreed_to=voice_consent.AGREED_TO, earlier=earlier
+                name, voice, revision=revision, agreed_to=voice_consent.AGREED_TO, earlier=self._made
             )
+            if claim.id not in before and not stands():  # Removed while this waited for the database.
+                self._store.withdraw_voice_claims({claim.id})
+                return "refused"
         except LookupError:
             logger.info("Introduction heard, but no voice is kept for this name")
             return "refused"
@@ -92,9 +106,9 @@ class VoiceRequests:
             logger.error("A voice request could not be stored: {}", type(error).__name__)
             return "failed"
         # Also for a request that was open already: a no right after this sentence takes it back.
-        self._made[key], self._newest = claim, (claim.id, turn)
+        self._newest = claim.id, turn
         logger.info("Voice claim {} is open", claim.id)
-        return "pending" if claim is earlier else "claimed"
+        return "pending" if claim.id in before else "claimed"
 
     def take_back(self, said: str, *, turn: int) -> Future[None] | None:
         """End the voice requests of this conversation if someone Pebbo does not know says no to them.
@@ -104,16 +118,24 @@ class VoiceRequests:
         """
         newest = voice_consent.takes_back(said, right_after=True)
         every = voice_consent.takes_back(said, right_after=False)
-        return self._thread.submit(self._take_back, turn, newest, every) if newest or every else None
+        if not newest and not every:
+            return None
+        # From this moment nobody can confirm them any more. The thread also finds one still on its way.
+        self._store.end_voice_claims(self._meant(turn, newest, every))
+        return self._thread.submit(self._take_back, turn, newest, every)
+
+    def _meant(self, turn: int, newest: bool, every: bool) -> set[int]:
+        meant = {claim.id for claim in list(self._made.values())} if every else set()
+        if newest and (latest := self._newest) is not None and turn == latest[1] + 1:
+            meant.add(latest[0])
+        return meant
 
     def _take_back(self, turn: int, newest: bool, every: bool) -> None:
-        ended = {claim.id for claim in self._made.values()} if every else set()
-        if newest and self._newest is not None and turn == self._newest[1] + 1:
-            ended.add(self._newest[0])
         try:
-            self._store.withdraw_voice_claims(ended)
+            self._store.withdraw_voice_claims(self._meant(turn, newest, every))
         except sqlite3.Error as error:
-            logger.error("Voice requests could not be taken back: {}", type(error).__name__)
+            # They stay ended, and the next write deletes them.
+            logger.error("Voice requests could not be deleted yet: {}", type(error).__name__)
 
 
 @dataclass(eq=False)

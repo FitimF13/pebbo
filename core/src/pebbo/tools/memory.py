@@ -666,7 +666,11 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         return _introduction(context, "ask again", heard, "waiting")
     # From here on every answer is the same. The difference is for the control centre and the log.
     kept = state.voice_requests.keep(
-        heard, context.voice, revision=context.people_revision, turn=state.turn_count
+        heard,
+        context.voice,
+        revision=context.people_revision,
+        turn=state.turn_count,
+        stands=context.stands,
     )
     await asyncio.sleep(ANSWER_AFTER)
     return _introduction(context, "thanks", heard, kept.result() if kept.done() else "waiting")
