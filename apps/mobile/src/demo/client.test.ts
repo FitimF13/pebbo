@@ -87,5 +87,16 @@ describe('the made-up Pebbo of the demo', () => {
     strings = en;
     expect(texts(await client.reminders())).toEqual(['Drink a glass of water', 'Water the plants']);
     expect(texts(await client.memories())).toEqual(['Likes peppermint tea', 'Enjoys watching birds']);
+    expect((await client.routines()).map(({ name }) => name)).toEqual(['Good morning', 'Plants']);
+  });
+
+  test('has routines to pause, resume and delete', async () => {
+    const client = createDemoClient(() => de);
+    const [morning, plants] = await client.routines();
+    expect([morning?.status, plants?.status]).toEqual(['active', 'paused']);
+    expect(morning?.last_run?.result).toBe('done');
+    expect((await client.setRoutine(plants!, 'active')).status).toBe('active');
+    await client.deleteRoutine(morning!);
+    expect((await client.routines()).map(({ name, status }) => [name, status])).toEqual([['Pflanzen', 'active']]);
   });
 });

@@ -23,6 +23,7 @@ from pebbo.approvals.service import Approvals
 from pebbo.approvals.storage import Status
 from pebbo.delivery.book import QuietMode
 from pebbo.delivery.whereabouts import Place, SignalSource
+from pebbo.routines.storage import RunResult, routine_book
 from pebbo.store import Person, Store
 from pebbo.tools.registry import Tool, ToolContext, ToolResult
 
@@ -96,7 +97,7 @@ class Contract:
         return next((problem for problem in found if problem), "")
 
 
-APPROVALS, DELIVERY = Contract("approvals.ts"), Contract("delivery.ts")
+APPROVALS, DELIVERY, ROUTINES = Contract("approvals.ts"), Contract("delivery.ts"), Contract("routines.ts")
 
 
 class Home:
@@ -365,3 +366,24 @@ def test_the_delivery_settings_are_what_the_app_expects(app: App) -> None:
     assert DELIVERY.literals("QuietMode") == set(get_args(QuietMode))
     assert DELIVERY.literals("Place") == set(get_args(Place))
     assert DELIVERY.literals("PresenceSource") == set(get_args(SignalSource))
+
+
+def test_the_routines_are_what_the_app_expects(app: App) -> None:
+    sara = app.store.add_person("Sara", "owner")
+    phone, book = app.phone(sara), routine_book(app.store)
+    trigger, say = {"type": "time", "at": "07:00", "weekdays": []}, [{"type": "say", "text": "Hoi"}]
+    for status in ("active", "paused"):
+        routine = book.add(
+            sara.id, "Hoi", "", trigger, [], say, cooldown_minutes=15, daily_limit=6, status=status
+        )
+    book.record_run(routine, "07:00", [], [], "done", started_at=1000.0)
+
+    entries = app.network.get("/api/app/routines", headers=phone).json()
+    ROUTINES.check(entries, "AppRoutine[]", "routines")
+    assert [entry["last_run"] is None for entry in entries] == [True, False]
+
+    change = {"status": "active", "version": entries[1]["version"]}
+    ROUTINES.check(change, "RoutineStatusChange", "change")
+    reply = app.network.post(f"/api/app/routines/{routine.id}/status", json=change, headers=phone)
+    ROUTINES.check(reply.json(), "AppRoutine", "decision")
+    assert ROUTINES.literals("RoutineResult") == set(get_args(RunResult))
