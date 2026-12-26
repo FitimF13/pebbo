@@ -575,7 +575,8 @@ def introduced(store: Store, name: str, spoken: np.ndarray) -> int:
     state.turns = [SpokenTurn({"role": "user"}, [voice])]
     said = asyncio.run(introduce(ToolContext(store, state.person, state), {"name": name}))
     assert said.outcome == "claimed"
-    return store.voice_claims()[-1].id
+    [only] = store.voice_claims()
+    return only.id
 
 
 def voices_in(content: bytes) -> list[str]:

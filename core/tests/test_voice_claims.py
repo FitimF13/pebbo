@@ -607,7 +607,8 @@ def refused_as_guest(state: ConversationState) -> str:
 
 
 def newest(store: Store) -> int:
-    return store.voice_claims()[-1].id
+    [only] = store.voice_claims()
+    return only.id
 
 
 def reject(store: Store, number: int) -> None:

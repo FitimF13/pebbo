@@ -590,14 +590,20 @@ def test_requests_in_one_tick_of_the_clock_stay_with_their_people(
     *_others, lena, sara, _kim = before
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now)
+    seeds = {lena.id: 21, sara.id: 22}
     for person in sorted((lena, sara), key=lambda person: person.name != first):
-        assert says(conversation(store), f"Ich bin {person.name}.", person.name).outcome == "claimed"
+        said = says(conversation(store), f"Ich bin {person.name}.", person.name, seeds[person.id])
+        assert said.outcome == "claimed"
     claims = {claim.claimed_name: claim for claim in store.voice_claims()}
     assert {claim.created_at for claim in claims.values()} == {now}  # So the list has no order.
     for person, other in ((lena, sara), (sara, lena)):
         claim = claims[person.name]
         assert claim.person_id == person.id and store.claim_candidates(claim) == [person.id]
-        assert confirm(store, claim.id, other.id) != "linked"
+        assert confirm(store, claim.id, other.id) == "other_person"
+        # Each request also keeps the voice that said this very name.
+        assert (claim.id, voice(seeds[person.id]).tobytes()) in rows(
+            store, "SELECT id, embedding FROM voice_claims"
+        )
     assert len(store.voice_claims()) == 2 and store.people() == before
 
     store.withdraw_voice(sara.id)  # It ends her request only.
