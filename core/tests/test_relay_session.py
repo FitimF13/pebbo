@@ -23,6 +23,7 @@ VECTORS = Path(__file__).parents[2] / "packages" / "contracts" / "vectors" / "re
 KNOWN: dict[str, Any] = json.loads(VECTORS.read_text(encoding="utf-8"))
 SESSION = KNOWN["session"]
 TOKEN = "synthetic-token-of-a-made-up-phone"  # noqa: S105 - made up
+ACCESS = "c3ludGhldGljLWFjY2Vzcy1vZi1hLW1hZGUtdXAtcGg"
 
 
 def _bytes(name: str) -> bytes:
@@ -54,7 +55,7 @@ def connected(identity: Identity, **options: Any) -> tuple[SyntheticPhone, CoreS
     phone = SyntheticPhone(identity.fingerprint)
     core = CoreSession(identity, phone.hello, **options)
     phone.accept(core.offer)
-    assert core.receive(phone.open(TOKEN)) == Opened(TOKEN)
+    assert core.receive(phone.open(TOKEN, ACCESS)) == Opened(TOKEN, ACCESS)
     assert phone.read(core.opened()) == {"type": "opened"}
     return phone, core
 
@@ -201,7 +202,7 @@ def test_a_recorded_opening_does_not_work_again(home: Identity) -> None:
     phone = SyntheticPhone(home.fingerprint)
     core = CoreSession(home, phone.hello)
     phone.accept(core.offer)
-    opening = phone.open(TOKEN)
+    opening = phone.open(TOKEN, ACCESS)
     core.receive(opening)
     with pytest.raises(SessionBroken):
         CoreSession(home, phone.hello).receive(opening)
@@ -237,11 +238,14 @@ def test_a_session_ends_by_messages(home: Identity, monkeypatch: pytest.MonkeyPa
     "message",
     [
         {"type": "request", "method": "GET", "path": "/api/app/me", "body": None},
-        {"type": "open", "token": ""},
-        {"type": "open", "token": TOKEN, "more": 1},
-        {"type": "open", "token": "ü"},
-        {"type": "open", "token": TOKEN, "secret": "short"},
-        {"type": "open", "token": TOKEN, "secret": 7},
+        {"type": "open", "token": "", "access": ACCESS},
+        {"type": "open", "token": TOKEN, "access": ACCESS, "more": 1},
+        {"type": "open", "token": "ü", "access": ACCESS},
+        {"type": "open", "token": TOKEN, "access": ACCESS, "secret": "short"},
+        {"type": "open", "token": TOKEN, "access": ACCESS, "secret": 7},
+        {"type": "open", "token": TOKEN},
+        {"type": "open", "token": TOKEN, "access": "short"},
+        {"type": "open", "token": TOKEN, "access": 7},
     ],
 )
 def test_nothing_comes_before_a_complete_opening(home: Identity, message: dict[str, Any]) -> None:
@@ -316,7 +320,10 @@ def test_the_length_tells_little(home: Identity) -> None:
 
 def test_nothing_secret_is_shown_or_sent_in_the_clear(home: Identity) -> None:
     phone, core = connected(home)
-    opening, request = Opened(TOKEN), core.receive(phone.request("POST", "/api/app/chat", "Tante Mira"))
+    opening, request = (
+        Opened(TOKEN, ACCESS),
+        core.receive(phone.request("POST", "/api/app/chat", "Tante Mira")),
+    )
     shown = repr((opening, request, core)) + str(core.offer) + str(core.answer(1, 200, "Tante Mira"))
     for secret in (TOKEN, phone.secret, "Tante Mira", "/api/app/chat"):
         assert secret not in shown

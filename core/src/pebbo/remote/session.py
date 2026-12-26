@@ -75,6 +75,8 @@ class Opened:
     """The phone's first message."""
 
     token: str = field(repr=False)
+    # What let the phone in at the relay, as the phone itself says inside the encryption.
+    access: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -209,16 +211,18 @@ class CoreSession:
         return _request(number, message)
 
     def _open(self, message: dict[str, Any]) -> Opened:
-        secret, token = message["secret"], message.get("token")
-        if set(message) != {"type", "secret", "token"} or message["type"] != "open":
+        secret, token, access = message["secret"], message.get("token"), message.get("access")
+        if set(message) != {"type", "secret", "token", "access"} or message["type"] != "open":
             raise SessionBroken("The first message does not open the session.")
         if not _SECRET.fullmatch(secret) or not isinstance(token, str) or not token or not token.isascii():
             raise SessionBroken("The first message is not complete.")
+        if not isinstance(access, str) or not _SECRET.fullmatch(access):
+            raise SessionBroken("The first message names no access.")
         self._secret = secret
-        return Opened(token)
+        return Opened(token, access)
 
     def opened(self) -> bytes:
-        """Say that the token is valid."""
+        """Say that the token is valid and the access belongs to it."""
         return self._seal({"type": "opened"})
 
     def answer(self, to: int, status: int, body: str | None) -> bytes:

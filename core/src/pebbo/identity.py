@@ -1,7 +1,8 @@
 """The identity of an instance for encrypted connections from its phones (decision 143).
 
-Prepared and not in use: nothing in Pebbo listens with it, hands it out or reads it at start.
-Besides certificates its key signs the offers of relay sessions (``pebbo.remote``, decision 169).
+Its key signs the offers of relay sessions (``pebbo.remote``, decision 169), and the QR code for
+pairing contains its fingerprint. Its server certificates are prepared and not in use: nothing in
+Pebbo listens with them.
 
 - **Anchor.** An instance has one self-signed certificate of its own, with a P-256 key. A phone that
   was paired with the instance trusts exactly this certificate, for this instance only, and

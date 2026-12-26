@@ -21,6 +21,7 @@ from pebbo.remote import session as relay
 
 SECRET = "c3ludGhldGljLXNlY3JldC1mb3ItdGhlLXZlY3RvcnM"  # noqa: S105 - made up
 OTHER_SECRET = "YW5vdGhlci1zZWNyZXQtdGhlLXJlbGF5LW1hZGUtdXA"  # noqa: S105 - made up
+ACCESS = "bWFkZS11cC1hY2Nlc3Mtb2YtYS1tYWRlLXVwLXBob25"
 TOKEN = "synthetic-token-of-a-made-up-phone-00000001"  # noqa: S105 - made up
 
 
@@ -67,7 +68,7 @@ def vectors() -> dict[str, Any]:
     home, office = Identity.generate(), Identity.generate()
     ours, later = _Session(home), _Session(home)
     said: list[tuple[relay.Sender, int, dict[str, Any]]] = [
-        ("phone", 0, {"type": "open", "secret": SECRET, "token": TOKEN}),
+        ("phone", 0, {"type": "open", "secret": SECRET, "token": TOKEN, "access": ACCESS}),
         ("core", 0, {"type": "opened", "secret": SECRET}),
         ("phone", 1, _request("POST", "/api/app/chat", '{"text":"Schöne Grüsse 👋"}')),
         ("phone", 2, _request("GET", "/api/app/notifications")),

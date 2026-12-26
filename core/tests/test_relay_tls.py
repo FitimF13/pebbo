@@ -67,7 +67,7 @@ async def program(directory: Path, address: str) -> AsyncIterator[tuple[Househol
     with socket.create_server(("127.0.0.1", 0)) as free:
         port = free.getsockname()[1]
     book = RelayBook(home.store)
-    book.save(f"wss://127.0.0.1:{port}", True)
+    book.save(f"wss://127.0.0.1:{port}", True, shown="")
     setting = book.setting()
     assert setting is not None
     environ = {name: value for name, value in os.environ.items() if not name.startswith("PEBBO_")} | {
@@ -127,7 +127,7 @@ def test_a_phone_reaches_its_pebbo_over_tls(tmp_path: Path, monkeypatch: pytest.
                                 known = SyntheticPhone(home.fingerprint)
                                 await phone.send(known.hello)
                                 known.accept(bytes(await phone.recv()))  # type: ignore[arg-type]
-                                await phone.send(known.open(token))
+                                await phone.send(known.open(token, found.access))
                                 assert known.read(bytes(await phone.recv()))["type"] == "opened"  # type: ignore[arg-type]
                                 await phone.send(known.request("GET", "/api/app/me"))
                                 answer = known.read(bytes(await phone.recv()))  # type: ignore[arg-type]

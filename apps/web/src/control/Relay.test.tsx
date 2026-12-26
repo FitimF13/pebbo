@@ -38,19 +38,19 @@ test('a relay is entered switched off, switched on by the owner and removed agai
   fireEvent.change(await screen.findByLabelText('Adresse'), { target: { value: ` ${address} ` } });
   core.answers['/relay'] = entered;
   fireEvent.click(button('Hinzufügen'));
-  await core.received('PUT', '/relay', { address, enabled: false });
+  await core.received('PUT', '/relay', { shown: '', address, enabled: false });
   expect(await screen.findByText('Ausgeschaltet')).toBeDefined();
   expect(screen.getByDisplayValue(entered.admission)).toBeDefined();
 
   core.answers['/relay'] = { ...entered, enabled: true, state: 'refused' };
   fireEvent.click(allowed());
-  await core.received('PUT', '/relay', { address, enabled: true });
+  await core.received('PUT', '/relay', { shown: address, address, enabled: true });
   expect(await screen.findByText('Noch nicht zugelassen')).toBeDefined();
   expect(screen.getByText(/Der Betreiber muss die Zeile unten eintragen/)).toBeDefined();
 
   core.answers['/relay'] = { ...none, identity: 'ready' };
   clickAndConfirm(`Entfernen: ${address}`);
-  await core.received('PUT', '/relay', { address: '', enabled: false });
+  await core.received('PUT', '/relay', { shown: address, address: '', enabled: false });
   expect(await screen.findByText(/Kein Relay eingetragen/)).toBeDefined();
 });
 
@@ -65,4 +65,19 @@ test('a refused address stays in the form and is explained in English', async ()
   fireEvent.click(button('Add'));
   expect((await screen.findByRole('alert')).textContent).toContain('The address must start with wss://.');
   expect(screen.getByDisplayValue('https://relay.example.org')).toBeDefined();
+});
+
+test('a change to what another window replaced is refused and shows what is there now', async () => {
+  const other = 'wss://other.example.org';
+  const core = mockCore({
+    '/relay': entered,
+    'PUT /relay': refuse(409, 'Das Relay wurde inzwischen geändert. Sieh es dir noch einmal an.'),
+  });
+  renderPanel(<Relay />, 'en');
+
+  const allowedHere = await screen.findByRole('switch');
+  core.answers['/relay'] = { ...entered, address: other };
+  fireEvent.click(allowedHere);
+  expect((await screen.findByRole('alert')).textContent).toContain('The relay was changed in the meantime.');
+  expect(await screen.findByText(other)).toBeDefined();
 });

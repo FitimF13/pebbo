@@ -3,7 +3,8 @@
 The phone's frames are read in order. Its requests are carried out side by side, and each answer goes
 out when it is ready. Before every single answer the pairing is looked up again. When it ends, the
 session ends at once with ``unpaired``, also while a request is under way: what that request still
-does follows its own checks, as at home, and its answer goes to nobody.
+does follows its own checks, as at home, and its answer goes to nobody. If a part of an answer is out
+already, no further part follows, and the connection ends without a word.
 """
 
 from __future__ import annotations
@@ -38,6 +39,8 @@ _OTHER_VERSION = 4406
 _FIRST_SECONDS = 10.0
 # How long answers that are under way get after the session's time is up.
 _LATE_SECONDS = 120.0
+# How long the relay may take for one frame.
+_SEND_SECONDS = 30.0
 # How long the last frame may take.
 _LAST_SECONDS = 5.0
 # A frame goes to the relay in pieces, each after a byte that says whether more follow.
@@ -71,6 +74,8 @@ class PhoneChannel:
         self._token = ""
         self._own: set[asyncio.Task[None]] = set()
         self._sending = asyncio.Lock()
+        # Whether a part of a frame is out and the rest is not. The phone can read nothing after it.
+        self._torn = False
         self._over = False
         # Why the session has to end, once something outside of it says so.
         self._ending: asyncio.Future[EndReason] = asyncio.get_running_loop().create_future()
@@ -101,7 +106,7 @@ class PhoneChannel:
         """Serve the phone until one side ends it.
 
         Raises:
-            ConnectionClosed, SessionBroken, TimeoutError: It ended without a last word.
+            ConnectionClosed, SessionBroken, TimeoutError: It ended because of the other side.
         """
         async with asyncio.timeout(_FIRST_SECONDS):
             hello = await self._frame()
@@ -117,6 +122,8 @@ class PhoneChannel:
             raise SessionBroken("The first message does not open the session.")
         self._token = opened.token
         if not self.look():
+            if not self._gate.belongs(opened.token, opened.access):
+                raise SessionBroken("The access is not the one of this phone.")
             await self._say(session, session.opened)
             reading = asyncio.create_task(self._read(session))
             try:
@@ -153,17 +160,19 @@ class PhoneChannel:
             if self.look():
                 return
             status, body = await self._gate.carry_out(self._token, asked)
-        finally:
-            slots.release()
-        try:
             try:
                 await self._say(session, lambda: session.answer(asked.number, status, body))
             except AnswerTooLarge:
                 await self._say(session, lambda: session.answer(asked.number, 500, TOO_LARGE))
+        except TimeoutError:
+            self._end("expired")  # The phone may start a new session.
         except (ConnectionClosed, SessionBroken):
             pass  # Nobody is there any more to hear it.
         except Exception as error:
             logger.error("An answer over the relay failed: {}", type(error).__name__)
+        finally:
+            # Only now: an answer that waits for the relay takes up memory.
+            slots.release()
 
     # Frames -------------------------------------------------------------------
 
@@ -175,9 +184,14 @@ class PhoneChannel:
             await self._send(seal())
 
     async def _last_word(self, session: CoreSession, reason: EndReason) -> None:
-        async with asyncio.timeout(_LAST_SECONDS), self._sending:
-            self._over = True
-            await self._send(session.ended(reason))
+        self._over = True
+        if not self._torn:
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(_LAST_SECONDS), self._sending:
+                    await self._send(session.ended(reason))
+                    return
+        # A proper close would wait behind what the relay does not take.
+        self._socket.transport.abort()
 
     async def _frame(self) -> bytes:
         frame = await self._socket.recv()
@@ -186,7 +200,10 @@ class PhoneChannel:
         return frame
 
     async def _send(self, frame: bytes) -> None:
-        for start in range(0, len(frame), _PIECE_BYTES):
-            piece = frame[start : start + _PIECE_BYTES]
-            last = start + _PIECE_BYTES >= len(frame)
-            await self._socket.send((_LAST if last else _MORE) + piece)
+        async with asyncio.timeout(_SEND_SECONDS):
+            for start in range(0, len(frame), _PIECE_BYTES):
+                if start and self.look():
+                    raise SessionBroken("The session ended within a frame.")
+                self._torn = start + _PIECE_BYTES < len(frame)
+                piece = frame[start : start + _PIECE_BYTES]
+                await self._socket.send((_MORE if self._torn else _LAST) + piece)

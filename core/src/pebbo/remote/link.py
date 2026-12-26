@@ -74,6 +74,8 @@ class RelayLink:
         self._phones_changed = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._host = ""
+        # Whether phones may come in. Not any more from the moment the connection is to end.
+        self._open = False
         self._gate: Gate | None = None
         # The connections for single phones, each with its session once there is one.
         self._channels: dict[asyncio.Task[None], PhoneChannel | None] = {}
@@ -115,9 +117,12 @@ class RelayLink:
                 return
             self._now("connecting")
             self._host = setting.host
+            self._open = True
             self._task = asyncio.create_task(self._stay(setting))
 
     async def _end(self) -> None:
+        # From here on nobody new: the connection to the relay still stands while the sessions end.
+        self._open = False
         # First the phones hear it. After the core's own connection the relay cuts them off.
         for task, channel in list(self._channels.items()):
             if channel is not None and channel.opened:
@@ -230,7 +235,9 @@ class RelayLink:
         except (ValueError, RecursionError):
             return
         ticket = said.get("open") if isinstance(said, dict) else None
-        if not isinstance(ticket, str) or self._gate is None or len(self._channels) >= _MOST_CHANNELS:
+        if not isinstance(ticket, str) or self._gate is None:
+            return
+        if not self._open or len(self._channels) >= _MOST_CHANNELS:
             return
         task = asyncio.create_task(self._channel(setting, ticket, self._gate))
         self._channels[task] = None

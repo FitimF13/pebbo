@@ -11,6 +11,7 @@ session again right before every answer (:meth:`Gate.holds`).
 from __future__ import annotations
 
 import asyncio
+import hmac
 import re
 import weakref
 from typing import Any
@@ -20,6 +21,7 @@ from starlette.types import ASGIApp, Message
 
 from pebbo.delivery.reach import FROM_RELAY
 from pebbo.remote.session import Request
+from pebbo.remote.storage import RelayBook
 from pebbo.store import Store, hash_of_token
 
 # A path in its only form: no dots, no escapes, no empty parts, no query. The app uses no other.
@@ -42,6 +44,7 @@ class Gate:
 
     def __init__(self, store: Store, app: ASGIApp) -> None:
         self._store = store
+        self._book = RelayBook(store)
         self._app = app
         self._slots: weakref.WeakValueDictionary[str, asyncio.Semaphore] = weakref.WeakValueDictionary()
 
@@ -49,6 +52,11 @@ class Gate:
         """Whether this token belongs to a paired phone of someone who is still here."""
         phone = self._store.phone_by_token_hash(hash_of_token(token))
         return phone is not None and self._store.person(phone.person_id) is not None
+
+    def belongs(self, token: str, access: str) -> bool:
+        """Whether this is the access that was made for this token. The relay is not asked."""
+        own = self._book.access(hash_of_token(token))
+        return own is not None and hmac.compare_digest(own.access, access)
 
     def slots(self, token: str) -> asyncio.Semaphore:
         """The places for requests of this phone. Whoever holds the object keeps it alive."""

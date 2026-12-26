@@ -16,6 +16,8 @@ export interface RelayStatus {
 
 export const relayApi = {
   read: () => request<RelayStatus>('/relay'),
-  save: (address: string, enabled: boolean) => request<RelayStatus>('/relay', send('PUT', { address, enabled })),
+  /** `shown` is the address the owner sees, empty for none. If another one is stored by now, nothing changes. */
+  save: (shown: string, address: string, enabled: boolean) =>
+    request<RelayStatus>('/relay', send('PUT', { shown, address, enabled })),
   createIdentity: () => request<RelayStatus>('/relay/identity', send('POST')),
 };

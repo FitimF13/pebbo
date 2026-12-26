@@ -61,8 +61,8 @@ class SyntheticPhone:
         self.sent += 1
         return relay.seal(self.core_key, info, relay.padded(message))
 
-    def open(self, token: str) -> bytes:
-        return self.seal({"type": "open", "secret": self.secret, "token": token})
+    def open(self, token: str, access: str) -> bytes:
+        return self.seal({"type": "open", "secret": self.secret, "token": token, "access": access})
 
     def request(self, method: str, path: str, body: str | None = None) -> bytes:
         return self.seal(

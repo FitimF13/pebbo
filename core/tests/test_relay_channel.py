@@ -18,13 +18,14 @@ from relay_phone import SyntheticPhone
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
+from pebbo import identity
 from pebbo.app import create_app
 from pebbo.chat import ChatModel, TextChat
 from pebbo.delivery import delivery_for
 from pebbo.phones import token_hash
 from pebbo.relay import Relay, RelayLimits
 from pebbo.remote import channel as channels
-from pebbo.remote.gate import may_pass
+from pebbo.remote.gate import Gate, may_pass
 from pebbo.remote.link import RelayLink
 from pebbo.remote.storage import RelayBook
 
@@ -81,7 +82,7 @@ async def away(household: Household, token: str, *, says: str | None = None) -> 
         offer = await asyncio.wait_for(socket.recv(), 10)
         assert isinstance(offer, bytes)
         phone.accept(offer)
-        await socket.send(phone.open(says or token))
+        await socket.send(phone.open(says or token, found.access))
         yield Away(socket, phone)
 
 
@@ -102,7 +103,7 @@ async def reachable(
         for household in households:
             household.give_identity()
             book = RelayBook(household.store)
-            book.save(f"ws://127.0.0.1:{port}", True)
+            book.save(f"ws://127.0.0.1:{port}", True, shown="")
             setting = book.setting()
             assert setting is not None
             admit(relay, setting.admission)
@@ -227,6 +228,20 @@ def test_it_counts_as_away_and_never_as_presence(home: Household) -> None:
     run(test)
 
 
+def test_the_token_of_one_phone_does_not_open_with_the_access_of_another(home: Household) -> None:
+    _, one = home.phone()
+    _, two = home.phone()
+
+    async def test() -> None:
+        async with reachable(home), away(home, one, says=two) as crossed:
+            # Without a word: nobody's pairing has ended.
+            assert await crossed.closed() == 4410
+            async with opened(home, two) as right:
+                assert (await right.get("GET", "/api/app/me"))[0] == 200
+
+    run(test)
+
+
 # The end of a pairing --------------------------------------------------------------------------------
 
 
@@ -272,8 +287,8 @@ def test_removing_a_phone_ends_its_session_in_the_middle_of_a_request(home: Hous
             await asked.wait()
             path = f"phones/{hers.id}" if how == "phone" else f"people/{sara.id}"
             assert (await there.client.delete(f"/api/control/{path}")).status_code == 204
-            async with asyncio.timeout(1):
-                assert await mine.hear() == {"type": "ended", "reason": "unpaired"}
+            # Before the request is through: the model still thinks.
+            assert await mine.hear() == {"type": "ended", "reason": "unpaired"}
             go_on.set()
             await mine.closed()
             assert (await theirs.get("GET", "/api/app/me"))[0] == 200
@@ -321,7 +336,9 @@ def test_switching_off_says_so_and_leaves_no_connection(home: Household) -> None
     async def test() -> None:
         async with reachable(home) as there, opened(home, token) as mine:
             address = f"ws://127.0.0.1:{there.port}"
-            await there.client.put("/api/control/relay", json={"address": address, "enabled": False})
+            await there.client.put(
+                "/api/control/relay", json={"shown": address, "address": address, "enabled": False}
+            )
             assert await mine.hear() == {"type": "ended", "reason": "stopped"}
             await mine.closed()
             await until(lambda: not there.relay._cores)
@@ -333,18 +350,34 @@ def test_a_session_ends_in_time_after_its_last_answer(
     home: Household, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, token = home.phone()
-    monkeypatch.setattr(channels.PhoneChannel.__init__, "__kwdefaults__", {"seconds": 1})
+    time_up, late = asyncio.Event(), asyncio.Event()
+    waits: list[float] = []
+
+    async def first(one: asyncio.Future[Any], other: asyncio.Future[Any], seconds: float) -> None:
+        """The clock of the test: only the session's own time runs out, and only when it is told to."""
+        waits.append(seconds)
+        if len(waits) == 1:
+            up = asyncio.create_task(time_up.wait())
+            await asyncio.wait({one, other, up}, return_when=asyncio.FIRST_COMPLETED)
+            up.cancel()
+            return
+        late.set()
+        await asyncio.wait({one, other}, return_when=asyncio.FIRST_COMPLETED)
+
+    monkeypatch.setattr(channels, "_first", first)
 
     async def test() -> None:
         chat, asked, go_on = slow_chat(home)
         async with reachable(home, chat=chat), opened(home, token) as mine:
             number = await mine.ask("POST", "/api/app/chat", {"text": "Hallo"})
             await asked.wait()
-            await asyncio.sleep(1.2)
+            time_up.set()
+            await late.wait()
             go_on.set()
             answer = await mine.hear()
             assert (answer["type"], answer["to"], answer["status"]) == ("answer", number, 200)
             assert await mine.hear() == {"type": "ended", "reason": "expired"}
+        assert 590 < waits[0] <= 600 and waits[1] == 120
 
     run(test)
 
@@ -406,6 +439,157 @@ def test_a_large_answer_arrives_whole(home: Household) -> None:
     run(test)
 
 
+# A relay that takes the answers slowly ----------------------------------------------------------------
+
+
+class Line:
+    """The core's end of a channel by hand. The relay takes what is sent only while there is room."""
+
+    def __init__(self) -> None:
+        self.inbox: asyncio.Queue[bytes] = asyncio.Queue()
+        self.pieces: list[bytes] = []
+        self.room = asyncio.Event()
+        self.room.set()
+        self.aborted = False
+        self.transport = SimpleNamespace(abort=self._abort)
+
+    def _abort(self) -> None:
+        self.aborted = True
+
+    async def recv(self) -> bytes:
+        return await self.inbox.get()
+
+    async def send(self, piece: bytes) -> None:
+        self.pieces.append(piece)  # The library writes at once and then waits for room.
+        await self.room.wait()
+
+    async def frame(self) -> bytes:
+        """The next whole frame."""
+        whole = b""
+        while True:
+            await until(lambda: self.pieces)
+            piece = self.pieces.pop(0)
+            whole += piece[1:]
+            if piece[:1] == b"\x01":
+                return whole
+
+
+@contextlib.asynccontextmanager
+async def by_hand(
+    household: Household, token: str, size: int
+) -> AsyncIterator[tuple[Line, SyntheticPhone, channels.PhoneChannel, asyncio.Task[None], list[str]]]:
+    """An open session over such a line. Every request is answered at once with so many bytes."""
+    asked: list[str] = []
+
+    async def answer(scope: Any, _receive: Any, send: Any) -> None:
+        asked.append(scope["path"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"x" * size})
+
+    household.give_identity()
+    assert household.store.path is not None
+    line, phone = Line(), SyntheticPhone(household.fingerprint)
+    gate = Gate(household.store, answer)
+    channel = channels.PhoneChannel(line, gate, identity.load(household.store.path), set())  # type: ignore[arg-type]
+    serving = asyncio.create_task(channel.run())
+    line.inbox.put_nowait(phone.hello)
+    phone.accept(await line.frame())
+    book = RelayBook(household.store)
+    book.save("wss://relay.example.org", True, shown="")
+    found = book.access(token_hash(token))
+    assert found is not None
+    line.inbox.put_nowait(phone.open(token, found.access))
+    assert phone.read(await line.frame()) == {"type": "opened"}
+    try:
+        yield line, phone, channel, serving, asked
+    finally:
+        serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
+
+
+async def settled() -> None:
+    """Everything that can go on without the test has done so."""
+    for _ in range(300):
+        await asyncio.sleep(0)
+
+
+def test_an_answer_keeps_its_place_until_the_relay_has_taken_it(home: Household) -> None:
+    _, token = home.phone()
+
+    async def test() -> None:
+        async with by_hand(home, token, 200_000) as (line, phone, _channel, _serving, asked):
+            line.room.clear()
+            for _ in range(12):
+                line.inbox.put_nowait(phone.request("GET", "/api/app/me"))
+            await settled()
+            assert len(asked) == 4, "No more answers than places wait in memory"
+            line.room.set()
+            answers = [phone.read(await line.frame()) for _ in range(12)]
+            assert sorted(answer["to"] for answer in answers) == list(range(1, 13))
+
+    run(test)
+
+
+@pytest.mark.parametrize("size", [10, 200_000])
+def test_a_relay_that_takes_nothing_ends_the_session(
+    home: Household, monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    _, token = home.phone()
+
+    async def test() -> None:
+        async with by_hand(home, token, size) as (line, phone, _channel, serving, _asked):
+            monkeypatch.setattr(channels, "_SEND_SECONDS", 0.01, raising=False)
+            monkeypatch.setattr(channels, "_LAST_SECONDS", 0.01)
+            line.room.clear()
+            line.inbox.put_nowait(phone.request("GET", "/api/app/me"))
+            await asyncio.wait_for(serving, 5)
+            assert line.aborted
+
+    run(test)
+
+
+@pytest.mark.parametrize("noticed", [True, False])
+def test_no_further_piece_of_an_answer_follows_the_end_of_a_pairing(home: Household, noticed: bool) -> None:
+    paired, token = home.phone()
+
+    async def test() -> None:
+        async with by_hand(home, token, 200_000) as (line, phone, channel, serving, _asked):
+            line.room.clear()
+            line.inbox.put_nowait(phone.request("GET", "/api/app/me"))
+            await settled()
+            assert [piece[:1] for piece in line.pieces] == [b"\x00"]
+            home.store.remove_phone(paired.id)
+            if noticed:  # Then the session does not wait for the relay either.
+                channel.look()
+                await settled()
+                assert serving.done()
+            line.room.set()
+            await asyncio.wait_for(serving, 5)
+            await settled()
+            assert len(line.pieces) == 1 and line.aborted
+
+    run(test)
+
+
+def test_an_answer_that_is_already_out_is_followed_by_the_last_word(home: Household) -> None:
+    paired, token = home.phone()
+
+    async def test() -> None:
+        async with by_hand(home, token, 10) as (line, phone, channel, serving, _asked):
+            line.room.clear()
+            line.inbox.put_nowait(phone.request("GET", "/api/app/me"))
+            await settled()
+            home.store.remove_phone(paired.id)
+            channel.look()
+            line.room.set()
+            await asyncio.wait_for(serving, 5)
+            assert phone.read(await line.frame())["type"] == "answer"
+            assert phone.read(await line.frame()) == {"type": "ended", "reason": "unpaired"}
+            assert not line.pieces and not line.aborted
+
+    run(test)
+
+
 # One phone and the others ----------------------------------------------------------------------------
 
 
@@ -434,8 +618,7 @@ def test_a_phone_that_asks_for_too_much_waits_and_nobody_else_does(home: Househo
                 for _ in range(6):
                     await connection.ask("POST", "/api/app/chat", {"text": "Hallo"})
             await until(lambda: count == 4)
-            async with asyncio.timeout(3):
-                assert (await other.get("GET", "/api/app/me"))[0] == 200
+            assert (await other.get("GET", "/api/app/me"))[0] == 200, "While the greedy one still waits"
             assert count == 4
             go_on.set()
             for connection in (first, second):

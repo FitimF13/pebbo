@@ -140,8 +140,8 @@ def test_a_protected_session_passes_through_unchanged() -> None:
             session = CoreSession(identity, await said(channel))
             await channel.send(b"\x01" + session.offer)
             known.accept(await said(phone))
-            await phone.send(known.open("synthetic-token"))
-            assert session.receive(await said(channel)) == Opened("synthetic-token")
+            await phone.send(known.open("synthetic-token", "a" * 43))
+            assert session.receive(await said(channel)) == Opened("synthetic-token", "a" * 43)
             await channel.send(b"\x01" + session.opened())
             assert known.read(await said(phone)) == {"type": "opened"}
 

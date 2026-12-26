@@ -21,7 +21,7 @@ In the control centre under "Devices", "Pebbo away from home":
 3. **Give the operator the line** that the control centre shows, `route:hash`. It admits this Pebbo and lets nobody sign in.
 4. **Switch it on.** The state says whether the connection stands, and if not, why.
 
-While it is off, the core makes no connection and no attempt, and the network guard does not let the host through. While it is on, the core connects to this one host only: with the usual check of the certificate, with no proxy and no redirect. Another address gets a new route and a new key, so two operators cannot tell that they serve the same Pebbo. The key is stored encrypted like every credential. A [restored backup](backup.md) has no relay, because two instances with one key would push each other out.
+While it is off, the core makes no connection and no attempt, and the network guard does not let the host through. While it is on, the core connects to this one host only: with the usual check of the certificate, with no proxy and no redirect. Another address gets a new route, a new key and new accesses, so none of them works at two relays. Two operators who compare what they see can still tell that they serve the same Pebbo: the [anchor certificate](#what-the-relay-still-sees) is the same at every relay. A change holds only for the relay the control centre showed: if another window changed it meanwhile, nothing happens and the owner looks again. When a relay is switched off, replaced or removed, the core first lets no new phone in, then ends the sessions and its own connection, and then closes the host in the network guard. The key is stored encrypted like every credential. A [restored backup](backup.md) has no relay, because two instances with one key would push each other out.
 
 **If the identity is damaged,** phones cannot use the relay, and at home everything goes on. The identity is in no backup. To start anew, the owner stops Pebbo, moves the folder `identity` out of the data directory, starts Pebbo and creates a new one. Every phone is then paired again.
 
@@ -33,7 +33,7 @@ While it is off, the core makes no connection and no attempt, and the network gu
 
 ## The way to the core
 
-1. At home the phone gets its `RelayAccess` from the core with `GET /api/app/relay`, or `null` while the owner has no relay switched on: the relay's address, a random name for the instance (`route`) and a random key of its own (`access`). The core never gives it out over the relay. The access admits the phone at the relay and opens nothing in Pebbo. It belongs to this pairing and this relay, so the phone asks again whenever it is at home.
+1. At home the phone gets its `RelayAccess` from the core with `GET /api/app/relay`, or `null` while the owner has no relay switched on: the relay's address, a random name for the instance (`route`) and a random key of its own (`access`). The core never gives it out over the relay. The access admits the phone at the relay and opens nothing in Pebbo by itself. It belongs to this pairing and this relay, so the phone asks again whenever it is at home.
 2. Away from home the phone opens a WebSocket to `<address>/v1/phone`. The address begins with `wss://`. `ws://` is allowed only for this computer itself, for tests. The certificate is checked as usual, and no redirect is followed.
 3. Its first frame is text: `{"v":1,"route":"…","access":"…"}`. Both values stay out of the address and the headers, which servers often log.
 4. The relay fetches the core and answers with the text frame `{"v":1,"ready":true}`, or closes the connection. From here on every frame is binary and passes unchanged.
@@ -86,8 +86,8 @@ The plaintext is JSON in UTF-8, filled up with spaces to a multiple of 256 bytes
 
 | From | Message | Content |
 | --- | --- | --- |
-| Phone, always first | `open` | `token`, and a `secret` of 32 random bytes as base64url that is new for this session |
-| Core | `opened` | The token is valid |
+| Phone, always first | `open` | `token`, the `access` that belongs to it, and a `secret` of 32 random bytes as base64url that is new for this session |
+| Core | `opened` | The token is valid and the access belongs to it |
 | Phone | `request` | `method`, `path` below `/api/app/`, `body` as JSON text or `null` |
 | Core | `answer` | `to`, the number of the phone's message that asked, `status` and `body`. Answers may come in another order than their requests |
 | Core | `ended` | `reason`: `unpaired`, `expired` or `stopped`. Nothing follows |
@@ -102,11 +102,12 @@ A phone may do away from home what it may do at home, with its own token and as 
 
 - **Only the phone API.** The path is `/api/app/` and then parts of letters, digits, `-` and `_`, without a query. Anything that could be read in two ways (`..`, `//`, `%`, a backslash) does not match and gets status 403, as do `/api/app/pair` and `/api/app/relay`: pairing and the way to the relay exist only at home. Behind this check stands an application that has the phone API and no other route, so the control centre is not only refused, it is not there.
 - **The token counts again each time.** It is checked before the session is opened, right before a request is carried out, and once more right before every answer.
-- **The end of a pairing is the end of the session.** If the phone or its person is removed, the phone gets `ended` with `unpaired` at once, also in the middle of a request. The answer to that request is not sent. What the request itself may still do follows its own checks, as at home: the chat, for example, uses no tool any more. Only then does the core take the phone from the relay's list.
+- **Token and access belong together.** The core works out the access of this token itself and compares it with the one in `open`. What the relay says about who came does not count. If the token is valid and the access is another phone's, the core closes the connection without a word, because no pairing has ended.
+- **The end of a pairing is the end of the session.** If the phone or its person is removed, the phone gets `ended` with `unpaired` at once, also in the middle of a request. The answer to that request is not sent. If a part of an answer is already on its way, no further part follows. The phone could then read nothing that comes after it, so the core closes the connection without a word, and the phone hears `unpaired` or finds no way in when it connects again. What the request itself may still do follows its own checks, as at home: the chat, for example, uses no tool any more. Only then does the core take the phone from the relay's list.
 - **It counts as "away".** A request over the relay says that the phone is not at home (see [delivery](delivery.md#the-relays-part)). It is never a sign that someone is near.
-- **At most 4 requests of one phone at the same time,** over all its connections. More wait, and only that phone notices.
+- **At most 4 requests of one phone at the same time,** over all its connections. A request keeps its place until the relay has taken the whole answer. More wait, and only that phone notices. If the relay does not take a frame within 30 seconds, the session ends.
 
-An answer that does not fit into a frame becomes status 500, and the session goes on. If the owner switches the relay off or Pebbo stops, the phone gets `ended` with `stopped`.
+An answer that does not fit into a frame becomes status 500, and the session goes on. If the owner switches the relay off or Pebbo stops, the phone gets `ended` with `stopped`, or only a closed connection if a part of an answer was on its way.
 
 ### Rules for the phone
 
@@ -179,10 +180,12 @@ For whoever has a small server with a public name and wants to run the relay on 
 1. **Get the program.** Clone this repository on the server at the same version as the Pebbo that will use it. The relay needs Python 3.12 and three packages with what they need themselves, in the versions of `core/uv.lock`. In `core/`, as a user without other rights:
 
    ```sh
-   PYTHONPATH=src uv run --no-project --python 3.12 --with starlette==1.10.0 --with uvicorn==0.54.0 --with websockets==17.4 python -m pebbo.relay
+   uv venv --python 3.12 /opt/pebbo-relay
+   uv pip install --python /opt/pebbo-relay starlette==1.10.0 uvicorn==0.54.0 websockets==17.4
+   PYTHONPATH=src /opt/pebbo-relay/bin/python -m pebbo.relay
    ```
 
-   The first start loads the packages from the Python package index. After that the relay itself connects to nobody.
+   The second line loads the packages from the Python package index, once. The relay itself connects to nobody, also not when it starts.
 2. **Admit each Pebbo.** Its owner gives you the line from the control centre. Put all lines into `PEBBO_RELAY_INSTANCES`, separated by spaces. The relay reads them when it starts, so restart it after a change. Connected phones are cut off for a moment, and every core comes back by itself.
 3. **Put TLS in front, one of two ways.** Without it the relay answers on this computer only. The certificate must be one that computers and phones trust anyway, for the name in the address. Pebbo accepts no other.
    - **A web server such as nginx** that already has the certificate. The relay stays on `127.0.0.1`, and `PEBBO_RELAY_PROXY=127.0.0.1` lets it believe the address the web server names. The web server must set `X-Forwarded-For` itself and not pass on what a client sent.
@@ -223,13 +226,10 @@ User=pebbo-relay
 WorkingDirectory=/opt/pebbo/core
 Environment=PYTHONPATH=src
 EnvironmentFile=/etc/pebbo/relay.env
-ExecStart=/usr/local/bin/uv run --no-project --python 3.12 --with starlette==1.10.0 --with uvicorn==0.54.0 --with websockets==17.4 python -m pebbo.relay
+ExecStart=/opt/pebbo-relay/bin/python -m pebbo.relay
 Restart=always
 NoNewPrivileges=true
 ProtectSystem=strict
-CacheDirectory=pebbo-relay
-Environment=UV_CACHE_DIR=/var/cache/pebbo-relay
-Environment=HOME=/var/cache/pebbo-relay
 
 [Install]
 WantedBy=multi-user.target
@@ -240,15 +240,15 @@ WantedBy=multi-user.target
 ## What the relay still sees
 
 - Which route and which phone's access are connected, from which network address, when, and how many frames of which size. The spaces hide small differences only.
-- The anchor certificate and the public keys. The certificate has a random name that says nothing about the instance, but it is the same in every session.
+- The anchor certificate and the public keys. The certificate has a random name that says nothing about the instance, but it is the same in every session and at every relay. By it operators who compare notes recognise the same Pebbo.
 - It can refuse service at any time. At home nothing depends on it.
 
 ## Tests
 
 - `core/tests/test_relay_session.py`: the fixed examples, and sessions between two made-up instances and made-up phones in which the relay changes, repeats, swaps, drops and makes up frames. No network is involved.
 - `core/tests/test_relay_service.py`: the relay served on this computer's loopback address, with two made-up instances, made-up phones and strangers: a whole session through it, who may come, the end of a phone's access, wrong first frames, limits, and that nobody takes a place from another.
-- `core/tests/test_relay_link.py`: a whole core and a relay on the loopback address: the switch, the open host, which phones are named, coming back after an interruption, and the button for the identity.
-- `core/tests/test_relay_channel.py`: made-up phones that use whole cores over a relay on the loopback address: the phone API, what may not pass, presence, the end of a pairing in the middle of a request, the end of a session, a greedy phone next to another one, and two instances at one relay.
+- `core/tests/test_relay_link.py`: a whole core and a relay on the loopback address: the switch, a change that nobody saw, the open host, who comes while it ends, which phones are named, coming back after an interruption, and the button for the identity.
+- `core/tests/test_relay_channel.py`: made-up phones that use whole cores over a relay on the loopback address: the phone API, what may not pass, presence, the end of a pairing in the middle of a request and of an answer, a relay that takes answers slowly, the token of one phone with the access of another, the end of a session, a greedy phone next to another one, and two instances at one relay.
 - `core/tests/test_relay_tls.py`: `python -m pebbo.relay` as a program of its own with a made-up certificate: a session over TLS, and that the core refuses a certificate nobody vouches for and one for another address.
 - `packages/contracts/src/relay.test.ts`: the same examples against the bytes of `relay.ts`. They are opened there a second time, step by step as in RFC 9180 with Web Crypto, so the examples do not rest on one library alone.
 

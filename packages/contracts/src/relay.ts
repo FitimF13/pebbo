@@ -79,6 +79,8 @@ export interface RelayOpen {
   secret: string;
   /** The phone's token, as in `Authorization: Bearer` at home. */
   token: string;
+  /** The access of `RelayAccess` that belongs to this token. The relay sees it too, so it proves nothing alone. */
+  access: string;
 }
 
 export interface RelayRequest {
@@ -174,6 +176,7 @@ export interface RelayOffer {
 
 /** Split the core's offer. Nothing in it is checked yet, see docs/relay.md for the order of checks. */
 export function readRelayOffer(frame: Uint8Array): RelayOffer | undefined {
+  if (frame.length > RELAY_LIMITS.core_frame_bytes) return undefined;
   if (frame.length <= OFFER_HEAD || frame[0] !== RELAY_VERSION || frame[1] !== OFFER) return undefined;
   const validSeconds = (frame[2] ?? 0) * 256 + (frame[3] ?? 0);
   if (validSeconds < 1 || validSeconds > RELAY_LIMITS.session_seconds) return undefined;

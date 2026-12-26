@@ -33,7 +33,7 @@ export function Relay() {
             <Identity identity={relay.identity} run={resource.run} />
             {relay.address ? (
               <ul className="entries" aria-label={t.relay.list}>
-                <RelayEntry relay={relay} run={resource.run} />
+                <RelayEntry key={relay.address} relay={relay} run={resource.run} />
               </ul>
             ) : (
               <>
@@ -42,7 +42,7 @@ export function Relay() {
                   title={t.relay.addTitle}
                   submit={t.common.add}
                   ready={address.trim() !== ''}
-                  onSubmit={() => resource.run(() => relayApi.save(address.trim(), false), t.relay.added)}
+                  onSubmit={() => resource.run(() => relayApi.save('', address.trim(), false), t.relay.added)}
                   onDone={() => setAddress('')}
                 >
                   <Field label={t.relay.address} grow>
@@ -113,13 +113,13 @@ function RelayEntry({ relay, run }: { relay: RelayStatus; run: Run }) {
             checked={enabled}
             // It can always be switched off. Without an identity no phone could check whom it talks to.
             disabled={!enabled && relay.identity !== 'ready'}
-            onChange={(next) => void run(() => relayApi.save(address, next), next ? t.relay.turnedOn : t.relay.turnedOff)}
+            onChange={(next) => void run(() => relayApi.save(address, address, next), next ? t.relay.turnedOn : t.relay.turnedOff)}
           />
           <RemoveButton
             label={t.common.remove}
             item={address}
             question={t.relay.removeQuestion(address)}
-            onRemove={() => run(() => relayApi.save('', false), t.common.removed)}
+            onRemove={() => run(() => relayApi.save(address, '', false), t.common.removed)}
           />
         </>
       }

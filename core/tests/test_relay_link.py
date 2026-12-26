@@ -17,16 +17,20 @@ import httpx
 import pytest
 from clients import local_client
 from relay_home import Household, admit, relay_server, run, running, until
+from relay_phone import SyntheticPhone
+from websockets.asyncio.server import ServerConnection, serve
 
 from pebbo import identity, netguard, phones, vault
 from pebbo.app import create_app
 from pebbo.phones import token_hash
 from pebbo.remote import link as links
 from pebbo.remote import storage
+from pebbo.remote.channel import PhoneChannel
 from pebbo.remote.link import RelayLink
 from pebbo.remote.storage import RelayBook, relay_address
 
 RELAY = "wss://relay.example.org"
+OTHER = "wss://other.example.org"
 
 
 @pytest.fixture
@@ -45,7 +49,10 @@ def bearer(token: str) -> dict[str, str]:
 
 
 async def switch(client: httpx.AsyncClient, address: str, enabled: bool = True) -> Any:
-    return await client.put("/api/control/relay", json={"address": address, "enabled": enabled})
+    """Change the relay like someone who sees what is stored now."""
+    shown = (await client.get("/api/control/relay")).json()["address"]
+    change = {"shown": shown, "address": address, "enabled": enabled}
+    return await client.put("/api/control/relay", json=change)
 
 
 # The address -------------------------------------------------------------------------------------
@@ -97,23 +104,23 @@ def test_nothing_else_is_an_address(typed: str) -> None:
 def test_another_address_gets_another_route_and_key(home: Household) -> None:
     book = RelayBook(home.store)
     assert book.setting() is None
-    book.save(RELAY, False)
+    book.save(RELAY, False, shown="")
     first = book.setting()
     assert first is not None and not first.enabled
     assert re.fullmatch(r"[A-Za-z0-9_-]{22}:[0-9a-f]{64}", first.admission)
-    book.save(RELAY + "/", True)
+    book.save(RELAY + "/", True, shown=RELAY)
     same = book.setting()
     assert same is not None and same.enabled and (same.route, same.key) == (first.route, first.key)
-    book.save("wss://other.example.org", True)
+    book.save(OTHER, True, shown=RELAY)
     other = book.setting()
     assert other is not None and other.route != first.route and other.key != first.key
-    book.save("", False)
+    book.save("", False, shown=OTHER)
     assert book.setting() is None
 
 
 def test_the_key_is_stored_encrypted_and_never_shown(home: Household) -> None:
     book = RelayBook(home.store)
-    book.save(RELAY, True)
+    book.save(RELAY, True, shown="")
     setting = book.setting()
     assert setting is not None and len(setting.key) == 43 and setting.key not in repr(setting)
     assert home.store.path is not None
@@ -124,14 +131,52 @@ def test_the_key_is_stored_encrypted_and_never_shown(home: Household) -> None:
     assert setting.key not in shown and setting.admission in shown
 
 
+@pytest.mark.parametrize("address", [RELAY, ""])
+def test_a_change_holds_only_for_the_address_that_was_shown(home: Household, address: str) -> None:
+    home.give_identity()
+    client = local_client(create_app(store=home.store))
+    book = RelayBook(home.store)
+    for shown, new in (("", RELAY), (RELAY, OTHER)):
+        change = {"shown": shown, "address": new, "enabled": False}
+        assert client.put("/api/control/relay", json=change).status_code == 200
+    # Another window still shows the first address.
+    change = {"shown": RELAY, "address": address, "enabled": address != ""}
+    refused = client.put("/api/control/relay", json=change)
+    assert refused.status_code == 409 and "inzwischen" in refused.json()["detail"]
+    setting = book.setting()
+    assert setting is not None and (setting.address, setting.enabled) == (OTHER, False)
+
+
+def test_a_change_in_the_same_moment_does_not_switch_on_what_nobody_saw(
+    home: Household, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home.give_identity()
+    client = local_client(create_app(store=home.store))
+    book = RelayBook(home.store)
+    change = {"shown": "", "address": RELAY, "enabled": False}
+    assert client.put("/api/control/relay", json=change).status_code == 200
+    check = storage.relay_address
+
+    def meanwhile(address: str) -> str:
+        with book._lock, book._db:
+            book._db.execute("UPDATE relay SET address = ?", (OTHER,))
+        return check(address)
+
+    monkeypatch.setattr(storage, "relay_address", meanwhile)
+    change = {"shown": RELAY, "address": RELAY, "enabled": True}
+    assert client.put("/api/control/relay", json=change).status_code == 409
+    setting = book.setting()
+    assert setting is not None and (setting.address, setting.enabled) == (OTHER, False)
+
+
 def test_what_admits_a_phone_belongs_to_its_pairing_and_to_this_relay(home: Household) -> None:
     book = RelayBook(home.store)
     _, one = home.phone()
     _, two = home.phone()
     assert book.access(token_hash(one)) is None
-    book.save(RELAY, False)
+    book.save(RELAY, False, shown="")
     assert book.access(token_hash(one)) is None, "Not while it is off"
-    book.save(RELAY, True)
+    book.save(RELAY, True, shown=RELAY)
     first, second = book.access(token_hash(one)), book.access(token_hash(two))
     assert first is not None and second is not None and first.access != second.access
     assert re.fullmatch(r"[A-Za-z0-9_-]{43}", first.access) and first.access not in repr(first)
@@ -141,14 +186,14 @@ def test_what_admits_a_phone_belongs_to_its_pairing_and_to_this_relay(home: Hous
     assert book.phones(setting) == sorted(
         hashlib.sha256(each.access.encode()).hexdigest() for each in (first, second)
     )
-    book.save("wss://other.example.org", True)
+    book.save(OTHER, True, shown=RELAY)
     moved = book.access(token_hash(one))
     assert moved is not None and moved.access != first.access
 
 
 def test_a_phone_that_never_used_its_token_is_not_named(home: Household) -> None:
     book = RelayBook(home.store)
-    book.save(RELAY, True)
+    book.save(RELAY, True, shown="")
     setting = book.setting()
     assert setting is not None
     home.store.create_phone_pairing(home.owner.id, "code", 9e12)
@@ -173,7 +218,7 @@ def test_the_button_creates_a_missing_identity_and_the_qr_code_shows_it(home: Ho
         "admission": "",
         "identity": "missing",
     }
-    refused = client.put("/api/control/relay", json={"address": RELAY, "enabled": True})
+    refused = client.put("/api/control/relay", json={"shown": "", "address": RELAY, "enabled": True})
     assert refused.status_code == 409 and "Identität" in refused.json()["detail"]
     assert client.get("/api/control/relay").json()["address"] == ""
 
@@ -329,6 +374,71 @@ def test_it_comes_back_after_the_relay_was_away_and_after_a_restart(home: Househ
             async with running(create_app(store=home.store)):
                 await until(lambda: relay._cores)
             await until(lambda: not relay._cores)
+
+    run(test)
+
+
+@pytest.mark.parametrize("how", ["off", "elsewhere", "stop"])
+def test_whoever_comes_while_it_ends_is_not_let_in(
+    home: Household, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    home.give_identity()
+    _, token = home.phone()
+    came = 0
+
+    async def test() -> None:
+        controls: list[ServerConnection] = []
+        opened = asyncio.Event()
+        link = RelayLink(home.store)
+        link.serve(lambda *_args: asyncio.sleep(0))
+
+        async def relay(socket: ServerConnection) -> None:
+            """A stand-in that has one phone at first and more of them once the core wants to end."""
+            nonlocal came
+            await socket.recv()
+            await socket.send('{"v":1,"ready":true}')
+            assert socket.request is not None
+            if socket.request.path == "/v1/core":
+                controls.append(socket)
+                await socket.send('{"open":"first"}')
+            else:
+                came += 1
+                phone = SyntheticPhone(home.fingerprint)
+                await socket.send(phone.hello)
+                phone.accept((await socket.recv(decode=False))[1:])
+                found = link.book.access(token_hash(token))
+                assert found is not None
+                await socket.send(phone.open(token, found.access))
+                assert phone.read((await socket.recv(decode=False))[1:]) == {"type": "opened"}
+                opened.set()
+            await socket.wait_closed()
+
+        async def dawdle(*_args: Any) -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                for _ in range(3):
+                    await controls[0].send('{"open":"later"}')
+                await (await controls[0].ping())
+                await asyncio.sleep(0.1)
+
+        monkeypatch.setattr(PhoneChannel, "_last_word", dawdle)
+        monkeypatch.setattr(links, "_LAST_WORD_SECONDS", 0.05)
+        async with serve(relay, "127.0.0.1", 0) as server:
+            address = f"ws://127.0.0.1:{next(iter(server.sockets)).getsockname()[1]}"
+            link.book.save(address, True, shown="")
+            await link.start()
+            await opened.wait()
+            if how == "stop":
+                await link.stop()
+            else:
+                new = address if how == "off" else "ws://127.0.0.1:1"
+                link.book.save(new, how == "elsewhere", shown=address)
+                await link.apply()
+            assert not link._channels
+            await asyncio.sleep(0.1)
+            assert came == 1 and not link._channels
+            await link.stop()
 
     run(test)
 

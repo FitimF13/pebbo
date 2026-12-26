@@ -123,6 +123,13 @@ describe('the known session', () => {
   test.each(known.refused_offers)('refuses an offer: $why', async ({ offer }) => {
     expect(await accepted(bytes(offer))).toBeUndefined();
   });
+
+  test('refuses an offer that is larger than a frame of the core may be', () => {
+    const offer = bytes(session.offer);
+    const filled = (length: number) => cat(offer, new Uint8Array(length - offer.length));
+    expect(readRelayOffer(filled(RELAY_LIMITS.core_frame_bytes))).toBeDefined();
+    expect(readRelayOffer(filled(RELAY_LIMITS.core_frame_bytes + 1))).toBeUndefined();
+  });
 });
 
 describe('messages', () => {

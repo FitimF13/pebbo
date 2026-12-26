@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from pebbo import identity
 from pebbo.remote.link import RelayLink, State
+from pebbo.remote.storage import RelayChanged
 from pebbo.store import Store
 from pebbo.vault import NOT_STORED, VaultError
 
@@ -19,6 +20,8 @@ NOT_CREATED = "Die Identität konnte nicht angelegt werden. Versuche es noch ein
 LEFT_BEHIND = (
     "Die Identität ist angelegt, aber nicht alles wurde aufgeräumt. Prüfe sie, bevor du ein Handy koppelst."
 )
+
+CHANGED = "Das Relay wurde inzwischen geändert. Sieh es dir noch einmal an."
 
 # "unusable": its directory or the database is not as it has to be, so nobody looked at it.
 IdentityState = Literal["ready", "missing", "damaged", "unusable"]
@@ -35,6 +38,8 @@ class RelayOut(BaseModel):
 
 
 class RelayIn(BaseModel):
+    # The address the owner sees while changing it, empty for none.
+    shown: str = Field(max_length=300)
     address: str = Field(max_length=300)
     enabled: bool
 
@@ -94,9 +99,11 @@ def relay_control_router(store: Store, link: RelayLink) -> APIRouter:
         if body.enabled and await asyncio.to_thread(identity_state, store) != "ready":
             raise HTTPException(409, NO_IDENTITY)
         try:
-            await asyncio.to_thread(link.book.save, body.address, body.enabled)
+            await asyncio.to_thread(link.book.save, body.address, body.enabled, shown=body.shown)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
+        except RelayChanged as error:
+            raise HTTPException(409, CHANGED) from error
         except VaultError as error:
             raise HTTPException(409, NOT_STORED) from error
         await link.apply()

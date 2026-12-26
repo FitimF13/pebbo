@@ -247,6 +247,10 @@ const KNOWN = new Map<string, Translation>([
     'The address is only wss:// and the name of the server, for example wss://relay.example.org.',
   ),
   same('Gib zuerst die Adresse des Relays ein.', 'Enter the address of the relay first.'),
+  same(
+    'Das Relay wurde inzwischen geändert. Sieh es dir noch einmal an.',
+    'The relay was changed in the meantime. Have another look at it.',
+  ),
   // Two instances
   same('Diese Instanz ist nicht verbunden.', 'This instance is not connected.'),
   same('Dieser Code ist ungültig oder abgelaufen.', 'This code is invalid or has expired.'),

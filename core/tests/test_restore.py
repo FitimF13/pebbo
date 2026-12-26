@@ -1010,7 +1010,7 @@ def test_a_copy_never_takes_the_place_of_its_original_at_the_relay(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli
 ) -> None:
     store = Store(database)
-    RelayBook(store).save("wss://relay.example.org", True)
+    RelayBook(store).save("wss://relay.example.org", True, shown="")
     store.close()
     assert cli("create", target, "--data-dir", data_dir)[0] == 0
     code, said = cli("restore", target, "--into", into)[:2]

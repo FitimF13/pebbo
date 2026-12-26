@@ -1,8 +1,9 @@
 """The relay the owner chose, this instance's place there, and what admits each phone.
 
 There is at most one relay. Its ``route`` and ``key`` are made up here for one address and never used
-at another, so two operators cannot tell that they serve the same instance. The key is encrypted like
-every credential (``pebbo.vault``).
+at another, so neither works at two relays. Operators who compare what passes through can still tell
+that they serve the same instance, by its anchor certificate (docs/relay.md). The key is encrypted
+like every credential (``pebbo.vault``).
 
 What admits a phone is not stored. It follows from the key and from the hash of the phone's token, so
 it ends with the pairing and with the place at the relay, and nobody has to remember to remove it.
@@ -16,6 +17,7 @@ import hmac
 import ipaddress
 import re
 import secrets
+import sqlite3
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -71,6 +73,10 @@ class PhoneAccess:
     access: str = field(repr=False)
 
 
+class RelayChanged(Exception):
+    """Another relay is stored than the one the change was meant for."""
+
+
 def relay_address(address: str) -> str:
     """The address of a relay as it is stored: scheme, host and a port if it is not the usual one.
 
@@ -112,36 +118,41 @@ class RelayBook:
     def setting(self) -> RelaySetting | None:
         with self._lock:
             row = self._db.execute("SELECT * FROM relay").fetchone()
+        return self._read(row)
+
+    def _read(self, row: sqlite3.Row | None) -> RelaySetting | None:
         if row is None:
             return None
         return RelaySetting(
             row["address"], row["route"], bool(row["enabled"]), self._vault.read(row["key"])[0]
         )
 
-    def save(self, address: str, enabled: bool) -> None:
+    def save(self, address: str, enabled: bool, *, shown: str) -> None:
         """Store the relay. Another address gets a new route and a new key. An empty one removes it.
+
+        ``shown`` is the address the owner saw when deciding this, empty for none.
 
         Raises:
             ValueError: The address is not one, or is missing. For the owner to read.
+            RelayChanged: By now another one is stored. Nothing is changed.
             VaultError: The key cannot be stored safely.
         """
-        if not address.strip():
-            if enabled:
-                raise ValueError(NO_ADDRESS)
-            with self._lock, self._db:
+        address = relay_address(address) if address.strip() else ""
+        if enabled and not address:
+            raise ValueError(NO_ADDRESS)
+        with self._vault.writing() as seal:  # Nobody else writes between the look and the change.
+            present = self._read(self._db.execute("SELECT * FROM relay").fetchone())
+            if (present.address if present else "") != shown:
+                raise RelayChanged
+            if not address:
                 self._db.execute("DELETE FROM relay")
-            return
-        address = relay_address(address)
-        present = self.setting()
-        if present is not None and present.address == address and present.key:
-            with self._lock, self._db:
+            elif present is not None and present.address == address and present.key:
                 self._db.execute("UPDATE relay SET enabled = ?", (int(enabled),))
-            return
-        with self._vault.writing() as seal:
-            self._db.execute(
-                "INSERT OR REPLACE INTO relay (id, address, route, key, enabled) VALUES (1, ?, ?, ?, ?)",
-                (address, secrets.token_urlsafe(16), seal(secrets.token_urlsafe(32)), int(enabled)),
-            )
+            else:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO relay (id, address, route, key, enabled) VALUES (1, ?, ?, ?, ?)",
+                    (address, secrets.token_urlsafe(16), seal(secrets.token_urlsafe(32)), int(enabled)),
+                )
 
     def phones(self, setting: RelaySetting) -> list[str]:
         """Which phones the relay may let through: the SHA-256 of what admits each.
