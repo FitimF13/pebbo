@@ -227,9 +227,9 @@ _SAYING = _SAID | frozenset(
 _GOES_ON = re.compile(
     r"(?:(?:bitte|please|und|and|dann|then) )*(?:sage?|wünsche?|say|tell|wish)"
     r"(?: (?:to|the|my|de[mnr]|meine[mnr]?|unsere[mnr]?))* \w+"
-    r"|(?:eine |a )?(?:neue|new) (?:routine|szene|scene)"
+    r"|(?:(?:erstelle?|mach|create|make|add) )?(?:eine |a )?(?:neue|new) (?:routine|szene|scene)"
 )
-_MOST_ADDRESSED = 5  # "Sag mir jeden Abend um zehn gute Nacht"
+_MOST_ADDRESSED = 6  # "Sag mir jeden Abend um zehn Uhr gute Nacht"
 _I = frozenset({"ich", "wir", "mich", "i", "we", "me"})
 _TO_PEBBO = frozenset({"mir", "uns", "us", "dir", "euch", "you"})
 # After these words the sentence says something else, and the goodbye after it is the person's own.
@@ -238,7 +238,7 @@ _NOBODY_ELSE = frozenset(
     | {"ist", "sind", "hat", "is", "are", "has", "dass", "that", "liste", "einkaufsliste", "list"}
 )
 _CONDITIONS = frozenset(
-    {"jeden", "jede", "jedes", "täglich", "immer", "every", "daily", "always"}
+    {"jeden", "jede", "jedes", "täglich", "every", "daily"}
     | {"wenn", "falls", "sobald", "dass", "ob", "nachdem", "bevor"}
     | {"when", "whenever", "if", "that", "after", "before", "once"}
 )
@@ -276,6 +276,7 @@ _NAMED_AFTER = _ROUTINES | frozenset(
     }
     | {"story", "song", "music", "playlist", "kiss", "mode", "message", "announcement"}
 )
+_AND = frozenset({"und", "and"})
 _PLEASE = frozenset({"bitte", "please", "jetzt", "now"})
 _UNTIL_AN_HOUR = re.compile(r"\b(bis|until|till)(?: um)? \d{1,2}(?:[:.]\d{2})?(?: uhr)?\b(?! grad)")
 _THAT_WAS_ALL = re.compile(r"\b(?:das wars?(?: s)?(?: alles)?|that(?: s| is| was) all|für heute|for today)\b")
@@ -355,13 +356,15 @@ def _only_spoken_of(before: list[str], after: list[str]) -> bool:
 
     In doubt it is the person's own goodbye, as in "Ich sag dann mal tschüss" or "Sag tschüss".
     """
-    if not {"und", "and"}.isdisjoint(before[-1:] + after[:1]):
-        return False  # "Schreib Milch auf und tschüss", "Gute Nacht und Musik aus"
+    if before and before[-1] in _AND:
+        return False  # "Schreib Milch auf und tschüss"
     name = next((index for index, word in enumerate(after) if is_name(word)), len(after))
     after = [word for word in after[:name] if word not in _PLEASE]
     while before and before[-1] in _BETWEEN:
         before = before[:-1]
-    if (before and before[-1] in _NAMED_BEFORE) or not _NAMED_AFTER.isdisjoint(after[:2]):
+    if (before and before[-1] in _NAMED_BEFORE) or (
+        after and after[0] not in _AND and not _NAMED_AFTER.isdisjoint(after[:2])
+    ):
         return True
     reported = not _CONDITIONS.isdisjoint(before + after)
     said_at = next((i for i in reversed(range(len(before))) if before[i] in _SAYING), None)
