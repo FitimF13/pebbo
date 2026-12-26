@@ -27,7 +27,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 from fastapi import WebSocket
@@ -155,14 +155,16 @@ class BodySession:
             return None
         return data if self.alive() else None
 
-    async def send(self, data: str | bytes) -> bool:
-        """Send one message. ``False``: the body did not take it, and the session is over."""
+    async def send(self, data: str | bytes, *, allowed: Callable[[], bool] | None = None) -> bool:
+        """Send one message. A withdrawn packet is dropped without ending the session."""
 
         async def deliver() -> bool:
             # Asked here, with nothing in between, because the task may have had to wait.
             if not self.alive():
                 return False
             if isinstance(data, bytes):
+                if allowed is not None and not allowed():
+                    return False
                 await self.websocket.send_bytes(data)
             else:
                 await self.websocket.send_text(data)

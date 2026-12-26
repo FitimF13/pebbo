@@ -38,9 +38,12 @@ _MAY_GO_ON = re.compile(rf"(?:(?<![\d:])\d+\.|{_ABBREVIATION})$", re.IGNORECASE)
 # How the tools' confirmations of a deletion begin.
 APPOINTMENT_DELETED = "Termin gelöscht:"
 REMINDER_DELETED = "Erinnerung gelöscht:"
-# Each one counts for the turn it was made in, see ``allow_claims``. It begins a sentence, unlike the
+# A deletion or urgent priority counts for one turn, see ``allow_claims``. It begins a sentence, unlike the
 # task of a reminder that is read out: "Ich soll dich erinnern: Termin gelöscht: Anna anrufen."
-_DELETED = re.compile(rf"(?:^|[.!?]\s)(?:{APPOINTMENT_DELETED}|{REMINDER_DELETED})", re.IGNORECASE)
+_TURN_ONLY = re.compile(
+    rf"(?:^|[.!?]\s)(?:{APPOINTMENT_DELETED}|{REMINDER_DELETED}|(?:schon )?als dringend eingetragen)",
+    re.IGNORECASE,
+)
 
 # "abgesagt", "gelöscht" and the like are dropped if in doubt. "gestrichen", "entfernt" and "removed"
 # have everyday meanings, so they only count for what Pebbo says it did itself or for an entry.
@@ -191,6 +194,43 @@ def _states(text: str, match: re.Match[str]) -> bool:
     )
 
 
+# A real reminder can have ordinary priority. Only its own confirmation can
+# promise the exception to quiet hours, even after another successful action.
+_SAVED = (
+    r"(?:eingetragen|gespeichert|markiert|vorgemerkt|eingeplant|geplant|gesetzt|gestellt|gemacht|angelegt|"
+    r"erstellt|eingerichtet|notiert|hinzugefügt|aktiviert|aktiv|steht)"
+)
+_SAVED_EN = r"(?:set|scheduled|created|saved|added|made|recorded|planned|active|ready|in\s+place)"
+# What can be done is no claim: "Eine dringende Erinnerung kann auch nachts gesetzt werden."
+_THEN = rf"(?:(?!\b(?:kann|können|darf|dürfen|can|could|may)\b){_INSIDE}){{0,90}}?\b"
+_PRIORITY = re.compile(
+    r"\b(?:"
+    rf"(?:als\s+)?dringend\s+{_SAVED}"
+    rf"|dringende\s+erinnerung\b{_THEN}{_SAVED}"
+    r"|(?:ich\s+(?:setze?|stelle?|mache?|erstelle?|lege?|trage?|speichere?|notiere?|plane?)"
+    r"|(?:setze?|stelle?|mache?|erstelle?|lege?|trage?|speichere?|notiere?|plane?)\s+ich)\s+"
+    r"(?:\w+\s+){0,4}dringende\s+erinnerung"
+    r"|(?:ich\s+erinnere?|erinnere?\s+ich)\s+dich\s+(?:[\w:.]+\s+){0,6}?dringend"
+    r"|erinnerung\s+(?:(?:für|an|ans|um|am|zum|zur)\s+(?:[\w:.]+\s+){1,5}?)?(?:ist|wurde|hat)\s+"
+    r"(?:jetzt\s+|nun\s+)?(?:(?:als\s+)?dringend|(?:mit\s+)?vorrang)"
+    r"|(?:marked|saved|set|scheduled|flagged|recorded|added)\s+(?:[\w'’]+\s+){0,6}"
+    r"(?:(?:as|to)\s+urgent|urgent\s+reminder|reminder\s+urgent)"
+    r"|(?:marked|flagged)\s+(?:it\s+)?urgent"
+    rf"|urgent\s+reminder\b{_THEN}{_SAVED_EN}"
+    r"|i(?:['’](?:ll|m|ve)|\s+(?:will|am|have))?\s+(?:just\s+)?"
+    r"(?:creat|mak|made|add|schedul|sett|sav|plan)\w*\s+(?:\w+\s+){0,4}urgent\s+reminder"
+    r"|i(?:['’]ll|\s+will)\s+(?:urgently\s+remind\s+you|remind\s+you\s+(?:\w+\s+){0,6}?urgently)"
+    r"|reminder\s+(?:(?:for|about|to|at)\s+(?:[\w:.]+\s+){1,5}?)?(?:is|was)\s+(?:now\s+)?urgent"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _claims_priority(sentence: str) -> bool:
+    text = _LEFT_OUT.sub("", sentence)
+    return any(_states(text, match) for match in _matches(_PRIORITY, text))
+
+
 _CLAIMS = [
     # "Ich hab's mir gemerkt", "Habe ich notiert"
     r"\b(?:hab|habe|hab's|habs|hab ich|habe ich)\b.{0,30}?"
@@ -278,9 +318,8 @@ def sentences(answer: str, end: re.Pattern[str] = _SENTENCE_END) -> list[str]:
 
 
 def claims_action(sentence: str) -> bool:
-    """Whether a sentence claims that Pebbo remembered, forgot or planned something, or that an entry
-    is gone. The first may be true after an action that ran, the last is never the answer's to say."""
-    return bool(_CLAIM.search(sentence)) or claims_cancellation(sentence)
+    """Whether Pebbo claims an action, including a deletion or marking a reminder urgent."""
+    return bool(_CLAIM.search(sentence)) or claims_cancellation(sentence) or _claims_priority(sentence)
 
 
 def promises(answer: str) -> bool:
@@ -304,7 +343,7 @@ class HonestSpeech:
     is always the text as it is spoken, without the model's quotation marks, dashes and markup.
 
     Sentences the system speaks itself are registered with :meth:`allow` and pass. Among them, the
-    confirmation of a deletion is forgotten when the next answer begins (:meth:`allow_claims`).
+    confirmation of a deletion or urgent priority expires with the turn (:meth:`allow_claims`).
     """
 
     def __init__(self, remembered: int = 20) -> None:
@@ -316,13 +355,13 @@ class HonestSpeech:
     def allow_claims(self, allowed: bool) -> None:
         """Whether the next answer may confirm actions, because the system really carried them out.
 
-        A deletion is never among them: only the tool confirms it (:func:`claims_cancellation`).
+        Only the tool confirms a deletion or the priority of a reminder.
         Called before each answer, so a clause of an interrupted answer is forgotten too.
         """
-        # The confirmation of an earlier deletion cannot authorise a new turn. A reminder that is
+        # Confirming a deletion or priority cannot authorise a new turn. A reminder that is
         # still to be said stays, whatever its text is about.
         self._allowed = deque(
-            (s for s in self._allowed if not _DELETED.search(s)), maxlen=self._allowed.maxlen
+            (s for s in self._allowed if not _TURN_ONLY.search(s)), maxlen=self._allowed.maxlen
         )
         self._claims_allowed = allowed
         self._clause = ("", False)
@@ -363,7 +402,8 @@ class HonestSpeech:
 
     def _claims(self, text: str) -> bool:
         if claims_to_eat(text) or any(
-            claims_cancellation(part) for part in (text, *sentences(text, _FULL_STOP))
+            claims_cancellation(part) or _claims_priority(part)
+            for part in (text, *sentences(text, _FULL_STOP))
         ):
             return True
         # "Dein Geburtstag ist am 13. Gemerkt!" is two sentences after all.

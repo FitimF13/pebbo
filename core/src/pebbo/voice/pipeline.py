@@ -10,7 +10,7 @@ from loguru import logger
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
-from pipecat.frames.frames import Frame, TTSTextFrame
+from pipecat.frames.frames import Frame, OutputAudioRawFrame, TTSTextFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -24,12 +24,13 @@ from pipecat.services.pocket_tts.tts import PocketTTSService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
-from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
+from pipecat.transports.smallwebrtc.transport import SmallWebRTCOutputTransport, SmallWebRTCTransport
 from pipecat.turns.user_turn_strategies import StrategyMode, UserTurnStrategies, UserTurnStrategiesParams
 from pipecat.workers.runner import WorkerRunner
 
 from pebbo.config import VoiceConfig
 from pebbo.delivery import Allowed, Said, delivery_for
+from pebbo.delivery.book import SpeechPermit
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import SpeakerRecognizer
 from pebbo.providers.service import providers_for
@@ -39,7 +40,13 @@ from pebbo.store import Person, Store
 from pebbo.timers import LocalTimers
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolRegistry
-from pebbo.voice.announce import Announcements, DiscreetTTSService, TextTransform, private_speech_path
+from pebbo.voice.announce import (
+    Announcements,
+    DiscreetTTSService,
+    GuardedOutput,
+    TextTransform,
+    private_speech_path,
+)
 from pebbo.voice.assistant import (
     TRANSCRIPT_LEVEL,
     ActionGate,
@@ -177,8 +184,31 @@ class VoiceServices:
         )
 
 
+class PCOutput(GuardedOutput, SmallWebRTCOutputTransport):
+    async def write_block(self, frame: OutputAudioRawFrame, permit: SpeechPermit | None) -> bool:
+        if permit is None:
+            return await super().write_block(frame, permit)
+        # The WebRTC track takes 10 ms at a time. Wait for each piece to be consumed.
+        # The library's ordinary write ignores the False it returns when the track stops.
+        size = frame.sample_rate // 100 * 2 * frame.num_channels
+        for start in range(0, len(frame.audio), size):
+            track = self._client._audio_output_track
+            if not self._client._can_send() or track is None or not permit.hand_over():
+                return False
+            if not await track.add_audio_bytes(frame.audio[start : start + size]):
+                return False
+        return True
+
+
+class PCTransport(SmallWebRTCTransport):
+    def output(self) -> SmallWebRTCOutputTransport:
+        if self._output is None:
+            self._output = PCOutput(self._client, self._params, name=self._output_name)
+        return self._output
+
+
 def webrtc_transport(connection: SmallWebRTCConnection) -> SmallWebRTCTransport:
-    return SmallWebRTCTransport(
+    return PCTransport(
         webrtc_connection=connection,
         params=TransportParams(audio_in_enabled=True, audio_out_enabled=True),
     )

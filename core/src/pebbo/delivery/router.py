@@ -208,12 +208,8 @@ class DeliveryRouter:
         self, delivery: OpenDelivery, settings: DeliverySettings, now: float
     ) -> tuple[object | None, Reason | None]:
         """The conversation to say a reminder in, or why it must not be said."""
-        if not settings.speak:
-            return None, "speech_off"
-        if settings.away_at(now):
-            return None, "away"
-        if settings.quiet_at(now) and not delivery.urgent:
-            return None, "quiet_hours"
+        if reason := settings.silence(delivery.urgent, now):
+            return None, reason
         assessment = self._assess(delivery.person_id, now)
         if assessment.place == "away":
             return None, "away"
@@ -279,9 +275,7 @@ class DeliveryRouter:
         text = reminder_text(_as_reminder(delivery), self._store.person(delivery.person_id), now)
         saying = _Saying(delivery, source, now)
 
-        def allowed() -> bool:
-            return self._still_allowed(saying)
-
+        allowed = self._book.permit(delivery, self._now, lambda: self._still_allowed(saying))
         saying.task = asyncio.create_task(self._announce(announce, text, allowed, delivery.reminder_id))
         self._saying[delivery.reminder_id] = saying
 

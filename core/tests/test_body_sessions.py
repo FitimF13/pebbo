@@ -55,6 +55,7 @@ from pebbo.access import SERVER_OPTIONS
 from pebbo.app import create_app
 from pebbo.config import VoiceConfig
 from pebbo.delivery import Allowed, Announcer, Assessment, Said, delivery_for
+from pebbo.delivery.book import DeliverySettings
 from pebbo.devices import gateway, sessions
 from pebbo.devices.opus import OpusDecoder, OpusEncoder
 from pebbo.people.speaker import SpeakerRecognizer
@@ -69,6 +70,7 @@ from pebbo.tools.memory import register_memory_tools
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult
 from pebbo.tools.timers import register_timer_tools
 from pebbo.voice import assistant, pipeline, timer_stop
+from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame
 from pebbo.voice.floor import Floor
 from pebbo.voice.session import ConversationState, SpokenTurn
 from pebbo.voice.session import Voice as HeardVoice
@@ -438,6 +440,40 @@ def test_sound_that_a_removed_body_did_not_take_was_not_played(scene: Callable[.
         line.taking.set()
         assert await line.end() == sessions.NOT_PAIRED
         assert len(line.sound) == 1
+
+    scene(play)
+
+
+def test_withdrawal_in_the_last_socket_write_stops_before_the_reply(
+    scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def play(core: Core) -> None:
+        line, talk = await core.talk(core.pair())
+        person = core.store.add_person("Sara", "owner")
+        core.store.add_reminder(person.id, "Tee", time.time() - 1)
+        book = delivery_for(core.store).book
+        book.save_settings(person.id, DeliverySettings(quiet_mode="off"))
+        book.take_due(time.time())
+        (entry,) = book.open()
+        permit = book.permit(entry, time.time, lambda: True)
+        write = WebSocket.send_bytes
+
+        async def writing(socket: WebSocket, data: bytes) -> None:
+            if not line.sound:
+                core.store.reset_voice(person.id)
+            await write(socket, data)
+
+        monkeypatch.setattr(WebSocket, "send_bytes", writing)
+        monkeypatch.setattr(gateway, "_SPEECH_END_SECONDS", 60)
+        before = len(line.sent)
+        await talk.worker.queue_frames([AnnouncementStartFrame(1, permit=permit)])
+        await talk.say(0.06)
+        await talk.worker.queue_frames([AnnouncementEndFrame(1)])
+        await talk.say(0.12)
+        await until(lambda: len(line.sound) == 3)
+        assert [
+            "packet" if isinstance(item, bytes) else json.loads(item)["state"] for item in line.sent[before:]
+        ] == ["start", "packet", "stop", "start", "packet", "packet"]
 
     scene(play)
 
@@ -2088,6 +2124,83 @@ def test_a_private_reminder_stops_with_the_pairing_and_does_not_count_as_played(
         assert await asyncio.wait_for(said, 10) == "lost"
         assert await line.end() == sessions.NOT_PAIRED
         assert line.sent == sent
+        await leave(home)
+
+    finish(play)
+
+
+@pytest.mark.parametrize("sent", [0, 1])
+@pytest.mark.parametrize("in_socket", [False, True])
+def test_a_private_packet_waiting_for_the_socket_checks_the_voice_again(
+    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, sent: int, in_socket: bool
+) -> None:
+    waiting, release = asyncio.Event(), asyncio.Event()
+    send = sessions.BodySession.send
+
+    async def delayed(self: sessions.BodySession, data: str | bytes, **kwargs: Any) -> bool:
+        if not in_socket and isinstance(data, bytes) and line is not None and len(line.sound) == sent:
+            waiting.set()
+            await release.wait()
+        return await send(self, data, **kwargs)
+
+    monkeypatch.setattr(sessions.BodySession, "send", delayed)
+    write = WebSocket.send_bytes
+
+    async def writing(socket: WebSocket, data: bytes) -> None:
+        if in_socket and line is not None and len(line.sound) == sent:
+            waiting.set()
+            await release.wait()
+        await write(socket, data)
+
+    monkeypatch.setattr(WebSocket, "send_bytes", writing)
+
+    line: Line | None = None
+
+    async def play() -> None:
+        nonlocal line
+        home = homes()
+        sara = home.store.add_person("Sara", "owner")
+        line = await home.meet(home.pair())
+        delivery = delivery_for(home.store)
+        ((source, _),) = delivery.router._speakers.items()
+        ticket = delivery.whereabouts.voice_started(source)
+        delivery.whereabouts.voice_recognised(ticket, sara.id)
+        home.store.add_reminder(sara.id, "synthetic", time.time() - 1)
+        assert await delivery.router.run() == []
+        await asyncio.wait_for(waiting.wait(), 10)
+        home.store.reset_voice(sara.id)
+        release.set()
+        await asyncio.wait_for(delivery.router.settled(), 10)
+        await until(lambda: {"type": "tts", "state": "stop"} in line.messages)
+        # Only a packet that already reached send_bytes can still leave.
+        assert len(line.sound) == sent + int(in_socket)
+        # Decode at Opus's native rate so a resampler holds back no samples.
+        decoder = OpusDecoder(48_000)
+        assert [len(decoder.decode(packet)) // 2 for packet in line.sound] == [2880] * len(line.sound)
+        assert [step.kind for step in await delivery.router.run()] == ["queued"]
+        (entry,) = delivery.book.outbox(sara.id)
+        assert entry.played_at is None and (entry.spoken_at is None) == (not line.sound)
+        await leave(home)
+
+    finish(play)
+
+
+def test_a_private_reminder_the_body_took_whole_counts_as_spoken(homes: Callable[..., Home]) -> None:
+    async def play() -> None:
+        home = homes()
+        sara = home.store.add_person("Sara", "owner")
+        line = await home.meet(home.pair())
+        delivery = delivery_for(home.store)
+        ((source, _),) = delivery.router._speakers.items()
+        ticket = delivery.whereabouts.voice_started(source)
+        delivery.whereabouts.voice_recognised(ticket, sara.id)
+        home.store.add_reminder(sara.id, "synthetic", time.time() - 1)
+        assert await delivery.router.run() == []
+        await asyncio.wait_for(delivery.router.settled(), 15)
+        assert [step.kind for step in await delivery.router.run()] == ["spoken"]
+        (entry,) = delivery.book.open()
+        assert entry.played_at is not None and entry.queued_at is None
+        assert line.sound
         await leave(home)
 
     finish(play)

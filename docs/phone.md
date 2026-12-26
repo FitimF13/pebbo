@@ -370,7 +370,7 @@ These parts of phase 4 need external accounts or services and are not built yet:
 - **Push notifications while the app is closed:** the push gateway for the App Store app, Apple Push Notification service, UnifiedPush or Firebase Cloud Messaging, and the end-to-end encryption of notifications (see [architecture](architecture.md#network-and-outbound-policy)). The gateway's own rules exist as a separate package that is checked against stand-in providers only and is not used by the core or the app (see [push gateway](push-gateway.md)). Until then, due reminders reach the phone only while the app is open.
 - **Away from home:** the relay (decision 38). The app works only on the home network. The [relay](relay.md) and the core's side exist, the app's side is open.
 - **App Store release** and signed builds, also through Codemagic (decision 29). The texts, the notes for the review and the list of what is missing are in [store listing and release checklist](store.md).
-- **Urgent reminders:** the core has a route to mark a reminder urgent, but the app does not offer it yet.
+- **Urgent reminders.** You can [ask for one in chat](delivery.md#urgent-reminders). Changing the priority later requires the app API.
 
 Also not in this first version: talking to Pebbo by voice in the app, the owner's rules and the log of approvals, teaching and changing routines outside the chat, asking several Pebbos at once, widgets and quick actions, and summaries of text chats.
 

@@ -41,6 +41,7 @@ class OpusEncoder:
         self.samples_per_packet = sample_rate * FRAME_MS // 1000
         self._buffer = bytearray()
         self._pts = 0
+        self._bitrate = bitrate
         self._codec: Any = self._open(bitrate)
 
     def _open(self, bitrate: int) -> Any:
@@ -78,6 +79,11 @@ class OpusEncoder:
 
     def clear(self) -> None:
         self._buffer.clear()
+        # Opus carries part of the previous signal into its next packet, even
+        # when the previous packet was discarded before it reached the wire.
+        if self._pts:
+            self._codec = self._open(self._bitrate)
+            self._pts = 0
 
     def _encode_chunk(self, chunk: bytes) -> list[bytes]:
         samples = np.frombuffer(chunk, dtype=np.int16).reshape(1, -1)

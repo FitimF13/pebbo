@@ -31,12 +31,14 @@ from fake_ollama import FakeOllama, Kind, fake_ollama, tool_calls, verdict
 from loguru import logger
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer, VADParams
 from pipecat.frames.frames import Frame, TTSAudioRawFrame
+from pipecat.transports.smallwebrtc.transport import RawAudioTrack
 from test_captions import ANSWER, ASKED, PRIVATE, PRIVATE_MARKS
 from test_voice_tools import voice_latency
 from voice_stage import _Answers, _SmartTurn, _Voice
 
 from pebbo.app import create_app
 from pebbo.config import VoiceConfig
+from pebbo.delivery import delivery_for
 from pebbo.models_router import ComputeDevice
 from pebbo.routines.structure import llm_structurer
 from pebbo.store import Store
@@ -129,6 +131,7 @@ class _Core:
 
         def connect(_speak: object, _source: object, announce: Any) -> None:
             self.announce = announce
+            delivery_for(self.store).router.connect(announce, _source)
 
         url = self._ollama.url
         scheduler = SimpleNamespace(
@@ -200,6 +203,74 @@ async def until(done: Callable[[], bool], what: str, seconds: float = 20.0) -> N
     while not done():
         assert time.monotonic() < deadline, f"did not happen: {what}"
         await asyncio.sleep(0.02)
+
+
+def test_only_one_ten_millisecond_piece_can_be_on_its_way_to_webrtc(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PEBBO_QUIET_HOURS", "00:00-00:00")
+    sent: list[int] = []
+    add = RawAudioTrack.add_audio_bytes
+
+    async def play() -> None:
+        with fake_ollama(lambda _kind, _body: {}) as ollama:
+            async with running_core(ollama, monkeypatch, tmp_path) as core:
+                talk = voice_latency.Conversation(core.url)
+                await talk.connect()
+                try:
+                    await until(lambda: core.announce is not None, "the connected conversation")
+                    delivery = delivery_for(core.store)
+                    (source,) = delivery.router._speakers
+                    ticket = delivery.whereabouts.voice_started(source)
+                    delivery.whereabouts.voice_recognised(ticket, core.sara.id)
+
+                    def take(track: RawAudioTrack, audio: bytes) -> Any:
+                        result = add(track, audio)
+                        if any(audio):
+                            sent.append(len(audio) * 1000 // (2 * track._sample_rate))
+                            if len(sent) == 1:
+                                # This piece is already on the track and has not been read yet.
+                                core.store.reset_voice(core.sara.id)
+                        return result
+
+                    monkeypatch.setattr(RawAudioTrack, "add_audio_bytes", take)
+                    core.store.add_reminder(core.sara.id, "synthetic", time.time() - 1)
+                    await delivery.router.run()
+                    await until(lambda: bool(delivery.book.outbox(core.sara.id)), "the phone outbox")
+                    assert sent == [10]
+                    assert delivery.book.outbox(core.sara.id)[0].played_at is None
+                finally:
+                    await talk.close()
+
+    asyncio.run(play())
+
+
+def test_a_private_reminder_the_pc_app_took_whole_counts_as_spoken(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PEBBO_QUIET_HOURS", "00:00-00:00")
+
+    async def play() -> None:
+        with fake_ollama(lambda _kind, _body: {}) as ollama:
+            async with running_core(ollama, monkeypatch, tmp_path) as core:
+                talk = voice_latency.Conversation(core.url)
+                await talk.connect()
+                try:
+                    await until(lambda: core.announce is not None, "the connected conversation")
+                    delivery = delivery_for(core.store)
+                    (source,) = delivery.router._speakers
+                    ticket = delivery.whereabouts.voice_started(source)
+                    delivery.whereabouts.voice_recognised(ticket, core.sara.id)
+                    core.store.add_reminder(core.sara.id, "synthetic", time.time() - 1)
+                    assert await delivery.router.run() == []
+                    await asyncio.wait_for(delivery.router.settled(), 15)
+                    assert [step.kind for step in await delivery.router.run()] == ["spoken"]
+                    (entry,) = delivery.book.open()
+                    assert entry.played_at is not None and entry.queued_at is None
+                finally:
+                    await talk.close()
+
+    asyncio.run(play())
 
 
 def test_a_client_on_this_computer_gets_accepted_turns_and_nothing_of_a_private_announcement(
