@@ -874,12 +874,14 @@ def _integrations(db: sqlite3.Connection, has_names: bool) -> list[_Entry]:
             message += " It may be outside the home network."
         if here:
             message += f" {_LOOPBACK}"
-        if refused_word(homes.get(server.id, ""), server):
+        if hidden_part(server.url):
+            message += f" {_BLOCKED_PART}"
+        elif refused_word(homes.get(server.id, ""), server):
             message += f" {_NOT_ASKED}"
         elif not clear_address(server.url):
             message += f" {_UNCLEAR}"
         elif keeps_back(server.url, server.id in with_token):
-            message += f" {_BLOCKED_PART if hidden_part(server.url) else _BLOCKED}"
+            message += f" {_BLOCKED}"
         forget = ("DELETE FROM approval_homes WHERE server_id = ?", (server.id,))
         names = ("DELETE FROM mcp_tool_names WHERE server_id = ?", (server.id,))
         remove = ("DELETE FROM mcp_servers WHERE id = ?", (server.id,))

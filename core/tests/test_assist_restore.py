@@ -39,6 +39,7 @@ from pebbo.setup.report import Report
 from pebbo.store import McpServer, Store
 from pebbo.tools.mcp import (
     EVERY_ENTITY,
+    PART_BLOCKED,
     UNCLEAR,
     every_entity,
     held_anchor,
@@ -353,13 +354,18 @@ def test_the_review_says_that_an_unclear_address_is_not_connected(
 
     status, review = cli("review", "--data-dir", into)
     assert status == 0 and TOKEN not in json.dumps(review)
-    for name in ("integration-1", "integration-2"):
-        assert NO_CONTACT in message(review, name) and "more than one server" in message(review, name)
+    # What stands before the @ can be a password, so the owner has to replace it as well.
+    for name, why in (("integration-1", "before the @"), ("integration-2", "more than one server")):
+        assert NO_CONTACT in message(review, name) and why in message(review, name)
     assert NO_CONTACT not in message(review, "integration-3")
     # The address with a part that can be a secret is shown no more than before.
     assert "192.88.99.1" not in json.dumps(review) and "192.0.0.9" not in json.dumps(review)
 
     assert release(cli, into)[0] == 0
     states = started(into / "pebbo.sqlite3")
-    assert states == {"Alt": ("error", UNCLEAR, False), "Zahl": ("error", UNCLEAR, False), "Licht": CONNECTED}
+    assert states == {
+        "Alt": ("error", PART_BLOCKED, False),
+        "Zahl": ("error", UNCLEAR, False),
+        "Licht": CONNECTED,
+    }
     assert home.take() == home.listed(LIGHT)
