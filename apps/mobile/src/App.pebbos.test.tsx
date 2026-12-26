@@ -156,8 +156,16 @@ describe('pairing another Pebbo', () => {
     fireEvent.click(button('Koppeln'));
     await answerDialog('Koppeln');
     await screen.findByText('Hoi Sara!');
-    // Two that call themselves the same can still be told apart.
-    expect(button('Zuhause 2')).toBeDefined();
+    // Even two with the same name and address can be told apart.
+    expect(button('Zuhause (192.168.1.20)')).toBeDefined();
+    expect(button('Zuhause (192.168.1.20) 2')).toBeDefined();
+  });
+
+  test('two with the same name show their addresses', async () => {
+    const others = [memoryStore(OFFICE_ACCESS.replace('Büro', 'Zuhause')), memoryStore(), memoryStore()];
+    await startBoth({ others });
+    expect(title()).toBe('Zuhause (192.168.1.20)');
+    expect(button('Zuhause (192.168.1.30)')).toBeDefined();
   });
 
   test('says when every place is taken, also for a QR code', async () => {
@@ -259,10 +267,19 @@ describe('changing between them', () => {
     expect(stored(services.credentials)).toMatchObject({ token: 'tok' });
 
     await show('Zuhause');
+    expect(screen.getByRole('alert').textContent).toBe(de.refused.text);
+    // It is not asked again by changing back and forth.
+    const before = home.calls.length;
+    await show('Büro');
+    expect(title()).toBe('Büro');
+    await show('Zuhause');
+    expect(home.calls).toHaveLength(before);
+    fireEvent.click(button(de.refused.remove));
+    expect(dialog.title).toBe(de.refused.removeTitle('Zuhause'));
+    await answerDialog(de.refused.remove);
     await waitFor(() => expect(services.credentials.value).toBeNull());
-    expect(dialog.text).toBe(`${de.pebbos.ended.removed('Zuhause')} ${de.pebbos.now('Büro')}`);
+    expect(dialog.text).toBe(`${de.pebbos.ended.unpairedHereOnly('Zuhause')} ${de.pebbos.now('Büro')}`);
     expect(title()).toBe('Pebbo');
-    expect(stored(services.pairings[1] as { value: string | null } & object)).toMatchObject({ token: 'office' });
   });
 });
 
@@ -408,6 +425,9 @@ describe('trouble with one', () => {
     const others = [broken, memoryStore(), memoryStore()];
     const third = named('http://192.168.1.40:8100', 'Werkstatt', 'third');
     await startBoth({ others, pebbos: [third] });
+    // Which one this is stays clear, although only one can be read.
+    expect(title()).toBe('Zuhause');
+    expect(button('Zuhause')).toBeDefined();
     openTab('Einstellungen');
     expect(screen.getByText(de.pebbos.unreadable)).toBeDefined();
     openUrl('pebbo://pair?address=http://192.168.1.40:8100&code=042817');
@@ -417,21 +437,143 @@ describe('trouble with one', () => {
     expect(broken.value).toBe(OFFICE_ACCESS);
     expect(stored(others[1])).toMatchObject({ token: 'third' });
   });
+});
 
-  test('a refusal at an address that both have deletes no access', async () => {
-    const { home, services } = await startBoth({
-      others: [memoryStore(JSON.stringify({ ...CREDENTIALS, token: 'office', instance: 'Büro' })), memoryStore(), memoryStore()],
-    });
-    home.status = 401;
-    await comeBack();
-    expect(announced).toContain(de.errors.stranger);
-    expect(title()).toBe('Zuhause');
-    expect(stored(services.credentials)).toMatchObject({ token: 'tok' });
-    // Back in its own network it goes on.
-    home.status = undefined;
-    await act(async () => undefined);
-    await comeBack();
+describe('a Pebbo that refuses the phone', () => {
+  /** Two Wi-Fis whose Pebbos have the same address. Each knows only the access it gave out. */
+  function twoNetworks() {
+    const home = named(ADDRESS, 'Zuhause', 'tok');
+    const office = named(ADDRESS, 'Büro', 'office');
+    const wifi = { now: office };
+    const pebbo = new FakePebbo();
+    pebbo.fetch = async (url, init) => {
+      const token = new Headers(init?.headers).get('Authorization');
+      const reply = await wifi.now.fetch(url, init);
+      return token && token !== `Bearer ${wifi.now.token}` ? Response.json({}, { status: 401 }) : reply;
+    };
+    home.reminders = [reminder(1, 'Kuchen backen')];
+    return { home, office, wifi, pebbo };
+  }
+  const access = () => memoryStore(HOME_ACCESS);
+  const SAME_QR = `pebbo://pair?address=${ADDRESS}&code=042817`;
+  const refusal = async () => expect((await screen.findByRole('alert')).textContent).toBe(de.refused.text);
+
+  test('is not asked again, and one tap is enough back in the right Wi-Fi', async () => {
+    const { home, office, wifi, pebbo } = twoNetworks();
+    const credentials = access();
+    await startApp({ pebbo, credentials });
+    await refusal();
+    await settle();
+    expect(screen.queryByText('Hoi Sara!')).toBeNull();
+    expect(screen.queryAllByRole('tab')).toEqual([]);
+    const before = office.calls.length;
+    for (let time = 0; time < 3; time += 1) await comeBack();
+    expect(office.calls).toHaveLength(before);
+
+    // Still in the wrong Wi-Fi: one question for each tap.
+    await tapOnceFree(de.refused.retry);
+    await settle();
+    await refusal();
+    expect(office.calls.slice(before)).toEqual(['GET /me']);
+    expect(credentials.value).toBe(HOME_ACCESS);
+
+    wifi.now = home;
+    await tapOnceFree(de.refused.retry);
+    expect(await screen.findByText('Hoi Sara!')).toBeDefined();
+    openTab('Erinnerungen');
+    expect(await screen.findByText('Kuchen backen')).toBeDefined();
+    expect(announced).toEqual([de.refused.text, de.refused.text, de.settings.connected]);
+  });
+
+  test('says why a retry failed', async () => {
+    const { pebbo, wifi } = twoNetworks();
+    const credentials = access();
+    await startApp({ pebbo, credentials });
+    await refusal();
+    wifi.now.offline = true;
+    await tapOnceFree(de.refused.retry);
+    expect(await screen.findByText(de.errors.offline)).toBeDefined();
+    expect(credentials.value).toBe(HOME_ACCESS);
+  });
+
+  test('after a restart asks once more, and goes on by itself in the right Wi-Fi', async () => {
+    const { home, wifi, pebbo } = twoNetworks();
+    const credentials = access();
+    const first = await startApp({ pebbo, credentials });
+    await refusal();
+    first.view.unmount();
+    const second = await startApp({ pebbo, credentials });
+    await refusal();
+    second.view.unmount();
+    wifi.now = home;
+    await startApp({ pebbo, credentials });
+    await settle();
     expect(screen.getByText('Hoi Sara!')).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(credentials.value).toBe(HOME_ACCESS);
+  });
+
+  test('leaves the way free to pair the one that is here, and both work in their own Wi-Fi', async () => {
+    const { home, wifi, pebbo, office } = twoNetworks();
+    office.reminders = [reminder(1, 'Drucker bestellen')];
+    const credentials = access();
+    const others = [memoryStore(), memoryStore(), memoryStore()];
+    await startApp({ pebbo, credentials, others });
+    // The code is scanned before the refusal has arrived or after it: the question stays either way.
+    openUrl(SAME_QR);
+    await refusal();
+    await answerDialog(de.pebbos.next);
+    fireEvent.click(button('Koppeln'));
+    expect(dialog.text).toBe(de.pebbos.same('Zuhause'));
+    await answerDialog('Koppeln');
+    await screen.findByText('Hoi Sara!');
+    expect(title()).toBe('Büro');
+    openTab('Erinnerungen');
+    expect(await screen.findByText('Drucker bestellen')).toBeDefined();
+    expect(credentials.value).toBe(HOME_ACCESS);
+    expect(stored(others[0])).toMatchObject({ address: ADDRESS, token: 'office' });
+
+    wifi.now = home;
+    await comeBack();
+    await refusal();
+    expect(document.body.textContent).not.toMatch(/Drucker/);
+    await show('Zuhause');
+    await tapOnceFree(de.refused.retry);
+    await screen.findByText('Hoi Sara!');
+    openTab('Erinnerungen');
+    expect(await screen.findByText('Kuchen backen')).toBeDefined();
+    expect(stored(others[0])).toMatchObject({ token: 'office' });
+  });
+
+  test('is really over: the pairing goes only after a yes, and then a new one begins', async () => {
+    const pebbo = named(ADDRESS, 'Zuhause', 'tok');
+    pebbo.status = 401;
+    const credentials = access();
+    await startApp({ pebbo, credentials });
+    await refusal();
+    await tapOnceFree(de.refused.remove);
+    await answerDialog('Abbrechen');
+    expect(credentials.value).toBe(HOME_ACCESS);
+    await answerDialog(de.refused.remove);
+    expect(await screen.findByText('Hoi! Ich bin Pebbo.')).toBeDefined();
+    expect(credentials.value).toBeNull();
+    // Nobody knows whether it was that Pebbo, so there may be something left to do.
+    expect(screen.getByRole('alert').textContent).toBe(de.notices.unpairedHereOnly);
+    pebbo.status = undefined;
+    openUrl(SAME_QR);
+    fireEvent.click(button('Koppeln'));
+    expect(await screen.findByText('Hoi Sara!')).toBeDefined();
+  });
+
+  test('stays, with the reason, when the phone cannot delete the access', async () => {
+    const { pebbo } = twoNetworks();
+    const credentials = { ...access(), clear: () => Promise.reject(new Error('locked')) };
+    await startApp({ pebbo, credentials, language: 'en' });
+    expect(await screen.findByText(en.refused.text)).toBeDefined();
+    await tapOnceFree(en.refused.remove);
+    await answerDialog(en.refused.remove);
+    expect(await screen.findByText(en.errors.failed)).toBeDefined();
+    expect(button(en.refused.retry).getAttribute('aria-disabled')).not.toBe('true');
   });
 });
 

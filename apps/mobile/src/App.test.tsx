@@ -15,6 +15,7 @@ import {
   openUrl,
   QR,
   setPhoneLanguage,
+  settle,
   startApp,
   type,
 } from './test/phone';
@@ -547,13 +548,15 @@ describe('settings and signing out', () => {
     expect(services.credentials.value).toBeNull();
   });
 
-  test('returns to pairing when the phone was removed in the control centre', async () => {
+  test('keeps its access when a Pebbo refuses it, and says so once', async () => {
     const pebbo = new FakePebbo();
     pebbo.status = 401;
     const { services } = await startApp({ pebbo });
-    expect((await screen.findByRole('alert')).textContent).toMatch(/nicht mehr mit Pebbo gekoppelt/);
-    await waitFor(() => expect(services.credentials.value).toBeNull());
-    expect(announced).toEqual([expect.stringMatching(/nicht mehr mit Pebbo gekoppelt/)]);
+    const text = 'Dieses Pebbo kennt das Handy nicht (mehr). Vielleicht bist du in einem anderen WLAN.';
+    expect((await screen.findByRole('alert')).textContent).toBe(text);
+    await settle();
+    expect(JSON.parse(services.credentials.value ?? '')).toEqual(CREDENTIALS);
+    expect(announced).toEqual([text]);
   });
 
   test('ignores a stored address outside the home network', async () => {

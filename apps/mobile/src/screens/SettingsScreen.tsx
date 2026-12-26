@@ -170,7 +170,7 @@ function Unpair({ pairing }: { pairing: Pairing }) {
   }
 
   function confirmUnpair() {
-    const several = pebbos && pebbos.names.length > 1 ? pebbos.names[pebbos.shown] : undefined;
+    const several = pebbos?.several ? pebbos.names[pebbos.shown] : undefined;
     const title = several ? strings.pebbos.unpairTitle(several) : texts.unpairTitle;
     Alert.alert(title, several ? strings.pebbos.unpairText : texts.unpairText, [
       { text: strings.common.cancel, style: 'cancel' },

@@ -61,7 +61,7 @@ A pairing stands from the first request the phone makes with its token. The app 
 | The answer with the token | Not paired, try again. The code is then refused, with the hint to create a new one. | Nobody has the token. The core removes the phone. |
 | The answer to the confirmation | That the pairing is not confirmed, with **Nochmals prüfen** (**Check again**) | The phone keeps its token. The check completes the pairing or finds out that it stands. After two minutes without a confirmation the app says that the phone is not paired, and forgets the token. |
 
-If the app is closed before the check, it opens as usual next time. Its first request completes the pairing, or leads back to pairing with the message that the phone is no longer paired. Pairing with another code gives up the unconfirmed pairing first. If Pebbo cannot be reached at that moment and had already counted the phone as paired, it stays listed and has to be removed in the control centre. Its token is gone.
+If the app is closed before the check, it opens as usual next time. Its first request completes the pairing, or the app says that this Pebbo [does not know the phone](#when-a-pebbo-does-not-know-the-phone). Pairing with another code gives up the unconfirmed pairing first. If Pebbo cannot be reached at that moment and had already counted the phone as paired, it stays listed and has to be removed in the control centre. Its token is gone.
 
 A phone that was paired with an earlier version and has never made a request since counts as unconfirmed too, and has to be paired again.
 
@@ -70,14 +70,27 @@ A phone that was paired with an earlier version and has never made a request sin
 A phone can be paired with up to four Pebbos, for example at home and at the office (decision 170).
 
 - **Pairing another one:** scan its QR code and confirm the question, or use **Einstellungen > Weiteres Pebbo koppeln** (**Settings > Pair another Pebbo**). The existing pairing stays. A phone from an earlier version keeps its pairing and needs nothing.
-- **Which one is shown:** with two or more, the name stands above the chat, and a bar at the bottom of every tab names all of them. A tap there changes to another. The app opens with the one that was shown last. The name is the one the owner gave the instance (`PEBBO_INSTANCE_NAME`). Until the app has learnt it, or if the core does not tell it, the address stands there. A pairing from an earlier version learns the name when the settings are opened. Equal names get a number.
+- **Which one is shown:** with two or more, the name stands above the chat, and a bar at the bottom of every tab names all of them. A tap there changes to another. The app opens with the one that was shown last. The name is the one the owner gave the instance (`PEBBO_INSTANCE_NAME`). Until the app has learnt it, or if the core does not tell it, the address stands there. A pairing from an earlier version learns the name when the settings are opened. Equal names get their address added.
 - **Kept apart:** each pairing has its own access in the phone's secure storage, and every request carries only the access of the Pebbo it goes to. Changing starts every screen anew, in the chat. Nothing of the other one stays, also no answer that arrives later. The messages on the screen are gone then, as after a restart of the app, while Pebbo keeps its [last ten](#how-the-chat-answers).
 - **Decisions stay where they were made:** an approval, an acknowledged reminder, a cancelled reminder, a deleted memory or a change to a routine goes only to the Pebbo that showed it. A question that is still open when you change has no effect any more. What was already sent still counts there. If its answer is lost, the list tells when you change back.
 - **Only the one shown is asked.** The due reminders and approvals of the others wait there. Reminders stay in the outbox until you look. An approval expires after five minutes, and nothing runs.
 - **One that cannot be reached** does not hold up another. The bar works all the time, and the app asks again by itself.
-- **Unpairing** ends the one that is shown. If there is another, the app changes to it and says so. If a Pebbo removed the phone, the app notices when that one is shown.
-- **The same address twice:** two home networks can give their Pebbos the same address. The app asks before it pairs with an address it knows, because it cannot tell that case from pairing the same Pebbo again. If a Pebbo at such an address refuses the phone, the pairing stays, and the app says that you may be on the other Wi-Fi. The other Pebbo has then received an access it does not know, so do this only with Pebbos you trust. The same Pebbo paired under two addresses is not recognised as one.
-- **An access that cannot be read** leaves the others alone. The settings say so.
+- **Unpairing** ends the one that is shown. If there is another, the app changes to it and says so. If a Pebbo no longer knows the phone, the app [says so](#when-a-pebbo-does-not-know-the-phone) when that one is shown, and changes to no other by itself.
+- **The same address twice:** two home networks can give their Pebbos the same address. The app asks before it pairs with an address it knows, because it cannot tell that case from pairing the same Pebbo again. In the wrong Wi-Fi the Pebbo there [does not know the phone](#when-a-pebbo-does-not-know-the-phone), and the pairing stays. The same Pebbo paired under two addresses is not recognised as one.
+- **An access that cannot be read** leaves the others alone. The settings say so, and the name of the one shown stays visible.
+- **Going back to an app from before this:** it knows only the first place, which holds the pairing it had. The others stay in the secure storage and are there again after the next update.
+
+### When a Pebbo does not know the phone
+
+A Pebbo refuses a phone that was removed in its control centre. In another Wi-Fi a different Pebbo can have the same address, and it refuses the phone as well. The app cannot tell the two apart, so it never deletes its access because of a refusal, also with a single pairing.
+
+It says: "Dieses Pebbo kennt das Handy nicht (mehr). Vielleicht bist du in einem anderen WLAN." (This Pebbo does not know the phone (any more). You may be on another Wi-Fi.) Chat, lists and settings are gone from the screen, and the app asks this Pebbo nothing more by itself.
+
+- **Erneut versuchen** (**Try again**) asks once. Back in the right Wi-Fi, that is enough. After a restart the app asks once by itself.
+- **Weiteres Pebbo koppeln** (**Pair another Pebbo**), or scanning a QR code, pairs the one that is here. The first pairing stays.
+- **Kopplung entfernen** (**Remove pairing**) deletes the access after a question. Use it if the phone was removed in the control centre. The phone tells the Pebbo that answers. If that one does not confirm it, the app says to look in the control centre too.
+
+The Pebbo in the other Wi-Fi receives the phone's access with each such question, over plain HTTP. It cannot use it itself, but whoever runs it could read it. Where you do not trust that network, remove the phone in your control centre and pair it again.
 
 ## Using the app
 
@@ -85,7 +98,7 @@ A phone can be paired with up to four Pebbos, for example at home and at the off
 - **Erinnerungen:** your open reminders. Swipe down to refresh, tap the bin to cancel one. **Routinen** (**Routines**) at the top of the same tab shows [your routines](#routines-on-the-phone).
 - **Freigaben** (**Approvals**): what waits for a yes, see [approving on the phone](#approving-on-the-phone). The number on the tab counts the requests you can approve.
 - **Gedächtnis:** what Pebbo knows about you and where it comes from. Summaries Pebbo no longer uses are marked. Deleting a fact also stops the use of earlier summaries. Tap the bin to delete an entry.
-- **Einstellungen:** who this phone belongs to, the Pebbo it talks to and whether it answers, [how Pebbo reaches you](#how-pebbo-reaches-you), the language, and **Entkoppeln**. If Pebbo cannot be reached while unpairing, the phone still forgets its access, and the app says to remove the phone in the control centre too.
+- **Einstellungen:** who this phone belongs to, the Pebbo it talks to and whether it answers, [how Pebbo reaches you](#how-pebbo-reaches-you), the language, and **Entkoppeln**. If Pebbo does not confirm the unpairing, the phone still forgets its access, and the app says to remove the phone in the control centre too.
 - **Due reminders:** while the app is open, it asks Pebbo every 15 seconds for its person's outbox: the due reminders Pebbo could not say out loud, and those it said a few minutes ago (see [delivering reminders](delivery.md)). They appear at the top of the chat, the phone vibrates, and **Gesehen** acknowledges the reminders that are shown, for all phones of the person. They wait in the outbox until then, also while the app is closed, because push notifications are not built yet.
 - Light and dark mode follow the phone's setting.
 
@@ -149,7 +162,7 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 | The connection is checked in the settings | That it is connecting, then the result. **Verbindung prüfen** (**Check connection**) is off while a check is under way. An answer that has not arrived completely after 15 seconds (45 for a decision, 90 in the chat) counts as too late, also if it had begun. |
 | A message was not answered | The reason under the message and **Nochmals senden** (**Send again**) |
 | The language model is not running | What to check on the computer |
-| The phone was removed in the control centre | Pairing, with the message that the phone is no longer paired |
+| A Pebbo refuses the phone, because it was removed or because this is another Pebbo | That it does not know the phone, with three ways on, see [above](#when-a-pebbo-does-not-know-the-phone). The pairing stays. |
 | A code is wrong or no longer valid | One sentence for both, with the hint to create a new code in the control centre |
 | The connection breaks off while pairing | Whether the phone is paired, and what to do, see [above](#when-the-connection-breaks-off-while-pairing) |
 | The phone's secure storage fails | Pairing, with what to do |
@@ -157,7 +170,6 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 | A QR code that is incomplete | Pairing, with the hint to create a new one |
 | A QR code while the phone is already paired | A question whether to pair another Pebbo. A code that cannot be used gets its reason in the same dialog, and so does a phone with four Pebbos. |
 | One of several pairings ended | A dialog with its name and, if the app changed, which Pebbo it shows now |
-| A Pebbo refuses the phone at an address that two pairings have | That another Pebbo may be answering. Both pairings stay. |
 | A routine was changed or deleted meanwhile | That nothing happened, and the list as it is now |
 
 ### Late answers
@@ -168,7 +180,7 @@ An answer can take up to 15 seconds, for a decision about an approval up to 45, 
 - **Another tab:** the result of something the person started is said once, also if they have moved to another tab. The exception is an [unpairing that fails](#when-unpairing-fails).
 - **Coming back to a tab:** the settings, the reminders, the approvals and the memories ask again each time they are opened. Until the new answer arrives, the previous status or list stays on the screen, also a previous error. **Verbindung prüfen** shows **Verbinde …** instead. The good result of such a refresh is not said, an error is. The result of a check someone tapped is said.
 - **Coming back to the app:** it asks for due reminders and approvals at once, and for the delivery settings if they are open. An older question that ends after a newer one changes nothing.
-- **After unpairing or removal:** nothing that was still on its way is shown, said or signalled by vibration, neither on the pairing screen nor in the next pairing. The only messages left are that the phone was unpaired or removed, each said once. A confirmation to unpair that was still open does not end the next pairing.
+- **After unpairing or a refusal:** nothing that was still on its way is shown, said or signalled by vibration, neither on the screen that follows nor in the next pairing. The only messages left are that the phone was unpaired or that Pebbo does not know it, each said once. A confirmation to unpair that was still open does not end the next pairing.
 - **After changing to another Pebbo** the same holds for the one before. If that one refuses the phone meanwhile, the app says so once it is shown again.
 - **While pairing:** if a QR code with another address or another code is scanned before an attempt has failed, the error of that attempt is neither shown nor said, because the form holds the new one. If the same QR code is scanned again, the error still applies and appears as usual.
 
@@ -180,7 +192,7 @@ From the confirmation on, the app says nothing from the pairing that is about to
 
 - An answer in the chat, the result of a removal, of a decision or of a connection check, and their errors are on the screen, but they are not read out, also not later.
 - The result of the automatic question for due reminders is dropped, whether it is a list or an error. The next question shows and says due reminders once, and a lost connection only if it still lasts. While the app is in the foreground, it asks every 15 seconds, and also at once when someone comes back to it. The answer can take longer.
-- If Pebbo had already heard of the unpairing, it refuses the phone from then on. The next question to it leads back to pairing, with the message that the phone was removed, and no reminder arrives any more.
+- If Pebbo had already heard of the unpairing, it refuses the phone from then on. After the next question the app says that this Pebbo does not know the phone, and no reminder arrives any more. The pairing can be removed there.
 
 ### Accessibility
 
@@ -367,12 +379,12 @@ Also not in this first version: talking to Pebbo by voice in the app, the owner'
 - App (`apps/mobile/src`, offline with the network guard and synthetic data):
   - The whole app on react-native-web with a synthetic Pebbo (`App.test.tsx`): pairing, switching the language, chat, reminders, memories, settings and signing out, with their empty, error and offline states and what a screen reader is told. The stand-in for the native buttons must take a tap as soon as it looks free. A `Pressable` of react-native-web does not, because it learns about `disabled` only in an effect after the render, and tests then fail on a busy computer. `onceShown` in `test/phone.tsx` acts in exactly that moment.
   - Pairing that breaks off (`App.pairing.test.tsx`): a lost answer to the code or to the confirmation, a pairing the core has dropped, another code after it, and an app closed in between, in both languages.
-  - Several Pebbos (`App.pebbos.test.tsx`), two synthetic ones at two addresses: taking over an earlier pairing, pairing and leaving a second, changing with late answers, refusals and decisions on their way, the same numbers at both, unpairing during a request, one that does not answer, an access that cannot be read, one address twice, and a core from before the outbox.
+  - Several Pebbos (`App.pebbos.test.tsx`), two synthetic ones at two addresses: taking over an earlier pairing, pairing and leaving a second, changing with late answers, refusals and decisions on their way, the same numbers at both, unpairing during a request, one that does not answer, an access that cannot be read, and a core from before the outbox. Refusals from one pairing on: two Wi-Fis with the same address, a scan there and a second pairing, back in the first Wi-Fi, a restart, a phone that really was removed, and that nothing is asked again by itself.
   - Routines (`App.routines.test.tsx`): the list, pausing, resuming and deleting, several taps, a version that changed, refusals, a lost answer and an older core.
   - Late answers (`App.late.test.tsx`), held back until the test releases them: a change of language in both directions, another tab, the background, unpairing, also when it fails, removal, a new pairing and a QR code scanned during an attempt, with what is shown, what a screen reader is told and how the phone vibrates.
   - Approvals (`App.approvals.test.tsx`, `approvalText.test.ts`): what a request shows, the order of the core, only the allowed buttons, the second question, double taps, a list that moves or is replaced while someone decides, every refusal and reason, answers that are lost and made up for later, a second decision after a lost answer, unpairing during a decision, and an older core.
   - Delivery settings (`App.delivery.test.tsx`): away, saying out loud, waiting time and quiet hours, each also after an error, with an answer that was lost and with a late one. A stand-in keeps what was tapped, as the picker on iOS does.
-  - The demo (`App.demo.test.tsx`, `demo/client.test.ts`): what it says on every tab, that it makes no request and uses no store, leaving, a restart, pairing codes during it, late answers of an earlier pairing, and what is said on the way back to pairing after signing out and after a removal.
+  - The demo (`App.demo.test.tsx`, `demo/client.test.ts`): what it says on every tab, that it makes no request and uses no store, leaving, a restart, pairing codes during it, late answers of an earlier pairing, and what is said on the way back to pairing after signing out.
   - The [store listing](store.md) (`store.test.ts`): the length of its texts, the question for the local network, and that the permissions switched off in `app.json` are those the page lists.
   - What the native buttons hand to SwiftUI and Compose (`NativeButton.test.tsx`), with stand-ins for the native views.
   - The API client, stored credentials, the choice of language, dates, complete texts in both languages and the contrast of the colours.
@@ -394,8 +406,8 @@ The tests do not compile or run any native view. The native tab bar, headers, bu
 9. Unpair with Pebbo running and with Pebbo off.
 10. Change the language with VoiceOver and TalkBack on while an answer in the chat is on its way, and unpair during another one: the first is announced in the new language, the second not at all.
 11. The demo in flight mode, on a freshly installed app: no question for a permission appears. The bar stands between the content and the tab bar on every tab, without a gap, at the largest text size too, and the last entry of a list can be scrolled above it. In the chat it stays between the input and the open keyboard.
-12. VoiceOver and TalkBack on the way back to pairing, one after the other: unpair, unpair with Pebbo off, remove the phone in the control centre, and leave the demo. The reason is heard completely, once, and before or after the new screen is read, not cut off by it. Only a device shows this: the tests see what is handed to the screen reader, not what it says. The same for the sentence when the demo starts.
+12. VoiceOver and TalkBack on the way back to pairing, one after the other: unpair, unpair with Pebbo off, remove the pairing after a refusal, and leave the demo. The reason is heard completely, once, and before or after the new screen is read, not cut off by it. Only a device shows this: the tests see what is handed to the screen reader, not what it says. The same for the sentence when the demo starts.
 13. Approvals: approve, turn down and withdraw with one finger, with VoiceOver and with TalkBack. Each button is read with the action it belongs to. The dialog names every device, also with ten of them and at the largest text size. Turn off the Wi-Fi between the dialog and its answer: the app says that it does not know the outcome.
 14. How Pebbo reaches you: turn off the Wi-Fi and change each setting. Each shows the earlier value again and can be changed once the Wi-Fi is back. With VoiceOver, check where the focus is after such an error, because the choices are built anew. Also the switches, both choices and the fields for own quiet hours, above the open keyboard and at the largest text size.
-15. Two Pebbos: update an app of the version before that is paired, and it still is. Pair a second Pebbo from the camera app and change between them on every tab, also with VoiceOver and TalkBack, and with long names at the largest text size: the bar stands between the content and the tab bar and says which one is shown. Turn one Pebbo off: the other works as before. Unpair one, then close and open the app.
+15. Two Pebbos: update an app of the version before that is paired, and it still is. Pair a second Pebbo from the camera app and change between them on every tab, also with VoiceOver and TalkBack, and with long names at the largest text size: the bar stands between the content and the tab bar and says which one is shown. Turn one Pebbo off: the other works as before. Unpair one, then close and open the app. Remove the phone in the control centre: the app says that this Pebbo does not know it, and the pairing goes only with **Kopplung entfernen**.
 16. Routines: the choice at the top of the reminders tab, and pausing, resuming and deleting one, also with VoiceOver and TalkBack.

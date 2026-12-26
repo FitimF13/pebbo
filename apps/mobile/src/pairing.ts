@@ -153,16 +153,14 @@ export async function forgetCredentials(store: ValueStore, token: string): Promi
 
 /**
  * Unpair: tell the core if it is reachable, and forget the token in any case. Returns whether the
- * core knows. If not, the person has to remove the phone in the control centre as well.
+ * core confirmed it. If not, the phone may still be listed in the control centre.
  */
 export async function unpairPhone(unpair: () => Promise<void>, store: ValueStore, token: string): Promise<boolean> {
-  let told = true;
-  try {
-    await unpair();
-  } catch (error) {
-    // "unpaired" means the core removed this phone already.
-    told = errorCode(error) === 'unpaired';
-  }
+  // A refusal is no confirmation: another Pebbo with the same address may have answered.
+  const told = await unpair().then(
+    () => true,
+    () => false,
+  );
   await forgetCredentials(store, token);
   return told;
 }

@@ -27,7 +27,7 @@ export interface PairingNotice {
 interface Props {
   /** Address and code from a scanned QR code. */
   target: PairingTarget | undefined;
-  /** Why the app is back at pairing, for example because the phone was removed. */
+  /** Why the app is back at pairing, for example because Pebbo did not confirm an unpairing. */
   notice: PairingNotice | undefined;
   fetch: Fetch;
   /** Where the access is stored. */

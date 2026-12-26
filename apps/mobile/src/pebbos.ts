@@ -47,11 +47,18 @@ export function freePlace(stores: ValueStore[], pebbos: PairedPebbo[], unreadabl
   return open.find(({ slot }) => !unreadable.includes(slot)) ?? open[0];
 }
 
-/** What to call each of them. Without a name it is its address, and equal names get a number. */
+/** An address as people know it: without the scheme, and without the port every Pebbo has at first. */
+const shortAddress = (address: string) => new URL(address).host.replace(/:8100$/, '');
+
+/** What to call each of them. Without a name it is its address. Equal names get theirs added. */
 export function namesOf(pebbos: PairedPebbo[]): string[] {
   const names: string[] = [];
   for (const { credentials } of pebbos) {
-    const name = credentials.instance ?? new URL(credentials.address).hostname;
+    const { instance, address } = credentials;
+    const alike = pebbos.filter((other) => other.credentials.instance === instance).length > 1;
+    const short = shortAddress(address);
+    const name = instance === undefined ? short : alike ? `${instance} (${short})` : instance;
+    // The same address too, in two networks: only the order is left to tell them apart.
     let unique = name;
     for (let number = 2; names.includes(unique); number += 1) unique = `${name} ${number}`;
     names.push(unique);
@@ -73,6 +80,8 @@ export function indexAt(pebbos: PairedPebbo[], address: string): number {
 export interface Pebbos {
   names: string[];
   shown: number;
+  /** Whether there is more than one, also if the access to another cannot be read. */
+  several: boolean;
   select(index: number): void;
   /** Pair one more. Missing if every place is taken. */
   add: (() => void) | undefined;

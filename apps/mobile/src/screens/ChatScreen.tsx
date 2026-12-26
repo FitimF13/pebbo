@@ -104,7 +104,7 @@ export function ChatScreen() {
         <View style={styles.header}>
           {messages.length > 0 && <Face expression={expression} size={64} />}
           <View style={styles.headerText}>
-            <Title>{(pebbos && pebbos.names.length > 1 && pebbos.names[pebbos.shown]) || 'Pebbo'}</Title>
+            <Title>{(pebbos?.several && pebbos.names[pebbos.shown]) || 'Pebbo'}</Title>
             <Muted>{status}</Muted>
           </View>
         </View>

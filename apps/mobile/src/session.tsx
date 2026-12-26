@@ -25,11 +25,11 @@ export type Session = SharedSession &
 interface SharedSession {
   person: Pick<PersonInfo, 'id' | 'name'>;
   client: DataClient;
-  /** Whether the session still holds. False once this phone was removed or shows another Pebbo, and while it is being unpaired. */
+  /** Whether the session still holds. False once this phone was refused or shows another Pebbo, and while it is being unpaired. */
   active(): boolean;
   /**
-   * Which error it was, for `strings.errors`. If the core removed this phone, the app returns to
-   * pairing. An answer that arrives after the session has ended changes nothing any more.
+   * Which error it was, for `strings.errors`. If the core refuses this phone, the app keeps
+   * the access and asks the person what to do. An answer that arrives after the session has ended changes nothing any more.
    */
   handle(error: unknown): ErrorCode;
   /** Have the screen reader say something from this session. Silent once it has ended. */
@@ -51,7 +51,7 @@ export function useReport(): (error: unknown) => ErrorCode {
   return useCallback(
     (error) => {
       const code = handle(error);
-      // The pairing screen says it if this phone was removed.
+      // The screen about the refusal says it.
       if (code !== 'unpaired') announce(strings.current.errors[code]);
       return code;
     },

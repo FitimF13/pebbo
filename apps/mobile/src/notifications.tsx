@@ -53,7 +53,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       const code = handle(error);
       if (!counts()) return;
-      const lost = code === 'offline' || code === 'timeout' || code === 'stranger';
+      const lost = code === 'offline' || code === 'timeout';
       // Said once, not every few seconds.
       if (lost && connected.current) announce(strings.current.errors[code]);
       connected.current = !lost;

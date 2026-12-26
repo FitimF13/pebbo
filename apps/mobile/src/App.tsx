@@ -7,13 +7,14 @@ import { announce } from './accessibility';
 import { createClient, type Fetch } from './api/client';
 import { ApprovalsProvider } from './approvals';
 import { DemoMode } from './demo/DemoMode';
-import { AppError, errorCode } from './errors';
+import { errorCode } from './errors';
 import { LanguageProvider, useLatestStrings, useStrings } from './i18n';
 import { Navigation } from './navigation';
 import { NotificationsProvider } from './notifications';
-import { forgetCredentials, rememberName, unpairPhone, type Credentials } from './pairing';
+import { rememberName, unpairPhone, type Credentials } from './pairing';
 import { freePlace, indexAt, loadPebbos, namesOf, PebbosContext, type PairedPebbo, type Pebbos } from './pebbos';
 import { PairingScreen, type NoticeReason, type PairingNotice } from './screens/PairingScreen';
+import { RefusedScreen } from './screens/RefusedScreen';
 import { SessionContext, type Session } from './session';
 import { languageStore, securePairings, selectionStore, type ValueStore } from './storage';
 import { useTheme } from './theme';
@@ -39,8 +40,8 @@ const PAIRING_LINK = /^\s*pebbo:(\/\/)?pair\b/i;
 
 type Scan = { target: PairingTarget } | { problem: NoticeReason };
 
-/** How a pairing ended. `unpairedHereOnly`: the core could not be told. `removed`: the core ended it. */
-type End = 'unpaired' | 'unpairedHereOnly' | 'removed';
+/** How a pairing ended, always by the person. `unpairedHereOnly`: the core did not confirm it. */
+type End = 'unpaired' | 'unpairedHereOnly';
 
 function readScan(url: string | null | undefined): Scan | undefined {
   if (!url || !PAIRING_LINK.test(url)) return undefined;
@@ -71,6 +72,8 @@ function Main({ services }: { services: Services }) {
   const [pebbos, setPebbos] = useState<PairedPebbo[]>();
   const [selected, setSelected] = useState<number>();
   const [unreadable, setUnreadable] = useState<number[]>([]);
+  // The tokens a Pebbo refused. It is not asked again until the person says so, or the app starts anew.
+  const [refused, setRefused] = useState<string[]>([]);
   // The pairing screen, although there is a Pebbo already.
   const [adding, setAdding] = useState(false);
   const [scan, setScan] = useState<Scan>();
@@ -190,12 +193,8 @@ function Main({ services }: { services: Services }) {
     );
   }, [keep]);
 
-  /** Whether another pairing has this address too, as in two networks that number their devices alike. */
-  const shared = useCallback(
-    (one: Credentials) =>
-      now.current.pebbos.some(({ credentials }) => !sameToken(credentials, one) && credentials.address === one.address),
-    [],
-  );
+  const refuse = useCallback(({ token }: Credentials) => setRefused((tokens) => [...tokens, token]), []);
+  const forgive = ({ token }: Credentials) => setRefused((tokens) => tokens.filter((other) => other !== token));
 
   const startDemo = useCallback(() => {
     // It is still true afterwards, but has been said by now.
@@ -228,6 +227,7 @@ function Main({ services }: { services: Services }) {
             setTarget(undefined);
             setAdding(true);
           },
+      several: list.length + unreadable.length > 1,
       unreadable: unreadable.length > 0,
     };
   }, [pebbos, selected, full, unreadable, show, latest]);
@@ -276,14 +276,27 @@ function Main({ services }: { services: Services }) {
   return (
     <PebbosContext.Provider value={choice}>
       {/* Another Pebbo gets screens of its own, so nothing of the one before is left on them. */}
-      <Paired
-        key={current.credentials.token}
-        initial={current}
-        services={services}
-        shared={shared}
-        rename={rename}
-        leave={leave}
-      />
+      {refused.includes(current.credentials.token) ? (
+        <RefusedScreen
+          key={current.credentials.token}
+          pebbo={current}
+          fetch={services.fetch}
+          onAccepted={() => forgive(current.credentials)}
+          onRemoved={(told) => {
+            forgive(current.credentials);
+            leave(current.credentials, told ? 'unpaired' : 'unpairedHereOnly');
+          }}
+        />
+      ) : (
+        <Paired
+          key={current.credentials.token}
+          initial={current}
+          services={services}
+          refuse={refuse}
+          rename={rename}
+          leave={leave}
+        />
+      )}
     </PebbosContext.Provider>
   );
 }
@@ -293,13 +306,13 @@ const inOrder = (pebbos: PairedPebbo[]) => pebbos.sort((one, other) => one.slot 
 function Paired({
   initial,
   services,
-  shared,
+  refuse,
   rename,
   leave,
 }: {
   initial: PairedPebbo;
   services: Services;
-  shared(credentials: Credentials): boolean;
+  refuse(credentials: Credentials): void;
   rename(credentials: Credentials): void;
   leave(credentials: Credentials, end: End): void;
 }) {
@@ -317,12 +330,6 @@ function Paired({
     /** The name is written before the access is deleted, or not at all. */
     let naming = Promise.resolve();
 
-    /** A refusal says that this pairing is over only if it surely comes from this Pebbo. */
-    const codeOf = (error: unknown) => {
-      const code = errorCode(error);
-      return code === 'unpaired' && shared(credentials) ? 'stranger' : code;
-    };
-
     const opened: Session = {
       person: credentials.person,
       client,
@@ -331,12 +338,11 @@ function Paired({
         if (active()) announce(text);
       },
       handle: (error) => {
-        const code = codeOf(error);
+        const code = errorCode(error);
         if (code === 'unpaired' && active()) {
+          // The access stays: another Pebbo with the same address may have answered.
           ended = true;
-          // The token is worthless now. If it cannot be deleted, the next start ends up here again.
-          void naming.then(() => forgetCredentials(store, token)).catch(() => undefined);
-          leave(credentials, 'removed');
+          refuse(credentials);
         }
         return code;
       },
@@ -360,13 +366,9 @@ function Paired({
           // The question about it can still be open when the session ends another way.
           if (!active()) return;
           ended = true;
-          const unpair = () =>
-            client.unpair().catch((error: unknown) => {
-              throw new AppError(codeOf(error));
-            });
           try {
             await naming;
-            const told = await unpairPhone(unpair, store, token);
+            const told = await unpairPhone(client.unpair, store, token);
             leave(credentials, told ? 'unpaired' : 'unpairedHereOnly');
           } catch (error) {
             ended = false;
@@ -381,7 +383,7 @@ function Paired({
         closed = true;
       },
     };
-  }, [credentials, store, services, shared, rename, leave]);
+  }, [credentials, store, services, refuse, rename, leave]);
 
   useEffect(() => close, [close]);
 

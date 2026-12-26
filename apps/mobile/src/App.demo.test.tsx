@@ -347,19 +347,14 @@ describe('what is said on the way back to pairing', () => {
     expect(announced).toEqual([de.settings.unpaired, de.demo.started, de.demo.left]);
   });
 
-  test.each([
-    ['the phone was removed', 401, de.notices.removed],
-    ['Pebbo did not hear of it', 500, de.notices.unpairedHereOnly],
-  ])('when %s: the reason, once, and after the demo it is only shown', async (_, status, reason) => {
+  test('when Pebbo did not hear of it: the reason, once, and after the demo it is only shown', async () => {
+    const reason = de.notices.unpairedHereOnly;
     const { pebbo } = await startApp();
     openTab('Einstellungen');
     await screen.findByLabelText('Status: Verbunden');
-    pebbo.status = status;
-    if (status === 401) fireEvent.click(button('Verbindung prüfen'));
-    else {
-      fireEvent.click(button('Entkoppeln'));
-      await answerDialog('Entkoppeln');
-    }
+    pebbo.status = 500;
+    fireEvent.click(button('Entkoppeln'));
+    await answerDialog('Entkoppeln');
     expect((await screen.findByRole('alert')).textContent).toBe(reason);
     await settle();
     expect(announced).toEqual([reason]);

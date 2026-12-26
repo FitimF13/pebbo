@@ -93,7 +93,8 @@ describe('stored credentials', () => {
       return told;
     };
     expect(await unpair(async () => undefined)).toBe(true);
-    expect(await unpair(() => Promise.reject(new AppError('unpaired')))).toBe(true);
+    // A refusal can come from another Pebbo with the same address.
+    expect(await unpair(() => Promise.reject(new AppError('unpaired')))).toBe(false);
     expect(await unpair(() => Promise.reject(new AppError('offline')))).toBe(false);
   });
 

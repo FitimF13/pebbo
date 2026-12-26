@@ -21,7 +21,7 @@ function Bar({ children }: { children: ReactNode }) {
 export function PebboBar() {
   const { pebbos: texts } = useStrings();
   const pebbos = usePebbos();
-  if (!pebbos || pebbos.names.length < 2) return null;
+  if (!pebbos || !pebbos.several) return null;
   return (
     <Bar>
       <View style={styles.choice}>

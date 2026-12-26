@@ -16,7 +16,7 @@ interface Props {
 /** The safe area every tab is built in. It carries the bar that says which Pebbo this is, or that it is the demo. */
 export function Screen({ children, top = false, bottom, style }: Props) {
   const { demo } = useSession();
-  const several = (usePebbos()?.names.length ?? 0) > 1;
+  const several = usePebbos()?.several ?? false;
   // iOS insets a list for the tab bar itself, on Android the screen has to. So does it for a bar,
   // which is no list.
   const edges = { top, bottom: bottom ?? (Platform.OS === 'android' || demo !== undefined || several) };

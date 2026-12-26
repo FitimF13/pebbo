@@ -19,13 +19,11 @@ export const en: Strings = {
   errors: {
     offline: 'Pebbo cannot be reached right now. Are you on the same Wi-Fi as Pebbo?',
     timeout: 'Pebbo did not answer in time. It may have done it anyway.',
-    unpaired: 'This phone is no longer paired with Pebbo.',
+    unpaired: 'This Pebbo does not know the phone.',
     unavailable: 'Pebbo cannot think right now. Check on the computer whether its language model is running.',
     outdated: 'Your Pebbo is older than this app and does not know this yet. Update Pebbo on the computer it runs on.',
     changed: 'This has been changed or deleted in the meantime. Nothing happened. Have a look at how it is now.',
     notAllowed: 'You may not do this. Nothing happened.',
-    stranger:
-      'The Pebbo that answers at this address does not know this phone. You may be on the Wi-Fi of your other Pebbo. The pairing stays. If the phone was removed in the control centre, unpair it here too.',
     failed: 'That did not work.',
     code: 'This code is wrong or no longer valid. Create a new one in the control centre.',
     pairingLost:
@@ -45,9 +43,8 @@ export const en: Strings = {
     link: 'This QR code cannot pair the phone. Create a new one in the control centre.',
     linkPublic:
       'The address in this QR code is not on your home network. In the control centre, choose the address on your home Wi-Fi and scan the code again, or enter the address here.',
-    removed: 'This phone is no longer paired with Pebbo. Pair it again to keep chatting with Pebbo.',
     unpairedHereOnly:
-      'The phone has deleted its access, but Pebbo could not be reached. Also remove it in the control centre under “Geräte” (devices).',
+      'The phone has deleted its access, but Pebbo did not confirm it. Also remove it in the control centre under “Geräte” (devices) if it is still there.',
     storage: 'The stored access could not be read. Restart the app. If that does not help, pair the phone again.',
   },
   face: {
@@ -87,6 +84,14 @@ export const en: Strings = {
     done: (person) => `Paired. Hi ${person}!`,
     privacy: 'Pebbo runs in your home. The phone only talks to your Pebbo, never to anyone else’s server.',
   },
+  refused: {
+    text: 'This Pebbo does not know the phone (any more). You may be on another Wi-Fi.',
+    more: 'The pairing stays stored. Back on the right Wi-Fi, “Try again” is enough. If the phone was removed in the control centre, remove the pairing here too and pair it again.',
+    retry: 'Try again',
+    remove: 'Remove pairing',
+    removeTitle: (name) => `Remove the pairing with “${name}”?`,
+    removeText: 'The phone deletes its access. After that you need a new code from this Pebbo.',
+  },
   pebbos: {
     shown: 'Pebbo shown',
     now: (name) => `You now see “${name}”.`,
@@ -106,8 +111,7 @@ export const en: Strings = {
     ended: {
       unpaired: (name) => `“${name}” is unpaired.`,
       unpairedHereOnly: (name) =>
-        `The phone has deleted its access to “${name}”, but Pebbo could not be reached. Also remove it there in the control centre under “Geräte” (devices).`,
-      removed: (name) => `This phone is no longer paired with “${name}”.`,
+        `The phone has deleted its access to “${name}”, but Pebbo did not confirm it. Also remove it there in the control centre under “Geräte” (devices) if it is still listed.`,
     },
   },
   demo: {

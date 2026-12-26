@@ -21,13 +21,11 @@ export const de = {
   errors: {
     offline: 'Pebbo ist gerade nicht erreichbar. Bist du im gleichen WLAN wie Pebbo?',
     timeout: 'Pebbo hat nicht rechtzeitig geantwortet. Vielleicht hat er es trotzdem erledigt.',
-    unpaired: 'Dieses Handy ist nicht mehr mit Pebbo gekoppelt.',
+    unpaired: 'Dieses Pebbo kennt das Handy nicht.',
     unavailable: 'Pebbo kann gerade nicht nachdenken. Prüf am Computer, ob sein Sprachmodell läuft.',
     outdated: 'Dein Pebbo ist älter als diese App und kennt das noch nicht. Aktualisiere Pebbo auf dem Computer, auf dem es läuft.',
     changed: 'Das wurde inzwischen geändert oder gelöscht. Es ist nichts passiert. Schau dir den neuen Stand an.',
     notAllowed: 'Das darfst du nicht. Es ist nichts passiert.',
-    stranger:
-      'Unter dieser Adresse antwortet ein Pebbo, das dieses Handy nicht kennt. Vielleicht bist du im WLAN deines anderen Pebbos. Die Kopplung bleibt. Wurde das Handy im Kontrollzentrum entfernt, entkopple es auch hier.',
     failed: 'Das hat nicht geklappt.',
     code: 'Dieser Code stimmt nicht oder gilt nicht mehr. Erstelle im Kontrollzentrum einen neuen.',
     pairingLost:
@@ -47,9 +45,8 @@ export const de = {
     link: 'Mit diesem QR-Code lässt sich das Handy nicht koppeln. Erstelle im Kontrollzentrum einen neuen.',
     linkPublic:
       'Die Adresse in diesem QR-Code liegt nicht in deinem Heimnetz. Wähle im Kontrollzentrum die Adresse in deinem Heim-WLAN und scanne den Code nochmals, oder gib sie hier ein.',
-    removed: 'Dieses Handy ist nicht mehr mit Pebbo gekoppelt. Kopple es neu, um weiter mit Pebbo zu chatten.',
     unpairedHereOnly:
-      'Das Handy hat seinen Zugang gelöscht, aber Pebbo war nicht erreichbar. Entferne es auch im Kontrollzentrum unter «Geräte».',
+      'Das Handy hat seinen Zugang gelöscht, aber Pebbo hat das nicht bestätigt. Entferne es auch im Kontrollzentrum unter «Geräte», falls es dort noch steht.',
     storage:
       'Der gespeicherte Zugang liess sich nicht lesen. Starte die App neu. Hilft das nicht, kopple das Handy neu.',
   },
@@ -90,6 +87,15 @@ export const de = {
     done: (person: string) => `Gekoppelt. Hoi ${person}!`,
     privacy: 'Pebbo läuft bei dir zu Hause. Das Handy spricht nur mit deinem Pebbo, nie mit einem fremden Server.',
   },
+  /** The Pebbo at the stored address does not know this phone. The access stays. */
+  refused: {
+    text: 'Dieses Pebbo kennt das Handy nicht (mehr). Vielleicht bist du in einem anderen WLAN.',
+    more: 'Die Kopplung bleibt gespeichert. Zurück im richtigen WLAN genügt «Erneut versuchen». Wurde das Handy im Kontrollzentrum entfernt, entferne die Kopplung auch hier und kopple es neu.',
+    retry: 'Erneut versuchen',
+    remove: 'Kopplung entfernen',
+    removeTitle: (name: string) => `Kopplung mit «${name}» entfernen?`,
+    removeText: 'Das Handy löscht seinen Zugang. Danach brauchst du einen neuen Code von diesem Pebbo.',
+  },
   /** Several Pebbos on one phone, such as home and office. */
   pebbos: {
     shown: 'Angezeigtes Pebbo',
@@ -110,8 +116,7 @@ export const de = {
     ended: {
       unpaired: (name: string) => `«${name}» ist entkoppelt.`,
       unpairedHereOnly: (name: string) =>
-        `Das Handy hat seinen Zugang zu «${name}» gelöscht, aber Pebbo war nicht erreichbar. Entferne es auch dort im Kontrollzentrum unter «Geräte».`,
-      removed: (name: string) => `Dieses Handy ist nicht mehr mit «${name}» gekoppelt.`,
+        `Das Handy hat seinen Zugang zu «${name}» gelöscht, aber Pebbo hat das nicht bestätigt. Entferne es auch dort im Kontrollzentrum unter «Geräte», falls es noch dort steht.`,
     },
   },
   demo: {

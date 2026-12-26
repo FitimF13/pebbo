@@ -10,7 +10,7 @@ export type ErrorCode =
   | 'offline'
   /** The core took too long. It may still have done what was asked. */
   | 'timeout'
-  /** The core no longer knows this phone: it was removed in the control centre. */
+  /** The core does not know this phone: it was removed there, or this is another Pebbo with the same address. */
   | 'unpaired'
   /** Pebbo is there, but its language model is not. */
   | 'unavailable'
@@ -20,8 +20,6 @@ export type ErrorCode =
   | 'changed'
   /** The core does not let this person do that. */
   | 'notAllowed'
-  /** Another Pebbo answers at this address: two paired ones have the same one, in different networks. */
-  | 'stranger'
   | 'failed'
   /** The core did not take the code. It does not say why, so that nobody can find out about codes. */
   | 'code'
