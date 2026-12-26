@@ -126,7 +126,9 @@ class VoiceRequests:
         if not newest and not every:
             return None
         self._refusals += 1
-        # From this moment nobody can confirm them any more. The thread also finds one still on its way.
+        # From this moment nobody can confirm them any more. A repeated sentence may still wait for its
+        # place, and then only the thread knows which request this no means. Until then all are hidden.
+        self._store.hide_voice_claims([claim.id for claim in list(self._made.values())])
         self._store.end_voice_claims(self._meant(turn, newest, every))
         return self._thread.submit(self._take_back, turn, newest, every)
 

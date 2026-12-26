@@ -374,7 +374,7 @@ class Store:
         self._rejected_claims: dict[int, int | None] = {}
         # Those a voice took back, until they are deleted. They count as gone from the moment of the no.
         self._withdrawn_claims: set[int] = set()
-        # Those just stored, until it is sure that nobody said no and the body is still paired.
+        # Those of which it is not sure yet that nobody said no and that the body is still paired.
         self._held_claims: set[int] = set()
         self._memory_generations: dict[int, int] = {}
         # Until when each open phone pairing lasts, measured by ``steady``.
@@ -891,6 +891,10 @@ class Store:
 
     def _claim_hidden(self, claim_id: int) -> bool:
         return claim_id in self._withdrawn_claims or claim_id in self._held_claims
+
+    def hide_voice_claims(self, claim_ids: Iterable[int]) -> None:
+        """Nobody sees or confirms these requests until :meth:`show_voice_claim`."""
+        self._held_claims.update(claim_ids)
 
     def show_voice_claim(self, claim_id: int) -> None:
         """From now on the request can be seen and confirmed."""

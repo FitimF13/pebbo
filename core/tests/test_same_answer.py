@@ -434,6 +434,22 @@ def test_a_no_before_the_request_is_stored_never_lets_anybody_see_it(
     assert store._db.execute("SELECT count(*) FROM voice_claims").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("no", [True, False], ids=["a no right after it", "a no to something else"])
+def test_a_no_to_a_repeated_request_that_still_waits_counts_at_once(store: Store, no: bool) -> None:
+    talk, go_on = conversation(store), threading.Event()
+    store.add_person("Mia", "adult")
+    talk.voice_requests.keep("Mia", voice(1), revision=None, turn=1)
+    settled(talk)
+    [claim] = store.voice_claims()
+    talk.voice_requests._thread.submit(go_on.wait, 20)
+    repeated = talk.voice_requests.keep("Mia", voice(1), revision=None, turn=5)
+    talk.voice_requests.take_back("Nein, doch nicht", turn=6 if no else 9)
+    assert store.voice_claims() == [] and not repeated.done()
+    go_on.set()
+    settled(talk)
+    assert repeated.result(20) == "pending" and store.voice_claims() == ([] if no else [claim])
+
+
 def test_all_requests_of_a_conversation_are_taken_back_at_once(store: Store) -> None:
     """The same steps for none and for three, so nobody can count them by the time."""
     written: list[str] = []
