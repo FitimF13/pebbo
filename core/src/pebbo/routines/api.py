@@ -1,4 +1,4 @@
-"""Control centre API for routines: list, pause and resume, approve, test, delete, run log.
+"""Control centre API for routines: list, change, pause and resume, approve, test, delete, run log.
 
 Like the rest of the control centre it answers only on this computer (see ``pebbo.access``)
 and acts for the owner, so approving a routine here is the owner's approval.
@@ -11,19 +11,21 @@ be listed now, the answer is 409 and nothing happens. The same goes for a page t
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from pebbo.approvals.service import Approvals, RoutinePreview
 from pebbo.routines.engine import RoutineScheduler
+from pebbo.routines.model import RoutineError, on_days, with_text
 from pebbo.routines.storage import Routine, RoutineRun
 from pebbo.routines.tools import dry_run, routine_text, shown_version
 from pebbo.store import Person, Store
 
 GONE = "Diese Routine gibt es nicht mehr."
 OUTDATED = "Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann."
+NOT_CONFIRMED = "Diese Routine hat die Person noch nicht bestätigt."
 OLD_PAGE = "Diese Seite ist älter als der Kern. Lade sie bitte neu."
 
 
@@ -68,6 +70,24 @@ class RoutineView(BaseModel):
 class RoutineStatusIn(RoutineView):
     status: Literal["active", "paused"]
     preview: str = ""
+
+
+class StepText(BaseModel):
+    step: int
+    text: str = Field(max_length=500)
+
+
+class RoutineEdit(RoutineView):
+    """What is left out stays as it is. Devices are changed only by teaching the routine again."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(None, max_length=200)
+    at: str | None = Field(None, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    # Monday is 0. All seven are every day.
+    weekdays: list[Annotated[int, Field(ge=0, le=6)]] | None = Field(None, min_length=1, max_length=7)
+    cooldown_minutes: int | None = Field(None, ge=0, le=7 * 24 * 60)
+    texts: list[StepText] = Field([], max_length=10)
 
 
 class RoutineTestOut(BaseModel):
@@ -172,7 +192,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
         routine = shown(routine_id, body.version)
         if body.status == "active":
             if routine.status == "draft" and not routine.waiting_for_owner:
-                raise HTTPException(400, "Diese Routine hat die Person noch nicht bestätigt.")
+                raise HTTPException(400, NOT_CONFIRMED)
             if routine.needs_owner or body.preview:
                 changed = await approvals.approve_routine(
                     routine,
@@ -188,6 +208,32 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
             if routine.status == "draft":
                 raise HTTPException(400, "Ein Entwurf kann nicht pausiert werden.")
             changed = book.set_status(routine, "paused")
+        if changed is None:
+            raise HTTPException(409, OUTDATED)
+        return out(changed)
+
+    @router.patch("/routines/{routine_id}")
+    def edit(routine_id: int, body: RoutineEdit) -> RoutineOut:
+        routine = shown(routine_id, body.version)
+        if routine.status == "draft" and not routine.waiting_for_owner:
+            raise HTTPException(400, NOT_CONFIRMED)
+        name = routine.name if body.name is None else " ".join(body.name.split())
+        if not name:
+            raise HTTPException(400, "Die Routine braucht einen Namen.")
+        trigger, conditions, actions = routine.trigger, routine.conditions, routine.actions
+        if body.at is not None:
+            if trigger["type"] != "time":
+                raise HTTPException(400, "Diese Routine startet nicht zu einer Uhrzeit.")
+            trigger = {**trigger, "at": body.at}
+        if body.weekdays is not None:
+            trigger, conditions = on_days(trigger, conditions, body.weekdays)
+        try:
+            for change in body.texts:
+                actions = with_text(actions, change.step, change.text)
+        except RoutineError as error:
+            raise HTTPException(400, f"{error}") from error
+        cooldown = routine.cooldown_minutes if body.cooldown_minutes is None else body.cooldown_minutes
+        changed = book.edit(routine, name, trigger, conditions, actions, cooldown)
         if changed is None:
             raise HTTPException(409, OUTDATED)
         return out(changed)

@@ -97,6 +97,10 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
           paused: routines.paused,
           resumed: routines.resumed,
           tested: routines.tested,
+          changed: [routines.changed, routines.changedWaiting].map((text) => text(name)),
+          changedMeanwhile: routines.changedMeanwhile,
+          // The field that gets the focus, with the name that is in it.
+          name: `${common.name}, ${name}`,
           question: routines.deleteQuestion,
         },
         calendar: calendarTexts,

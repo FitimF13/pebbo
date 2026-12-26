@@ -354,6 +354,42 @@ class RoutineBook:
         with self._lock, self._db:
             return _change(self._db, shown, "status = ?", status)
 
+    def edit(
+        self,
+        shown: Routine,
+        name: str,
+        trigger: dict[str, Any],
+        conditions: list[dict[str, Any]],
+        actions: list[dict[str, Any]],
+        cooldown_minutes: int,
+    ) -> Routine | None:
+        """Change what a saved routine is.
+
+        With another start or other steps it is not what the owner approved. It then waits for a new
+        approval, like a routine that was taught again. ``trigger`` and ``conditions`` still name the
+        same people.
+        """
+        new = (trigger, conditions, actions)
+        anew = new != (shown.trigger, shown.conditions, shown.actions)
+        status = "draft" if anew and shown.needs_owner else shown.status
+        named = shown.named_limits
+        if cooldown_minutes != shown.cooldown_minutes:
+            named |= {"cooldown_minutes"}
+        with self._lock, self._db:
+            return _change(
+                self._db,
+                shown,
+                "name = ?, trigger = ?, conditions = ?, actions = ?, cooldown_minutes = ?, named_limits = ?, "
+                "status = ?, approved_by = ?, confirmed_at = COALESCE(confirmed_at, ?)",
+                name,
+                *(json.dumps(part, ensure_ascii=False) for part in new),
+                cooldown_minutes,
+                " ".join(sorted(named)),
+                status,
+                None if anew else shown.approved_by,
+                time.time(),
+            )
+
     def delete(self, shown: Routine) -> bool:
         with self._lock, self._db:
             return (

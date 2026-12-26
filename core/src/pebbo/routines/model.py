@@ -813,6 +813,30 @@ def describe_limits(agreed: dict[str, int]) -> str:
     return " ".join(parts)
 
 
+def on_days(
+    trigger: dict[str, Any], conditions: Sequence[dict[str, Any]], days: Collection[int]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The same routine on other days of the week. They stay in the condition if one names them."""
+    chosen = [] if len(set(days)) == 7 else sorted(set(days))
+    named = [condition for condition in conditions if condition["type"] == "weekday"]
+    others = [condition for condition in conditions if condition["type"] != "weekday"]
+    by_clock = trigger["type"] in CLOCK_TRIGGERS
+    if by_clock:
+        trigger = {**trigger, "weekdays": [] if named else chosen}
+    if chosen and (named or not by_clock):
+        others.append({"type": "weekday", "days": chosen})
+    return trigger, others
+
+
+def with_text(actions: Sequence[dict[str, Any]], step: int, text: str) -> list[dict[str, Any]]:
+    """The same steps with other words in one that says something or reminds of something."""
+    if not 0 <= step < len(actions) or actions[step]["type"] not in ("say", "remind"):
+        raise RoutineError("Diesen Schritt kannst du hier nicht ändern. Bring mir die Routine dafür neu bei.")
+    if not text.strip():
+        raise RoutineError("Der Text darf nicht leer sein.")
+    return [{**action, "text": text.strip()} if i == step else action for i, action in enumerate(actions)]
+
+
 def people_referenced(trigger: dict[str, Any], conditions: Sequence[dict[str, Any]]) -> set[int]:
     """The people a routine watches."""
     return {part["who"] for part in [trigger, *conditions] if isinstance(part.get("who"), int)}
