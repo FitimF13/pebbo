@@ -14,6 +14,7 @@ from test_homestack import (  # noqa: F401 - docker, home and music are fixtures
     home,
     make,
     music,
+    open_up,
     states,
     tree,
 )
@@ -177,6 +178,36 @@ def test_a_snapshot_stops_nothing_that_starts_meanwhile(
 
     assert "stop the stack first" in capsys.readouterr().err
     assert docker.changes() == [] and docker.tools() == [] and states(docker)[0] == "running"
+
+
+@pytest.mark.parametrize("missing", ["compose file", "data folder"])
+@pytest.mark.parametrize("fault", ["external", "sandbox port"])
+def test_a_snapshot_that_fails_stops_not_even_an_open_stack(
+    tmp_path: Path,
+    docker: Docker,  # noqa: F811
+    home: HomeAssistant,  # noqa: F811
+    command: Callable[..., int],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    missing: str,
+    fault: str,
+) -> None:
+    port, directory = str(home.port), tmp_path / "home-stack"
+    make(docker, home).install(tmp_path)
+    open_up(docker, fault)
+    if missing == "compose file":
+        (directory / layout.COMPOSE_FILE).unlink()
+    else:
+        (directory / "music-assistant").rename(directory / "elsewhere")
+        # Both services start only after Pebbo has seen them stopped.
+        monkeypatch.setattr(HomeStack, "_require_stopped", lambda *_: None)
+    docker.calls.clear()
+
+    assert command("--port", port, "snapshot") == 1
+
+    refused = capsys.readouterr().err
+    assert "cannot repair this" in refused and not CLOSED.search(refused), refused
+    assert docker.changes() == [] and docker.tools() == [] and states(docker) == ["running"] * 2
 
 
 CLOSED = re.compile(
