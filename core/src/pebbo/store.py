@@ -977,8 +977,11 @@ class Store:
                 "DELETE FROM body_pairings WHERE code IS NULL AND device_id = ? AND id <> ?",
                 (row["device_id"], row["id"]),
             )
-            earlier, *others = self._paired_as(row["device_id"], row["client_id"]) or [None]
-            self._db.executemany("DELETE FROM devices WHERE id = ?", [(other["id"],) for other in others])
+            earlier = next(iter(self._paired_as(row["device_id"], row["client_id"])), None)
+            self._db.execute(  # Also one that an earlier version left waiting.
+                "DELETE FROM devices WHERE device_id = ? AND id IS NOT ?",
+                (row["device_id"], earlier["id"] if earlier else None),
+            )
             names = (row["client_id"], row["board"])
             if earlier:
                 device = self._db.execute(
