@@ -215,29 +215,44 @@ _AROUND_A_GOODBYE = GREETINGS | frozenset(
     {"ja", "jo", "gut", "na", "dann", "also", "so", "auch", "noch", "dir", "euch", "lieber"}
     | {"then", "too", "my", "dear"}
 )
-# How a remark after a goodbye begins: "bis nach dem Essen", "für deine Hilfe", "du bist ein Schatz".
-# A command begins with its verb or its thing ("mach das Licht aus", "Licht aus") and a question with its
-# verb or a question word, so neither begins like this.
-_REMARK = re.compile(
-    r"(?:bis|until|till|für|for|dass|du|you|ich|i|wir|we|(?:das|es) (?:war|ist|hat|reicht)"
-    r"|(?:that|it) (?:was|is|s|helped))\b"
-    r"|(?:(?:sehr|echt|wirklich|total|really|very) )*"
-    r"(?:nett|lieb|super|toll|prima|perfekt|klasse|spitze|schön|hilfreich"
-    r"|great|nice|kind|lovely|perfect|awesome|helpful|well done|good job)"
-    r"(?: gemacht| von dir| of you| job| work)?$"
-    r"|gemacht$"
+# The usual remarks after a goodbye, each to its last word. A request can begin like any of them ("für
+# zehn Minuten Musik", "bis Montag einen Termin eintragen"), and a lost request is worse than waking for
+# nothing. So whatever is not listed here is a call.
+_VERY = r"(?:(?:so|sehr|echt|wirklich|total|ganz|really|very|so much) )*"
+_PRAISE = (
+    r"(?:nett|lieb|süß|süss|super|toll|prima|perfekt|klasse|spitze|schön|hilfreich"
+    r"|great|nice|kind|lovely|perfect|awesome|helpful|the best|well done|good job|great job)"
 )
-_REMARK_MAX_WORDS = 8
-# With one of these a remark asks for something after all: "ich brauche einen Timer", "bis wann ...?".
-_ASKS = re.compile(
-    r"\b(?:wie|(?<!that )(?<!it )was|wann|wo|wer|wen|wem|warum|wieso|welche[rsnm]?|what|how"
-    r"|when|where|who|why|which|kann|kannst|könntest?|soll|sollst|sollte?st|musst|möchte|will|willst|wünsche?|brauchen?|brauch|hätte|frage"
-    r"|can|could|will|would|should|must|need|want|question|bitte|please"
-    r"|mach|mache|machen|schalte?|stelle?|sage?|spiele?|erinnere?|erzähle?|zeige?|lass|lösche?|starte|dreh|drehe"
-    r"|dimme?|öffne|schliesse?|schließe?|merke?|vergiss|wecke?|rufe?|schicke?|schreibe?|lies|suche?|nimm|gib"
-    r"|turn|switch|set|make|play|tell|remind|show|open|close|lock|start|dim|wake|call|send|read|remember"
-    r"|forget|put|give|wecker|timer|alarm|reminder|zu|nicht|kein\w*|falsch\w*|too|not|wrong)\b"
-    r"|\b(?:an|aus|ein|off)$"
+_NOW = r"(?: (?:jetzt|dann|mal|schon|auch|now|then))*"
+_REMARK = re.compile(
+    "|".join(
+        (
+            # "bis nach dem Essen", "bis zum Sommer", "bis Weihnachten"
+            r"bis (?:(?:nach|vor|zu[mr]?|in) (?:de[mnr] )?)?(?!wann\b)\w+",
+            r"(?:für|for) (?:alles|everything|(?:heute|today)"
+            r"|(?:deine|die|your|the|all your|all the) (?:\w+ )?"
+            r"(?:hilfe|mühe|unterstützung|auskunft|antwort|geduld|help|support|answer|patience)"
+            r"|helping(?: me)?(?: out)?)",
+            r"dass du (?!.*\b(?:nicht|kein\w*|vergessen)\b)(?:\w+ ){0,4}(?:\w*ge\w+|erinnert) (?:hast|bist)",
+            r"du hast (?:mir |uns )?" + _VERY + r"geholfen",
+            r"(?:du bist|du warst|you are|you re|you were) (?:mir )?" + _VERY + _PRAISE,
+            r"du bist (?:ein|der|die|das) (?:schatz|engel|held|beste)",
+            r"(?:(?:das|es) (?:war|ist)|(?:that|it) (?:was|is|s)) "
+            + _VERY
+            + _PRAISE
+            + "(?: von dir| of you)?",
+            _VERY + _PRAISE + r"(?: gemacht| von dir| of you)?",
+            r"gemacht",  # "Gut" before it says nothing on its own.
+            r"das hat (?:mir |uns )?" + _VERY + r"(?:" + _PRAISE + r" )?(?:geholfen|geklappt|gereicht)",
+            r"das reicht(?: mir| uns)?" + _NOW,
+            r"that helped(?: me)?(?: a lot| so much)?",
+            # "ich geh jetzt ins Bett", "wir sind dann mal weg", "I'm going to bed"
+            r"(?:ich|wir) (?:geh|gehe|gehen|bin|sind|muss|müssen)" + _NOW + " "
+            r"(?:ins bett|schlafen|los|weg|heim|nach hause|müde)",
+            r"(?:i m|i am|we re|we are)" + _NOW + r" (?:going to (?:bed|sleep)|leaving|tired)",
+            rf"wir (?:sehen|hören|sprechen) uns(?:{_WHEN})?",
+        )
+    )
 )
 SLEEP_WORDS = frozenset(
     {"stopp", "stop", "halt", "ruhe", "schluss", "aufhören", "schlafen", "still", "pause"}
@@ -260,8 +275,9 @@ def without_thanks(text: str) -> str:
 def only_a_goodbye(text: str) -> bool:
     """Whether a transcript says goodbye or thanks and nothing else, such as "Okay, tschüss Pebbo".
 
-    A short remark may stand with it ("Danke Pebbo, sehr nett"), but nothing that may be a request or a
-    question. A greeting right before the name ("Hey Pebbo, danke") is the wake phrase and stays a call.
+    One of a few usual remarks may stand with it ("Danke Pebbo, sehr nett"), but nothing else: it may be
+    a request or a question. A greeting right before the name ("Hey Pebbo, danke") is the wake phrase
+    and stays a call.
     """
     lowered = _UNTIL_AN_HOUR.sub(r"\1 dann", text.lower())
     if any(character.isalnum() for character in _WORD.sub("", lowered)):
@@ -304,7 +320,7 @@ def _asks_for_nothing(rest: list[str]) -> bool:
     said = " ".join(rest)
     if all(word in _AROUND_A_GOODBYE for word in rest):
         return True
-    return len(rest) <= _REMARK_MAX_WORDS and bool(_REMARK.match(said)) and not _ASKS.search(said)
+    return _REMARK.fullmatch(said) is not None
 
 
 def is_sleep_command(text: str) -> bool:

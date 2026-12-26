@@ -847,8 +847,9 @@ def test_a_conversation_without_a_source_only_hears_announcements() -> None:
     scheduler = ReminderScheduler(home.store)
     said: list[str] = []
 
-    async def speak(text: str) -> None:
+    async def speak(text: str) -> bool:
         said.append(text)
+        return True
 
     scheduler.connect(speak)
     home.hear(home.desk("elsewhere"), home.sara)

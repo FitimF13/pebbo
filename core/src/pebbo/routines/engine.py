@@ -23,13 +23,15 @@ from loguru import logger
 
 from pebbo import clock
 from pebbo.presence import PresenceEvent, PresenceService, presence_for
+from pebbo.reminders import NotHeardError
 from pebbo.routines.model import Names, describe_action, describe_condition, describe_trigger
 from pebbo.routines.schedule import occurrence
 from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, RunResult, routine_book
 from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolContext, ToolRegistry
 
-# Says a text in every connected conversation and returns in how many.
+# Says a text in every connected conversation and returns in how many it was heard. NotHeardError if it
+# was said, but nobody can have heard all of it.
 Speak = Callable[[str, Callable[[], bool]], Awaitable[int]]
 # A draft nobody said yes to is removed after this long. Its question is stale much earlier.
 DRAFT_SECONDS = 60 * 60
@@ -330,53 +332,75 @@ class RoutineEngine:
             return self._still_here(person, teacher)
 
         reports: list[str] = []
-        for action in routine.actions:
-            entry: dict[str, Any] = {"text": describe_action(action, True)}
-            kind = action["type"]
-            if person is None or not allowed():
-                entry.update(ok=False, outcome="no person")
-            elif kind == "say":
-                entry.update(await self._say(action["text"], moment, allowed))
-            elif kind == "remind":
-                due = moment.timestamp() + int(action.get("in_minutes", 0)) * 60
-                try:
-                    self.store.add_reminder(person.id, action["text"], due, epoch=person.voice_epoch)
-                    entry.update(ok=True, outcome="planned")
-                except (LookupError, sqlite3.IntegrityError):
-                    # The person was removed in this very moment.
+        # What is being said while the next actions already run.
+        saying: list[tuple[dict[str, Any], asyncio.Task[dict[str, Any]]]] = []
+        try:
+            for action in routine.actions:
+                entry: dict[str, Any] = {"text": describe_action(action, True)}
+                kind = action["type"]
+                if person is None or not allowed():
                     entry.update(ok=False, outcome="no person")
-            else:
-                # The call uses the runner's permissions, but it stays the request of the person who
-                # taught the routine. A call that needs an approval is held like any other. It ends
-                # with either of them, also while the tool still connects.
-                context = ToolContext(
-                    self.store,
-                    person,
-                    None,
-                    origin=f"routine:{routine.id}",
-                    requester=teacher,
-                    allowed=allowed,
-                    by_clock=firing.by_clock,
-                    routine_version=routine.version,
-                    voices=outcome.voices,
-                )
-                result = await self.registry.call(action["tool"], dict(action.get("arguments", {})), context)
-                ended = "no person" if result.outcome == "revoked" else result.outcome
-                entry.update(ok=result.ok, outcome=ended or ("done" if result.ok else "failed"))
-                if result.say:
-                    entry["say"] = result.say
-                    if result.ok:
-                        reports.append(result.say)
-            outcome.actions.append(entry)
-        if routine.report and reports and allowed():
-            await self._say(" ".join(reports), moment, allowed)
+                elif kind == "say":
+                    entry.update(ok=False, outcome="interrupted")  # Unless it is seen what became of it.
+                    # It begins now, before the next action.
+                    said = asyncio.Task(
+                        self._say(action["text"], moment, allowed),
+                        loop=asyncio.get_running_loop(),
+                        eager_start=True,
+                    )
+                    saying.append((entry, said))
+                    if said.done():
+                        entry.update(said.result())
+                elif kind == "remind":
+                    due = moment.timestamp() + int(action.get("in_minutes", 0)) * 60
+                    try:
+                        self.store.add_reminder(person.id, action["text"], due, epoch=person.voice_epoch)
+                        entry.update(ok=True, outcome="planned")
+                    except (LookupError, sqlite3.IntegrityError):
+                        # The person was removed in this very moment.
+                        entry.update(ok=False, outcome="no person")
+                else:
+                    # The call uses the runner's permissions, but it stays the request of the person who
+                    # taught the routine. A call that needs an approval is held like any other. It ends
+                    # with either of them, also while the tool still connects.
+                    context = ToolContext(
+                        self.store,
+                        person,
+                        None,
+                        origin=f"routine:{routine.id}",
+                        requester=teacher,
+                        allowed=allowed,
+                        by_clock=firing.by_clock,
+                        routine_version=routine.version,
+                        voices=outcome.voices,
+                    )
+                    result = await self.registry.call(
+                        action["tool"], dict(action.get("arguments", {})), context
+                    )
+                    ended = "no person" if result.outcome == "revoked" else result.outcome
+                    entry.update(ok=result.ok, outcome=ended or ("done" if result.ok else "failed"))
+                    if result.say:
+                        entry["say"] = result.say
+                        if result.ok:
+                            reports.append(result.say)
+                outcome.actions.append(entry)
+            if routine.report and reports and allowed():
+                await self._say(" ".join(reports), moment, allowed)
+            for entry, said in saying:
+                entry.update(await said)
+        finally:
+            for _entry, said in saying:
+                said.cancel()
 
     async def _say(self, text: str, moment: datetime, allowed: Callable[[], bool]) -> dict[str, Any]:
         if clock.in_quiet_hours(moment):
             return {"ok": True, "outcome": "quiet hours"}
         if self.speak is None:
             return {"ok": False, "outcome": "no Pebbo connected"}
-        heard = await self.speak(text, allowed)
+        try:
+            heard = await self.speak(text, allowed)
+        except NotHeardError:
+            return {"ok": False, "outcome": "not heard"}
         if heard:
             return {"ok": True, "outcome": "spoken"}
         return {"ok": False, "outcome": "no Pebbo connected" if allowed() else "no person"}

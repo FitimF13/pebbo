@@ -79,6 +79,7 @@ The scheduler, today's briefing and the dry run use the same local schedule (dec
 - **Unknown devices:** a routine for a device or room that is not in the device list is refused while teaching, because it would fail on every run. The same goes for a routine that waits for a device state no integration reports.
 - **Cooldown and daily limit:** every routine has a minimum gap between runs (15 minutes by default) and a maximum number of runs per day (6 by default). The agent can set other values when the person names them, and Pebbo reads back every limit that was named.
 - **Quiet hours:** routines do not speak during quiet hours (`PEBBO_QUIET_HOURS`, 22:00 to 07:00 by default). Other actions still run, and the run log notes "quiet hours".
+- **Spoken or not:** the run log calls words spoken only if at least one PC app or body played them to the end. If someone interrupted them, speech synthesis failed or the connection broke off, it notes that they were not heard to the end, and Pebbo does not repeat them. The next steps of the routine do not wait for the words. A run ends once they were said, after at most a minute, and other routines that are due start after it.
 - **No language model needed:** the routine scheduler checks triggers and conditions and runs actions on its own. Only teaching needs the model.
 - **Run log:** every run, skipped run and dry run is logged with its trigger, each checked condition and each action with its outcome. The last 200 runs per routine are kept.
 

@@ -10,7 +10,7 @@ from loguru import logger
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
-from pipecat.frames.frames import Frame, TTSSpeakFrame, TTSTextFrame
+from pipecat.frames.frames import Frame, TTSTextFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -252,12 +252,19 @@ async def run_conversation(
     async def on_emotion(emotion: str) -> None:
         await send({"type": "emotion", "emotion": emotion})
 
-    async def speak(text: str) -> None:
-        """Say something Pebbo starts on its own, for example a due reminder."""
-        if worker is not None:
+    async def speak(text: str) -> bool:
+        """Tell everyone something Pebbo starts on its own, for example for a routine. Whether it was
+        heard to its end."""
+        running = worker
+        if running is None:
+            return False
+
+        async def queue(frame: Frame) -> None:
             await send({"type": "emotion", "emotion": "curious"})
             honest.allow(text)
-            await worker.queue_frames([TTSSpeakFrame(text)])
+            await running.queue_frames([frame])
+
+        return await gate.public.say(text, queue)
 
     async def announce(text: str, allowed: Allowed) -> Said:
         """Say something private, such as a due reminder, and report whether it was played.
@@ -460,6 +467,7 @@ async def run_conversation(
         finished = True
         # What is still being said to one person counts as lost, so it goes to their phone.
         services.scheduler.disconnect(speak)
+        gate.public.close()
         unsubscribe()
         end_conversation()
 

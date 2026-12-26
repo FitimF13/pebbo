@@ -826,13 +826,15 @@ def test_words_are_not_said_in_a_further_conversation_once_their_person_is_gone(
     mia = store.add_person("Mia", "adult")
     announcements, said = ReminderScheduler(store), []
 
-    async def first(text: str) -> None:
+    async def first(text: str) -> bool:
         said.append(("first", text))
         if ends is not None:
             ends(store, mia)
+        return True
 
-    async def second(text: str) -> None:
+    async def second(text: str) -> bool:
         said.append(("second", text))
+        return True
 
     async def read_calendar(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
         return ToolResult("Mia hat um neun einen Arzttermin.")
@@ -861,8 +863,9 @@ def test_words_nobody_heard_name_why(
     mia = store.add_person("Mia", "adult")
     announcements, said = ReminderScheduler(store), []
 
-    async def conversation(text: str) -> None:
+    async def conversation(text: str) -> bool:
         said.append(text)
+        return True
 
     async def speak(text: str, allowed: Callable[[], bool]) -> int:
         # Another thread can change the person after the step began.
@@ -882,6 +885,47 @@ def test_words_nobody_heard_name_why(
     assert said == (["Hallo"] if spoken else []) and run is not None
     reason = "no person" if ends is not None else "spoken" if connected else "no Pebbo connected"
     assert (run.actions[0]["ok"], run.actions[0]["outcome"]) == (spoken, reason)
+
+
+@pytest.mark.parametrize("heard", [[], [False], [False, True], [False, False]], ids=str)
+def test_the_run_log_says_whether_the_words_were_heard(store: Store, heard: list[bool]) -> None:
+    """The next step does not wait until everything was said."""
+    mia = store.add_person("Mia", "adult")
+    announcements, steps = ReminderScheduler(store), []
+
+    def conversation(number: int, whole: bool) -> Any:
+        async def speak(_text: str) -> bool:
+            steps.append(f"begins {number}")
+            await acted.wait()
+            steps.append(f"ends {number}")
+            return whole
+
+        return speak
+
+    async def act(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        steps.append("acts")
+        acted.set()
+        return ToolResult("Gemacht.")
+
+    for number, whole in enumerate(heard):
+        announcements.connect(conversation(number, whole))
+    registry = ToolRegistry()
+    registry.register(Tool("act", "Tut etwas.", {"type": "object"}, act))
+    tool = {"type": "tool", "tool": "act", "arguments": {}}
+    routine = active_routine(store, mia, actions=[{"type": "say", "text": "Hallo"}, tool])
+
+    async def play() -> Any:
+        engine = RoutineEngine(store, registry, announcements.announce)
+        return await asyncio.wait_for(engine.run(routine, Firing("Test"), at(MONDAY, 12)), 10)
+
+    acted = asyncio.Event()
+    run = asyncio.run(play())
+
+    everywhere = range(len(heard))
+    assert steps == [*(f"begins {n}" for n in everywhere), "acts", *(f"ends {n}" for n in everywhere)]
+    outcome = "spoken" if any(heard) else "not heard" if heard else "no Pebbo connected"
+    assert [step["outcome"] for step in run.actions] == [outcome, "done"]
+    assert run.result == ("done" if any(heard) else "partial")
 
 
 @pytest.mark.parametrize("leaves", ["teacher", "approver"])

@@ -16,7 +16,7 @@ import contextlib
 import functools
 import threading
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, cast
@@ -383,7 +383,7 @@ class Stage:
         # Says something private, as the reminder scheduler does. Set once a client is connected.
         self.announce: Announcer | None = None
         # Says something to everyone, as a routine does.
-        self.speak: Callable[[str], Awaitable[None]] | None = None
+        self.speak: Callable[[str], Coroutine[Any, Any, bool]] | None = None
         # How many private announcements were let go to the loudspeaker.
         self.announced = 0
         self.played: list[str] = []
@@ -687,7 +687,9 @@ class Stage:
         async def nothing_due() -> None:
             return None
 
-        def connect(speak: Callable[[str], Awaitable[None]], _source: object, announce: Announcer) -> None:
+        def connect(
+            speak: Callable[[str], Coroutine[Any, Any, bool]], _source: object, announce: Announcer
+        ) -> None:
             self.speak, self.announce = speak, announce
 
         services = SimpleNamespace(

@@ -22,7 +22,13 @@ from voice_stage import LIGHT, Stage
 from pebbo.routines.tools import SAVE_QUESTION
 from pebbo.tools.mcp import DONE, FAILED
 from pebbo.voice import assistant, backchannel
-from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame, AnnouncementStopFrame
+from pebbo.voice.announce import (
+    AnnouncementEndFrame,
+    AnnouncementHold,
+    AnnouncementStartFrame,
+    AnnouncementStopFrame,
+    PublicSpeechFrame,
+)
 from pebbo.voice.assistant import (
     LEFT_UNDONE,
     NOT_DONE,
@@ -308,30 +314,42 @@ def test_what_pebbo_did_is_said_once_whenever_a_reminder_is_stopped(
     play(scene)
 
 
-@pytest.mark.parametrize("handed_over", [MEANWHILE, BETWEEN])
+NEWS = "Die Waschmaschine ist fertig."
+DURING = "being synthesised"
+
+
+def tell(stage: Stage, text: str = NEWS) -> asyncio.Future[bool]:
+    """A routine tells everyone something. The result is whether it takes it for spoken."""
+    assert stage.speak is not None
+    return asyncio.ensure_future(stage.speak(text))
+
+
+@pytest.mark.parametrize("handed_over", [DURING, MEANWHILE, BETWEEN])
 @pytest.mark.parametrize("acts", [False, True], ids=["alone", "with a confirmation"])
-def test_a_public_announcement_is_heard_while_the_stop_of_a_reminder_is_on_its_way(
+def test_what_everyone_is_told_is_heard_once_when_a_reminder_before_it_is_stopped(
     play: Play, monkeypatch: pytest.MonkeyPatch, acts: bool, handed_over: str
 ) -> None:
-    """Nobody would say it again, and the routine it is from takes it for spoken."""
-    news = "Die Waschmaschine ist fertig."
-
     async def scene(stage: Stage) -> None:
-        assert stage.speak is not None
         release = await ask_for_light(stage) if acts else None
         said = list(stage.played)
         stage.clock.stop()  # From here on only the order of events decides.
         stop = HeldStop(monkeypatch, type(stage.voice) if handed_over == MEANWHILE else ActionGate)
-        synthesised, resume = asyncio.Event(), asyncio.Event()
-        stage.slow[news] = synthesised
-        write = stage._output.write_audio_frame
+        synthesised, resume, dropped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        stage.slow[NEWS] = synthesised
+        write, hold = stage._output.write_audio_frame, AnnouncementHold.process_frame
 
         async def play_part(frame: OutputAudioRawFrame) -> bool:
             if any(frame.audio):
                 await resume.wait()
             return await write(frame)
 
+        async def notes(part: AnnouncementHold, frame: Frame, direction: FrameDirection) -> None:
+            await hold(part, frame, direction)
+            if isinstance(frame, PublicSpeechFrame) and frame.ends:
+                dropped.set()
+
         monkeypatch.setattr(stage._output, "write_audio_frame", play_part)
+        monkeypatch.setattr(AnnouncementHold, "process_frame", notes)
         reminder = stage.remind(REMINDER)
         await stage.until(lambda: stage.playing)
         if release is not None:
@@ -339,23 +357,65 @@ def test_a_public_announcement_is_heard_while_the_stop_of_a_reminder_is_on_its_w
             stage.slow[DONE].set()
             release()
             await stage.until(lambda: DONE in stage.finished_speech)
-        if handed_over == MEANWHILE:
-            await stage.speak(news)
-            await stage.until(lambda: news in stage.started)
+        more = "Der Trockner auch."
+        if handed_over != BETWEEN:
+            told = [tell(stage), tell(stage, more)]
+            await stage.until(lambda: NEWS in stage.started)
         stage.hush()  # Someone speaks at another Pebbo.
         assert await reminder == "lost"
         await asyncio.wait_for(stop.waits.wait(), 8)
         if handed_over == BETWEEN:
-            await stage.speak(news)
-        synthesised.set()
-        await stage.until(lambda: news in stage.finished_speech)
-        await stage.settle()
+            told = [tell(stage), tell(stage, more)]
+            waiting = stage.gate.public._told
+            await stage.until(lambda: [each.stage for each in waiting.values()] == ["waiting"] * 2)
+        elif handed_over == MEANWHILE:
+            synthesised.set()
+            await asyncio.wait_for(dropped.wait(), 8)
         stop.passes.set()
         resume.set()
-        await stage.until(lambda: news in stage.played and (not acts or DONE in stage.played))
+        synthesised.set()
+        assert await asyncio.wait_for(asyncio.gather(*told), 15) == [True, True]
+        await stage.until(lambda: not acts or DONE in stage.played)
         await stage.silence()
-        assert sorted(stage.played) == sorted([*said, news, *([DONE] if acts else [])])
+        assert [text for text in stage.played if text in (NEWS, more)] == [NEWS, more]
+        assert sorted(stage.played) == sorted([*said, NEWS, more, *([DONE] if acts else [])])
         assert stage.announced == 1, "the stopped reminder stays stopped"
+
+    play(scene)
+
+
+@pytest.mark.parametrize("why", ["Stopp", "the stop of a reminder", "no sound", "an error", "hang up"])
+def test_what_nobody_heard_to_its_end_is_not_taken_for_spoken(play: Play, why: str) -> None:
+    """Once some of it was heard it is not repeated either."""
+
+    async def scene(stage: Stage) -> None:
+        played = len(stage.played)
+        if why in ("no sound", "an error"):
+            (stage.silent if why == "no sound" else stage.broken).add(NEWS)
+            assert not await asyncio.wait_for(tell(stage), 10)
+            return
+        stage.sentence_seconds = 5.0
+        told, next_one = tell(stage), tell(stage, "Der Trockner auch.")
+        await stage.until(lambda: any(each.begun for each in stage.gate.public._told.values()))
+        stage.sentence_seconds = 0.1
+        if why == "hang up":
+            assert stage.conversing is not None
+            stage.conversing.cancel()
+            assert not any(await asyncio.wait_for(asyncio.gather(told, next_one), 10))
+            assert not await tell(stage)
+            return
+        if why == "Stopp":
+            await stage.say(stage.sara.id, "Stopp")
+            assert not await asyncio.wait_for(next_one, 10)
+        else:
+            cut = stage.gate._announcements.cutter
+            assert cut is not None
+            cut()
+            assert await asyncio.wait_for(next_one, 10)
+        assert not await asyncio.wait_for(told, 10)
+        await stage.silence()
+        assert stage.played[played:].count(NEWS) <= 1
+        assert stage.gate.public._told == {}
 
     play(scene)
 

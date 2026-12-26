@@ -21,7 +21,9 @@ from loguru import logger
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
+    CancelFrame,
     DataFrame,
+    ErrorFrame,
     Frame,
     InterruptionFrame,
     LLMContextFrame,
@@ -62,6 +64,8 @@ from pebbo.voice.announce import (
     Announcements,
     AnnouncementStartFrame,
     AnnouncementStopFrame,
+    PublicAnnouncementFrame,
+    PublicAnnouncements,
     PublicSpeechFrame,
     SpeechResumesFrame,
 )
@@ -375,6 +379,8 @@ class HeardConfirmation(FrameProcessor):
         super().__init__()
         self._gate = gate
         self._audible = self._private = False
+        # The public announcement that is being played.
+        self._public: int | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -383,10 +389,19 @@ class HeardConfirmation(FrameProcessor):
                 self._gate.heard(frame.turn)
             self._audible = False
             return
+        if isinstance(frame, PublicSpeechFrame):
+            self._public = None if frame.ends else frame.number
+            if frame.ends:
+                self._gate.public.played(frame.number)
+            return
         if isinstance(frame, (AnnouncementStartFrame, AnnouncementEndFrame, InterruptionFrame)):
             self._private = isinstance(frame, AnnouncementStartFrame)
+            if isinstance(frame, InterruptionFrame):
+                self._public = None
         elif isinstance(frame, OutputAudioRawFrame) and not self._private:
             self._audible = True
+            if self._public is not None and any(frame.audio):
+                self._gate.public.begun(self._public)
         await self.push_frame(frame, direction)
 
 
@@ -411,6 +426,8 @@ class ActionGate(FrameProcessor):
         self._floor = floor or Floor()
         self._announcements = announcements or Announcements()
         self._announcements.resumes = True
+        # What Pebbo tells everyone on its own. It takes the same way as a confirmation.
+        self.public = PublicAnnouncements()
         # The number of the last stop of an announcement that has arrived here.
         self._stop = 0
         # Called when a confirmation was played to its end, with whether nothing was said into it
@@ -561,11 +578,35 @@ class ActionGate(FrameProcessor):
         if turn == self._turn and self._answer_ended and not self._floor.open:
             await self._say_after()
 
+    async def _tell_everyone(self) -> None:
+        """Hand over the public announcements that wait here, unless a stop is on its way that would
+        remove them."""
+        while self._stop >= self._announcements.stops and (told := self.public.next()) is not None:
+            number, text = told
+            for frame in (
+                PublicSpeechFrame(number),
+                TTSSpeakFrame(text),
+                PublicSpeechFrame(number, ends=True),
+            ):
+                await self.push_frame(frame)
+
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
+        if isinstance(frame, PublicAnnouncementFrame):
+            self.public.arrived(frame.number)
+            await self._tell_everyone()
+            return
+        if isinstance(frame, (InterruptionFrame, CancelFrame)) and not isinstance(
+            frame, AnnouncementStopFrame
+        ):
+            self.public.interrupted()
+        elif isinstance(frame, ErrorFrame) and direction == FrameDirection.UPSTREAM:
+            self.public.synthesis_failed()
         if isinstance(frame, AnnouncementStopFrame):
             self._stop = max(self._stop, frame.number)
             await self.push_frame(SpeechResumesFrame(frame.number))
+            self.public.stopped()
+            await self._tell_everyone()
             self._announcement_stopped()
         elif isinstance(frame, InterruptionFrame) and self._answer_started:
             # The interruption that begins a turn can arrive after begin(), but always before
@@ -584,11 +625,6 @@ class ActionGate(FrameProcessor):
                 await self.push_frame(SpeechResumesFrame(self._announcements.stops))
         elif direction == FrameDirection.DOWNSTREAM and isinstance(frame, LLMTextFrame):
             self._answer += frame.text
-        if direction == FrameDirection.DOWNSTREAM and isinstance(frame, TTSSpeakFrame):
-            # Not a confirmation, which begins here: Pebbo tells everyone something on its own.
-            for each in (PublicSpeechFrame(), frame, PublicSpeechFrame(ends=True)):
-                await self.push_frame(each)
-            return
         await self.push_frame(frame, direction)
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, LLMFullResponseEndFrame):
             self._answer_ended = True

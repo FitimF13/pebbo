@@ -23,8 +23,11 @@ playing, and when the router no longer waits. The stop travels from the output b
 gate, against the direction of speech, so the two can pass each other on the way. What was handed to
 speech synthesis before a stop is therefore never heard after it, however far the stop has come: the
 hold drops all speech from the stop on until the answer gate, which has the stop by then, marks where
-new speech begins (:class:`SpeechResumesFrame`). Only what Pebbo tells everyone on its own passes, because
-nobody would say it again (:class:`PublicSpeechFrame`).
+new speech begins (:class:`SpeechResumesFrame`).
+
+What Pebbo tells everyone on its own, such as what a routine says, takes the same way without the checks
+(:class:`PublicAnnouncements`). A stop that is not about it can remove it as well. Then the answer gate
+hands it over once more, unless some of it was heard.
 
 Speech synthesis may quote the text in what it reports when it fails.
 :class:`DiscreetTTSService` takes that out before anything is logged or sent to the PC app.
@@ -67,6 +70,8 @@ TextTransform = Callable[[str, Any], Awaitable[str]]
 # How much shorter than the synthesised audio the audio handed to the body may be and still
 # count as all of it. The output pads and resamples, so the two never match to the sample.
 PLAYED_TOLERANCE_SECONDS = 0.1
+# A public announcement that was not played after this long counts as not heard, and is not said any more.
+TOLD_WITHIN_SECONDS = 60.0
 # All that leaves speech synthesis about an error, besides its type.
 SPEECH_FAILED = "Speech synthesis failed"
 
@@ -112,12 +117,22 @@ class SpeechResumesFrame(ControlFrame):
 
 
 @dataclass
-class PublicSpeechFrame(ControlFrame):
-    """Goes right before and right after something Pebbo says to everyone on its own, such as what a
-    routine tells. The stop of a private announcement is not about it, and nobody would say it again."""
+class PublicAnnouncementFrame(DataFrame):
+    """Asks the answer gate to tell everyone something, such as what a routine says. An interruption
+    does not remove it, so the gate always learns of it."""
 
-    ends: bool = False
+    number: int
+    text: str = field(repr=False)
     interruptible: bool = field(default=False, init=False)
+
+
+@dataclass
+class PublicSpeechFrame(DataFrame):
+    """Goes right before and right after a public announcement through speech synthesis and the output,
+    which keep the order, so that it is known when it was played."""
+
+    number: int
+    ends: bool = False
 
 
 @dataclass
@@ -125,6 +140,10 @@ class AnnouncementProbeFrame(DataFrame):
     """Travels through the audio output and back, behind everything that is still to play."""
 
     number: int
+
+
+# What a stop removes on its way to the output.
+_SPEECH = (OutputAudioRawFrame, TextFrame, PublicSpeechFrame)
 
 
 def _seconds(frame: OutputAudioRawFrame) -> float:
@@ -339,6 +358,104 @@ class Announcements:
                 self.resolve(number, "withheld")
 
 
+@dataclass(eq=False)
+class _Told:
+    text: str = field(repr=False)
+    heard: asyncio.Future[bool]
+    # Where it is: on its way to the answer gate, waiting there, or handed to speech synthesis.
+    stage: Literal["coming", "waiting", "handed"] = "coming"
+    # Whether any of it was heard, and whether speech synthesis reported an error meanwhile.
+    begun: bool = False
+    failed: bool = False
+
+
+class PublicAnnouncements:
+    """What Pebbo tells everyone in one conversation on its own, and whether it was heard."""
+
+    def __init__(self) -> None:
+        self._numbers = itertools.count(1)
+        self._told: dict[int, _Told] = {}
+        self._turn = asyncio.Lock()
+        self._closed = False
+
+    async def say(self, text: str, queue: Callable[[Frame], Awaitable[None]]) -> bool:
+        """Tell everyone something. Whether it was heard to its end: in doubt it was not.
+
+        ``queue`` puts a frame into the conversation's pipeline.
+        """
+        if self._closed:
+            return False
+        number = next(self._numbers)
+        told = self._told[number] = _Told(text, asyncio.get_running_loop().create_future())
+        try:
+            async with asyncio.timeout(TOLD_WITHIN_SECONDS):
+                async with self._turn:  # In the order in which they were asked for.
+                    await queue(PublicAnnouncementFrame(number, text))
+                return await told.heard
+        except TimeoutError:
+            return False
+        finally:
+            self._told.pop(number, None)
+
+    def arrived(self, number: int) -> None:
+        """It has come to the answer gate."""
+        if number in self._told:
+            self._told[number].stage = "waiting"
+
+    def next(self) -> tuple[int, str] | None:
+        """The oldest one that waits at the answer gate, which hands it to speech synthesis now."""
+        for number, told in self._told.items():
+            if told.stage == "waiting" and not told.heard.done():
+                told.stage = "handed"
+                return number, told.text
+        return None
+
+    def begun(self, number: int) -> None:
+        """The first sound of it was played."""
+        if number in self._told:
+            self._told[number].begun = True
+
+    def played(self, number: int) -> None:
+        """Its end has passed the output."""
+        told = self._told.get(number)
+        if told is not None:
+            self._settle(told, told.begun and not told.failed)
+
+    def stopped(self) -> None:
+        """The stop of a private announcement has removed what was handed over before it.
+
+        What nobody has heard anything of is said again. The rest may have been heard in part, so it
+        stays stopped.
+        """
+        for told in self._handed():
+            if told.begun:
+                self._settle(told, False)
+            else:
+                told.stage, told.failed = "waiting", False
+
+    def interrupted(self) -> None:
+        """Someone interrupted Pebbo, and with it what was handed over."""
+        for told in self._handed():
+            self._settle(told, False)
+
+    def synthesis_failed(self) -> None:
+        for told in self._handed():
+            told.failed = True
+
+    def close(self) -> None:
+        """The conversation is over. Nobody hears anything any more."""
+        self._closed = True
+        for told in self._told.values():
+            self._settle(told, False)
+
+    def _handed(self) -> list[_Told]:
+        return [told for told in self._told.values() if told.stage == "handed"]
+
+    def _settle(self, told: _Told, heard: bool) -> None:
+        if not told.heard.done():
+            told.heard.set_result(heard)
+
+
 def private_speech_path(
     announcements: Announcements,
     synthesis: Sequence[FrameProcessor],
@@ -456,8 +573,8 @@ class AnnouncementHold(FrameProcessor):
         # How much other speech went on to the output, now and when the probe was sent.
         self._passed = 0
         self._probed = -1
-        # The last stop after which speech resumed, and whether what comes now is for everyone.
-        self._resumed, self._public = 0, False
+        # The last stop after which speech resumed.
+        self._resumed = 0
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -471,9 +588,6 @@ class AnnouncementHold(FrameProcessor):
         if isinstance(frame, SpeechResumesFrame):
             self._resumed = max(self._resumed, frame.number)
             return
-        if isinstance(frame, PublicSpeechFrame):
-            self._public = not frame.ends
-            return
         if isinstance(frame, AnnouncementStartFrame):
             # Collected also if nobody waits for it any more, so that it is never heard.
             self._number, self._collecting, self._frames = frame.number, True, []
@@ -483,7 +597,6 @@ class AnnouncementHold(FrameProcessor):
             return
         if isinstance(frame, (InterruptionFrame, CancelFrame)):
             self._drop()
-            self._public = False
             self._announcements.interrupted()
         elif isinstance(frame, EndFrame):
             self._drop()
@@ -492,7 +605,7 @@ class AnnouncementHold(FrameProcessor):
             if not isinstance(frame, TextFrame):
                 self._frames.append(frame)
             return
-        elif isinstance(frame, (OutputAudioRawFrame, TextFrame)) and self._from_before_a_stop():
+        elif isinstance(frame, _SPEECH) and self._from_before_a_stop():
             return
         elif isinstance(frame, OutputAudioRawFrame):
             self._passed += 1
@@ -500,8 +613,7 @@ class AnnouncementHold(FrameProcessor):
 
     def _from_before_a_stop(self) -> bool:
         """Whether speech that arrives now was handed to speech synthesis before the last stop."""
-        resumes = self._announcements.resumes and not self._public
-        return resumes and self._resumed < self._announcements.stops
+        return self._announcements.resumes and self._resumed < self._announcements.stops
 
     def _drop(self) -> None:
         self._number, self._collecting, self._frames = None, False, []
