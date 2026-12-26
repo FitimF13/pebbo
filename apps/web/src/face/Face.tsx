@@ -4,9 +4,8 @@ import { FACES, type EyeShape, type FaceName, type WebFaceParams } from './expre
 
 interface FaceProps {
   face: FaceName;
-  /** Loudness of Pebbo's voice from 0 to 1, drives the mouth while speaking. */
-  level?: number;
-  speaking?: boolean;
+  /** Mouth opening for received speech, from 0 (resting) to 1. */
+  mouthLevel?: number;
   /** Accessible name. Without it the face is decoration next to a text that says the same. */
   label?: string;
   /** Position inside another drawing. */
@@ -20,7 +19,7 @@ const EYE_Y = 50;
  * Pebbo's glowing screen face. Every eye is one stroke and every mouth one outline with the same
  * commands, so the browser can melt one expression into the next.
  */
-export function Face({ face: name, level = 0, speaking = false, label, frame }: FaceProps) {
+export function Face({ face: name, mouthLevel = 0, label, frame }: FaceProps) {
   const face = FACES[name];
   const { reduced } = useMotion();
   const lids = useBlink(face.eyes === 'open' && !face.otherEye && !reduced);
@@ -46,7 +45,10 @@ export function Face({ face: name, level = 0, speaking = false, label, frame }: 
           <Eye x={200 - EYE_X} shape={other.shape} scale={other.scale} shut={lids !== 'open'} mirrored />
           <Cheek x={EYE_X - 21} face={face} />
           <Cheek x={200 - EYE_X + 21} face={face} mirrored />
-          <Mouth shape={speaking ? 'open' : face.mouth} {...(speaking ? { level: reduced ? 0.4 : level } : {})} />
+          {/* Swap paths at the boundary so the expression transition cannot prolong speech. */}
+          {mouthLevel > 0
+            ? <Mouth key="speech" shape="open" level={mouthLevel} />
+            : <Mouth key="expression" shape={face.mouth} />}
         </g>
         <Sign face={name} />
       </g>

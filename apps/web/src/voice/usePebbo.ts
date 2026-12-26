@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PebboState } from '../face/expressions';
+import { useMotion } from '../motion';
 import { PebboConnection } from './connection';
 import { problemOf, type VoiceProblem } from './problems';
 import type { PebboEvent } from './rtvi';
@@ -7,6 +8,9 @@ import type { PebboEvent } from './rtvi';
 export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'error';
 
 const EMOTION_LINGER_MS = 3000;
+const MOUTH_TAIL_MS = 200;
+const STILL_MOUTH_LEVEL = 0.4;
+const QUIET_LEVEL = 0.05;
 
 /** Captions show what Pebbo says without markdown emphasis or emojis. */
 export function cleanCaption(text: string): string {
@@ -23,6 +27,8 @@ export interface Pebbo {
   state: PebboState;
   muted: boolean;
   level: number;
+  /** Mouth opening for received speech. Zero shows the expression's resting shape. */
+  mouthLevel: number;
   heard: string;
   says: string;
   start(): Promise<void>;
@@ -46,6 +52,9 @@ export function usePebbo(): Pebbo {
   const [state, setState] = useState<PebboState>(initialState);
   const [muted, setMuted] = useState(false);
   const [level, setLevel] = useState(0);
+  // After speech stops, the number is the deadline for buffered audio to still move the mouth.
+  const [mouthWindow, setMouthWindow] = useState<'speaking' | number>();
+  const { reduced } = useMotion();
   const [heard, setHeard] = useState('');
   const [says, setSays] = useState('');
   const connection = useRef<PebboConnection | undefined>(undefined);
@@ -63,7 +72,13 @@ export function usePebbo(): Pebbo {
         setSays('');
         setState((current) => ({ ...current, thinking: true, emotion: undefined, emotionLingers: false }));
         break;
-      case 'bot-speaking':
+      case 'bot-speaking': {
+        if (event.speaking) {
+          setMouthWindow('speaking');
+        } else {
+          const deadline = performance.now() + MOUTH_TAIL_MS;
+          setMouthWindow((current) => current === 'speaking' ? deadline : current);
+        }
         window.clearTimeout(linger.current);
         setState((current) => ({ ...current, botSpeaking: event.speaking, thinking: false, emotionLingers: !event.speaking }));
         if (!event.speaking) {
@@ -73,10 +88,15 @@ export function usePebbo(): Pebbo {
           );
         }
         break;
+      }
+      case 'bot-interrupted':
+        setMouthWindow(undefined);
+        break;
       case 'emotion':
         setState((current) => ({ ...current, emotion: event.emotion }));
         break;
       case 'wake':
+        if (!event.awake) setMouthWindow(undefined);
         // Nobody is waiting for an answer any more once the conversation is over.
         setState((current) => ({ ...current, awake: event.awake, thinking: event.awake && current.thinking }));
         break;
@@ -93,6 +113,15 @@ export function usePebbo(): Pebbo {
         break;
     }
   }, []);
+
+  useEffect(() => {
+    if (typeof mouthWindow !== 'number') return;
+    const timeout = window.setTimeout(
+      () => setMouthWindow((current) => current === mouthWindow ? undefined : current),
+      Math.max(0, mouthWindow - performance.now()),
+    );
+    return () => window.clearTimeout(timeout);
+  }, [mouthWindow]);
 
   const stopMeter = useCallback(() => {
     if (!meter.current) return;
@@ -115,7 +144,8 @@ export function usePebbo(): Pebbo {
         analyser.getByteTimeDomainData(samples);
         let sum = 0;
         for (const sample of samples) sum += ((sample - 128) / 128) ** 2;
-        const next = Math.min(1, Math.sqrt(sum / samples.length) * 5);
+        const measured = Math.min(1, Math.sqrt(sum / samples.length) * 5);
+        const next = measured > QUIET_LEVEL ? measured : 0;
         // Re-render only on visible changes, not on every animation frame.
         if (Math.abs(next - lastLevel) > 0.05 || (next === 0 && lastLevel !== 0)) {
           lastLevel = next;
@@ -141,6 +171,7 @@ export function usePebbo(): Pebbo {
     stopMeter();
     if (audio.current) audio.current.srcObject = null;
     setState(initialState);
+    setMouthWindow(undefined);
     setHeard('');
     setSays('');
   }, [stopMeter]);
@@ -197,7 +228,12 @@ export function usePebbo(): Pebbo {
 
   const toggleMute = useCallback(() => mute(!mutedRef.current), [mute]);
 
-  useEffect(() => () => connection.current?.disconnect(), []);
+  useEffect(() => () => {
+    connection.current?.disconnect();
+    stopMeter();
+  }, [stopMeter]);
 
-  return { status, problem, state, muted, level, heard, says, start, stop, toggleMute };
+  const mouthActive = mouthWindow === 'speaking' || (mouthWindow !== undefined && !reduced);
+  const mouthLevel = status === 'connected' && mouthActive ? (reduced ? STILL_MOUTH_LEVEL : level) : 0;
+  return { status, problem, state, muted, level, mouthLevel, heard, says, start, stop, toggleMute };
 }

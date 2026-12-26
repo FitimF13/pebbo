@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { expect, test, vi } from 'vitest';
 import { App } from './App';
 import { setLanguage } from './i18n';
+import { setReducedMotion } from './motion';
 import { sectionOf } from './route';
 import { button, mockCore, press } from './test/core';
 import { FakePeer, mockVoice } from './test/voice';
@@ -191,4 +192,152 @@ test('a whole conversation: wake, talk, mute, break off, wake again and sleep', 
   expect(mode()).toBe('asleep');
   expect(document.activeElement).toBe(button('Pebbo aufwecken'));
   expect(core.calls.every((call) => call.method === 'GET')).toBe(true);
+});
+
+async function conversationWithAudio(view: 'stage' | 'control centre') {
+  setLanguage('en');
+  mockVoice();
+  mockCore({ '/people': [{ id: 1, name: 'Alex', role: 'owner', voice_enabled: false, voice_samples: 0 }] });
+  const { container } = render(<App />);
+  press('Wake Pebbo up');
+  await waitFor(() => expect(container.querySelector('.stage')?.getAttribute('data-mode')).toBe('dozing'));
+  if (view === 'control centre') {
+    await open('#/control/people');
+    await screen.findByText('Alex');
+  }
+
+  vi.useFakeTimers();
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const stream = {} as MediaStream;
+  let amplitude = 0;
+  vi.stubGlobal('AudioContext', class {
+    createMediaStreamSource(source: MediaStream) {
+      expect(source).toBe(stream);
+      return { connect: () => undefined };
+    }
+    createAnalyser() {
+      return {
+        fftSize: 0,
+        getByteTimeDomainData(samples: Uint8Array) {
+          for (let i = 0; i < samples.length; i++) samples[i] = 128 + (i % 2 === 0 ? amplitude : -amplitude);
+        },
+      };
+    }
+    async close() {}
+  });
+
+  const peer = FakePeer.last;
+  const message = (type: string, data?: object) => act(() => peer.message(type, data));
+  message('server-message', { type: 'wake', state: 'awake' });
+  act(() => peer.ontrack({ streams: [stream] }));
+  const face = view === 'stage' ? '.robot .face' : '.rail-pebbo .face';
+  return {
+    message,
+    block(ms: number, sampleAmplitude: number) {
+      amplitude = sampleAmplitude;
+      act(() => vi.advanceTimersByTime(ms));
+    },
+    showsSpeech: () => container.querySelector(`${face} .mouth`)?.getAttribute('data-speaking') === 'true',
+    mouthShape: () => container.querySelector(`${face} .mouth`)?.getAttribute('d'),
+    mode: () => container.querySelector('.stage')?.getAttribute('data-mode'),
+    peer,
+  };
+}
+
+test.each(['stage', 'control centre'] as const)('the mouth follows the last audio blocks on the %s', async (view) => {
+  const { message, block, showsSpeech, mode, mouthShape } = await conversationWithAudio(view);
+  message('bot-started-speaking');
+  block(32, 24);
+  expect(showsSpeech()).toBe(true);
+  const loud = mouthShape();
+
+  message('bot-stopped-speaking');
+  expect(mode()).toBe('idle');
+  block(110, 12);
+  expect(showsSpeech(), 'the last received syllable still moves the mouth').toBe(true);
+  expect(mouthShape()).not.toBe(loud);
+
+  block(32, 0);
+  expect(showsSpeech()).toBe(false);
+  block(140, 0);
+  expect(showsSpeech()).toBe(false);
+});
+
+test('quiet blocks close the mouth and a late stop cannot extend the audio tail', async () => {
+  const { message, block, showsSpeech, mouthShape } = await conversationWithAudio('stage');
+  message('bot-started-speaking');
+  block(32, 0);
+  expect(showsSpeech()).toBe(false);
+  block(32, 2);
+  expect(showsSpeech()).toBe(true);
+  block(32, 1);
+  expect(showsSpeech()).toBe(false);
+
+  press('Mute');
+  block(32, 20);
+  expect(showsSpeech()).toBe(true);
+  message('bot-stopped-speaking');
+  block(110, 20);
+  expect(showsSpeech()).toBe(true);
+  message('bot-stopped-speaking');
+  block(140, 20);
+  expect(showsSpeech()).toBe(false);
+  const rest = mouthShape();
+  block(32, 30);
+  expect(mouthShape()).toBe(rest);
+});
+
+test.each([false, true])('an interruption cuts off the mouth, even with queued audio (already stopped: %s)', async (stopped) => {
+  const { message, block, showsSpeech, mode } = await conversationWithAudio('stage');
+  message('bot-started-speaking');
+  block(32, 24);
+  if (stopped) message('bot-stopped-speaking');
+  expect(showsSpeech()).toBe(true);
+
+  message('bot-interrupted');
+  expect(showsSpeech()).toBe(false);
+  expect(mode()).toBe(stopped ? 'idle' : 'speaking');
+  message('bot-stopped-speaking');
+  block(110, 20);
+  expect(showsSpeech()).toBe(false);
+
+  message('bot-started-speaking');
+  block(32, 24);
+  expect(showsSpeech()).toBe(true);
+});
+
+test('sleep and connection loss close the mouth immediately', async () => {
+  const { message, block, showsSpeech, peer } = await conversationWithAudio('stage');
+  message('bot-started-speaking');
+  block(32, 24);
+  expect(showsSpeech()).toBe(true);
+  message('server-message', { type: 'wake', state: 'asleep' });
+  expect(showsSpeech()).toBe(false);
+  message('bot-stopped-speaking');
+  block(32, 20);
+  expect(showsSpeech()).toBe(false);
+
+  message('server-message', { type: 'wake', state: 'awake' });
+  message('bot-started-speaking');
+  block(32, 24);
+  message('bot-stopped-speaking');
+  expect(showsSpeech()).toBe(true);
+  act(() => peer.breakOff());
+  expect(showsSpeech()).toBe(false);
+});
+
+test('less motion keeps a still speaking face and skips the audio tail', async () => {
+  const { message, block, showsSpeech, mouthShape } = await conversationWithAudio('stage');
+  act(() => setReducedMotion(true));
+  message('bot-started-speaking');
+  expect(showsSpeech()).toBe(true);
+  const speaking = mouthShape();
+  for (const amplitude of [0, 12, 24]) {
+    block(32, amplitude);
+    expect(mouthShape()).toBe(speaking);
+  }
+  message('bot-stopped-speaking');
+  expect(showsSpeech()).toBe(false);
+  block(110, 20);
+  expect(showsSpeech()).toBe(false);
 });

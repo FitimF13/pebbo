@@ -57,6 +57,7 @@ export function Stage({ pebbo, hidden, onOpenControl, controlButton }: StageProp
           mode={mode}
           face={face}
           level={pebbo.level}
+          mouthLevel={pebbo.mouthLevel}
           speaking={pebbo.state.botSpeaking}
           label={t.face.image(t.face.expressions[face])}
         />

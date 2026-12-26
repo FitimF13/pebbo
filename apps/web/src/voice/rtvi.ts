@@ -11,6 +11,7 @@ export type PebboEvent =
   | { kind: 'ready' }
   | { kind: 'user-speaking'; speaking: boolean }
   | { kind: 'bot-speaking'; speaking: boolean }
+  | { kind: 'bot-interrupted' }
   | { kind: 'thinking' }
   | { kind: 'heard'; text: string }
   | { kind: 'says'; text: string }
@@ -46,6 +47,8 @@ export function parseMessage(raw: string): PebboEvent | undefined {
       return { kind: 'bot-speaking', speaking: true };
     case 'bot-stopped-speaking':
       return { kind: 'bot-speaking', speaking: false };
+    case 'bot-interrupted':
+      return { kind: 'bot-interrupted' };
     case 'bot-llm-started':
       return { kind: 'thinking' };
     case 'server-message':
