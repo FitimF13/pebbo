@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { AppRoutine } from '@pebbo/contracts';
 import { ApiError, createClient, pair, type Fetch } from './client';
 
 interface Call {
@@ -167,8 +168,31 @@ describe('createClient', () => {
     await expect(answering(() => Response.json({})).approvals()).rejects.toMatchObject({ code: 'failed' });
   });
 
+  test('a routine is changed only in the version that was shown, and every refusal has its reason', async () => {
+    const routine = { id: 5, version: 'a+b' } as AppRoutine;
+    const core = fakeCore((call) => (call.method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json(routine)));
+    await clientFor(core.fetch).setRoutine(routine, 'paused');
+    await clientFor(core.fetch).deleteRoutine(routine);
+    expect(core.calls.map(({ url, body }) => [url.replace(ADDRESS, ''), body])).toEqual([
+      ['/api/app/routines/5/status', { status: 'paused', version: 'a+b' }],
+      ['/api/app/routines/5?version=a%2Bb', undefined],
+    ]);
+    for (const [status, code] of [[403, 'notAllowed'], [404, 'changed'], [409, 'changed'], [500, 'failed']] as const) {
+      const refusing = answering(() => Response.json({}, { status }));
+      await expect(refusing.setRoutine(routine, 'active')).rejects.toMatchObject({ code });
+    }
+    await expect(answering(() => Response.json({}, { status: 404 })).routines()).rejects.toMatchObject({ code: 'outdated' });
+    await expect(answering(() => Response.json({ id: 6 })).setRoutine(routine, 'active')).rejects.toMatchObject({ status: 0 });
+  });
+
+  test.each([404, 405, 422])('an acknowledgement an older core cannot read (%d) asks for its update', async (status) => {
+    const old = answering(() => Response.json({}, { status }));
+    await expect(old.acknowledge([4])).rejects.toMatchObject({ code: 'outdated' });
+  });
+
   test('an entry that is already gone counts as deleted', async () => {
     const gone = answering(() => Response.json({ detail: 'x' }, { status: 404 }));
+    await expect(gone.deleteRoutine({ id: 5, version: 'a' } as AppRoutine)).resolves.toBeUndefined();
     await expect(gone.deleteMemory(5)).resolves.toBeUndefined();
     await expect(gone.cancelReminder(5)).resolves.toBeUndefined();
     await expect(gone.me()).rejects.toMatchObject({ code: 'failed' });

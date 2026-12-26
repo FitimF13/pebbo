@@ -13,6 +13,7 @@ import { AppText, Done, Muted, Title } from '../components/ui';
 import { useLatestStrings, useStrings } from '../i18n';
 import { useKeyboardOpen } from '../keyboard';
 import { useNotifications } from '../notifications';
+import { usePebbos } from '../pebbos';
 import { useReport, useSession } from '../session';
 import { column, radius, TOUCH, useTheme } from '../theme';
 
@@ -26,6 +27,7 @@ export function ChatScreen() {
   const { client, person, demo, announce } = useSession();
   const report = useReport();
   const { reachable } = useNotifications();
+  const pebbos = usePebbos();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState('');
   const [thinking, setThinking] = useState(false);
@@ -102,7 +104,7 @@ export function ChatScreen() {
         <View style={styles.header}>
           {messages.length > 0 && <Face expression={expression} size={64} />}
           <View style={styles.headerText}>
-            <Title>Pebbo</Title>
+            <Title>{(pebbos?.several && pebbos.names[pebbos.shown]) || 'Pebbo'}</Title>
             <Muted>{status}</Muted>
           </View>
         </View>

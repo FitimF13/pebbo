@@ -187,17 +187,17 @@ What the code does, as the basis for the privacy policy and the stores' forms:
 
 | Data | Where it goes | Source |
 | --- | --- | --- |
-| Address of Pebbo, the phone's token and name, name and role of the person | Stay on the phone in the Keychain or Keystore, not in backups | `src/pairing.ts`, `src/storage.ts` |
+| Address and name of each paired Pebbo, the phone's token and name there, name and role of the person, and which Pebbo was shown last | Stay on the phone in the Keychain or Keystore, not in backups | `src/pairing.ts`, `src/storage.ts` |
 | Chosen language | Stays on the phone, in the same place | `src/i18n/index.tsx`, `src/storage.ts` |
 | Pairing code and name of the phone | To the person's own Pebbo, once | `pair` in `src/api/client.ts` |
-| Chat messages, which reminders and memories were deleted or seen, decisions about approvals, and the person's delivery settings such as "I am away" | To the person's own Pebbo | `createClient` in `src/api/client.ts` |
+| Chat messages, which reminders and memories were deleted or seen, decisions about approvals and routines, and the person's delivery settings such as "I am away" | To the person's own Pebbo | `createClient` in `src/api/client.ts` |
 | Chat on the screen | Only in the app's memory, gone when it closes | `src/screens/ChatScreen.tsx`, `src/chat.ts` |
 | Demo | Nowhere, only in the app's memory | `src/demo/` |
 
 - The project operates no server for the app and receives nothing from it. There are no analytics, crash reports, ads, tracking or update service ([what the app contacts](phone.md#what-the-app-contacts)).
 - The app accepts only addresses on the local network and follows no redirects (`localAddress` in `packages/contracts/src/phone.ts`, `call` in `src/api/client.ts`).
 - On the home network the connection is usually plain HTTP (decision 82). Where a form asks whether data is encrypted in transit, the answer is **no**.
-- **Deleting:** a person deletes reminders and memories in the app or the control centre. Unpairing deletes the access on the phone. On iOS, entries in the Keychain can outlast the removal of the app, so unpair first.
+- **Deleting:** a person deletes reminders and memories in the app or the control centre. Unpairing deletes the access to that Pebbo on the phone. On iOS, entries in the Keychain can outlast the removal of the app, so unpair first.
 - What Pebbo itself stores on the owner's computer, and any external service the owner turns on there, is not part of the app. The policy should say so and link to the documentation.
 
 Proposed answers for the forms. **Check before submitting:** the definitions of the stores, and the forms again if a dependency changes.

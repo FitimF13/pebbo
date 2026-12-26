@@ -32,7 +32,7 @@ export function ListScreen<T>({ load, toItem, remove, area, header }: Props<T>) 
   const strings = useStrings();
   const latest = useLatestStrings();
   const texts = strings[area];
-  const { announce } = useSession();
+  const { active, announce } = useSession();
   const report = useReport();
   const navigation = useNavigation<NavigationProp<TabParams>>();
   const [values, setValues] = useState<T[]>();
@@ -69,7 +69,7 @@ export function ListScreen<T>({ load, toItem, remove, area, header }: Props<T>) 
     const item = toItem(value);
     Alert.alert(texts.confirm, item.title, [
       { text: strings.common.cancel, style: 'cancel' },
-      { text: texts.remove, style: 'destructive', onPress: () => void removeNow(value, item.id) },
+      { text: texts.remove, style: 'destructive', onPress: () => active() && void removeNow(value, item.id) },
     ]);
   }
 

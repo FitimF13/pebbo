@@ -133,7 +133,7 @@ On the PC, Pebbo stays asleep during this card, so that it does not say the remi
 
    Pebbo confirms it. Keep the app open. When it is due, a card **Erinnerung / Reminder** appears at the top of the chat. The open app asks for news about every 15 seconds, so it may come a little later. Tap **Gesehen / Got it**. The card disappears and should not return.
 4. **Lose the connection.** Turn off the phone's Wi-Fi, and mobile data too. Under **Einstellungen / Settings** choose **Verbindung prüfen / Check connection**. The app should say **Nicht verbunden / Not connected** and not pretend that all is well. Turn Wi-Fi on again and repeat the check. It should be connected without pairing again.
-5. **Lock the phone out.** In the control centre choose **Entkoppeln / Unpair** for this phone and confirm. Keep the app open. At its next request it returns to the pairing page and says that the phone is no longer paired.
+5. **Lock the phone out.** In the control centre choose **Entkoppeln / Unpair** for this phone and confirm. Keep the app open. At its next request the page is replaced by the message that this Pebbo does not know the phone. **Erneut versuchen / Try again** changes nothing. Tap **Kopplung entfernen / Remove pairing** and confirm. The app is back at pairing.
 
 **Clean up, also after a stop:**
 

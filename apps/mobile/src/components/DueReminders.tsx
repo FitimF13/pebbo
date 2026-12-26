@@ -3,13 +3,13 @@ import { useLocalisation } from '../i18n';
 import { useNotifications } from '../notifications';
 import { useTheme } from '../theme';
 import { NativeButton } from './NativeButton';
-import { AppText, Card } from './ui';
+import { AppText, Card, Notice } from './ui';
 
 /** Reminders that are due now, until the person has seen them. */
 export function DueReminders() {
   const theme = useTheme();
   const { strings, due } = useLocalisation();
-  const { pending, acknowledge } = useNotifications();
+  const { pending, acknowledge, problem } = useNotifications();
   if (pending.length === 0) return null;
   return (
     <Card style={[styles.card, { borderColor: theme.glowStrong }]}>
@@ -22,6 +22,7 @@ export function DueReminders() {
           <Text style={[styles.time, { color: theme.muted }]}>{due(notification.due_at)}</Text>
         </View>
       ))}
+      {problem && <Notice>{strings.errors[problem]}</Notice>}
       <NativeButton label={strings.due.seen} onPress={acknowledge} />
     </Card>
   );
