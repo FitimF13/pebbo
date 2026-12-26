@@ -97,7 +97,7 @@ TIMER_RULE = (
 )
 # For a turn in a known person's conversation whose voice Pebbo did not surely recognise.
 UNSURE_RULES = (
-    "Du bist mitten in einem Gespräch, hast die Stimme in diesem Satz aber nicht sicher erkannt. "
+    "Du bist in einem Gespräch, hast die Stimme in diesem Satz aber nicht sicher erkannt. "
     "Vielleicht spricht gerade jemand anderes. Antworte kurz und freundlich auf das, was gesagt wurde.",
     "Solange du die Stimme nicht sicher erkennst, gibst du keine persönlichen Informationen, Erinnerungen "
     "oder Termine weiter, auch nichts Persönliches aus dem Gespräch bisher, und nennst niemanden beim "

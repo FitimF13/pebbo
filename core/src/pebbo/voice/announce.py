@@ -632,7 +632,7 @@ class PlaybackReceipt(FrameProcessor):
 
     def cut(self) -> None:
         """Stop the audio output: what was not handed to the body yet is dropped."""
-        self._cutting = self.create_task(self.broadcast_interruption(), "stop a private announcement")
+        self._cutting = self.create_task(self.broadcast_interruption(), "stop an announcement")
         # Known at once to the hold and the answer gate, long before the stop reaches them.
         self._announcements.stops += 1
 
