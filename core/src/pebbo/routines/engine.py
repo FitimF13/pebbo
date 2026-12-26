@@ -161,6 +161,8 @@ class RoutineEngine:
 
         Unknown is neither at home nor away: after a start, or without a voice Pebbo can recognise.
         """
+        if names.lost(condition.get("who")):
+            return ""
         if condition["type"] in ("person_home", "person_away"):
             people = [int(condition["who"])]
         elif condition["type"] in ("someone_home", "nobody_home") and not self.presence.near_people():
@@ -232,7 +234,6 @@ class RoutineEngine:
         logged, and neither is it for the routine that has its number now.
         """
         moment = moment or clock.now()
-        names = Names(self.store, self.store.person(routine.person_id))
         outcome = _Outcome(voices=list(firing.voices))
         met = True
         conditions = routine.conditions
@@ -244,6 +245,10 @@ class RoutineEngine:
             if heard is not None:
                 outcome.voices.append(heard)
             ok = await self.check(condition, moment)
+            # Read after the check: the number may just have become someone else's.
+            lost = self.book.lost_people(routine)
+            names = Names(self.store, self.store.person(routine.person_id), lost)
+            ok = ok and condition.get("who") not in lost
             text = describe_condition(condition, names) + ("" if ok else self._not_known(condition, names))
             outcome.conditions.append({"text": text, "ok": ok})
             met = met and ok
@@ -579,7 +584,7 @@ class RoutineScheduler:
             return None
         if who == "first" and near != {event.person_id}:
             return None
-        if isinstance(who, int) and who != event.person_id:
+        if isinstance(who, int) and (who != event.person_id or who in self.book.lost_people(routine)):
             return None
         person = self.engine.store.person(event.person_id)
         name = person.name if person else "Jemand"

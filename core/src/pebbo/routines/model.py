@@ -837,11 +837,17 @@ def _join(parts: Sequence[str]) -> str:
 
 
 class Names:
-    def __init__(self, store: Store, person: Person | None) -> None:
-        self._store, self._person = store, person
+    def __init__(self, store: Store, person: Person | None, lost: Collection[int] = ()) -> None:
+        """``lost`` are the numbers that meant someone who was removed (``RoutineBook.lost_people``)."""
+        self._store, self._person, self._lost = store, person, lost
+
+    def lost(self, who: Any) -> bool:
+        return who in self._lost
 
     def subject(self, who: Any) -> tuple[str, bool]:
         """A name, and whether it is the person Pebbo talks to (who is addressed as "du")."""
+        if self.lost(who):
+            return "eine gelöschte Person", False
         if self._person is not None and who == self._person.id:
             return "du", True
         if who == "anyone":
@@ -935,12 +941,13 @@ def describe(
     report: bool,
     store: Store,
     person: Person | None,
+    lost: Collection[int] = (),
 ) -> str:
     """The routine as one or two German sentences, addressed to ``person``.
 
     They always say the days: those of the trigger or of a condition, otherwise "jeden Tag".
     """
-    names = Names(store, person)
+    names = Names(store, person, lost)
     every_day = all(c["type"] != "weekday" for c in conditions)
     when, clause = describe_trigger(trigger, names, every_day=every_day)
     checks = [describe_condition(c, names) for c in conditions]

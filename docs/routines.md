@@ -197,6 +197,8 @@ Presence is local and, for now, comes only from the voice: when speaker identifi
 
 Unknown is neither at home nor away (decision 181). "When Sara is there", "when Sara is away", "when somebody is there" and "when nobody is there" are not met while Pebbo does not know. "Nobody is there" needs everyone in the household to be known as away, and a routine for the last person who leaves checks the same. The run log then names whose presence is missing, for example "niemand mehr da ist (ob Noah da ist, weiss ich gerade nicht)". So after a restart such a routine waits until Pebbo has heard everyone once. If someone's voice is not stored or their recognition is switched off, they stay unknown and these routines do not act.
 
+A trigger or condition about one person means exactly that person, not whoever has their number in the database (decision 181). If the person is removed, the routine never starts or acts for someone new who gets the number, also after a restart or a restore. The control centre and Pebbo then read the routine with "eine gelöschte Person" in place of the name, and it has to be taught again for someone else. Renaming a person or deleting and storing their voice again changes nothing. After an update existing routines go on without being taught again. Only one that names a person who was added after the routine counts as naming a removed person.
+
 Reminders use more signals to decide whether Pebbo may speak: the phone app and an away switch (see [delivering reminders](delivery.md)). Routines do not use them yet. Until then, "when I leave" means "when Pebbo has not heard me for a while", so such routines fire about an hour after the last sentence.
 
 ## Device states for integrations

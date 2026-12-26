@@ -2,8 +2,10 @@
 corrected clock (decision 181). All people and devices are synthetic, and no model is needed."""
 
 import asyncio
+import sqlite3
 from collections.abc import Callable
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,12 +17,14 @@ from test_routines import (
     at,
     ran,
     registry_with_lights,
+    replace_person,
     store,
 )
 
 from pebbo.presence import PresenceService
 from pebbo.routines.engine import Firing, RoutineEngine, RoutineScheduler
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
+from pebbo.routines.tools import routine_text
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import Tool, ToolContext, ToolResult
@@ -209,3 +213,116 @@ def test_a_tool_that_still_waits_does_not_begin_for_a_paused_routine(store: Stor
     run = asyncio.run(RoutineEngine(store, registry).run(routine, Firing("Test"), NOON))
 
     assert lights.calls == [] and run is not None and run.actions[0]["outcome"] == "stopped"
+
+
+# A person who was replaced --------------------------------------------------------------
+
+
+def watching(store: Store, teacher: Person, watched: Person, kind: str) -> Routine:
+    """A routine that says something because of one person."""
+    if kind in ("arrive", "leave"):
+        return active_routine(store, teacher, trigger={"type": kind, "who": watched.id})
+    return active_routine(store, teacher, conditions=[{"type": kind, "who": watched.id}])
+
+
+@pytest.mark.parametrize("kind", ["arrive", "leave", "person_home", "person_away"])
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_rule_about_someone_never_counts_for_who_got_the_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, restart: bool
+) -> None:
+    monkeypatch.setenv("PEBBO_QUIET_HOURS", "00:00-00:01")
+    file = tmp_path / "home.sqlite3"
+    database = Store(file)
+    mia, jonas = database.add_person("Mia", "owner"), database.add_person("Jonas", "adult")
+    routine = watching(database, mia, jonas, kind)
+    noah = replace_person(database, jonas)
+    if restart:
+        # The voice epochs of a running core are gone then.
+        database.close()
+        database = Store(file)
+    presence = PresenceService(
+        away_after=60 if kind == "person_away" else HOUR, epoch_of=database.voice_epoch
+    )
+    scheduler = RoutineScheduler(database, builtin_tools(), presence=presence)
+
+    async def day() -> list[str]:
+        speaker = Speaker()
+        scheduler.engine.speak = speaker
+        await scheduler.tick(at(MONDAY, 5, 59))
+        presence.heard(noah.id, at(MONDAY, 6, 30).timestamp())
+        for hour, minute in ((6, 31), (6, 59), (7, 0), (8, 0)):
+            await scheduler.tick(at(MONDAY, hour, minute))
+        return speaker.said
+
+    assert asyncio.run(day()) == []
+    [kept] = routine_book(database).routines()
+    assert kept.uid == routine.uid
+    # Nobody reads that the rule is about the one who has the number now.
+    text = routine_text(kept, database, mia)
+    assert "Noah" not in text and "eine gelöschte Person" in text
+    runs = routine_book(database).runs()
+    if kind.startswith("person"):
+        assert runs[0].result == "skipped" and "eine gelöschte Person" in runs[0].conditions[0]["text"]
+    else:
+        assert runs == []
+    database.close()
+
+
+@pytest.mark.parametrize("kind", ["arrive", "leave", "person_home", "person_away"])
+@pytest.mark.parametrize("earlier", [False, True])
+def test_a_rule_about_someone_who_is_still_there_goes_on_after_an_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, earlier: bool
+) -> None:
+    monkeypatch.setenv("PEBBO_QUIET_HOURS", "00:00-00:01")
+    file = tmp_path / "home.sqlite3"
+    database = Store(file)
+    mia, jonas = database.add_person("Mia", "owner"), database.add_person("Jonas", "adult")
+    routine = watching(database, mia, jonas, kind)
+    database.close()
+    if earlier:
+        db = sqlite3.connect(file)
+        db.execute("DROP TABLE IF EXISTS routine_people")
+        db.commit()
+        db.close()
+    database = Store(file)
+    # A voice that is deleted and enrolled again is still the same person's.
+    database.reset_voice(jonas.id)
+    database.update_person(jonas.id, name="Jon")
+    presence = PresenceService(
+        away_after=60 if kind == "person_away" else HOUR, epoch_of=database.voice_epoch
+    )
+    speaker = Speaker()
+    scheduler = RoutineScheduler(database, builtin_tools(), speaker, presence)
+
+    async def day() -> None:
+        await scheduler.tick(at(MONDAY, 5, 59))
+        presence.heard(jonas.id, at(MONDAY, 6, 30).timestamp())
+        for hour, minute in ((6, 31), (6, 59), (7, 0), (8, 0)):
+            await scheduler.tick(at(MONDAY, hour, minute))
+
+    asyncio.run(day())
+    assert speaker.said == ["Guten Morgen"]
+    [kept] = routine_book(database).routines()
+    assert (kept.uid, kept.status) == (routine.uid, "active") and "Jon " in routine_text(kept, database, mia)
+    database.close()
+
+
+def test_an_update_does_not_bind_a_rule_to_someone_who_came_after_it(tmp_path: Path) -> None:
+    file = tmp_path / "home.sqlite3"
+    database = Store(file)
+    mia, jonas = database.add_person("Mia", "owner"), database.add_person("Jonas", "adult")
+    watching(database, mia, jonas, "arrive")
+    database.close()
+    # The earlier version kept only the number, and somebody new got it.
+    db = sqlite3.connect(file)
+    db.execute("DROP TABLE IF EXISTS routine_people")
+    db.execute("UPDATE people SET name = 'Noah', created_at = created_at + 60 WHERE id = ?", (jonas.id,))
+    db.commit()
+    db.close()
+    database = Store(file)
+    presence, speaker = PresenceService(away_after=HOUR), Speaker()
+    scheduler = RoutineScheduler(database, builtin_tools(), speaker, presence)
+    presence.heard(jonas.id, NOON.timestamp())
+
+    assert asyncio.run(scheduler.tick(NOON)) == [] and speaker.said == []
+    database.close()

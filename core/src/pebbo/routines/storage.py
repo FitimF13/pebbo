@@ -13,6 +13,10 @@ The clock starts a routine once for a planned time. The scheduler writes that ti
 and another time than the one it reserves. The value stays with the routine through changes and
 restarts, and does not depend on the run log, which keeps only the newest runs. Where nobody knows
 which planned times started a routine, the value says up to when: see ``forget_starts_in``.
+
+A trigger or condition names a person by number, and the number of a removed person is given out
+again. ``routine_people`` therefore holds who a routine names. An entry goes with the person, in the
+same step, and nobody else ever gets it: see ``RoutineBook.lost_people``.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from pebbo import restored
+from pebbo.routines.model import people_referenced
 from pebbo.store import Store
 
 RoutineStatus = Literal["draft", "active", "paused"]
@@ -252,6 +257,10 @@ class RoutineBook:
                     now,
                 ),
             )
+            self._db.executemany(
+                "INSERT INTO routine_people (routine_id, person_id) SELECT ?, id FROM people WHERE id = ?",
+                [(cursor.lastrowid, who) for who in people_referenced(trigger, conditions)],
+            )
             # Read back under the same lock. A removed person's routine number can be reused too.
             row = self._db.execute("SELECT * FROM routines WHERE id = ?", (cursor.lastrowid,)).fetchone()
         routine = _routine(row) if row else None
@@ -276,6 +285,20 @@ class RoutineBook:
         with self._lock:
             rows = self._db.execute(query + " ORDER BY id", values).fetchall()
         return [_routine(row) for row in rows]
+
+    def lost_people(self, routine: Routine) -> frozenset[int]:
+        """The numbers in its trigger and conditions that meant someone who was removed since.
+
+        Whoever has such a number now is not who the routine is about, so it never counts for them.
+        """
+        named = people_referenced(routine.trigger, routine.conditions)
+        if not named:
+            return frozenset()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT person_id FROM routine_people WHERE routine_id = ?", (routine.id,)
+            ).fetchall()
+        return frozenset(named - {row["person_id"] for row in rows})
 
     def active_versions(self) -> frozenset[str]:
         """The versions of the routines that are active at this moment."""
@@ -412,7 +435,8 @@ class RoutineBook:
 
 
 def add_missing_columns(db: sqlite3.Connection) -> None:
-    """Bring the table of a database from before versions, reserved starts or named limits up to date.
+    """Bring the tables of a database from before versions, reserved starts, named limits or bound people
+    up to date.
 
     The column for reserved starts and the note that says they are unknown are committed together.
     Python opens no transaction for ``ALTER TABLE`` by itself, so a core stopped in between, or a
@@ -434,12 +458,34 @@ def add_missing_columns(db: sqlite3.Connection) -> None:
                 db.execute(f"ALTER TABLE routines ADD COLUMN {column} {kind}")
                 if column == "reserved_start":
                     forget_starts_in(db, time.time())
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'routine_people'").fetchone():
+            _bind_people_in(db)
     except BaseException:
         if own:
             db.rollback()
         raise
     if own:
         db.commit()
+
+
+def _bind_people_in(db: sqlite3.Connection) -> None:
+    """Add the table of whom each routine names and fill it for the routines that are there.
+
+    Until then only the number was stored. Whoever was added after the routine cannot be meant, but
+    got the number of someone who was removed.
+    """
+    db.execute(
+        "CREATE TABLE routine_people ("
+        "routine_id INTEGER NOT NULL REFERENCES routines(id) ON DELETE CASCADE, "
+        "person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE, "
+        "PRIMARY KEY (routine_id, person_id))"
+    )
+    for number, trigger, conditions in db.execute("SELECT id, trigger, conditions FROM routines").fetchall():
+        db.executemany(
+            "INSERT INTO routine_people (routine_id, person_id) SELECT r.id, p.id FROM routines r, people p "
+            "WHERE r.id = ? AND p.id = ? AND p.created_at <= r.created_at",
+            [(number, who) for who in people_referenced(json.loads(trigger), json.loads(conditions))],
+        )
 
 
 def forget_starts_in(db: sqlite3.Connection, now: float) -> None:
