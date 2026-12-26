@@ -13,6 +13,8 @@ export interface Credentials {
   phoneId: number;
   phoneName: string;
   person: PersonInfo;
+  /** What the owner called this Pebbo. Missing if its core does not say. */
+  instance?: string;
 }
 
 export interface PairingInput {
@@ -77,18 +79,35 @@ export async function pairPhone(input: PairingInput, deps: Deps): Promise<Creden
   return confirmPairing(new UnconfirmedPairing(credentials, { address, code }), deps);
 }
 
+/** The credentials with the name the core gives itself, or as they are if it gives none. */
+function named(credentials: Credentials, instance: unknown): Credentials {
+  const name = typeof instance === 'string' ? instance.trim().slice(0, 40) : '';
+  return name && name !== credentials.instance ? { ...credentials, instance: name } : credentials;
+}
+
+/** Keep the name the core gives itself, for as long as the pairing is stored. */
+export async function rememberName(store: ValueStore, credentials: Credentials, instance: unknown): Promise<Credentials> {
+  const next = named(credentials, instance);
+  if (next !== credentials && parseCredentials(await store.load())?.token === next.token) {
+    await store.save(JSON.stringify(next));
+  }
+  return next;
+}
+
 /** Ask the core whether the pairing stands. The first such request also completes it. */
 export async function confirmPairing(pairing: UnconfirmedPairing, { fetch, store }: Deps): Promise<Credentials> {
   const { credentials } = pairing;
+  let instance: unknown;
   try {
-    await createClient({ ...credentials, fetch }).me();
+    instance = (await createClient({ ...credentials, fetch }).me()).instance;
   } catch (error) {
     if (errorCode(error) !== 'unpaired') throw pairing;
     // Worthless now. If it cannot be deleted, the core refuses it all the same.
     await forgetCredentials(store, credentials.token).catch(() => undefined);
     throw new AppError('pairingEnded');
   }
-  return credentials;
+  // Without its name the pairing is just as good, and the settings ask for it again.
+  return rememberName(store, credentials, instance).catch(() => credentials);
 }
 
 /** Give up an unconfirmed pairing, for another code. */
@@ -134,16 +153,14 @@ export async function forgetCredentials(store: ValueStore, token: string): Promi
 
 /**
  * Unpair: tell the core if it is reachable, and forget the token in any case. Returns whether the
- * core knows. If not, the person has to remove the phone in the control centre as well.
+ * core confirmed it. If not, the phone may still be listed in the control centre.
  */
 export async function unpairPhone(unpair: () => Promise<void>, store: ValueStore, token: string): Promise<boolean> {
-  let told = true;
-  try {
-    await unpair();
-  } catch (error) {
-    // "unpaired" means the core removed this phone already.
-    told = errorCode(error) === 'unpaired';
-  }
+  // A refusal is no confirmation: another Pebbo with the same address may have answered.
+  const told = await unpair().then(
+    () => true,
+    () => false,
+  );
   await forgetCredentials(store, token);
   return told;
 }

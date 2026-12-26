@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncGenerator, Callable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from functools import lru_cache
 from typing import Any
 
@@ -115,7 +115,13 @@ class HeardFrame(TranscriptionFrame):
     The microphone also hears Pebbo's own voice and people Pebbo does not answer. Wherever the
     frame is written out, for example in the pipeline's trace of the frames it passes on, it
     shows no text (decision 123).
+
+    An interruption does not remove it. The word that interrupts Pebbo sends the interruption through
+    the part that sorts the transcripts, where the next words may already wait or be worked on. What
+    they are is for the turn detection to decide, which sorts them after the stop word (decision 177).
     """
+
+    interruptible: bool = field(default=False, init=False)
 
     def __str__(self) -> str:
         return f"{self.name}(user: {self.user_id}, language: {self.language}, timestamp: {self.timestamp})"

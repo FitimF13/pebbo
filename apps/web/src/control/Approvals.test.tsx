@@ -11,7 +11,7 @@ import { button, mockCore, press, refuse, unreachable } from '../test/core';
 import { joined, listen } from '../test/speech';
 import { pebboWith } from '../test/voice';
 import { wakesPebbo } from '../test/wake';
-import { exact, isRounded, visible } from './approvalState';
+import { exact, isRounded, resultOf, visible } from './approvalState';
 import { ControlCenter } from './ControlCenter';
 import { SETTLE_MS } from './decisions';
 import type { Section } from '../route';
@@ -44,6 +44,7 @@ const door: AppApproval = {
   requester: { id: 2, name: 'Jonas' },
   approver: { id: 1, name: 'Sara' },
   status: 'pending',
+  dispatch: null,
   outcome: '',
   created_at: seconds - 60,
   expires_at: seconds + 240,
@@ -178,6 +179,19 @@ test.each(['de', 'en'] as const)('says in %s why a request became invalid, in th
   expect(document.querySelector('.notice')!.textContent).toContain(approvals.invalid.routine);
 });
 
+test('a restored request might already have run', () => {
+  const restored = { ...closed(door, 'failed', 'restart'), dispatch: 'unknown' as const };
+  expect(resultOf(restored, MESSAGES.de)).toBe(texts.invalid.restart);
+  expect(resultOf(restored, MESSAGES.en)).toBe(MESSAGES.en.approvals.invalid.restart);
+  expect(texts.invalid.restart).toMatch(/unklar/);
+  expect(MESSAGES.en.approvals.invalid.restart).toMatch(/unknown/);
+});
+
+test('an unreadable inventory does not mean a device changed', () => {
+  expect(texts.invalid['no overview']).toMatch(/Geräte gerade nicht/);
+  expect(MESSAGES.en.approvals.invalid['no overview']).toMatch(/could not read/);
+});
+
 test('the end of a routine does not promise that the step asks again', () => {
   // Its approval can cover the step. Resuming renews that only in the control centre, not in the chat.
   expect(texts.invalid.routine).toMatch(/ausgeführt\. Läuft sie später wieder, hängt es von ihrer Freigabe ab, ob der Schritt erneut fragt\.$/);
@@ -280,7 +294,10 @@ test.each([
 
 test.each([
   [closed(door, 'done', 'done'), 'done'],
-  [closed(door, 'failed', 'failed'), 'failed'],
+  [closed(door, 'failed', 'failed'), 'unknown'],
+  [{ ...closed(door, 'failed'), dispatch: 'rejected' }, 'failed'],
+  [{ ...closed(door, 'failed'), dispatch: 'not_sent' }, 'notSent'],
+  [{ ...closed(door, 'failed'), dispatch: 'unknown' }, 'unknown'],
   [closed(door, 'failed', 'interrupted'), 'unknown'],
   [closed(door, 'invalid'), 'invalid'],
 ] as const)('a yes is not a success by itself (%#: %s)', async (answer, state) => {
@@ -295,12 +312,22 @@ test.each([
   expect(screen.getByText(texts.states[state])).toBeDefined();
 });
 
+test.each(['de', 'en'] as const)('keeps a lost reply distinct from an unsent call in %s', async (language) => {
+  const legacy = closed(door, 'failed', 'failed');
+  delete legacy.dispatch;
+  coreWith(legacy, { ...closed(script, 'failed'), dispatch: 'not_sent' }, { ...closed(door, 'failed'), id: 33, dispatch: 'rejected' });
+  await open('approvals', language);
+  const { results } = MESSAGES[language].approvals;
+  for (const text of [results.unknown, results.notSent, results.failed]) expect(screen.getByText(text)).toBeDefined();
+  expect(yes()).toBeNull();
+});
+
 test('tells every end state apart, and none of them can be decided', async () => {
   const ends = APPROVAL_STATUSES.filter((status) => status !== 'pending' && status !== 'executing');
   coreWith(...ends.map((status, index) => closed({ ...door, id: index + 1 }, status)), { ...closed(door, 'done'), id: 99, status: 'new' as AppApproval['status'] });
   await open();
   const list = within(screen.getByRole('region', { name: texts.recent }));
-  for (const state of [...ends, 'other'] as const) expect(list.getByText(texts.states[state])).toBeDefined();
+  for (const state of [...ends, 'other'] as const) expect(list.getByText(texts.states[state === 'failed' ? 'unknown' : state])).toBeDefined();
   expect(list.queryAllByRole('button')).toEqual([]);
   expect(screen.getByText(texts.emptyTitle)).toBeDefined();
 });
@@ -884,6 +911,7 @@ describe('a held step of a routine', () => {
     ['was carried out', [closed(step, 'done', 'done')], routines.heldApproved],
     ['failed after a yes', [closed(step, 'failed', 'failed')], routines.heldApproved],
     ['was cut off after a yes', [closed(step, 'failed', 'interrupted')], routines.heldApproved],
+    ['ended with a restart, perhaps without any yes', [{ ...closed(step, 'failed', 'restart'), dispatch: 'unknown' }], routines.heldRestart],
     ['has expired', [{ ...step, expires_at: seconds - 1 }], routines.heldClosed],
     ['was turned down', [closed(step, 'denied')], routines.heldClosed],
     ['belonged to a deleted routine of that number', [{ ...step, created_at: routine.created_at - 1 }], routines.heldClosed],
@@ -893,7 +921,7 @@ describe('a held step of a routine', () => {
     press(`${routines.log}: Abend`);
     const said = screen.getByText(text, { exact: false }).textContent!;
     expect(said).toContain(routines.held);
-    for (const other of [routines.heldOpen, routines.heldOther, routines.heldRunning, routines.heldApproved, routines.heldClosed]) {
+    for (const other of [routines.heldOpen, routines.heldOther, routines.heldRunning, routines.heldApproved, routines.heldRestart, routines.heldClosed]) {
       expect(said.includes(other), other).toBe(other === text);
     }
     expect(document.body.textContent).not.toMatch(/nicht nachträglich|nicht ausgeführt/);

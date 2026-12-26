@@ -23,6 +23,7 @@ from pebbo.approvals.service import Approvals
 from pebbo.approvals.storage import Status
 from pebbo.delivery.book import QuietMode
 from pebbo.delivery.whereabouts import Place, SignalSource
+from pebbo.routines.storage import RunResult, routine_book
 from pebbo.store import Person, Store
 from pebbo.tools.registry import Tool, ToolContext, ToolResult
 
@@ -48,7 +49,8 @@ class Contract:
     @staticmethod
     def _fields(body: str) -> dict[str, str]:
         found = [line.strip().removesuffix(";").split(": ", 1) for line in body.splitlines() if line.strip()]
-        return {name: kind for name, kind in found}
+        # Even a field optional for older cores must be present in this core's answers.
+        return {name.removesuffix("?"): kind for name, kind in found}
 
     def literals(self, alias: str) -> set[str]:
         return set(re.findall(r"'([^']*)'", self.aliases[alias]))
@@ -96,7 +98,7 @@ class Contract:
         return next((problem for problem in found if problem), "")
 
 
-APPROVALS, DELIVERY = Contract("approvals.ts"), Contract("delivery.ts")
+APPROVALS, DELIVERY, ROUTINES = Contract("approvals.ts"), Contract("delivery.ts"), Contract("routines.ts")
 
 
 class Home:
@@ -105,10 +107,13 @@ class Home:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.ok = True
+        self.gate: asyncio.Event | None = None
 
     def tool(self, name: str) -> Tool:
         async def run(_context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             self.calls.append((name, arguments))
+            if self.gate is not None:
+                await self.gate.wait()
             return ToolResult(ok=self.ok, outcome="" if self.ok else "failed")
 
         return Tool(name, "Acts on the home.", {"type": "object"}, run, "household", "mcp:zuhause")
@@ -234,6 +239,28 @@ def test_a_refused_decision_has_the_status_the_app_reads(app: App) -> None:
     assert len(app.home.calls) == 1
 
 
+def test_the_arguments_remain_visible_while_the_target_is_slow(app: App) -> None:
+    sara = app.store.add_person("Sara", "owner")
+    phone = app.phone(sara)
+    number = app.ask(sara)
+
+    async def run() -> None:
+        app.home.gate = asyncio.Event()
+        decision = asyncio.create_task(app.approvals.decide(number, True, by=None, via="control centre"))
+        while not app.home.calls and not decision.done():
+            await asyncio.sleep(0)
+        [mobile] = listed(app, phone)
+        [control] = app.control.get("/api/control/approvals").json()
+        app.home.gate.set()
+        assert (await decision).status == "done"
+        for entry in (mobile, control):
+            assert (entry["status"], entry["arguments"]) == ("executing", DOOR)
+
+    asyncio.run(run())
+    assert listed(app, phone)[0]["arguments"] == {}
+    assert app.control.get("/api/control/approvals").json()[0]["arguments"] == {}
+
+
 def test_a_restart_ends_what_waited_and_says_so(store: Store) -> None:
     sara = store.add_person("Sara", "owner")
     before = App(store)
@@ -242,7 +269,9 @@ def test_a_restart_ends_what_waited_and_says_so(store: Store) -> None:
 
     [entry] = listed(App(store), phone)
 
-    assert (entry["id"], entry["status"], entry["outcome"]) == (number, "invalid", "restart")
+    # An older phone only knows the status. It promises nothing ran for every invalid request.
+    assert (entry["id"], entry["status"], entry["outcome"]) == (number, "failed", "restart")
+    assert entry["dispatch"] == "unknown"
 
 
 def test_what_someone_told_a_tool_of_pebbos_own_is_null_for_the_owner(app: App) -> None:
@@ -365,3 +394,24 @@ def test_the_delivery_settings_are_what_the_app_expects(app: App) -> None:
     assert DELIVERY.literals("QuietMode") == set(get_args(QuietMode))
     assert DELIVERY.literals("Place") == set(get_args(Place))
     assert DELIVERY.literals("PresenceSource") == set(get_args(SignalSource))
+
+
+def test_the_routines_are_what_the_app_expects(app: App) -> None:
+    sara = app.store.add_person("Sara", "owner")
+    phone, book = app.phone(sara), routine_book(app.store)
+    trigger, say = {"type": "time", "at": "07:00", "weekdays": []}, [{"type": "say", "text": "Hoi"}]
+    for status in ("active", "paused"):
+        routine = book.add(
+            sara.id, "Hoi", "", trigger, [], say, cooldown_minutes=15, daily_limit=6, status=status
+        )
+    book.record_run(routine, "07:00", [], [], "done", started_at=1000.0)
+
+    entries = app.network.get("/api/app/routines", headers=phone).json()
+    ROUTINES.check(entries, "AppRoutine[]", "routines")
+    assert [entry["last_run"] is None for entry in entries] == [True, False]
+
+    change = {"status": "active", "version": entries[1]["version"]}
+    ROUTINES.check(change, "RoutineStatusChange", "change")
+    reply = app.network.post(f"/api/app/routines/{routine.id}/status", json=change, headers=phone)
+    ROUTINES.check(reply.json(), "AppRoutine", "decision")
+    assert ROUTINES.literals("RoutineResult") == set(get_args(RunResult))

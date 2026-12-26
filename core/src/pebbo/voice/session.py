@@ -116,6 +116,12 @@ class SpokenTurn:
     # Whether it held words from before the last conversation ended when Pebbo handled it. Then it
     # counts for nothing that is kept about anyone, also if it asks to forget something.
     leftovers: bool = False
+    # Whether a known person may have spoken it although nobody was surely recognised. Then it is
+    # nobody's, and Pebbo asks to hear it again instead of taking the speaker for a guest.
+    doubtful: bool = False
+    # Whether nothing shows that a guest spoke it either: its speech was too short or too unclear to
+    # tell, or some of it was not heard whole.
+    unclear: bool = False
     acts_for: int | None = None
     surely_from: int | None = None
     # Its place in the order of what was said, from the moment it is handled.
@@ -155,6 +161,14 @@ class SpokenTurn:
             return False
         said = words_of(voice.said or "")
         return not said or f" {said} " in f" {words_of(str(self.message.get('content')))} "
+
+    def _may_be_a_known_persons(self) -> bool:
+        """Whether a voice whose words may be in this turn matched a person on its own, or is still
+        spoken or being recognised."""
+        return any(
+            (not voice.done or voice.own_person_id is not None) and self._may_hold(voice)
+            for voice in (*self.late, *self.voices)
+        )
 
     def holds_leftovers(self) -> bool:
         """Whether words from before the last conversation ended may be in this turn."""
@@ -221,6 +235,10 @@ class SpokenTurn:
         if self.settled:
             return
         self.settled, self.leftovers = True, self.holds_leftovers()
+        self.doubtful = self.leftovers or self._may_be_a_known_persons()
+        heard = [voice for voice in (*self.late, *self.voices) if self._may_hold(voice)]
+        guest = any(voice.own_guest for voice in heard)
+        self.unclear = not all(voice.known for voice in heard) or (bool(heard) and not guest)
         if person_id is not None and self.confirms(person_id):
             self.acts_for = person_id
             self.surely_from = person_id if self.spoken_by(person_id) else None
@@ -380,6 +398,14 @@ class ConversationState:
         # In place, because the decisions under way hold this list.
         self.memory_changes[:] = [c for c in self.memory_changes if c.person_id not in ended]
 
+    def may_have_asked(self, turn: SpokenTurn) -> list[Person]:
+        """Everyone a turn that is nobody's for sure may be from: whoever was recognised in it, whom
+        the conversation belongs to and whom Pebbo assumes to be speaking."""
+        ids = {voice.own_person_id for voice in (*turn.late, *turn.voices)}
+        ids |= {self.history_owner, self.person.id if self.person is not None else None}
+        people = [self.store.person(person_id) for person_id in ids if person_id is not None]
+        return [p for p in people if p is not None and self._epochs.get(p.id) == p.voice_epoch]
+
     def awaits_confirmation(self) -> bool:
         """Whether a voice request made in this conversation is still open."""
         return any(self.store.voice_claim_state(claim.id) == "open" for claim in self.claims.values())
@@ -453,7 +479,7 @@ class ConversationState:
             if self._speaking:
                 # The turn arrives while its speech is still being heard. That audio is not
                 # part of what was identified, so the turn is nobody's for sure.
-                voices.append(Voice(self._heard, fresh=False, whole=False, done=True, worded=True))
+                voices.append(Voice(self._heard, fresh=False, whole=False, worded=True))
             self.turns.append(SpokenTurn(message, voices, late=self._late))
             self.turn_speech = self.newest_speech
             self._late = [*self._late, *voices] if self._behind else []
@@ -633,7 +659,10 @@ class ConversationState:
             if voice.own_guest and own.score < OTHER_VOICE_THRESHOLD:
                 voice.unknown_print = own.embedding
         if voice.order <= self._applied:
-            logger.debug("A late speaker identification is ignored, someone spoke since")
+            if own is not None and self.person is None and self._speaks_last(voice):
+                self.apply(own)  # What came after it only sounded like a guest together with more.
+            else:
+                logger.debug("A late speaker identification is ignored, someone spoke since")
             return
         # The audio before may be Pebbo's echo or someone else's, also if its words were dropped. It
         # helps to guess who is speaking only while the newest stretch does not say so on its own.
@@ -642,11 +671,30 @@ class ConversationState:
             logger.info("Speaker: {:.1f} s of speech is too short to identify", seconds)
             return
         self._applied = voice.order
+        if guess.person_id is None and not voice.own_guest and any(map(self._speaks_last, self._in_turn())):
+            # A short "bitte" after a clear request. Together with an echo before it they sound like a
+            # guest, but whoever was just recognised is still the best guess (decision 177).
+            logger.info("Speaker: still person {}", self.person.id if self.person else "unknown")
+            return
         self.apply(guess, seconds)
         if own is not None and voice.whole:
             self._learn(own)
         who = f"person {self.person.id}" if self.person else "guest"
         logger.info("Speaker: {} (similarity {:.2f}, {:.1f} s)", who, guess.score, seconds)
+
+    def _in_turn(self) -> list[Voice]:
+        """The voices since the last turn that was handled, also while Pebbo waits for them."""
+        waiting = self.turns[-1].voices if self.turns and not self.turns[-1].settled else []
+        return [*waiting, *self._voices]
+
+    def _speaks_last(self, voice: Voice) -> bool:
+        """Whether this stretch matched a person on its own, and none after it in the turn says
+        anything about who spoke."""
+        heard = self._in_turn()
+        if voice.own_person_id is None or voice not in heard:
+            return False
+        after = heard[heard.index(voice) + 1 :]
+        return not any(other.own_guest or other.own_person_id is not None for other in after)
 
     def apply(self, result: Identification, seconds: float = _SECONDS_TO_LOSE_IDENTITY) -> None:
         """Update who is speaking. A short uncertain turn keeps the previous speaker."""

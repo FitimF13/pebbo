@@ -144,6 +144,9 @@ class ToolInfo:
     # Whether the owner named the source as the home's Home Assistant, also if it offers no
     # overview of its devices. Then it is not ``judged``, but nothing is played through it either.
     home: bool = False
+    # The source can read once just before sending. Only a simple call may use its current cache.
+    reads_before_send: bool = False
+    cached: list[dict[str, str]] | None = field(default=None, compare=False, repr=False)
     # For comparing existing routine grants made before MCP recorded original tool names.
     previous_config: str = ""
 

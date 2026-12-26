@@ -12,12 +12,14 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
-from fake_ollama import fake_ollama
-from test_floor import Play, Scene, ask_for_light
-from test_routine_chat import TEACH, light
+from fake_ollama import Call, fake_ollama
+from loguru import logger
+from test_floor import Play, Scene, ask_for_light, question, teach
+from test_routine_chat import TEACH, YES, light
 from test_turn_speakers import GUEST
 from voice_stage import LIGHT, Stage
 
+from pebbo.routines.tools import SAVE_QUESTION
 from pebbo.tools.mcp import DONE
 from pebbo.tools.registry import ToolContext, ToolResult
 from pebbo.voice import assistant, pipeline, wake
@@ -59,6 +61,49 @@ def test_words_of_someone_else_in_her_turn_switch_nothing(play: Play) -> None:
         await stage.silence()
         assert SWITCH_ON in stage.turns()[-1] and stage.lit() == 0
         await light_goes_on(stage)
+
+    play(scene)
+
+
+async def alex_cuts_in(stage: Stage, *calls: Call, text: str) -> None:
+    """Sara asks something, and Alex speaks before Pebbo has answered her."""
+    thinks = stage.hold("decide")
+    await stage.say(stage.sara.id, "Wie lange dauert mein Quarzlibellenkurs noch?")
+    await stage.while_thinking("decide")
+    stage.does(*calls)
+    await stage.say(stage.alex.id, text)
+    thinks.set()
+
+
+def test_a_direct_change_of_speaker_acts_for_the_second_person_only(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        await alex_cuts_in(stage, LIGHT, text="Mach das Küchenlicht an")
+        await stage.until(lambda: stage.lit() == 1)
+        await stage.silence()
+        assert stage.lit() == 1 and stage.played[-1] == DONE
+        prompt = stage.seen[-1]
+        assert "Du sprichst gerade mit Alex" in prompt and "Mach das Küchenlicht an" in prompt
+        assert "Quarzlibellen" not in prompt and "Sara" not in prompt
+
+    play(scene)
+
+
+@pytest.mark.parametrize("between", [False, True], ids=["at once", "after another sentence of hers"])
+def test_the_yes_of_the_second_person_answers_no_question_of_the_first(play: Play, between: bool) -> None:
+    async def scene(stage: Stage) -> None:
+        yes = "Ja, speichere die Routine"  # Said while Pebbo is busy, "Ja" alone starts no turn.
+        release = await teach(stage)
+        release()
+        await stage.until(lambda: question(stage) and not stage.speaking)
+        await stage.silence()
+        if between:
+            await alex_cuts_in(stage, YES, text=yes)
+        else:
+            stage.does(YES)
+            await stage.say(stage.alex.id, yes)
+        await stage.silence()
+        assert stage.routines() == ["draft"] and yes in stage.seen[-1]
+        assert "Quarzlibellen" not in stage.seen[-1] and SAVE_QUESTION not in stage.seen[-1]
 
     play(scene)
 
@@ -400,6 +445,41 @@ def test_a_body_wakes_pebbo_when_a_short_silence_ended_the_conversation(
     play(scene)
 
 
+def test_pebbo_still_falls_asleep_after_the_end_of_a_conversation_went_wrong(
+    play: Play, strategies: list[wake.PebboWakeStrategy], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines: list[str] = []
+    end = assistant.PersonalContext._with_speakers
+
+    async def scene(stage: Stage) -> None:
+        own_lines = logger.add(lambda line: lines.append(str(line)), level="TRACE")
+        strategy = strategies[0]
+        strategy._timeout = 5.0
+        strategy._timeout_event.set()
+        await stage.silence()
+
+        def breaks(*_arguments: Any) -> Any:
+            monkeypatch.setattr(assistant.PersonalContext, "_with_speakers", end)
+            raise RuntimeError("Quittenmus")
+
+        monkeypatch.setattr(assistant.PersonalContext, "_with_speakers", breaks)
+        conversation = stage.state.conversation
+        stage.clock.stop()
+        await stage.clock.advance(5.1)
+        assert strategy.asleep and stage.state.conversation == conversation + 1
+        # Nothing of hers is left for whoever speaks next.
+        assert stage.state.person is None and stage.state.turns == []
+        await stage.say(GUEST, "Hey Pebbo, wie wird morgen das Wetter?")
+        await stage.silence()
+        assert not strategy.asleep and "wie geht es dir heute" not in stage.seen[-1]
+        await stage.clock.advance(5.1)
+        assert strategy.asleep, "the next silence ends the next conversation"
+        logger.remove(own_lines)
+        assert "RuntimeError" in str(lines) and "Quittenmus" not in str(lines)
+
+    play(scene)
+
+
 def test_a_goodbye_that_ended_the_conversation_is_no_half_of_a_call(play: Play) -> None:
     async def scene(stage: Stage) -> None:
         release = await light_and_goodbye(stage)
@@ -410,6 +490,106 @@ def test_a_goodbye_that_ended_the_conversation_is_no_half_of_a_call(play: Play) 
         release()
         await stage.silence()
         assert stage.played == ["Tschüss!"] and len(stage.turns()) == turns
+
+    play(scene)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        ["Okay, tschüss Pebbo"],
+        ["Gute Nacht Pebbo, schlaf gut"],
+        ["Danke, Pebbo", "Bis morgen"],
+        ["Okay", "Danke, Pebbo"],
+        ["Good night, Pebbo", "See you tomorrow"],
+        ["Okay, thank you Pebbo"],
+        ["Tschüss Pebbo, bis heute Abend"],
+        ["Danke Pebbo", "sehr nett"],
+    ],
+    ids=" / ".join,
+)
+@pytest.mark.parametrize("late", [False, True], ids=["Pebbo still at work", "asleep"])
+def test_a_goodbye_with_the_name_never_wakes_pebbo(
+    play: Play, strategies: list[wake.PebboWakeStrategy], said: list[str], late: bool
+) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await light_and_goodbye(stage)
+        if late:
+            release()
+            await stage.silence()
+            assert strategies[0].asleep
+        turns, conversation = len(stage.turns()), stage.state.conversation
+        stage.clock.stop()  # Two halves of a call belong together for a few seconds.
+        for text in said:
+            await stage.say(stage.sara.id, text)
+        release()
+        await stage.silence()
+        assert strategies[0].asleep and len(stage.turns()) == turns
+        assert stage.state.conversation == conversation + (not late)
+        # A request behind it is one, also after a pause.
+        stage.does(LIGHT)
+        lit = stage.lit()
+        await stage.clock.advance(5)
+        await stage.say(stage.sara.id, "Gute Nacht, Pebbo")
+        await stage.say(stage.sara.id, SWITCH_ON)
+        await stage.silence()
+        assert not strategies[0].asleep and stage.lit() == lit + 1
+
+    play(scene)
+
+
+@pytest.mark.parametrize("remark", ["Danke Pebbo, das war's", "Tschüss Pebbo, bis morgen", "Danke Pebbo"])
+@pytest.mark.parametrize(
+    "more", [[SWITCH_ON], ["Licht aus"], ["Danke", "Licht aus"], ["Bis morgen"], []], ids=str
+)
+def test_a_request_after_a_remark_and_a_pause_is_heard(
+    play: Play, strategies: list[wake.PebboWakeStrategy], remark: str, more: list[str]
+) -> None:
+    """What follows is judged as if it stood in the same sentence."""
+
+    async def scene(stage: Stage) -> None:
+        strategies[0].go_to_sleep()
+        stage.clock.stop()
+        for text in [remark, *more]:
+            assert strategies[0].asleep
+            await stage.clock.advance(1)
+            await stage.say(stage.sara.id, text)
+        await stage.handled()
+        assert strategies[0].asleep is (more in ([], ["Bis morgen"]))
+
+    play(scene)
+
+
+@pytest.mark.parametrize("call", ["a body", "Hey Pebbo"])
+@pytest.mark.parametrize("late", [False, True], ids=["Pebbo still at work", "asleep"])
+def test_a_new_call_after_the_goodbye_has_the_full_time(
+    play: Play, strategies: list[wake.PebboWakeStrategy], call: str, late: bool
+) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await light_and_goodbye(stage)
+        strategy = strategies[0]
+        strategy._timeout = 5.0
+        strategy._timeout_event.set()
+        await stage.settle()
+        if late:
+            release()
+            await stage.silence()
+        stage.clock.stop()
+        await stage.clock.advance(4.9)
+        assert strategy.asleep is late
+        stage.quiet()
+        if call == "a body":
+            strategy.wake_up()
+        else:
+            await stage.say(stage.sara.id, call)
+        release()
+        await stage.silence()
+        await stage.clock.advance(4.9)
+        await stage.handled()
+        assert not strategy.asleep
+        await stage.clock.advance(0.2)
+        await stage.handled()
+        assert strategy.asleep
 
     play(scene)
 

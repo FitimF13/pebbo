@@ -91,6 +91,29 @@ def decide(house: House | Home, token: str, expected: int) -> None:
     assert reply.status_code == expected, reply.text
 
 
+def test_the_phone_cannot_renew_an_older_routine(
+    database: Path, stand_in: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner, _teacher = earlier(database, stand_in, monkeypatch)
+    phone = {"Authorization": f"Bearer {owner}"}
+    with closing(Store(database)) as store:
+        house = House(store, stand_in, monkeypatch)
+        assert house.client.patch("/api/control/integrations/1", json={"home_assistant": True}).is_success
+        house.connect()
+
+        def shown() -> dict[str, Any]:
+            [row] = house.client.get("/api/app/routines", headers=phone).json()
+            assert isinstance(row, dict)
+            return row
+
+        for status, expected in (("paused", 200), ("active", 403)):
+            assert shown()["resume"] == "approval"
+            body = {"version": shown()["version"], "status": status}
+            reply = house.client.post("/api/app/routines/1/status", json=body, headers=phone)
+            assert reply.status_code == expected, reply.text
+        assert house.routine().status == "paused" and view(house)["needs_review"]
+
+
 def test_upgrade_restart_and_restore(
     database: Path,
     data_dir: Path,
@@ -186,17 +209,16 @@ def test_restart_after_a_reviewed_step_does_not_repeat_it(
     earlier(database, stand_in, monkeypatch)
     with closing(Store(database)) as store:
         house = House(store, stand_in, monkeypatch)
-        actions = [*house.routine().actions, {"type": "say", "text": "Gute Nacht"}]
+        actions = [*house.routine().actions, {"type": "remind", "text": "Tee"}]
         sql(store, "UPDATE routines SET actions = ?", json.dumps(actions))
         assert house.client.patch("/api/control/integrations/1", json={"home_assistant": True}).is_success
         house.connect()
         decide(house, preview(house)["preview"], 200)
 
-        async def interrupt(*args: Any) -> int:
+        def interrupt(*args: Any, **kwargs: Any) -> int:
             raise asyncio.CancelledError
 
-        house.scheduler.engine.speak = interrupt
-        monkeypatch.setattr("pebbo.clock.in_quiet_hours", lambda moment: False)
+        monkeypatch.setattr(store, "add_reminder", interrupt)
         with pytest.raises(asyncio.CancelledError):
             house.four_o_clock()
         assert stand_in.locked == ["Haustür"]
