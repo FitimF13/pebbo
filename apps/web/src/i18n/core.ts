@@ -197,8 +197,8 @@ const KNOWN = new Map<string, Translation>([
     'Blocked: Pebbo reaches a public address over https:// only.',
   ),
   same(
-    'Über http:// sendet Pebbo keine Zugangsdaten, darum wurde nichts gespeichert. Richte auf dem Server HTTPS ein und verwende seine https://-Adresse mit einem neuen Zugangstoken.',
-    'Pebbo sends no credentials over http://, so nothing was stored. Set up HTTPS on the server and use its https:// address with a new access token.',
+    'Zugangsdaten gehen nie über http://, darum wurde nichts gespeichert. Richte auf dem Server HTTPS ein und verwende seine https://-Adresse mit einem neuen Zugangstoken.',
+    'Credentials never go over http://, so nothing was stored. Set up HTTPS on the server and use its https:// address with a new access token.',
   ),
   same(
     'Das ist der bisherige Zugangstoken. Erstelle auf dem Server einen neuen für die https://-Adresse und lösche dort den alten.',

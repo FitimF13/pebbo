@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from clients import change_entry, change_shown, local_client
+from clients import change_entry, change_shown, local_client, remove_shown
 from fastapi.testclient import TestClient
 from mcp_server import https_url
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -575,7 +575,7 @@ def test_an_entry_saved_earlier_and_switched_off_is_not_switched_on(tmp_path: Pa
     with local_client(create_app(store=store)) as client:
         [entry] = wait_for_status(client)
         assert entry["status"]["state"] == "disabled" and entry["home_assistant"]
-        # An old page knows no switch for the home's Home Assistant and sends only this.
+        # Only the switch, or the switch with the token.
         assert refused(change_shown(client, f"{ROUTE}/{server_id}", {"enabled": True}))
         assert refused(change_shown(client, f"{ROUTE}/{server_id}", {"enabled": True, "token": TOKEN}))
         assert client.post(f"{ROUTE}/{server_id}/refresh").json()["status"]["state"] == "disabled"
@@ -654,7 +654,7 @@ def test_a_refused_entry_can_be_removed_and_leaves_no_word(tmp_path: Path, home:
                 assert (
                     change_shown(client, f"{ROUTE}/{server_id}", {"home_assistant": False}).status_code == 200
                 )
-            assert client.delete(f"{ROUTE}/{server_id}").status_code == 204
+            assert remove_shown(client, f"{ROUTE}/{server_id}").status_code == 204
             assert client.get(ROUTE).json() == []
         assert stored(store, server_id) == (None, "")
         store.close()
@@ -675,7 +675,7 @@ def test_a_stored_token_does_not_follow_an_entry_to_another_address(
     home.take_bearers()
     port = home.base.rsplit(":", 1)[1]
 
-    # An old page, and the address field of a new one, send nothing but the address.
+    # The address field sends nothing but the address.
     for target in (
         elsewhere.url("/mcp"),  # another port
         f"https://localhost:{port}/mcp",  # another host name
@@ -767,7 +767,7 @@ def test_nothing_is_listed_previewed_or_done_while_the_address_is_refused(
     assert (again.ok, again.outcome) == (False, "unknown")
     # Not even the owner's yes to the one that waits sends it.
     decided = asyncio.run(approvals.decide(waiting.data["approval_id"], True, by=None, via="control centre"))
-    assert decided.status != "done"
+    assert (decided.status, decided.outcome) == ("invalid", "tool")
     assert home.take() == []
 
     status = asyncio.run(integrations.refresh_server(server.id))

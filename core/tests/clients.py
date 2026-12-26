@@ -31,6 +31,13 @@ def change_shown(client: TestClient, path: str, change: dict[str, Any], **option
     return client.patch(path, json={"shown": shown, **change}, **options)
 
 
+def remove_shown(client: TestClient, path: str) -> Any:
+    """Remove an integration like a page that was just loaded."""
+    route, number = path.rsplit("/", 1)
+    shown = next((entry["url"] for entry in client.get(route).json() if entry["id"] == int(number)), "gone")
+    return client.request("DELETE", path, json={"shown": shown})
+
+
 def change_entry(store: Store, server_id: int, **change: Any) -> None:
     """Change an integration in the store as it is now."""
     server = store.mcp_server(server_id)

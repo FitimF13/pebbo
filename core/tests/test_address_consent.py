@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from clients import change_entry, change_shown, local_client
+from clients import change_entry, change_shown, local_client, remove_shown
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_assist_address import ALL, ASSIST, OTHER_TOKEN, ROUTE, refused, stored
@@ -400,7 +400,7 @@ def test_an_address_like_this_from_earlier_is_not_used_and_breaks_nothing(
     home = started(store, seen)
     corrected = change_shown(home.client, path, {"url": THERE, "token": OTHER_TOKEN, "allow_public": True})
     assert corrected.status_code == 200 and corrected.json()["public_host"] == OTHER
-    assert home.client.delete(path).status_code == 204
+    assert remove_shown(home.client, path).status_code == 204
     store.close()
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from clients import change_entry, change_shown, local_client
+from clients import change_entry, change_shown, local_client, remove_shown
 from test_assist_address import (
     ASSIST,
     OTHER_TOKEN,
@@ -42,10 +42,11 @@ LATE: list[dict[str, Any]] = [
     {"allow_public": True},
     {"url": "@", "token": LATE_TOKEN},
     {"name": "Falsch"},
+    {},  # Remove the entry.
 ]
 
 
-@pytest.mark.parametrize("change", LATE, ids=lambda change: "-".join(change))
+@pytest.mark.parametrize("change", LATE, ids=lambda change: "-".join(change) or "remove")
 @pytest.mark.parametrize("page", ["of the first address", "from before this rule", "at the last moment"])
 def test_an_open_page_changes_nothing_at_the_next_address(
     store: Store,
@@ -66,14 +67,15 @@ def test_an_open_page_changes_nothing_at_the_next_address(
 
     if page == "at the last moment":
         # The other page is faster: between the check and the write of this one.
-        write = store.update_mcp_server
+        name = "update_mcp_server" if change else "remove_mcp_server"
+        write = getattr(store, name)
 
-        def overtaken(*arguments: Any, **options: Any) -> None:
+        def overtaken(*arguments: Any, **options: Any) -> Any:
             monkeypatch.undo()
             move()
-            write(*arguments, **options)
+            return write(*arguments, **options)
 
-        monkeypatch.setattr(store, "update_mcp_server", overtaken)
+        monkeypatch.setattr(store, name, overtaken)
     else:
         moved = {"url": elsewhere.url(ASSIST), "token": OTHER_TOKEN}
         assert change_shown(client, path, moved).json()["status"]["state"] == "connected"
@@ -81,7 +83,7 @@ def test_an_open_page_changes_nothing_at_the_next_address(
     home.take_bearers(), elsewhere.take_bearers()
 
     shown = {} if page == "from before this rule" else {"shown": first}
-    late = client.patch(path, json={**shown, **body})
+    late = client.request("PATCH" if change else "DELETE", path, json={**shown, **body})
     assert (late.status_code, late.json()["detail"]) == (409, MOVED)
     after = stored(store, entry.json()["id"])
     if page == "at the last moment":
@@ -98,6 +100,8 @@ def test_an_open_page_changes_nothing_at_the_next_address(
 
     # The page that shows the new address can change it.
     assert change_shown(client, path, {"home_assistant": True}).json()["home_assistant"]
+    assert remove_shown(client, path).status_code == 204 and client.get(ROUTE).json() == []
+    assert remove_shown(client, path).status_code == 404
 
 
 @pytest.mark.parametrize("given", [LATE_TOKEN, None])
@@ -125,6 +129,8 @@ def test_the_store_compares_in_the_write_itself(store: Store) -> None:
     for shown in ("https://home.test", "https://HOME.test/mcp", ""):
         with pytest.raises(AddressChanged):
             store.update_mcp_server(server.id, token=LATE_TOKEN, shown=shown)
+        with pytest.raises(AddressChanged):
+            store.remove_mcp_server(server.id, shown=shown)
     with pytest.raises(AddressChanged):
         store.update_mcp_server(server.id + 1, token=LATE_TOKEN, shown=server.url)
     assert store.mcp_servers() == [server]

@@ -47,7 +47,7 @@ TOKEN_STAYS = (
 
 
 CLEARTEXT_NOT_STORED = (
-    "Über http:// sendet Pebbo keine Zugangsdaten, darum wurde nichts gespeichert. Richte auf dem Server "
+    "Zugangsdaten gehen nie über http://, darum wurde nichts gespeichert. Richte auf dem Server "
     "HTTPS ein und verwende seine https://-Adresse mit einem neuen Zugangstoken."
 )
 TOKEN_NOT_NEW = (
@@ -110,6 +110,10 @@ class IntegrationPatch(BaseModel):
     enabled: bool | None = None
     allow_public: bool | None = None
     home_assistant: bool | None = None
+
+
+class IntegrationRemoval(BaseModel):
+    shown: str | None = Field(default=None, max_length=2000)
 
 
 def _status(status: ServerStatus) -> IntegrationStatusOut:
@@ -300,9 +304,15 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
         return out(require(server_id))
 
     @router.delete("/{server_id}", status_code=204)
-    def remove_integration(server_id: int) -> None:
-        server = store.mcp_server(server_id)
-        if server is None or not store.remove_mcp_server(server_id):
+    def remove_integration(server_id: int, body: IntegrationRemoval | None = None) -> None:
+        server = require(server_id)
+        if body is None or body.shown != server.url:
+            raise HTTPException(409, MOVED)
+        try:
+            removed = store.remove_mcp_server(server_id, shown=server.url)
+        except AddressChanged as error:
+            raise HTTPException(409, MOVED) from error
+        if not removed:
             raise HTTPException(404, "Diese Integration gibt es nicht.")
         forget_home(store, server_id)
         integrations.forget(server_id)

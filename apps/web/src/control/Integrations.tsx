@@ -182,10 +182,11 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
             }}
           />
           <RemoveButton
+            key={shown} // A question about another address goes away.
             label={t.common.remove}
             item={name}
             question={t.integrations.removeQuestion(name)}
-            onRemove={() => run(() => integrationsApi.remove(id), t.common.removed)}
+            onRemove={() => run(() => integrationsApi.remove(id, shown), t.common.removed)}
           />
         </>
       }

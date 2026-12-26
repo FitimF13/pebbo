@@ -1481,8 +1481,13 @@ class Store:
                 (*changes.values(), server_id),
             )
 
-    def remove_mcp_server(self, server_id: int) -> bool:
+    def remove_mcp_server(self, server_id: int, *, shown: str | None = None) -> bool:
+        """Remove an entry. With ``shown``, raises ``AddressChanged`` like :meth:`update_mcp_server`."""
         with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            row = self._db.execute("SELECT url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
+            if shown is not None and row is not None and row["url"] != shown:
+                raise AddressChanged("The integration has another address by now.")
             return self._db.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,)).rowcount > 0
 
     def claim_tool_names(self, server: McpServer, bindings: dict[str, str], offered: set[str]) -> set[str]:

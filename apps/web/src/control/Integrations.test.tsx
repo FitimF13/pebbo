@@ -392,7 +392,7 @@ test('changes permission, reconnects, switches off and removes', async () => {
   // Once it is stored, the token is gone from the page.
   await waitFor(() => expect(screen.queryByLabelText('Neuer Token für diese Integration')).toBeNull());
   clickAndConfirm('Entfernen: Home Assistant');
-  await core.received('DELETE', '/integrations/1');
+  await core.received('DELETE', '/integrations/1', { shown: homeAssistant.url });
 });
 
 test('discards a token that was typed for an address the entry no longer has', async () => {

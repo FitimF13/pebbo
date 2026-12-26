@@ -206,6 +206,21 @@ def test_the_control_centre_stores_no_credentials_for_http(earlier: tuple[Store,
     assert change_shown(client, path, {"token": ""}).is_success
 
 
+def test_the_correction_to_assist_keeps_no_token_over_http() -> None:
+    store = Store(":memory:")
+    every, assist = OLD.removesuffix("/assist"), OLD
+    server = store.add_mcp_server("Home Assistant", every, TOKEN)
+    set_home(store, server, True)
+    client = local_client(create_app(store=store))
+    path = f"{ROUTE}/{server.id}"
+    reply = change_shown(client, path, {"url": assist})
+    assert (reply.status_code, reply.json()["detail"]) == (400, CLEARTEXT_NOT_STORED)
+    # HTTPS is another address, so not even the correction takes the token along.
+    reply = change_shown(client, path, {"url": assist.replace("http://", "https://")})
+    assert (reply.status_code, reply.json()["detail"]) == (400, TOKEN_STAYS)
+    assert store.mcp_servers() == [server]
+
+
 def test_an_earlier_entry_moves_to_https_only_with_a_new_token(house: House) -> None:
     """Neither the old token nor what the owner had decided for the old address goes along."""
     house.rule("allow")

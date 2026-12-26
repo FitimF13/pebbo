@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from clients import change_entry, change_shown, local_client
+from clients import change_entry, change_shown, local_client, remove_shown
 from folders import move_folder
 from loguru import logger
 
@@ -724,7 +724,7 @@ def test_a_lost_key_is_replaced_only_once_nothing_depends_on_it(database: Path, 
     store = Store(database)
     client = local_client(create_app(store=store))
     for server in store.mcp_servers():
-        assert client.delete(f"/api/control/integrations/{server.id}").status_code == 204
+        assert remove_shown(client, f"/api/control/integrations/{server.id}").status_code == 204
     with pytest.raises(vault.KeyMissing):  # The calendar and the other instance still need the old key.
         store.add_mcp_server("Home Assistant", SERVER_URL, OTHER_TOKEN)
     [source] = calendar_book(store).sources()

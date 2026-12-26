@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 import uvicorn
-from clients import change_entry, change_shown, local_client
+from clients import change_entry, change_shown, local_client, remove_shown
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, ListToolsResult, TextContent, ToolAnnotations
 from mcp.types import Tool as McpTool
@@ -1323,9 +1323,9 @@ def test_control_api_never_returns_the_token(store: Store, server_url: str) -> N
     )
     cleared = change_shown(client, f"/api/control/integrations/{server_id}", {"token": ""}).json()
     assert not cleared["has_token"] and cleared["status"]["message"] == TOKEN_REFUSED
-    assert client.delete(f"/api/control/integrations/{server_id}").status_code == 204
+    assert remove_shown(client, f"/api/control/integrations/{server_id}").status_code == 204
     assert client.get("/api/control/integrations").json() == []
-    assert client.delete(f"/api/control/integrations/{server_id}").status_code == 404
+    assert remove_shown(client, f"/api/control/integrations/{server_id}").status_code == 404
 
 
 def test_only_the_owners_word_makes_a_server_the_homes_home_assistant(store: Store, server_url: str) -> None:
@@ -1346,10 +1346,10 @@ def test_only_the_owners_word_makes_a_server_the_homes_home_assistant(store: Sto
 
     # A removed entry leaves no word behind for one that gets its number later.
     change_shown(client, path, {"home_assistant": True})
-    assert client.delete(path).status_code == 204
+    assert remove_shown(client, path).status_code == 204
     again = client.post(route, json={"name": "Haus", "url": server_url, "token": TOKEN}).json()
     assert not again["home_assistant"]
-    assert client.delete(f"{route}/{again['id']}").status_code == 204
+    assert remove_shown(client, f"{route}/{again['id']}").status_code == 204
     named = client.post(
         route, json={"name": "Haus", "url": server_url, "token": TOKEN, "home_assistant": True}
     ).json()
