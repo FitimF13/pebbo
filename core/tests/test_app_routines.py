@@ -200,6 +200,7 @@ def test_a_last_run_that_is_still_speaking_has_not_failed(home: Home, mia: Perso
     assert book.runs(routine.id)[0].result == "done"
 
     said["outcome"] = "device_offline"
+    assert run is not None
     book.fill_in(run)
     assert phone.routines()[0]["last_run"] == {"started_at": 1000.0, "result": "failed"}
 
