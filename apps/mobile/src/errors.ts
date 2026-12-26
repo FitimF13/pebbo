@@ -18,6 +18,8 @@ export type ErrorCode =
   | 'outdated'
   /** Someone changed or deleted the entry since this phone read it. Nothing was done. */
   | 'changed'
+  /** Nobody knows whether Pebbo did what a message asked for, and sending it again could do it twice. */
+  | 'unclear'
   /** The core does not let this person do that. */
   | 'notAllowed'
   | 'failed'
@@ -51,6 +53,10 @@ export type ErrorCode =
 /** Pebbo gave no answer at all. A screen that shows the state of the connection says it once. */
 export const isLost = (code: ErrorCode) => LOST.includes(code);
 const LOST: ErrorCode[] = ['offline', 'timeout', 'relayDown', 'relayVersion', 'relayUntrusted'];
+
+/** Pebbo certainly did nothing: it said so, or the request never left the phone. */
+export const didNothing = (code: ErrorCode) => NOTHING_DONE.includes(code);
+const NOTHING_DONE: ErrorCode[] = ['unavailable', 'onlyAtHome', 'relayDown', 'relayVersion', 'relayUntrusted'];
 
 export class AppError extends Error {
   constructor(readonly code: ErrorCode) {

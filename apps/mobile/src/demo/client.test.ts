@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { myMessage } from '../chat';
 import { de } from '../i18n/de';
 import { en } from '../i18n/en';
 import type { Strings } from '../i18n/de';
 import { createDemoClient, FIRST_DUE_MS } from './client';
+
+vi.mock('expo', () => ({ uuid: { v4: () => crypto.randomUUID() } }));
 
 const START = new Date(2026, 11, 30, 23, 30).getTime();
 
@@ -20,9 +23,9 @@ describe('the made-up Pebbo of the demo', () => {
     const [today, parcel, coffee] = strings.chat.suggestions;
     const { reminders, memories, answers } = strings.demo;
 
-    expect((await client.chat(today)).answer).toBe(answers.example(answers.today(reminders.water)));
-    expect((await client.chat(parcel)).actions).toEqual([answers.parcelDone]);
-    expect((await client.chat(coffee)).actions).toEqual([answers.coffeeDone]);
+    expect((await client.chat(myMessage(today))).answer).toBe(answers.example(answers.today(reminders.water)));
+    expect((await client.chat(myMessage(parcel))).actions).toEqual([answers.parcelDone]);
+    expect((await client.chat(myMessage(coffee))).actions).toEqual([answers.coffeeDone]);
 
     const added = (await client.reminders()).find((reminder) => reminder.text === reminders.parcel);
     expect(new Date((added?.due_at ?? 0) * 1000)).toEqual(new Date(2026, 11, 31, 8));
@@ -32,13 +35,13 @@ describe('the made-up Pebbo of the demo', () => {
   test('does the same thing only once, and again after it was undone', async () => {
     const client = createDemoClient(() => de);
     const [, parcel, coffee] = de.chat.suggestions;
-    for (const text of [parcel, coffee]) await client.chat(text);
+    for (const text of [parcel, coffee]) await client.chat(myMessage(text));
     // Capitals and the mark at the end do not matter.
-    expect(await client.chat(` ${parcel.toUpperCase()}! `)).toMatchObject({
+    expect(await client.chat(myMessage(` ${parcel.toUpperCase()}! `))).toMatchObject({
       answer: 'Beispielantwort: Die Erinnerung habe ich schon.',
       actions: [],
     });
-    expect((await client.chat(coffee)).actions).toEqual([]);
+    expect((await client.chat(myMessage(coffee))).actions).toEqual([]);
 
     const reminder = (await client.reminders()).find(({ text }) => text === 'Paket');
     await client.cancelReminder(reminder!.id);
@@ -46,14 +49,14 @@ describe('the made-up Pebbo of the demo', () => {
     await client.deleteMemory(memory!.id);
     expect(texts(await client.reminders())).not.toContain('Paket');
     expect(texts(await client.memories())).not.toContain('Trinkt Kaffee ohne Zucker');
-    expect((await client.chat(parcel)).actions).toHaveLength(1);
-    expect((await client.chat(coffee)).actions).toHaveLength(1);
+    expect((await client.chat(myMessage(parcel))).actions).toHaveLength(1);
+    expect((await client.chat(myMessage(coffee))).actions).toHaveLength(1);
   });
 
   test('says that no model runs when it has no example, and does nothing', async () => {
     const client = createDemoClient(() => de);
     const before = [await client.reminders(), await client.memories()];
-    const reply = await client.chat('Schalte das Licht aus');
+    const reply = await client.chat(myMessage('Schalte das Licht aus'));
     expect(reply.answer).toMatch(/^In der Demo läuft kein Sprachmodell/);
     expect(reply.actions).toEqual([]);
     expect([await client.reminders(), await client.memories()]).toEqual(before);
@@ -73,7 +76,7 @@ describe('the made-up Pebbo of the demo', () => {
 
   test('says what is on today, also when it is due, and not what comes tomorrow', async () => {
     const client = createDemoClient(() => en);
-    const ask = async () => (await client.chat('what is on today')).answer;
+    const ask = async () => (await client.chat(myMessage('what is on today'))).answer;
     vi.setSystemTime(START + FIRST_DUE_MS);
     expect(await ask()).toBe('Example answer: On today: Drink a glass of water.');
     await client.acknowledge((await client.notifications()).map(({ id }) => id));

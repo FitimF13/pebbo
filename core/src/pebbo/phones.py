@@ -33,6 +33,7 @@ from pebbo.config import ServerConfig
 from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
 from pebbo.delivery import NotPaired, delivery_for
 from pebbo.delivery.api import OutboxItemOut, ReminderNumber, delivery_routes, outbox_item
+from pebbo.sent_messages import OtherWords, OutcomeUnknown
 from pebbo.store import PairingEnd, Person, Phone, PhonePairing, Role, Store, hash_of_token
 from pebbo.voice_api import voice_routes
 
@@ -46,6 +47,9 @@ MAX_FAILED_ATTEMPTS = 5
 # How often the last-seen time of a phone is written at most.
 _TOUCH_SECONDS = 30.0
 NOT_PAIRED = "Dieses Handy ist nicht mehr gekoppelt."
+# The app has texts of its own for these, in both languages.
+OUTCOME_UNKNOWN = "Ob das schon geschehen ist, weiss ich nicht. Schau nach und schreib es neu, wenn es fehlt."
+OTHER_WORDS = "Diese Kennung gehört zu einer anderen Nachricht."
 
 
 def token_hash(secret: str) -> str:
@@ -266,6 +270,8 @@ class MeOut(BaseModel):
     version: str
     # What the owner called this Pebbo, so a phone with several can tell them apart.
     instance: str
+    # Whether a chat message with an id is carried out at most once. An earlier core does not say.
+    chat_once: bool = True
 
 
 class RelayAccessOut(BaseModel):
@@ -278,6 +284,10 @@ class RelayAccessOut(BaseModel):
 
 class ChatIn(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    # Made up at random by the app, and the same when the message is sent again (decision 200).
+    message_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{16,64}$")
+    # The seconds since the first attempt, if the phone does not know what became of it.
+    repeated_after: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
 class ChatOut(BaseModel):
@@ -404,7 +414,18 @@ def app_router(
         if chat is None:
             raise HTTPException(503, "Der Chat ist auf diesem Pebbo nicht eingerichtet.")
         try:
-            reply = await chat.reply(current.phone.id, current.person, body.text, current.token_hash)
+            reply = await chat.answer(
+                current.phone.id,
+                current.person,
+                body.text,
+                current.token_hash,
+                body.message_id,
+                body.repeated_after,
+            )
+        except OutcomeUnknown as error:
+            raise HTTPException(409, OUTCOME_UNKNOWN) from error
+        except OtherWords as error:
+            raise HTTPException(422, OTHER_WORDS) from error
         except ChatNotPaired as error:
             raise not_paired() from error
         except ChatUnavailable as error:

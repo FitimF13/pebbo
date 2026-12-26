@@ -24,6 +24,8 @@ export const en: Strings = {
     unavailable: 'Pebbo cannot think right now. Check on the computer whether its language model is running.',
     outdated: 'Your Pebbo is older than this app and does not know this yet. Update Pebbo on the computer it runs on.',
     changed: 'This has been changed or deleted in the meantime. Nothing happened. Have a look at how it is now.',
+    unclear:
+      'It is unclear whether Pebbo did this, so it does not do it again. Have a look, for example at your reminders, the memory, the list or the device at home. If it is missing, write it again.',
     notAllowed: 'You may not do this. Nothing happened.',
     failed: 'That did not work.',
     relayDown: 'Your Pebbo cannot be reached right now, neither directly nor through the relay.',
@@ -172,6 +174,7 @@ export const en: Strings = {
     placeholder: 'Message to Pebbo',
     send: 'Send',
     resend: 'Send again',
+    rewrite: 'Write it again',
     me: 'You',
     done: 'Done',
   },

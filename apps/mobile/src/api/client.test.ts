@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { AppRoutine } from '@pebbo/contracts';
+import { myMessage } from '../chat';
 import { ApiError, createClient, pair, type Fetch } from './client';
+
+vi.mock('expo', () => ({ uuid: { v4: () => crypto.randomUUID() } }));
 
 interface Call {
   url: string;
@@ -43,7 +46,7 @@ describe('createClient', () => {
     );
     const client = createClient({ address: ADDRESS, token: 'geheim', fetch: core.fetch });
 
-    const reply = await client.chat('Merk dir, ich mag Tee');
+    const reply = await client.chat(myMessage('Merk dir, ich mag Tee'));
     await client.reminders();
     await client.deleteMemory(5);
     await client.acknowledge([4, 9]);
@@ -56,7 +59,7 @@ describe('createClient', () => {
       `POST ${ADDRESS}/api/app/notifications/ack`,
     ]);
     expect(core.calls.every((call) => call.headers.Authorization === 'Bearer geheim')).toBe(true);
-    expect(core.calls[0]?.body).toEqual({ text: 'Merk dir, ich mag Tee' });
+    expect(core.calls[0]?.body).toEqual({ text: 'Merk dir, ich mag Tee', message_id: expect.stringMatching(/^[A-Za-z0-9-]{36}$/) });
     expect(core.calls[3]?.body).toEqual({ ids: [4, 9] });
   });
 
@@ -84,7 +87,7 @@ describe('createClient', () => {
   test('reports every failure as a code the app can translate', async () => {
     const failure = (status: number, detail = 'Eine Meldung vom Core.') =>
       answering(() => Response.json({ detail }, { status }))
-        .chat('Hoi')
+        .chat(myMessage('Hoi'))
         .catch((error: unknown) => error);
 
     expect(await failure(401)).toBeInstanceOf(ApiError);
@@ -104,7 +107,7 @@ describe('createClient', () => {
       (_, init) => new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')))),
     );
     const settled: string[] = [];
-    const chat = silent.chat('Hoi').catch((error: ApiError) => settled.push(`chat ${error.code}`));
+    const chat = silent.chat(myMessage('Hoi')).catch((error: ApiError) => settled.push(`chat ${error.code}`));
     const list = silent.reminders().catch((error: ApiError) => settled.push(`list ${error.code}`));
     await vi.advanceTimersByTimeAsync(20_000);
     expect(settled).toEqual(['list timeout']);

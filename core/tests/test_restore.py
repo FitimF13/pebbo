@@ -1226,7 +1226,7 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
         "voice_claims",
     }
     ended |= {"approval_grants", "served_deliveries", "handoff_people", "provider_consents", "voice_consents"}
-    ended |= {"relay"}
+    ended |= {"relay", "sent_messages"}
     changed = {"approvals", "approval_audit", "handoffs", "routines", "open_deliveries", "urgent_reminders"}
     changed |= {"providers", "approval_ids"}
     shown = {"people", "approval_rules", "approval_homes", "mcp_servers", "calendar_sources"}

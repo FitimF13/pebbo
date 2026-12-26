@@ -5,7 +5,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AccessibilityInfo, Alert, Linking, type AlertButton } from 'react-native';
 import { afterEach, expect, vi } from 'vitest';
-import type { AppApproval, AppMemory, AppNotification, AppReminder, AppRoutine, DeliveryView, RelayAccess } from '@pebbo/contracts';
+import type { AppApproval, AppMemory, AppNotification, AppReminder, AppRoutine, ChatRequest, DeliveryView, RelayAccess } from '@pebbo/contracts';
 import { App, type Services } from '../App';
 import type { ValueStore } from '../storage';
 import { random } from './relay';
@@ -36,8 +36,8 @@ vi.mock('expo-haptics', () => ({
   ImpactFeedbackStyle: { Light: 'light' },
   NotificationFeedbackType: { Success: 'success', Warning: 'warning', Error: 'error' },
 }));
-// Only for random numbers. The tests have their own.
-vi.mock('expo', () => ({ uuid: { v4: () => { throw new Error('Not on a phone'); } } }));
+// The ids of the messages. For the relay's random numbers the tests have their own source.
+vi.mock('expo', () => ({ uuid: { v4: () => crypto.randomUUID() } }));
 vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6 }));
 vi.mock('expo-status-bar', () => ({ StatusBar: () => null }));
 // The native tab bar exists only on phones. The same navigator drawn by React Navigation stands in for it.
@@ -214,6 +214,10 @@ export class FakePebbo {
 
   /** The tokens of phones that were unpaired. Like the core, it refuses them from then on. */
   private readonly revoked = new Set<string>();
+  /** Whether it carries out a message once. `false` is a core from before the ids. */
+  chatOnce = true;
+  /** The body of every chat message that arrived. */
+  messages: ChatRequest[] = [];
   chat: (text: string) => object | Promise<object> = (text) => ({ answer: `Echo: ${text}`, emotion: 'happy', actions: [] });
 
   fetch: Services['fetch'] = async (url, init) => {
@@ -241,7 +245,7 @@ export class FakePebbo {
         this.revoked.add(token);
         return done;
       case 'GET /me':
-        return Response.json({ person: PERSON, phone: { id: 7, name: 'Testhandy' }, version: '9.8.7', instance: this.instance });
+        return Response.json({ person: PERSON, phone: { id: 7, name: 'Testhandy' }, version: '9.8.7', instance: this.instance, ...(this.chatOnce && { chat_once: true }) });
       case 'GET /relay':
         return Response.json(this.relay);
       case 'GET /reminders':
@@ -294,6 +298,7 @@ export class FakePebbo {
       case 'DELETE /routines':
         return this.changeRoutine(id, new URLSearchParams(path.split('?')[1]).get('version'), () => undefined);
       case 'POST /chat': {
+        this.messages.push(JSON.parse(String(init?.body)) as ChatRequest);
         const reply = await this.chat(body.text ?? '');
         return reply instanceof Response ? reply : Response.json(reply);
       }

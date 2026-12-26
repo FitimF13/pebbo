@@ -10,6 +10,7 @@ A conversation belongs to one pairing, named by the hash of the phone's token (d
 The chat reloads the person after waiting for an earlier message and after gathering context.
 Both model requests check access when their workers start and after connecting and any TLS
 handshake, before sending HTTP data. The chat checks again before each tool and before saving a turn.
+A message with an id is carried out once, however often it arrives (``pebbo.sent_messages``).
 
 Routine tools and requests to clarify a cancellation replace the model's guess. A successful
 cancellation goes into actions with the other confirmations.
@@ -35,6 +36,7 @@ from pebbo.local_http import fetch
 from pebbo.providers.foreign import Foreign
 from pebbo.providers.service import providers_for
 from pebbo.routines.model import ROUTINE_TOOLS
+from pebbo.sent_messages import sent_messages_for
 from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolRegistry, ToolResult
 from pebbo.voice.assistant import (
@@ -72,6 +74,13 @@ ROLE_CHANGED = (
     "Deine Rolle hat sich geändert. Ich kann die Antwort nicht zeigen. Was ich schon getan habe, bleibt "
     "bestehen."
 )
+# To a message sent again whose answer may name what was deleted since, or is not for this person any more.
+ALREADY_ANSWERED = {
+    "de": "Darum habe ich mich schon gekümmert. Die Antwort von damals zeige ich nicht mehr, denn seither "
+    "hat sich etwas geändert.",
+    "en": "I have already dealt with that. I no longer show the answer from then, because something has "
+    "changed since.",
+}
 _NOTES = {"undecided": NOTHING_DONE, "unknown": NOT_POSSIBLE, "left_out": ONLY_THE_ROUTINE}
 
 
@@ -100,6 +109,11 @@ def current_model(voice: VoiceServices | None) -> Callable[[], ChatModel]:
 
 class ChatUnavailable(Exception):
     """The language model could not be reached."""
+
+    def __init__(self, *, nothing_done: bool = False) -> None:
+        """``nothing_done``: no tool was started either, so the message may count again."""
+        super().__init__()
+        self.nothing_done = nothing_done
 
 
 class NotPaired(Exception):
@@ -198,6 +212,9 @@ class TextChat:
         self._registry = registry
         self._language = language
         self._sessions: dict[int, _Session] = {}
+        self._sent = sent_messages_for(store)
+        # The messages with an id that are being carried out, by the pairing and that id.
+        self._running: dict[tuple[str, str], asyncio.Task[ChatReply]] = {}
 
     def forget(self, phone_id: int) -> None:
         """Drop a phone's conversation, for example when it is unpaired."""
@@ -224,6 +241,54 @@ class TextChat:
         for phone_id, session in list(self._sessions.items()):
             if self._store.phone_by_token_hash(session.pairing) is None:
                 self.forget(phone_id)
+
+    async def answer(
+        self,
+        phone_id: int,
+        person: Person,
+        text: str,
+        pairing: str,
+        message_id: str | None = None,
+        repeated_after: float | None = None,
+    ) -> ChatReply:
+        """Like :meth:`reply`, but a message with an id is carried out at most once per pairing.
+
+        When it arrives again, also over another way, this waits for the first one or gives its answer.
+        ``repeated_after``: see :meth:`pebbo.sent_messages.SentMessages.take`.
+
+        Raises:
+            OtherWords, OutcomeUnknown: It was not carried out (again).
+        """
+        if message_id is None:  # An app from before the ids.
+            return await self.reply(phone_id, person, text, pairing)
+        key = pairing, message_id
+        try:
+            new = self._sent.take(phone_id, person.id, pairing, message_id, text, repeated_after)
+        except LookupError as error:
+            raise NotPaired from error
+        if new:
+            # A task of its own: it goes on when the phone hangs up.
+            self._running[key] = asyncio.create_task(
+                self._once(phone_id, person, text, pairing, message_id), name="chat message"
+            )
+        if (running := self._running.get(key)) is not None:
+            return await asyncio.shield(running)
+        kept = self._sent.answer(pairing, message_id)
+        return kept or ChatReply(ALREADY_ANSWERED[self._language], "neutral", [])
+
+    async def _once(
+        self, phone_id: int, person: Person, text: str, pairing: str, message_id: str
+    ) -> ChatReply:
+        try:
+            reply = await self.reply(phone_id, person, text, pairing)
+            self._sent.keep(pairing, message_id, person.id, reply)
+            return reply
+        except ChatUnavailable as error:
+            if error.nothing_done:
+                self._sent.had_no_effect(phone_id, message_id)
+            raise
+        finally:
+            del self._running[pairing, message_id]
 
     async def reply(self, phone_id: int, person: Person, text: str, pairing: str) -> ChatReply:
         """Answer a message from the phone whose token has the hash ``pairing``.
@@ -329,7 +394,7 @@ class TextChat:
             if isinstance(answered, BaseException):
                 logger.warning("The language model did not answer the app: {}", type(answered).__name__)
                 if not any(result.say for _name, result in results):
-                    raise ChatUnavailable from answered
+                    raise ChatUnavailable(nothing_done=not agent.called) from answered
                 # The tools did run. An error would make the person ask for the same thing twice.
                 answered = "", ""
             answer, outside_note = answered

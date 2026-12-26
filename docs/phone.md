@@ -140,7 +140,7 @@ After that the section shows the relay and which way the app uses right now. **A
 - **No weaker way.** Over the relay goes only what your Pebbo alone can open, and only after it has proved that it is the one of your QR code. If it cannot, the app says so and sends nothing.
 - **Another relay:** if the owner enters another one, the app names the new address and asks you again. Until then it does not use it.
 - **What you can do from there:** everything the app can do, except pairing and deleting a routine. For Pebbo you are then away, so it does not say your reminders out loud at home. If another phone of yours is at home at the same time, Pebbo does not know where you are.
-- **If the connection breaks,** the app asks again for what it only reads. Everything else it never sends twice, and says that nobody knows whether it counted.
+- **If the connection breaks,** the app asks again for what it only reads. Everything else it never sends twice by itself, and says that nobody knows whether it counted. A chat message can be [sent again](#sending-a-message-again).
 - **Unpairing** works from there too. If the owner removes the phone while it is connected, its access ends at once, and the app says so within 15 seconds. A phone that was not connected at that moment only sees that it cannot reach Pebbo, and learns the reason at home.
 
 ### Your own voice
@@ -156,6 +156,7 @@ Update Pebbo on the computer first, then the app. With several Pebbos, update ea
 | Newer app, Pebbo without these routes | **Freigaben**, **Routinen** and the section in the settings say that Pebbo has to be updated. Everything else works, and due reminders stay in the outbox until they are acknowledged. After the update, opening the tab is enough. |
 | Newer app, Pebbo from before the [outbox](delivery.md#app-api) | **Gesehen** closes nothing, because that Pebbo expects a time instead of the entries. The app never sends it that, since it would also close reminders nobody saw. The reminders stay on the screen, and the app says that Pebbo has to be updated. |
 | Newer app, Pebbo that does not tell its name | With several Pebbos, the address stands in place of the name |
+| Newer app, Pebbo that does not know the ids of [messages](#sending-a-message-again) | The chat works. If nobody knows what became of a message, the app does not send it again but says where to look. If it certainly did not count, it can be sent again. |
 | Older app, newer Pebbo | The app works as before and shows no requests, so they expire after five minutes. Nothing runs without a yes. An app from before the [outbox](delivery.md#app-api) can no longer acknowledge reminders and keeps showing them. |
 
 ### Trying the app without a Pebbo
@@ -182,7 +183,8 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 | Nothing there yet | Pebbo's face, one sentence on how to start and a button to the chat |
 | Pebbo cannot be reached, or answers too late | The reason and **Nochmals versuchen** (**Try again**), which shows that it is loading and asks only once at a time. A list that was loaded before stays, marked as the last state. |
 | The connection is checked in the settings | That it is connecting, then the result. **Verbindung prüfen** (**Check connection**) is off while a check is under way. An answer that has not arrived completely after 15 seconds (45 for a decision, 90 in the chat) counts as too late, also if it had begun. |
-| A message was not answered | The reason under the message and **Nochmals senden** (**Send again**) |
+| A message was not answered | The reason under the message and **Nochmals senden** (**Send again**), which has no [second effect](#sending-a-message-again) |
+| Nobody knows whether a message had its effect | That it is unclear and where to look, and **Neu schreiben** (**Write it again**) |
 | The language model is not running | What to check on the computer |
 | No way over the relay, or a Pebbo there that is not the one of the QR code | The reason. The pairing stays, and at home everything works. |
 | Pebbo ended the pairing, and the app heard it over the relay | That it has ended, and pairing or the next Pebbo |
@@ -195,6 +197,21 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 | A QR code while the phone is already paired | A question whether to pair another Pebbo. A code that cannot be used gets its reason in the same dialog, and so does a phone with four Pebbos. |
 | One of several pairings ended | A dialog with its name and, if the app changed, which Pebbo it shows now |
 | A routine was changed or deleted meanwhile | That nothing happened, and the list as it is now |
+
+### Sending a message again
+
+If the answer to a chat message gets lost, Pebbo may have done what it asked for all the same. **Nochmals senden** (**Send again**) therefore sends the same message, and Pebbo carries it out at most once, at home and over the relay (decision 200):
+
+- **If Pebbo is still at it,** the phone gets that answer once it is there. If it is done, the same answer comes again.
+- **If Pebbo never got the message,** it carries it out now.
+- **If nobody can tell,** Pebbo does nothing. That is so if it was restarted in between, if something unexpected failed, if more than five messages were answered since, or if it dropped the message from its list. The app says that it is unclear and where to look. **Neu schreiben** (**Write it again**) puts the words into the field below. Sent from there, they are a new message.
+- **If something changed meanwhile,** such as an entry the person deleted, their role or an integration, Pebbo says only that it has dealt with the message, without the earlier answer.
+
+Writing the same words again is always a new message. An id counts only for the pairing it came from, and ends with it. For each phone the core stores at most 100 ids for seven days, as hashes that do not give away the words. An older one goes with the next message. The answers are only in memory, the last five per phone.
+
+**Limit:** an app from before this version sends every message as a new one, so there **Nochmals senden** can still do something twice. Update the app as well.
+
+The other buttons have no second effect: a decision about an approval counts once, a change of a routine only for the version that was shown, and removing, acknowledging and the settings lead to the same state however often they arrive. "I am away" for some hours starts its time anew.
 
 ### Late answers
 

@@ -13,6 +13,7 @@ import type {
   AppRoutine,
   ApprovalDecision,
   AwayChange,
+  ChatRequest,
   ChatResponse,
   DeliverySettingsChange,
   DeliveryView,
@@ -21,6 +22,7 @@ import type {
   RoutineStatusChange,
 } from '@pebbo/contracts';
 import { ACKNOWLEDGE_LIMIT } from '@pebbo/contracts';
+import type { ChatMessage } from '../chat';
 import { AppError, type ErrorCode } from '../errors';
 import { voiceCalls } from './voice';
 
@@ -110,6 +112,11 @@ function notAcknowledged(error: unknown): never {
   throw error instanceof ApiError && [404, 405, 422].includes(error.status) ? new ApiError('outdated', error.status) : error;
 }
 
+/** The core does not know what became of the message, and did not carry it out again. */
+function unclear(error: unknown): never {
+  throw error instanceof ApiError && error.status === 409 ? new ApiError('unclear', 409) : error;
+}
+
 /** Why the core did not carry out a decision about an entry it had listed. */
 function notDecided(error: unknown): never {
   const status = error instanceof ApiError ? error.status : 0;
@@ -148,7 +155,16 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
     cancelReminder: (id: number) => remove(`/reminders/${id}`),
     memories: () => request<AppMemory[]>('GET', '/memories'),
     deleteMemory: (id: number) => remove(`/memories/${id}`),
-    chat: (text: string) => request<ChatResponse>('POST', '/chat', { text }, CHAT_TIMEOUT_MS),
+    chat: async ({ id, text, sentAt, unsure }: Pick<ChatMessage, 'id' | 'text' | 'sentAt' | 'unsure'>) => {
+      const message: ChatRequest = { text, message_id: id };
+      if (unsure) {
+        // An older core would take it for a new message and could do it twice.
+        const { chat_once } = await request<MeResponse>('GET', '/me');
+        if (!chat_once) throw new ApiError('unclear', 0);
+        message.repeated_after = Math.max(0, (Date.now() - sentAt) / 1000);
+      }
+      return request<ChatResponse>('POST', '/chat', message, CHAT_TIMEOUT_MS).catch(unclear);
+    },
     notifications: () => request<AppNotification[]>('GET', '/notifications'),
     acknowledge: async (ids: number[]) => {
       // The core takes a limited number at once. If a part fails, the rest stays in the

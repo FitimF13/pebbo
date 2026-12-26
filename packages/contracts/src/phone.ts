@@ -38,6 +38,8 @@ export interface MeResponse {
   version: string;
   /** What the owner called this Pebbo. A core from before decision 170 does not say. */
   instance?: string;
+  /** Whether a chat message with a `message_id` is carried out at most once. An older core does not say. */
+  chat_once?: boolean;
 }
 
 export interface AppReminder {
@@ -60,6 +62,16 @@ export interface AppMemory {
 /** `POST /api/app/chat` */
 export interface ChatRequest {
   text: string;
+  /**
+   * Made up at random for each message and kept when it is sent again. The core carries out one id at
+   * most once per phone, and gives its answer again.
+   */
+  message_id?: string;
+  /**
+   * Only if nobody knows what became of an earlier attempt: the seconds since the first one. If the
+   * core cannot tell either, it answers 409 and does nothing.
+   */
+  repeated_after?: number;
 }
 
 export interface ChatResponse {

@@ -3,7 +3,7 @@ import { FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, 
 import * as Haptics from 'expo-haptics';
 import type { Expression } from '@pebbo/contracts';
 import { useReducedMotion } from '../accessibility';
-import { appendMessages, markFailed, myMessage, pebboMessage, withoutMessage, type ChatMessage } from '../chat';
+import { appendMessages, markFailed, myMessage, pebboMessage, sentAgain, withoutMessage, type ChatMessage } from '../chat';
 import { DueReminders } from '../components/DueReminders';
 import { Face } from '../components/Face';
 import { NativeButton } from '../components/NativeButton';
@@ -50,7 +50,7 @@ export function ChatScreen() {
     setExpression('thinking');
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     try {
-      const reply = pebboMessage(await client.chat(message.text));
+      const reply = pebboMessage(await client.chat(message));
       setMessages((current) => appendMessages(current, reply.message));
       setExpression(reply.emotion);
       announce(spoken('Pebbo', reply.message, latest.current.chat.done));
@@ -71,7 +71,12 @@ export function ChatScreen() {
 
   function resend(message: ChatMessage) {
     setMessages((current) => withoutMessage(current, message.id));
-    void send(myMessage(message.text));
+    void send(sentAgain(message));
+  }
+
+  function rewrite(message: string) {
+    setText(message);
+    input.current?.focus();
   }
 
   const suggestions = (
@@ -82,10 +87,7 @@ export function ChatScreen() {
           kind="quiet"
           wide
           label={suggestion}
-          onPress={() => {
-            setText(suggestion);
-            input.current?.focus();
-          }}
+          onPress={() => rewrite(suggestion)}
         />
       ))}
     </View>
@@ -129,7 +131,9 @@ export function ChatScreen() {
           }
           // The demo answers nothing else, so there they stay.
           {...(demo && messages.length > 0 ? { ListFooterComponent: suggestions } : {})}
-          renderItem={({ item }) => <Bubble message={item} onResend={thinking ? undefined : () => resend(item)} />}
+          renderItem={({ item }) => (
+            <Bubble message={item} onResend={thinking ? undefined : () => resend(item)} onRewrite={() => rewrite(item.text)} />
+          )}
         />
 
         <View style={[styles.composer, { backgroundColor: theme.card, borderColor: theme.cardBorder }]}>
@@ -161,7 +165,15 @@ function spoken(who: string, message: ChatMessage, done: string): string {
   return [`${who}: ${message.text}`, ...message.actions.map((action) => `${done}: ${action}`)].join('\n');
 }
 
-function Bubble({ message, onResend }: { message: ChatMessage; onResend: (() => void) | undefined }) {
+function Bubble({
+  message,
+  onResend,
+  onRewrite,
+}: {
+  message: ChatMessage;
+  onResend: (() => void) | undefined;
+  onRewrite: () => void;
+}) {
   const theme = useTheme();
   const strings = useStrings();
   const mine = message.from === 'me';
@@ -193,7 +205,11 @@ function Bubble({ message, onResend }: { message: ChatMessage; onResend: (() => 
       {message.failed && (
         <>
           <AppText style={[styles.failed, { color: theme.dangerText }]}>{strings.errors[message.failed]}</AppText>
-          <NativeButton kind="quiet" label={strings.chat.resend} disabled={!onResend} onPress={() => onResend?.()} />
+          {message.failed === 'unclear' ? (
+            <NativeButton kind="quiet" label={strings.chat.rewrite} onPress={onRewrite} />
+          ) : (
+            <NativeButton kind="quiet" label={strings.chat.resend} disabled={!onResend} onPress={() => onResend?.()} />
+          )}
         </>
       )}
     </View>
