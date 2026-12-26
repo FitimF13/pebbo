@@ -369,7 +369,7 @@ def test_an_address_like_this_from_earlier_is_not_used_and_breaks_nothing(
 
     # Nothing that would use it gets through to a server or to the network guard.
     for change in ({"enabled": True}, {"token": OTHER_TOKEN}, {"allow_public": True}, {"url": address}):
-        answer = home.client.patch(path, json=change)
+        answer = change_shown(home.client, path, change)
         if address == "http://0x7f.1/mcp" and change.keys() & {"token", "url"}:
             assert refused(answer, CLEARTEXT_NOT_STORED)  # Readable enough to see that it is not HTTPS.
             continue
@@ -377,7 +377,8 @@ def test_an_address_like_this_from_earlier_is_not_used_and_breaks_nothing(
     again = home.client.post(f"{path}/refresh").json()
     assert again["status"]["message"] == UNCLEAR and again["public_host"] is None
     assert home.integrations.public_hosts() == {HOST} and seen.take() == ([], [])
-    renamed = home.client.patch(path, json={"name": "Keller", "permission": "owner", "enabled": False}).json()
+    new_name = {"name": "Keller", "permission": "owner", "enabled": False}
+    renamed = change_shown(home.client, path, new_name).json()
     assert (renamed["name"], renamed["status"]["state"]) == ("Keller", "disabled")
     store.close()
     assert seen.take() == ([], [("revoke", [HOST])])
@@ -397,7 +398,7 @@ def test_an_address_like_this_from_earlier_is_not_used_and_breaks_nothing(
     # The owner corrects it, with its token typed again, and removes it.
     store = Store(database)
     home = started(store, seen)
-    corrected = home.client.patch(path, json={"url": THERE, "token": OTHER_TOKEN, "allow_public": True})
+    corrected = change_shown(home.client, path, {"url": THERE, "token": OTHER_TOKEN, "allow_public": True})
     assert corrected.status_code == 200 and corrected.json()["public_host"] == OTHER
     assert home.client.delete(path).status_code == 204
     store.close()
