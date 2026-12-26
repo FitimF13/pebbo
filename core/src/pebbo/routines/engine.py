@@ -367,18 +367,26 @@ class RoutineEngine:
         """Carry out the actions for ``person``, whose permissions they use, as ``teacher`` taught them.
 
         Each may take a while. If one of the two was removed meanwhile, nothing more is done, said
-        or planned: the words are theirs, and their number may already be someone else's.
+        or planned: the words are theirs, and their number may already be someone else's. The same
+        holds once the routine was paused, changed, deleted or replaced.
         """
 
+        def ended() -> str:
+            """Why nothing more may be done, as the outcome of a step, or "". Waits for nothing."""
+            if not self._still_here(person, teacher):
+                return "no person"
+            current = self._unchanged(routine)
+            return "" if current is not None and current.status == "active" else "stopped"
+
         def allowed() -> bool:
-            return self._still_here(person, teacher)
+            return not ended()
 
         reports: list[str] = []
         for action in routine.actions:
             entry: dict[str, Any] = {"text": describe_action(action, True)}
             kind = action["type"]
-            if person is None or not allowed():
-                entry.update(ok=False, outcome="no person")
+            if person is None or (why := ended()):
+                entry.update(ok=False, outcome="no person" if person is None else why)
             elif kind == "say":
                 entry.update(await self._say(action["text"], moment, allowed))
             elif kind == "remind":
@@ -412,12 +420,15 @@ class RoutineEngine:
                     voices=outcome.voices,
                 )
                 result = await self.registry.call(action["tool"], dict(action.get("arguments", {})), context)
-                ended = "no person" if result.outcome == "revoked" else result.outcome
-                entry.update(ok=result.ok, outcome=ended or ("done" if result.ok else "failed"))
+                how = "no person" if result.outcome == "revoked" else result.outcome
+                entry.update(ok=result.ok, outcome=how or ("done" if result.ok else "failed"))
                 if result.say:
                     entry["say"] = result.say
                     if result.ok:
                         reports.append(result.say)
+            if entry["outcome"] == "no person":
+                # The step ended while it waited, perhaps only because its routine did.
+                entry["outcome"] = ended() or "no person"
             outcome.actions.append(entry)
         if routine.report and reports and allowed():
             await self._say(" ".join(reports), moment, allowed)

@@ -2,7 +2,9 @@
 corrected clock (decision 181). All people and devices are synthetic, and no model is needed."""
 
 import asyncio
+from collections.abc import Callable
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from test_routines import (
@@ -17,9 +19,11 @@ from test_routines import (
 )
 
 from pebbo.presence import PresenceService
-from pebbo.routines.engine import RoutineEngine, RoutineScheduler
+from pebbo.routines.engine import Firing, RoutineEngine, RoutineScheduler
+from pebbo.routines.storage import Routine, RoutineBook, routine_book
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
+from pebbo.tools.registry import Tool, ToolContext, ToolResult
 
 __all__ = ["store"]  # A fixture.
 
@@ -110,3 +114,98 @@ def test_the_last_person_left_only_if_nobody_is_unknown(store: Store, known: boo
     assert run.trigger == "Mia geht" and len(lights.calls) == (1 if known else 0)
     if not known:
         assert run.result == "skipped" and "ob Noah da ist" in run.conditions[0]["text"]
+
+
+# A change during the run ----------------------------------------------------------------
+
+Ends = Callable[[RoutineBook, Routine], object]
+
+
+def deleted(book: RoutineBook, routine: Routine) -> None:
+    assert book.delete(routine)
+
+
+def paused(book: RoutineBook, routine: Routine) -> None:
+    assert book.set_status(routine, "paused")
+
+
+def replaced(book: RoutineBook, routine: Routine) -> None:
+    deleted(book, routine)
+    new = book.add(
+        routine.person_id,
+        "Neu",
+        "",
+        routine.trigger,
+        [],
+        routine.actions,
+        status="active",
+        cooldown_minutes=0,
+        daily_limit=5,
+    )
+    assert new.id == routine.id
+
+
+def paused_and_resumed(book: RoutineBook, routine: Routine) -> None:
+    waiting = book.set_status(routine, "paused")
+    assert waiting and book.set_status(waiting, "active")
+
+
+@pytest.mark.parametrize("ends", [None, deleted, paused, replaced, paused_and_resumed])
+@pytest.mark.parametrize("during", ["words", "tool"])
+def test_no_later_step_runs_once_the_routine_ended(store: Store, ends: Ends | None, during: str) -> None:
+    mia, book, lights, said = store.add_person("Mia", "owner"), routine_book(store), Lights(), []
+    registry = registry_with_lights(lights)
+
+    def happens() -> None:
+        if ends is not None and ends_now:
+            ends_now.pop()
+            ends(book, routine)
+
+    async def slow(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        happens()
+        return ToolResult("Der Backofen ist aus.")
+
+    async def speak(text: str, _allowed: Callable[[], bool]) -> int:
+        said.append(text)
+        happens()
+        return 1
+
+    registry.register(Tool("slow", "Dauert.", {"type": "object"}, slow))
+    first = {"type": "say", "text": "Los"} if during == "words" else {**LIGHT, "tool": "slow"}
+    later: list[dict[str, Any]] = [
+        LIGHT,
+        {"type": "remind", "text": "Fenster"},
+        {"type": "say", "text": "Fertig"},
+    ]
+    routine = active_routine(store, mia, actions=[first, *later], report=True)
+    ends_now = [True]
+
+    run = asyncio.run(RoutineEngine(store, registry, speak).run(routine, Firing("Test"), NOON))
+
+    begun = ["Los"] if during == "words" else []
+    if ends is None:
+        assert run is not None and run.result == "done"
+        assert len(lights.calls) == 1 and len(store.reminders()) == 1 and "Fertig" in said
+        return
+    assert said == begun and lights.calls == [] and store.reminders() == []
+    # A routine that is still there says in its log what was left out. One that got its number does not.
+    assert (run is None) == (ends in (deleted, replaced))
+    assert len(book.runs()) == (0 if run is None else 1)
+    if run is not None:
+        assert run.result == "partial"
+        assert [step["outcome"] for step in run.actions][1:] == ["stopped"] * 3
+
+
+def test_a_tool_that_still_waits_does_not_begin_for_a_paused_routine(store: Store) -> None:
+    mia, book, lights = store.add_person("Mia", "owner"), routine_book(store), Lights()
+    registry = registry_with_lights(lights)
+    routine = active_routine(store, mia, actions=[LIGHT])
+
+    class Waits:
+        async def check(self, *_: Any) -> None:
+            paused(book, routine)
+
+    registry.guard = Waits()  # type: ignore[assignment]
+    run = asyncio.run(RoutineEngine(store, registry).run(routine, Firing("Test"), NOON))
+
+    assert lights.calls == [] and run is not None and run.actions[0]["outcome"] == "stopped"

@@ -701,8 +701,8 @@ def test_a_running_routine_does_not_use_the_approval_of_the_one_with_its_number(
     assert home.spoken == ["Offen"] and not home.switched
     # Nor does it ask for an approval in the name of the routine that has its number now.
     assert [found for found in home.approvals.visible(None) if found.status == "pending"] == []
-    last = home.approvals.audit(1)[0]
-    assert (last.event, last.detail) == ("refused", "routine")
+    # The step does not even reach the approvals. They would refuse it, see test_approvals.py.
+    assert [entry.event for entry in home.approvals.audit(10)] == ["routine", "routine"]
     home.at("16:00", day=2)
     assert home.switched == [("Haustür", "unlocked")]
 

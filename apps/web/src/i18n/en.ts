@@ -288,6 +288,7 @@ export const en: Messages = {
       unknown: 'not carried out, the tool is not there at the moment',
       answered: 'answered',
       'no person': 'not carried out, a person of the routine or their voice was removed',
+      stopped: 'not carried out, the routine was paused or changed meanwhile',
       'quiet hours': 'quiet hours, nothing said',
       'no Pebbo connected': 'no Pebbo connected',
     },
