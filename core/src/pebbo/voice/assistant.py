@@ -95,7 +95,7 @@ TIMER_RULE = (
     "abgefragt oder abgebrochen und danach kurz bestätigt. Antworte darauf nur kurz, etwa 'Gern!', und "
     "nenne nie selbst eine Restzeit."
 )
-# For a turn in a known person's conversation whose voice Pebbo did not surely recognise.
+# For a turn whose voice Pebbo did not surely recognise, also the first of a conversation.
 UNSURE_RULES = (
     "Du bist in einem Gespräch, hast die Stimme in diesem Satz aber nicht sicher erkannt. "
     "Vielleicht spricht gerade jemand anderes. Antworte kurz und freundlich auf das, was gesagt wurde.",
