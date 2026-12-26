@@ -952,10 +952,6 @@ class Request:
         """Whether the sentence says that a fact is no longer true: "Ich trinke keinen Kaffee mehr"."""
         return _is_no_longer(self.statement, fact)
 
-    def outdates(self, fact: str) -> bool:
-        """The same if it says more besides: "Ich wohne nicht mehr in Bern, sondern in Basel"."""
-        return any(_is_no_longer(statement, fact) for statement in self.statements)
-
     def covers(self, fact: str) -> frozenset[str]:
         """The words of a stored fact that the sentence names outside of what it spares."""
         words = content_words(fact)
@@ -1482,6 +1478,8 @@ def without_ending(word: str) -> str:
     is named after it: "football" and "footballs", but "footballer" and "footballers"."""
     if len(word) <= 4:
         return word
+    if word.endswith("erinnen"):
+        word = word.removesuffix("nen")  # "Fussballerinnen"
     if found := _WITH_ER.fullmatch(word):
         stem = found["stem"]
         return stem if _PLURAL_IN_ER.search(stem) else f"{stem}er"

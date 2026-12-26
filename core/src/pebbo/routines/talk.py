@@ -157,16 +157,25 @@ class RoutineTalk:
                 self.unspoken = None
 
     def cut_off(
-        self, text: str = "", *, stop: bool = False, turn: bool = False, unclear: bool = False
+        self,
+        text: str = "",
+        *,
+        stop: bool = False,
+        turn: bool = False,
+        unclear: bool = False,
+        answered: bool = False,
     ) -> Said | None:
         """Someone spoke, or the conversation ended, before Pebbo had finished thinking and speaking.
 
         ``text`` is what they said, if it is known, ``stop`` whether it holds a stop word and ``turn``
         whether it is all of their turn. It then takes the place of its pieces. ``unclear`` words are
-        noted without their text. Returns the entry, so that who said it can be filled in.
+        noted without their text. If the last turn is ``answered``, only an older request is still open,
+        and what Pebbo asked since can be answered. Returns the entry, so that who said it can be
+        filled in.
         """
         self.cuts += 1
-        self.unheard()
+        if not answered:
+            self.unheard()
         if turn:
             stop = stop or any(said.stop for said in self.since if said.text and not said.turn)
             self.since = [said for said in self.since if said.turn or not said.text]
@@ -181,20 +190,23 @@ class RoutineTalk:
         said.speaker, said.placed = speaker, True
         self._placed.set()
 
-    async def speakers_known(self, after: int) -> None:
-        """Wait until it is known who said what came after this cut, but only for a moment.
+    async def speakers_known(self, after: int, waited: float = 0.0) -> float:
+        """Wait until it is known who said what came after this cut, but only for a moment. Returns how
+        long that took in all, with what the same decision has ``waited`` before.
 
         A transcript is there before the voice is looked at. After the end nobody does that any more.
         """
+        began = time.monotonic()
         try:
-            async with asyncio.timeout(SPEAKER_SECONDS):
+            async with asyncio.timeout(max(0.0, SPEAKER_SECONDS - waited)):
                 while not self.ended and any(
                     said.text and not said.placed and said.cut > after for said in self.since
                 ):
                     self._placed.clear()
                     await self._placed.wait()
         except TimeoutError:
-            return
+            pass
+        return waited + time.monotonic() - began
 
     def spoke_of_something_else(self, *, asked: bool) -> None:
         """Pebbo says something else, which a bare yes may now be about.

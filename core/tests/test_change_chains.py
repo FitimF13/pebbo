@@ -32,7 +32,7 @@ from pebbo.store import QUOTED_SUMMARY, Memory, Person
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import UNCLEAR_OLD_FACT
 from pebbo.tools.registry import ToolContext
-from pebbo.voice.assistant import FROM_BEFORE, ActionAgent
+from pebbo.voice.assistant import ActionAgent, told_later
 
 __all__ = ["decisions"]  # Fixture.
 
@@ -198,7 +198,7 @@ def test_a_chain_ends_where_someone_else_changed_the_fact(
         await carried_out(gates[1], done)
         assert store.facts(room.alex.id) == before
         await carried_out(gates[2], done)
-        note = f"{FROM_BEFORE} Alles klar, geändert: {PLAIN}. "  # Of the first, which nobody heard.
+        note = f"{told_later(['changed'])} "  # Of the first, which nobody heard.
         said = [text.removeprefix(note) for text in await room.acted()]
         said = [text for text in said if PLAIN not in text]
         if naming == "what is stored":

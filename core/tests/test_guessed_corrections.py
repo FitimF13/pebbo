@@ -208,6 +208,32 @@ def test_what_she_says_is_outdated_is_replaced(
 
 
 @pytest.mark.parametrize(
+    "said",
+    [
+        "Alex wohnt nicht mehr in Bern, sondern in Basel. Ich wohne auch in Basel.",
+        "Ich wohne in Basel. Alex wohnt nicht mehr in Bern, sondern in Basel.",
+        "Ich wohne nicht mehr in Bern, sondern in Basel?",
+        "Wohne ich nicht mehr in Bern, sondern in Basel?",
+        "«Ich wohne nicht mehr in Bern, sondern in Basel»",
+        "Alex sagt: Ich wohne nicht mehr in Bern, sondern in Basel.",
+        "Alex sagt, ich wohne nicht mehr in Bern, sondern in Basel.",
+        "Wenn ich nicht mehr in Bern wohne, sondern in Basel, wird alles besser.",
+        "Er wohnt nicht mehr in Bern, sondern in Basel, und ich wohne in Basel.",
+        "My brother doesn't live in Bern any more, I live in Basel",
+        "I don't live in Bern any more, I live in Basel?",
+        "Ich wohne nicht mehr in Bern, sondern in Basel, sagt Alex",
+    ],
+)
+def test_only_what_she_says_of_herself_is_a_correction(home: Home, sara: Person, said: str) -> None:
+    old, new = (
+        ("Lives in Bern", "Lives in Basel") if " live " in said else ("Wohnt in Bern", "Wohnt in Basel")
+    )
+    home.store.add_memory(sara.id, "fact", old)
+    assert home.phone(sara).says(said, remember(new)).endswith(beside(new))
+    assert sorted(memory.text for memory in home.store.facts(sara.id)) == sorted([old, new])
+
+
+@pytest.mark.parametrize(
     ("old", "new"),
     [("Wohnt in Bern", "Wohnt in Basel"), ("Hat am 12. Mai Geburtstag", "Hat am 12. Juni Geburtstag")],
 )

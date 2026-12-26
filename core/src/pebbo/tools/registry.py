@@ -224,6 +224,8 @@ class ToolContext:
     # first one, so no call replaces what a later one remembers, unless it names it. ``remember``
     # adds its own.
     remembers: list[str] = field(init=False, default_factory=list, repr=False)
+    # How many seconds this decision has waited so far to learn who spoke, for all its calls together.
+    waited: float = field(init=False, default=0.0)
     _conversation: int = field(init=False)
     # When the sentence was taken up (see ``_MOMENTS``).
     _taken_up: int = field(init=False)
@@ -430,6 +432,8 @@ class ToolContext:
         ``careful`` if words that nobody understood count as well."""
         if self.floor is not None and self.floor.open and not self.gave_up:
             return True
+        if careful and self.floor is not None and self.floor.lost != self.lost:
+            return True  # It may have been a no, whatever was understood after it.
         said, words = self.said_since()
         return words != self.settled_words or any(
             (s.stop and not s.text) or (careful and s.unclear) for s in said
@@ -698,15 +702,14 @@ class ToolRegistry:
             # What was lost before does not matter here, but whoever is speaking now may take it back.
             context.gave_up = not await context.floor.understood()
         if context.talk is not None:
-            await context.talk.speakers_known(context.cuts or 0)
+            context.waited = await context.talk.speakers_known(context.cuts or 0, context.waited)
         said, words = context.said_since()
-        hers = context.person is not None and any(s.speaker == context.person.id for s in said)
         dropped = ToolResult(ok=False, outcome="unwanted" if passive(arguments) else CUT_OFF)
         if any(s.stop and not s.text for s in said):
             return dropped
         if careful and any(s.unclear for s in said):
             return context.not_heard()
-        if not hers and not passive(arguments):
+        if any(s.text and s.speaker is None for s in said) and not passive(arguments):
             dropped.data["unsure"] = True
         if words != context.settled_words and context.second_thoughts is not None:
             meant = await context.second_thoughts(self._plan(tool, arguments), words)

@@ -240,7 +240,7 @@ Pebbo deletes nothing here. `settings.json.bak` is always the file as it was bef
 
 Each core listens and speaks in one language, German unless you choose English. What a browser or a phone displays is a separate choice and does not change it.
 
-**English is not ready for conversations yet.** The setting covers the speech models only: which ones are downloaded, checked, loaded and used. Pebbo's prompts, answers, wake-up and closing phrases, tools and most confirmations are still German, so with `en` an English voice reads German answers. Only the sentences about timers and a few about memory are English then, the latter also in the app chat ([features](features.md)). These parts and measurements with real English speech follow in issues [43](https://github.com/FitimF13/pebbo/issues/43) and [44](https://github.com/FitimF13/pebbo/issues/44). `pebbo doctor` and the log of `pebbo serve` say so as well. English was tested with stand-ins only, not with the real models.
+**English is not ready for conversations yet.** The setting chooses the speech models that are downloaded, checked, loaded and used, and the language of a few sentences. Pebbo's prompts, answers, wake-up and closing phrases, tools and most confirmations are still German, so with `en` an English voice reads German answers. Only the sentences about timers and a few about memory are English then, of which the app chat has one ([features](features.md)). These parts and measurements with real English speech follow in issues [43](https://github.com/FitimF13/pebbo/issues/43) and [44](https://github.com/FitimF13/pebbo/issues/44). `pebbo doctor` and the log of `pebbo serve` say so as well. English was tested with stand-ins only, not with the real models.
 
 To prepare English, and to go back:
 

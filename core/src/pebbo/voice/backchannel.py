@@ -511,6 +511,8 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             return
         if not self.busy:
             if words(text):
+                # Pebbo owes no answer, but it may still decide about an older request.
+                self._floor.cut(stop=False, text=text)
                 await self._keep_words()
             return
         spoken = self._spoken.recent_words()

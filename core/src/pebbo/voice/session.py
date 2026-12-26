@@ -188,6 +188,12 @@ class SpokenTurn:
             and all(voice.said is not None and only_a_call(voice.said) for voice in call)
         )
 
+    def by_guests(self) -> bool:
+        """Whether nobody Pebbo knows can have said any of it: each stretch that may have become words
+        was clearly someone else on its own."""
+        speech = [voice for voice in (*self.late, *self.voices) if voice.worded is not False]
+        return bool(speech) and all(voice.known and voice.own_guest for voice in speech)
+
     def unknown_voice(self) -> np.ndarray | None:
         """The fingerprint of the one unknown voice that spoke this turn, ``None`` if unsure.
 

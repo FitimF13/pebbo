@@ -60,8 +60,8 @@ from pebbo.tools import builtin_tools
 from pebbo.tools.memory import SAME_TOPIC, similarity
 from pebbo.tools.registry import GUEST_UNKNOWN, ContextSource, Tool, ToolContext, ToolRegistry, ToolResult
 from pebbo.voice import assistant, sentences, summary
+from pebbo.voice.assistant import FROM_BEFORE, WHERE_TO_LOOK
 from pebbo.voice.summary import keep_summary
-from pebbo.voice.untold import untold_for
 
 __all__ = ["decisions", "play"]  # Fixtures.
 
@@ -793,10 +793,13 @@ async def overtaken(
     if between is not None:
         between()
     room.frames.clear()
-    # What Pebbo did for the first sentence is not heard any more and said now (decision 176).
-    untold_for(room.store).take(room.alex)
     later.set()
-    return await room.acted()
+    said = " ".join(await room.acted())
+    # What Pebbo did for the first sentence was not heard. Whoever said it hears so now, without what it
+    # was (decision 176), and nobody else does.
+    note, found, rest = said.partition(WHERE_TO_LOOK["de"])
+    assert note.startswith(FROM_BEFORE["de"]) if one == two else not found, said
+    return [text for text in [(rest if found else said).strip()] if text]
 
 
 @pytest.mark.parametrize("named", [False, True])

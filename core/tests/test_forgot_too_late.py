@@ -18,7 +18,7 @@ from test_taken_back import COFFEE, FORGET, KEEP, UNCLEAR, Weighing, after_resta
 from test_turn_speakers import GUEST, Room, scene
 
 from pebbo.store import Person, Store
-from pebbo.voice.assistant import FORGOT_TOO_LATE, FORGOTTEN_BEFORE, FROM_BEFORE
+from pebbo.voice.assistant import FORGOT_TOO_LATE, told_later
 from pebbo.voice.untold import Untold, untold_for
 
 __all__ = ["home", "path", "sara", "slow", "store"]  # Fixtures.
@@ -157,7 +157,7 @@ def test_what_was_still_forgotten_is_said_instead(slow: Weighing) -> None:
         room.store.add_memory(room.sara.id, "fact", COFFEE)
         await too_late(room, slow, "Vergiss, dass ich Kaffee trinke", FORGET)
         assert COFFEE not in room.facts(room.sara)
-        assert await answer(room, room.sara.id) == [f"{FROM_BEFORE} {FORGOTTEN_BEFORE}"]
+        assert await answer(room, room.sara.id) == [told_later(["forgotten"])]
 
     scene(play, slow)
 
@@ -165,7 +165,7 @@ def test_what_was_still_forgotten_is_said_instead(slow: Weighing) -> None:
 def test_another_request_leaves_no_note(slow: Weighing) -> None:
     async def play(room: Room) -> None:
         await too_late(room, slow, "Merk dir, dass ich Quittenmus mag", KEEP)
-        assert await answer(room, room.sara.id) == [f"{FROM_BEFORE} Hab ich mir gemerkt: Mag Quittenmus."]
+        assert await answer(room, room.sara.id) == [told_later(["remembered"])]
 
     scene(play, slow)
 

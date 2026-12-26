@@ -23,7 +23,8 @@ from voice_stage import Stage
 
 from pebbo.routines import talk
 from pebbo.voice import assistant
-from pebbo.voice.assistant import FORGOT_TOO_LATE, LEFT_UNDONE_BEFORE
+from pebbo.voice.assistant import FORGOT_TOO_LATE, LEFT_UNDONE_BEFORE, told_later
+from pebbo.voice.untold import Done
 
 __all__ = ["play", "slow"]  # Fixtures.
 
@@ -34,6 +35,7 @@ ECHO = "Quittenmus einkochen"
 NO_THANKS = "Nein, das mag ich heute nicht"
 WEATHER = "Wie wird eigentlich das Wetter morgen?"
 UNDONE = LEFT_UNDONE_BEFORE["de"]
+DONE: dict[str, Done] = {"set_reminder": "reminder set", "remember": "remembered", "forget": "forgotten"}
 
 
 async def over_a_reminder(stage: Stage, words: str) -> None:
@@ -48,7 +50,7 @@ async def over_a_reminder(stage: Stage, words: str) -> None:
 async def next_answer(stage: Stage, who: int) -> str:
     """What Pebbo says to a question of this person about something else."""
     stage.quiet()
-    stage.does(consent="unklar")
+    stage.does(consent="anderes")
     before = len(stage.played)
     await stage.say(who, WEATHER)
     await stage.silence()
@@ -73,7 +75,7 @@ def test_unclear_words_over_a_reminder_keep_the_fact(
     async def scene(stage: Stage) -> None:
         deciding, before = await ask(stage, FORGET)
         if when != "before the decision":
-            stage.does(FORGET, consent="unklar")
+            stage.does(FORGET, consent="anderes")
             await stage.say(stage.sara.id, "Und wie spät ist es eigentlich?")
             looking = stage.hold("consent")
             deciding.set()
@@ -132,7 +134,7 @@ def test_somebody_else_who_is_still_speaking_takes_nothing_back(play: Play, call
         await stage.transcript(NO_THANKS)
         await stage.silence()
         assert stored(stage) != before
-        assert "Von vorhin" in await next_answer(stage, stage.sara.id)
+        assert told_later([DONE[call[0]]]) in await next_answer(stage, stage.sara.id)
 
     play(scene)
 

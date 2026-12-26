@@ -7,7 +7,6 @@ conversation is over by then. Synthetic audio and scripted decisions, no model.
 from __future__ import annotations
 
 import asyncio
-import re
 import threading
 from typing import Any
 
@@ -35,7 +34,7 @@ from pebbo.tools import builtin_tools
 from pebbo.tools.memory import ALREADY_REPLACED, ASK_FIRST, NOTHING_FORGOTTEN, ONE_AT_A_TIME
 from pebbo.tools.registry import Consent, ToolContext
 from pebbo.voice import sentences
-from pebbo.voice.assistant import FROM_BEFORE, ActionAgent
+from pebbo.voice.assistant import WHERE_TO_LOOK, ActionAgent
 from pebbo.voice.session import ConversationState
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
@@ -119,7 +118,7 @@ async def agree(room: Room, slow: Slow, fact: str, who: Person | None = None) ->
 
 def without_note(said: list[str]) -> list[str]:
     """What Pebbo says, without what it stored earlier while nobody heard it (decision 176)."""
-    return [re.sub(rf"^{FROM_BEFORE}(?: Hab ich mir gemerkt: [^.]+\.)+ ", "", text) for text in said]
+    return [text.rpartition(WHERE_TO_LOOK["de"])[2].strip() for text in said]
 
 
 async def agree_in_the_end(room: Room, slow: Slow, fact: str) -> None:

@@ -21,7 +21,7 @@ from test_turns_on_stage import play
 from voice_stage import Stage
 
 from pebbo.store import Store
-from pebbo.voice.assistant import FROM_BEFORE, LEFT_UNDONE
+from pebbo.voice.assistant import LEFT_UNDONE, told_later
 
 __all__ = ["play"]  # Fixture.
 
@@ -185,7 +185,7 @@ def test_what_she_did_not_hear_is_said_once_and_only_to_her(slow: Weighing, path
         await next_answer(room.sara.id, "again")
 
     scene(play, slow)
-    note = f"{FROM_BEFORE} Hab ich mir gemerkt: Mag Quittenmus."
+    note = told_later(["remembered"])
     assert said == {"guest": [], "alex": [], "sara": [note], "again": []}
 
 
@@ -216,7 +216,7 @@ def test_what_was_stored_after_the_end_is_said_in_the_next_conversation(
         said.extend(await room.acted())
 
     scene(play, slow)
-    assert said == ([f"{FROM_BEFORE} Hab ich mir gemerkt: Mag Quittenmus."] if how == "stays" else [])
+    assert said == ([told_later(["remembered"])] if how == "stays" else [])
 
 
 # In the real pipeline --------------------------------------------------------
@@ -284,6 +284,6 @@ def test_a_confirmation_that_was_cut_off_is_said_with_the_next_answer(play: Play
         await stage.silence()
         assert len(stage.store.reminders(stage.sara.id)) == 1
         assert LEFT_UNDONE not in " ".join(stage.played)
-        assert f"{FROM_BEFORE} Ich erinnere dich" in " ".join(stage.played)
+        assert told_later(["reminder set"]) in " ".join(stage.played)
 
     play(scene)

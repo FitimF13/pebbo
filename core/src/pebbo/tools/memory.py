@@ -44,7 +44,7 @@ from pebbo.voice.forgetting import (
     says_only_that,
     subject_words,
 )
-from pebbo.voice.named_fact import refers_back, says_exactly
+from pebbo.voice.named_fact import refers_back, says_exactly, says_instead
 from pebbo.voice.summary import withdraw_outdated
 
 # From here on (0 to 1) two different texts are almost the same: what differs may be a typing error
@@ -290,15 +290,9 @@ def _rules(facts: list[Memory], new: str, old: str = "") -> Settled:
 
 
 def _no_longer(sentence: str, facts: list[Memory], new: str) -> str:
-    """The fact that the sentence itself says is outdated, if only another name keeps ``new`` from
-    replacing it: "Ich wohne nicht mehr in Bern, sondern in Basel" (decision 176)."""
-    request = read_request(sentence)
-    outdated = {
-        memory_text(m.text)
-        for m in facts
-        if _variant([m], new) is not None and names_differ(m.text, new) and request.outdates(m.text)
-    }
-    return outdated.pop() if len(outdated) == 1 else ""
+    """The fact that the speaker says ``new`` holds instead of, if the call did not name it: "Ich wohne
+    nicht mehr in Bern, sondern in Basel" (decision 176)."""
+    return next((memory_text(m.text) for m in facts if says_instead(sentence, m.text, new)), "")
 
 
 def _in_view(

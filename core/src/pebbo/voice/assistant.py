@@ -41,7 +41,7 @@ from pebbo.briefing import personal_lines
 from pebbo.calendars.storage import CalendarView, calendar_book
 from pebbo.providers.foreign import Foreign, only_agrees
 from pebbo.routines.model import ROUTINE_TOOLS
-from pebbo.routines.talk import OpenQuestion, RoutineTalk
+from pebbo.routines.talk import OpenQuestion, RoutineTalk, Said
 from pebbo.routines.tools import one_step
 from pebbo.store import QUOTED_SUMMARY, PendingReminders, Person, Store
 from pebbo.tools import builtin_tools
@@ -66,7 +66,7 @@ from pebbo.voice.persona import SYSTEM_PROMPT
 from pebbo.voice.sentences import begin
 from pebbo.voice.session import ConversationState, SpokenTurn, confirmed
 from pebbo.voice.summary import quotes_of, withdraw_if_asked
-from pebbo.voice.untold import NotDone, untold_for
+from pebbo.voice.untold import Done, NotDone, untold_for
 
 CONTEXT_MARKER = "[Pebbo-Kontext]"
 # Transcripts are personal. They are logged only when the owner turns this on for troubleshooting.
@@ -146,8 +146,22 @@ NOT_FORGOTTEN_ANY_MORE = (
     "Vergessen habe ich nichts: Dafür bräuchte ich noch dein Ja, aber du hast dich schon verabschiedet. "
     "Sag es mir beim nächsten Mal noch einmal."
 )
-# Said before what took effect earlier without the person hearing so.
-FROM_BEFORE = "Von vorhin:"
+# Said before what took effect earlier without the person hearing so, and after it. Others may be
+# listening by then and the entry may be gone, so none of it says what the entry is.
+FROM_BEFORE = {"de": "Von vorhin:", "en": "From earlier:"}
+WHERE_TO_LOOK = {
+    "de": "Deine Einträge stehen in der App und im Kontrollzentrum.",
+    "en": "Your entries are in the app and in the control centre.",
+}
+_DONE_BEFORE: dict[Done, dict[str, str]] = {
+    "remembered": {"de": "Das habe ich mir gemerkt.", "en": "I remembered that."},
+    "changed": {"de": "Das habe ich geändert.", "en": "I changed that."},
+    "forgotten": {
+        "de": "Was du vergessen haben wolltest, ist gelöscht.",
+        "en": "What you wanted me to forget is deleted.",
+    },
+    "reminder set": {"de": "Deine Erinnerung ist gestellt.", "en": "Your reminder is set."},
+}
 # Said once with the next answer, after a request to forget that was not carried out before its
 # conversation ended (issue 138). It never says what the request was about.
 FORGOT_TOO_LATE = {
@@ -165,8 +179,6 @@ _NOT_DONE_BEFORE: dict[NotDone, dict[str, str]] = {
     "forgot too late": FORGOT_TOO_LATE,
     "left undone": LEFT_UNDONE_BEFORE,
 }
-# Said later instead of the entry that was forgotten: nobody asked for it to be said aloud then.
-FORGOTTEN_BEFORE = "Was du vergessen haben wolltest, ist gelöscht."
 # What these tools did is said later if nobody heard it. A timer is heard by itself.
 _SAID_LATER = frozenset({"set_reminder", "remember", "forget"})
 # Tools that do something without a second look. What one of them did is not undone with the rest.
@@ -316,15 +328,22 @@ def confirmation(results: list[tuple[str, ToolResult]]) -> str:
     return " ".join(confirmation_sentences(results))
 
 
-def _said_later(results: list[tuple[str, ToolResult]]) -> str:
-    """What took effect, for the next answer if nobody hears it now. Not what was forgotten."""
-    return confirmation(
-        [
-            (name, replace(r, say=FORGOTTEN_BEFORE) if r.outcome == "deleted" else r)
-            for name, r in results
-            if r.ok and name in _SAID_LATER
-        ]
-    )
+def _said_later(results: list[tuple[str, ToolResult]]) -> list[Done]:
+    """What took effect, for the next answer if nobody hears it now."""
+    kinds: dict[str, Done] = {"set_reminder": "reminder set", "remember": "remembered", "forget": "forgotten"}
+    return [
+        "changed" if result.data.get("replaced") else kinds[name]
+        for name, result in results
+        if result.ok and result.say and name in _SAID_LATER
+    ]
+
+
+def told_later(done: Sequence[Done], language: str = "de") -> str:
+    """What the next answer says about what took effect earlier. It names no entry."""
+    if not done:
+        return ""
+    texts = [FROM_BEFORE, *(_DONE_BEFORE[what] for what in dict.fromkeys(done)), WHERE_TO_LOOK]
+    return " ".join(text.get(language, text["de"]) for text in texts)
 
 
 def confirmation_sentences(results: list[tuple[str, ToolResult]]) -> list[str]:
@@ -1044,6 +1063,8 @@ class PersonalContext(FrameProcessor):
         self._busy = False
         # The last turn's decision and tools. Pebbo can finish its answer before they are done.
         self._acting: asyncio.Task[None] | None = None
+        # All of this conversation that are not done. One can outlast the answers to later turns.
+        self._deciding: set[asyncio.Task[None]] = set()
         # The number of the last turn, of the first one since which only its person surely spoke, and
         # of the last one after which someone said stop.
         self._number, self._alone_since, self._stopped = 0, 0, 0
@@ -1053,7 +1074,7 @@ class PersonalContext(FrameProcessor):
         self._acted = False
         self._leaving = leaving
         # What took effect and what did not, to whom it is being said. Gone once it was played.
-        self._telling: tuple[Person, str, list[NotDone]] | None = None
+        self._telling: tuple[Person, list[Done], list[NotDone]] | None = None
         # Which part of the conversation each message in the context belongs to. Kept with the
         # message itself, so the number it is filed under stays its own.
         self._parts: dict[int, tuple[Any, _Part]] = {}
@@ -1105,8 +1126,8 @@ class PersonalContext(FrameProcessor):
         self._turn = messages[-1] if messages else None
         spoken = said_now = None
         if self._turn is not None:
-            if self._unfinished() and self._turn is not self._handled:
-                said_now = self._state.routines.cut_off(str(self._turn["content"]), turn=True)
+            if self._turn is not self._handled:
+                said_now = self._note_words(str(self._turn["content"]), turn=True)
             # Before waiting: a voice or word heard from now on belongs to the next turn.
             spoken = self._state.begin_turn(self._turn)
         word_missing = self._floor is not None and self._floor.word_missing
@@ -1132,8 +1153,10 @@ class PersonalContext(FrameProcessor):
             if self._speaker is not None:
                 self._part = (self._speaker.id, self._speaker.voice_epoch)
             if said_now is not None:
-                known = self._speaker.id if self._speaker is not None else 0
-                self._state.routines.said_by(said_now, None if self._unsure else known)
+                known = self._speaker.id if self._speaker is not None else None
+                if known is None and not self._unsure and spoken is not None and spoken.by_guests():
+                    known = 0
+                self._state.routines.said_by(said_now, known)
             self._not_heard()
             self._note_what_pebbo_said()
             self._restore_interrupted_answer(context)
@@ -1188,8 +1211,9 @@ class PersonalContext(FrameProcessor):
                 )
             )
             self._acting = task
-            self._background.add(task)
-            task.add_done_callback(self._background.discard)
+            for tasks in (self._background, self._deciding):
+                tasks.add(task)
+                task.add_done_callback(tasks.discard)
         elif self._turn is None:
             self._speaker, self._unsure, self._part = None, False, _NOBODY
         extra = await self._agent.source_context(self._speaker)
@@ -1331,8 +1355,7 @@ class PersonalContext(FrameProcessor):
         if self._telling is not None:
             speaker, done, not_done = self._telling
             untold = untold_for(self._state.store)
-            if done:
-                untold.done(speaker, done)
+            untold.done(speaker, *done)
             untold.not_done(speaker, *not_done)
             self._telling = None
 
@@ -1340,10 +1363,18 @@ class PersonalContext(FrameProcessor):
         """The person spoke again. The start strategy knows it before any frame arrives here."""
         if stop:
             self._stopped, self._left_undone = self._number, ""
-        if self._unfinished():
-            self._state.routines.cut_off(text, stop=stop, unclear=not stop and not text)
-            if self._gate is not None:
-                self._gate.drop()
+        unfinished = self._unfinished()
+        self._note_words(text, stop=stop, unclear=not stop and not text)
+        if unfinished and self._gate is not None:
+            self._gate.drop()
+
+    def _note_words(self, text: str, **how: bool) -> Said | None:
+        """Note what was said for every request that is still open, also one from before the last answer
+        (decision 176)."""
+        unfinished = self._unfinished()
+        if not (unfinished or self._deciding):
+            return None
+        return self._state.routines.cut_off(text, answered=not unfinished, **how)
 
     async def wait_for_decisions(self) -> None:
         """Wait until the decisions still running in the background are done."""
@@ -1371,6 +1402,7 @@ class PersonalContext(FrameProcessor):
         # What Pebbo is still saying when the conversation ends is nobody's in the next one.
         self._said_in, self._answers = _NOBODY, None
         self._part_before, self._left_undone = _NOBODY, ""
+        self._deciding = set()
         self._not_heard()
         if self._gate is not None:
             self._gate.drop()
@@ -1485,7 +1517,8 @@ class PersonalContext(FrameProcessor):
                     say = f"{say} {note}".strip()
                 if speaker is not None and self._gate is not None:
                     if earlier := untold.take(speaker):
-                        say, done = f"{FROM_BEFORE} {earlier} {say}".strip(), f"{earlier} {done}".strip()
+                        say = f"{told_later(earlier, self._state.language)} {say}".strip()
+                        done = [*earlier, *done]
                     # A question to someone who is leaving would get no answer. It waits.
                     not_done = [] if self._leaving() else untold.take_not_done(speaker)
                     for what in not_done:
@@ -1495,8 +1528,7 @@ class PersonalContext(FrameProcessor):
                         not_done.append("left undone")
                     self._telling = (speaker, done, not_done) if done or not_done else None
             elif speaker is not None:
-                if done:
-                    untold.done(speaker, done)
+                untold.done(speaker, *done)
                 unsure = unsure or unheard or any(r.data.get("unchecked") for _name, r in results)
             too_late = self._note_too_late(speaker, spoken, results, answers=answers)
             if speaker is not None and unsure and not too_late and self._stands(speaker):
@@ -1548,10 +1580,10 @@ class PersonalContext(FrameProcessor):
         )
         if settled or (not forgets and self._agent.acted(results)):
             return False
-        later = (s for s in self._state.sentences if s.began > sentence.began and s.person_id == speaker.id)
-        if any(read_request(other.text).asks for other in later):
+        untold = untold_for(self._state.store)
+        if untold.asked_since(speaker, sentence.began):
             return False
-        untold_for(self._state.store).not_done(speaker, "forgot too late")
+        untold.not_done(speaker, "forgot too late")
         return True
 
     def _stands(self, speaker: Person | None) -> bool:

@@ -89,6 +89,7 @@ def test_a_fact_with_another_ending_in_er_is_asked_about(
         ("kleiner", "kleine", True),
         ("Bäcker", "backen", False),
         ("Gärtner", "Garten", False),
+        ("Fussballerinnen", "Fussballerin", True),
     ],
 )
 def test_which_endings_in_er_lead_to_a_fact(first: str, second: str, together: bool) -> None:
@@ -106,6 +107,7 @@ CASES = [
     ("Plays football", "Is married to a footballer", "Forget the thing about the footballer"),
     ("Spielt Fussball", "Kennt viele Fussballer", "Vergiss das mit den Fussballern"),
     ("Spielt Handball", "Ist mit einer Handballerin verheiratet", "Vergiss das mit der Handballerin"),
+    ("Spielt Handball", "Ist mit einer Handballerin verheiratet", "Vergiss das mit den Handballerinnen"),
     ("Macht gern Musik", "Wohnt neben einem Musiker", "Vergiss das mit dem Musiker"),
 ]
 

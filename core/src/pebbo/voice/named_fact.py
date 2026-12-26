@@ -37,6 +37,21 @@ _NO_LONGER = (
     re.compile(r"(?P<before>.+?)(?: do| does)? not (?P<after>.+) any ?more"),
     re.compile(r"(?P<before>.+?) no longer (?P<after>.+)"),
 )
+# A clause without a mark that could begin another one, a question or a quote.
+_CLAUSE = r"[^,.;:!?«»„“”\"]+"
+_INSTEAD = (
+    (
+        re.compile(rf"ich (?P<verb>\w+) nicht mehr (?P<old>{_CLAUSE}),? sondern (?P<new>{_CLAUSE})[.!]?"),
+        "ich {} nicht mehr {}",
+    ),
+    (
+        re.compile(
+            rf"i do not (?P<verb>\w+) (?P<old>{_CLAUSE}) any ?more,? (?:but )?i (?P=verb) "
+            rf"(?P<new>{_CLAUSE})[.!]?"
+        ),
+        "i do not {} {} any more",
+    ),
+)
 _DENIED = re.compile(r"\b(?:nicht|kein\w*|mehr|not|no|more)\b")
 _ARTICLE = re.compile(r"d(?:er|ie|as|en|em|es)|ein(?:e[nmrs]?)?|the|an?")
 _MINE = re.compile(r"mein(?:e[nmrs]?)?|my")
@@ -58,6 +73,17 @@ def says_exactly(sentence: str, fact: str) -> bool:
         places = range(1, max(2, len(words) - 1))
         return any(_same([*words[:i], words[-1], *words[i:-1]], stored) for i in places)
     return _same(words, stored)
+
+
+def says_instead(sentence: str, old: str, new: str) -> bool:
+    """Whether the speaker says of themselves, and says nothing else, that ``new`` holds now and ``old``
+    no longer does: "Ich wohne nicht mehr in Bern, sondern in Basel". Not in a question or a quote."""
+    text = " ".join(sentence.lower().replace("’", "'").replace("don't", "do not").split())
+    for pattern, no_longer in _INSTEAD:
+        if found := pattern.fullmatch(text):
+            before, after = (no_longer.format(found["verb"], found[name]) for name in ("old", "new"))
+            return says_exactly(before, old) and says_exactly(after, new)
+    return False
 
 
 def refers_back(sentence: str) -> bool:
