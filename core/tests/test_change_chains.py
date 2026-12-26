@@ -194,7 +194,7 @@ def test_a_chain_ends_where_someone_else_changed_the_fact(
         else:
             assert store.delete_memory(own.id)
             if change == "reused":
-                give_numbers_again(store)
+                give_numbers_again(store, "memories", own.id)
                 assert store.add_memory(room.alex.id, "fact", SWEET).id == own.id
         before = store.facts(room.alex.id)
         await carried_out(gates[1], done)

@@ -15,6 +15,7 @@ from unittest.mock import Mock
 import pytest
 from clients import local_client
 from fastapi.testclient import TestClient
+from number_reuse import give_numbers_again
 
 from pebbo import clock, local_http, phones
 from pebbo.access import allowed
@@ -413,6 +414,7 @@ def test_both_chat_requests_check_the_pairing_after_tls(
         elif change == "replace":
             # Reuse the number without notifying the chat. Only the original token counts.
             assert store.remove_phone(phone)
+            give_numbers_again(store)
             assert pair(client, alex.id)["phone"]["id"] == phone
 
     # Both requests have connected but neither has finished the TLS handshake.

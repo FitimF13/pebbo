@@ -30,6 +30,7 @@ import pytest
 from bodies import ENDED, earlier_bodies
 from clients import local_client
 from consents import agree, known_by_voice
+from number_reuse import give_numbers_again
 from test_backup import (
     LINKED,
     PEER_TOKEN,
@@ -727,6 +728,7 @@ def test_voices_start_anew_after_a_restore_until_the_number_belongs_to_someone_e
 
     # The next person gets her number, and nothing of her voice or her consent.
     assert client.delete(f"/api/control/people/{mia.id}").status_code == 204
+    give_numbers_again(store)
     tom = client.post("/api/control/people", json={"name": "Tom", "role": "adult"}).json()
     assert (tom["id"], tom["voice_status"], tom["voice_samples"]) == (mia.id, "off", 0)
     assert [confirm(number, tom["id"]) for number in (old[0].id, old[1].id, claim, waiting)] == [404] * 4

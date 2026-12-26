@@ -166,6 +166,7 @@ def test_reused_numbers_do_not_inherit_a_chat(home: Home, removed: str) -> None:
         home.client.delete(f"/api/control/people/{sara.id}")
     else:
         home.store.remove_person(sara.id)  # However a person and their phones went away.
+    give_numbers_again(home.store)
     mia = home.store.add_person("Mia", "adult")
     new_phone, new_token = home.pair(mia)
     assert (mia.id, new_phone) == (sara.id, phone), "the database gave both numbers away again"
@@ -185,6 +186,7 @@ def test_pairing_again_starts_an_empty_chat(home: Home) -> None:
     phone, token = home.pair(home.alex)
     home.write(token, SURPRISE)
     home.store.remove_phone(phone)
+    give_numbers_again(home.store)
 
     new_phone, new_token = home.pair(home.alex)
     assert new_phone == phone
@@ -330,6 +332,7 @@ def test_unpairing_during_context_starts_neither_model(home: Home, remove_person
                     assert person.id == sara.id
                 else:
                     assert home.client.delete(f"/api/control/phones/{phone}").status_code == 204
+                    give_numbers_again(home.store)
                     person = sara
                 new_phone, new_token = home.pair(person)
                 assert new_phone == phone
@@ -475,6 +478,7 @@ def test_a_late_result_leaves_the_replacement_chat_alone(home: Home, failed: boo
         started.wait()
         home.model.answering = home.model.deciding = None
         assert home.client.delete(f"/api/control/phones/{phone}").status_code == 204
+        give_numbers_again(home.store)
         new_phone, new_token = home.pair(home.alex)
         assert new_phone == phone
         assert home.write(new_token, "Hallo").status_code == 200

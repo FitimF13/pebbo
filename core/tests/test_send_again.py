@@ -16,6 +16,7 @@ import httpx
 import httpx2
 import pytest
 from clients import local_client
+from number_reuse import give_numbers_again
 from relay_home import Household, run, until
 from test_approvals import DEVICES, ON, FakeHome, set_role
 from test_chat_pairing import NO_SERVER, Actions, Home, Model, bearer
@@ -446,6 +447,7 @@ def test_unpairing_ends_the_ids_and_the_kept_answers(home: Stage) -> None:
     sent = sent_messages_for(home.store)
     assert home.rows() == [] and sent.answers == {} and sent._people == {}, "not even the empty places"
     assert home.send(token, "Merk dir, dass ich Tee mag", FACT, again=0).status_code == 401
+    give_numbers_again(home.store)
     new_phone, new_token = home.pair(home.alex)
     assert new_phone == phone, "the database gave the number away again"
     assert home.send(new_token, "Hallo").json()["actions"] == []

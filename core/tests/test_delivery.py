@@ -743,6 +743,7 @@ def test_a_removed_person_leaves_no_signals_for_the_next_one(tmp_path: Path) -> 
         await desk.sound(home.alex)
         await desk.end(wait=False)
         assert api.control.delete(f"/api/control/people/{home.alex.id}").status_code == 204
+        give_numbers_again(home.store)
         kim = home.store.add_person("Kim", "adult")
         home.voices.hold.set()
         await desk.identified()
@@ -2323,6 +2324,7 @@ def test_a_phone_that_gets_the_number_of_a_removed_one_inherits_nothing() -> Non
     assert home.place(home.sara) == "home"
 
     assert api.control.delete(f"/api/control/phones/{old_id}").status_code == 204
+    give_numbers_again(home.store)
     new_id, alex = api.pair(home.alex, "Alex' Handy")
     assert new_id == old_id  # the database gives the number to the next phone
 

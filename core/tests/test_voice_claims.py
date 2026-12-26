@@ -475,6 +475,7 @@ def end_in_control_centre(client: TestClient, store: Store, person_id: int, how:
     else:
         assert client.delete(f"{PEOPLE}/{person_id}").status_code == 204
         if how == "replaced":
+            give_numbers_again(store)
             mia = client.post(PEOPLE, json={"name": "Mia", "role": "adult"}).json()
             assert mia["id"] == person_id, "the database gives the number away again"
 
