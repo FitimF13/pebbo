@@ -276,9 +276,11 @@ def only_a_goodbye(text: str) -> bool:
     """Whether a transcript says goodbye or thanks and nothing else, such as "Okay, tschüss Pebbo".
 
     One of a few usual remarks may stand with it ("Danke Pebbo, sehr nett"), but nothing else: it may be
-    a request or a question. A greeting right before the name ("Hey Pebbo, danke") is the wake phrase
-    and stays a call.
+    a request or a question, and with a question mark it always is. A greeting right before the name
+    ("Hey Pebbo, danke") is the wake phrase and stays a call.
     """
+    if "?" in text:
+        return False
     lowered = _UNTIL_AN_HOUR.sub(r"\1 dann", text.lower())
     if any(character.isalnum() for character in _WORD.sub("", lowered)):
         return False  # Digits and letters of other scripts are words as well.
@@ -293,6 +295,11 @@ def only_a_goodbye(text: str) -> bool:
     if all(_THAT_WAS_ALL.sub(" ", part) == rest for part, rest in zip(parts, rests, strict=True)):
         return False
     return all(_asks_for_nothing(rest.split()) for rest in rests)
+
+
+def _names_pebbo(text: str) -> bool:
+    tokens = _WORD.findall(text.lower())
+    return any(_name_length(tokens, index) for index in range(len(tokens)))
 
 
 def _parts(lowered: str) -> list[str]:
@@ -347,7 +354,8 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
     """Pipecat's wake phrase strategy with phonetic matching of Pebbo's name.
 
     A short pause after "Hey Pebbo," splits speech into two transcripts. A short fragment is
-    therefore kept for a few seconds and checked together with the next transcript.
+    therefore kept for a few seconds and checked together with the next transcript. So is a goodbye or
+    thanks with Pebbo's name, however long: a request may follow after a pause.
 
     While awake, "Stopp" or "Ruhe" ends the conversation at once without an answer, and a
     goodbye ends it after Pebbo has said goodbye.
@@ -507,8 +515,13 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
             return False
         now = time.monotonic()
         recent = self._fragment if now - self._fragment_at <= self._fragment_seconds else ""
-        if addresses_pebbo(text) or addresses_pebbo(f"{recent} {text}".strip()):
+        whole = f"{recent} {text}".strip()
+        if addresses_pebbo(text) or addresses_pebbo(whole):
             self._fragment = ""
             return True
-        self._fragment, self._fragment_at = (text, now) if is_fragment(text) else ("", 0.0)
+        if _names_pebbo(whole) and only_a_goodbye(whole):
+            self._fragment = whole
+        else:
+            self._fragment = text if is_fragment(text) else ""
+        self._fragment_at = now
         return False

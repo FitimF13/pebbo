@@ -538,6 +538,28 @@ def test_a_goodbye_with_the_name_never_wakes_pebbo(
     play(scene)
 
 
+@pytest.mark.parametrize("remark", ["Danke Pebbo, das war's", "Tschüss Pebbo, bis morgen", "Danke Pebbo"])
+@pytest.mark.parametrize(
+    "more", [[SWITCH_ON], ["Licht aus"], ["Danke", "Licht aus"], ["Bis morgen"], []], ids=str
+)
+def test_a_request_after_a_remark_and_a_pause_is_heard(
+    play: Play, strategies: list[wake.PebboWakeStrategy], remark: str, more: list[str]
+) -> None:
+    """What follows is judged as if it stood in the same sentence."""
+
+    async def scene(stage: Stage) -> None:
+        strategies[0].go_to_sleep()
+        stage.clock.stop()
+        for text in [remark, *more]:
+            assert strategies[0].asleep
+            await stage.clock.advance(1)
+            await stage.say(stage.sara.id, text)
+        await stage.handled()
+        assert strategies[0].asleep is (more in ([], ["Bis morgen"]))
+
+    play(scene)
+
+
 @pytest.mark.parametrize("call", ["a body", "Hey Pebbo"])
 @pytest.mark.parametrize("late", [False, True], ids=["Pebbo still at work", "asleep"])
 def test_a_new_call_after_the_goodbye_has_the_full_time(

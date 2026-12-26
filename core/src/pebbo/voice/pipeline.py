@@ -261,10 +261,9 @@ async def run_conversation(
 
         async def queue(frame: Frame) -> None:
             await send({"type": "emotion", "emotion": "curious"})
-            honest.allow(text)
             await running.queue_frames([frame])
 
-        return await gate.public.say(text, queue)
+        return await announcements.tell(text, queue)
 
     async def announce(text: str, allowed: Allowed) -> Said:
         """Say something private, such as a due reminder, and report whether it was played.
@@ -467,7 +466,7 @@ async def run_conversation(
         finished = True
         # What is still being said to one person counts as lost, so it goes to their phone.
         services.scheduler.disconnect(speak)
-        gate.public.close()
+        announcements.close()
         unsubscribe()
         end_conversation()
 

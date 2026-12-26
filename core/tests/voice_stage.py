@@ -744,7 +744,7 @@ class Stage:
         if isinstance(frame, _Marker):
             self._markers.pop(frame.id).set()
         elif isinstance(frame, AnnouncementStartFrame):
-            self.announced += 1
+            self.announced += not frame.public
         elif isinstance(frame, TTSTextFrame):
             self.played.append(frame.text)
         elif isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):

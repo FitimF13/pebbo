@@ -280,6 +280,7 @@ export const en: Messages = {
       'no person': 'not carried out, a person of the routine or their voice was removed',
       'quiet hours': 'quiet hours, nothing said',
       'no Pebbo connected': 'no Pebbo connected',
+      saying: 'being said',
       'not heard': 'not heard, or not to the end',
     },
     germanNote: 'Pebbo reads routines back in German for now, so their descriptions and history appear in German.',

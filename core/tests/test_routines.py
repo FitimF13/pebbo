@@ -15,7 +15,7 @@ from pebbo.presence import PresenceService
 from pebbo.reminders import ReminderScheduler
 from pebbo.routines.engine import NOT_APPROVED, Firing, RoutineEngine, RoutineScheduler, StateChange
 from pebbo.routines.model import RoutineError, describe, parse_weekdays
-from pebbo.routines.storage import Routine, RoutineRun, routine_book
+from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, routine_book
 from pebbo.routines.sun import sun_times
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
@@ -877,9 +877,12 @@ def test_words_nobody_heard_name_why(
         announcements.connect(conversation)
     routine = active_routine(store, mia, actions=[{"type": "say", "text": "Hallo"}])
 
-    run = asyncio.run(
-        RoutineEngine(store, ToolRegistry(), speak).run(routine, Firing("Test"), at(MONDAY, 12))
-    )
+    async def play() -> RoutineRun | None:
+        run = await RoutineEngine(store, ToolRegistry(), speak).run(routine, Firing("Test"), at(MONDAY, 12))
+        await settled()
+        return run
+
+    run = asyncio.run(play())
 
     spoken = ends is None and connected
     assert said == (["Hallo"] if spoken else []) and run is not None
@@ -887,45 +890,167 @@ def test_words_nobody_heard_name_why(
     assert (run.actions[0]["ok"], run.actions[0]["outcome"]) == (spoken, reason)
 
 
-@pytest.mark.parametrize("heard", [[], [False], [False, True], [False, False]], ids=str)
-def test_the_run_log_says_whether_the_words_were_heard(store: Store, heard: list[bool]) -> None:
-    """The next step does not wait until everything was said."""
-    mia = store.add_person("Mia", "adult")
-    announcements, steps = ReminderScheduler(store), []
+Heard = bool | None | Exception
 
-    def conversation(number: int, whole: bool) -> Any:
-        async def speak(_text: str) -> bool:
-            steps.append(f"begins {number}")
-            await acted.wait()
-            steps.append(f"ends {number}")
-            return whole
+
+def saying(
+    store: Store, *conversations: Heard, begun: list[str] | None = None
+) -> tuple[ReminderScheduler, asyncio.Event]:
+    """Conversations that have said something once the event is set: whether it was heard, or an error.
+    One that is ``None`` never gets there."""
+    announcements, ended = ReminderScheduler(store), asyncio.Event()
+
+    def conversation(heard: Heard) -> Any:
+        async def speak(text: str) -> bool:
+            if begun is not None:
+                begun.append(text)
+            await (asyncio.Event() if heard is None else ended).wait()
+            if isinstance(heard, Exception):
+                raise heard
+            return bool(heard)
 
         return speak
 
-    async def act(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
-        steps.append("acts")
-        acted.set()
-        return ToolResult("Gemacht.")
+    for heard in conversations:
+        announcements.connect(conversation(heard))
+    return announcements, ended
 
-    for number, whole in enumerate(heard):
-        announcements.connect(conversation(number, whole))
-    registry = ToolRegistry()
-    registry.register(Tool("act", "Tut etwas.", {"type": "object"}, act))
+
+def outcomes(book: RoutineBook) -> list[str]:
+    return [step["outcome"] for step in book.runs()[0].actions]
+
+
+async def settled() -> None:
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize(
+    ("heard", "outcome"),
+    [
+        ([False], "not heard"),
+        ([False, False], "not heard"),
+        ([False, True], "spoken"),
+        # One that never ends says nothing about what was heard elsewhere, and neither does an error.
+        ([None, True], "spoken"),
+        ([RuntimeError("synthetic failure"), True], "spoken"),
+        ([True, RuntimeError("synthetic failure")], "spoken"),
+        ([RuntimeError("synthetic failure")], "not heard"),
+    ],
+    ids=str,
+)
+def test_the_run_log_says_whether_the_words_were_heard(
+    store: Store, heard: list[Heard], outcome: str
+) -> None:
+    """The words begin before the next step, and the run ends without waiting for them. What became of
+    them is filled in later."""
+    mia = store.add_person("Mia", "adult")
     tool = {"type": "tool", "tool": "act", "arguments": {}}
     routine = active_routine(store, mia, actions=[{"type": "say", "text": "Hallo"}, tool])
+    book, registry = routine_book(store), ToolRegistry()
+    begun: list[str] = []
 
-    async def play() -> Any:
+    async def act(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        assert len(begun) == len(heard)
+        return ToolResult("Gemacht.")
+
+    registry.register(Tool("act", "Tut etwas.", {"type": "object"}, act))
+
+    async def play() -> None:
+        announcements, ended = saying(store, *heard, begun=begun)
         engine = RoutineEngine(store, registry, announcements.announce)
-        return await asyncio.wait_for(engine.run(routine, Firing("Test"), at(MONDAY, 12)), 10)
+        run = await asyncio.wait_for(engine.run(routine, Firing("Test"), at(MONDAY, 12)), 5)
+        assert run is not None
+        assert outcomes(book) == ["saying", "done"]
+        # What the log holds if the core stops now.
+        assert outcomes(RoutineBook(store)) == ["interrupted", "done"]
+        ended.set()
+        await settled()
+        for log in (book, RoutineBook(store)):
+            assert outcomes(log) == [outcome, "done"]
+            assert log.runs()[0].result == ("done" if outcome == "spoken" else "partial")
+        await engine.stop()
+        await announcements.stop()
 
-    acted = asyncio.Event()
-    run = asyncio.run(play())
+    asyncio.run(play())
 
-    everywhere = range(len(heard))
-    assert steps == [*(f"begins {n}" for n in everywhere), "acts", *(f"ends {n}" for n in everywhere)]
-    outcome = "spoken" if any(heard) else "not heard" if heard else "no Pebbo connected"
-    assert [step["outcome"] for step in run.actions] == [outcome, "done"]
-    assert run.result == ("done" if any(heard) else "partial")
+
+def test_words_never_hold_up_the_scheduler(store: Store) -> None:
+    mia = store.add_person("Mia", "adult")
+    noon: dict[str, Any] = {"type": "time", "at": "12:00", "weekdays": []}
+    later = {**noon, "at": "12:01"}
+    for number in range(11):
+        active_routine(store, mia, name=f"Mittag {number}", trigger=noon, report=True)
+    after = active_routine(store, mia, name="Danach", trigger=later)
+    book = routine_book(store)
+
+    async def play() -> None:
+        announcements, _never = saying(store, None)
+        scheduler = RoutineScheduler(store, ToolRegistry(), announcements.announce, PresenceService())
+        for moment, runs in [(at(MONDAY, 11, 59), 0), (at(MONDAY, 12), 11), (at(MONDAY, 12, 1), 1)]:
+            assert len(await asyncio.wait_for(scheduler.tick(moment), 5)) == runs
+        [run] = book.runs(after.id)
+        assert run.started_at == at(MONDAY, 12, 1).timestamp()
+        assert outcomes(book) == ["saying"]
+        await asyncio.wait_for(scheduler.stop(), 5)
+        await asyncio.wait_for(announcements.stop(), 5)
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+        for log in (book, RoutineBook(store)):
+            assert {step["outcome"] for run in log.runs() for step in run.actions} == {"interrupted"}
+
+    asyncio.run(play())
+
+
+@pytest.mark.parametrize("early", [True, False], ids=["heard before", "heard after"])
+def test_an_error_in_a_later_step_keeps_what_became_of_the_words(
+    store: Store, monkeypatch: pytest.MonkeyPatch, early: bool
+) -> None:
+    mia = store.add_person("Mia", "adult")
+    registry = ToolRegistry()
+
+    async def play() -> None:
+        announcements, ended = saying(store, True)
+
+        async def breaks(*_call: object) -> ToolResult:
+            if early:
+                ended.set()
+                await settled()
+            raise RuntimeError("synthetic failure")
+
+        monkeypatch.setattr(registry, "call", breaks)
+        steps = [{"type": "say", "text": "Hallo"}, {"type": "tool", "tool": "act", "arguments": {}}]
+        routine = active_routine(store, mia, actions=steps)
+        engine = RoutineEngine(store, registry, announcements.announce)
+        with pytest.raises(RuntimeError):
+            await engine.run(routine, Firing("Test"), at(MONDAY, 12))
+        ended.set()
+        await settled()
+        assert outcomes(routine_book(store)) == ["spoken", "interrupted"]
+
+    asyncio.run(play())
+
+
+def test_what_became_of_the_words_never_reaches_the_run_of_another_routine(store: Store) -> None:
+    """The database gives the numbers of a deleted routine and its runs out again."""
+    mia = store.add_person("Mia", "adult")
+    book = routine_book(store)
+
+    async def play() -> None:
+        announcements, ended = saying(store, True)
+        engine = RoutineEngine(store, ToolRegistry(), announcements.announce)
+        old = active_routine(store, mia)
+        assert await asyncio.wait_for(engine.run(old, Firing("Test"), at(MONDAY, 12)), 5)
+        current = book.routine(old.id)
+        assert current is not None and book.delete(current)
+        new = active_routine(store, mia, actions=[{"type": "say", "text": "Neu"}])
+        run = book.record_run(new, "Test", [], [], "skipped", started_at=at(MONDAY, 12).timestamp())
+        assert run is not None and (run.id, new.id) == (1, old.id)
+        ended.set()
+        await settled()
+        [kept] = book.runs()
+        assert (kept.actions, kept.result) == ([], "skipped")
+
+    asyncio.run(play())
 
 
 @pytest.mark.parametrize("leaves", ["teacher", "approver"])

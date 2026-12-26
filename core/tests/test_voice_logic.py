@@ -165,6 +165,10 @@ def test_a_goodbye_or_thanks_with_the_name_is_no_call(text: str) -> None:
         "Danke Pebbo, ich möchte Musik hören",
         "Danke Pebbo, du sollst leiser sein",
         "Danke Pebbo, bis wann hat der Laden offen?",
+        # A question is no remark, whatever its words are.
+        "Danke Pebbo, das reicht?",
+        "Danke Pebbo, sehr nett?",
+        "Thanks Pebbo, that was all?",
         "Tschüss Pebbo, bis morgen Licht aus",
         "Gute Nacht Pebbo, schlaf gut und mach das Licht aus",
         "Gute Nacht Pebbo, ich geh ins Bett, mach das Licht aus",

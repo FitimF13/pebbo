@@ -7,7 +7,7 @@ reminder may say and where it goes is tested in ``test_delivery``.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from typing import Any
 
 import pytest
@@ -21,13 +21,11 @@ from voice_stage import LIGHT, Stage
 
 from pebbo.routines.tools import SAVE_QUESTION
 from pebbo.tools.mcp import DONE, FAILED
-from pebbo.voice import assistant, backchannel
+from pebbo.voice import announce, assistant, backchannel
 from pebbo.voice.announce import (
     AnnouncementEndFrame,
-    AnnouncementHold,
     AnnouncementStartFrame,
     AnnouncementStopFrame,
-    PublicSpeechFrame,
 )
 from pebbo.voice.assistant import (
     LEFT_UNDONE,
@@ -315,7 +313,7 @@ def test_what_pebbo_did_is_said_once_whenever_a_reminder_is_stopped(
 
 
 NEWS = "Die Waschmaschine ist fertig."
-DURING = "being synthesised"
+DURING = "while the reminder is played"
 
 
 def tell(stage: Stage, text: str = NEWS) -> asyncio.Future[bool]:
@@ -326,30 +324,25 @@ def tell(stage: Stage, text: str = NEWS) -> asyncio.Future[bool]:
 
 @pytest.mark.parametrize("handed_over", [DURING, MEANWHILE, BETWEEN])
 @pytest.mark.parametrize("acts", [False, True], ids=["alone", "with a confirmation"])
+@pytest.mark.parametrize("twice", [False, True], ids=["one stop", "two stops"])
 def test_what_everyone_is_told_is_heard_once_when_a_reminder_before_it_is_stopped(
-    play: Play, monkeypatch: pytest.MonkeyPatch, acts: bool, handed_over: str
+    play: Play, monkeypatch: pytest.MonkeyPatch, twice: bool, acts: bool, handed_over: str
 ) -> None:
     async def scene(stage: Stage) -> None:
         release = await ask_for_light(stage) if acts else None
         said = list(stage.played)
         stage.clock.stop()  # From here on only the order of events decides.
         stop = HeldStop(monkeypatch, type(stage.voice) if handed_over == MEANWHILE else ActionGate)
-        synthesised, resume, dropped = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        synthesised, resume = asyncio.Event(), asyncio.Event()
         stage.slow[NEWS] = synthesised
-        write, hold = stage._output.write_audio_frame, AnnouncementHold.process_frame
+        write = stage._output.write_audio_frame
 
         async def play_part(frame: OutputAudioRawFrame) -> bool:
             if any(frame.audio):
                 await resume.wait()
             return await write(frame)
 
-        async def notes(part: AnnouncementHold, frame: Frame, direction: FrameDirection) -> None:
-            await hold(part, frame, direction)
-            if isinstance(frame, PublicSpeechFrame) and frame.ends:
-                dropped.set()
-
         monkeypatch.setattr(stage._output, "write_audio_frame", play_part)
-        monkeypatch.setattr(AnnouncementHold, "process_frame", notes)
         reminder = stage.remind(REMINDER)
         await stage.until(lambda: stage.playing)
         if release is not None:
@@ -360,17 +353,19 @@ def test_what_everyone_is_told_is_heard_once_when_a_reminder_before_it_is_stoppe
         more = "Der Trockner auch."
         if handed_over != BETWEEN:
             told = [tell(stage), tell(stage, more)]
-            await stage.until(lambda: NEWS in stage.started)
+            await stage.settle()
         stage.hush()  # Someone speaks at another Pebbo.
+        if twice:
+            assert stage.gate._announcements.cutter is not None
+            stage.gate._announcements.cutter()
         assert await reminder == "lost"
         await asyncio.wait_for(stop.waits.wait(), 8)
         if handed_over == BETWEEN:
             told = [tell(stage), tell(stage, more)]
-            waiting = stage.gate.public._told
-            await stage.until(lambda: [each.stage for each in waiting.values()] == ["waiting"] * 2)
+            await stage.settle()
         elif handed_over == MEANWHILE:
             synthesised.set()
-            await asyncio.wait_for(dropped.wait(), 8)
+            await stage.settle()
         stop.passes.set()
         resume.set()
         synthesised.set()
@@ -395,9 +390,11 @@ def test_what_nobody_heard_to_its_end_is_not_taken_for_spoken(play: Play, why: s
             assert not await asyncio.wait_for(tell(stage), 10)
             return
         stage.sentence_seconds = 5.0
-        told, next_one = tell(stage), tell(stage, "Der Trockner auch.")
-        await stage.until(lambda: any(each.begun for each in stage.gate.public._told.values()))
+        more = "Der Trockner auch."
+        told = tell(stage)
+        await stage.until(lambda: stage.playing)
         stage.sentence_seconds = 0.1
+        next_one = tell(stage, more)
         if why == "hang up":
             assert stage.conversing is not None
             stage.conversing.cancel()
@@ -406,16 +403,107 @@ def test_what_nobody_heard_to_its_end_is_not_taken_for_spoken(play: Play, why: s
             return
         if why == "Stopp":
             await stage.say(stage.sara.id, "Stopp")
-            assert not await asyncio.wait_for(next_one, 10)
         else:
             cut = stage.gate._announcements.cutter
             assert cut is not None
             cut()
-            assert await asyncio.wait_for(next_one, 10)
         assert not await asyncio.wait_for(told, 10)
+        heard = await asyncio.wait_for(next_one, 10)
         await stage.silence()
         assert stage.played[played:].count(NEWS) <= 1
-        assert stage.gate.public._told == {}
+        assert stage.played[played:].count(more) == heard
+        assert heard or why == "Stopp"
+        assert stage.gate._announcements._waiting == {}
+
+    play(scene)
+
+
+@pytest.mark.parametrize("fails", ["a refused rest", "a synthesis that never ends", "an error"])
+def test_only_what_the_output_took_whole_was_spoken(
+    play: Play, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """And what goes wrong with one announcement says nothing about the next one."""
+
+    async def scene(stage: Stage) -> None:
+        stage.sentence_seconds = 1.0
+        write, pieces = stage._output.write_audio_frame, 0
+
+        async def takes_the_beginning(frame: OutputAudioRawFrame) -> bool:
+            nonlocal pieces
+            pieces += any(frame.audio)
+            return await write(frame) and (pieces < 3 or fails != "a refused rest")
+
+        monkeypatch.setattr(stage._output, "write_audio_frame", takes_the_beginning)
+        more = "Der Trockner auch."
+        if fails == "a synthesis that never ends":
+            monkeypatch.setattr(announce, "TOLD_WITHIN_SECONDS", 1.0)
+            synthesise = stage.voice.run_tts
+
+            async def breaks_off(text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
+                async for frame in synthesise(text, context_id):
+                    yield frame
+                await asyncio.Event().wait()
+
+            monkeypatch.setattr(stage.voice, "run_tts", breaks_off)
+        elif fails == "an error":
+            stage.broken.add(NEWS)
+        told = tell(stage), tell(stage, more)
+        first, second = await asyncio.wait_for(asyncio.gather(*told), 15)
+        assert (first, second) == (False, fails == "an error")
+        if fails != "a refused rest":
+            assert NEWS not in stage.played and (pieces > 0) == second
+
+    play(scene)
+
+
+@pytest.mark.parametrize("begun", [True, False])
+def test_what_everyone_is_told_begins_within_a_minute_or_never(
+    play: Play, monkeypatch: pytest.MonkeyPatch, begun: bool
+) -> None:
+    async def scene(stage: Stage) -> None:
+        monkeypatch.setattr(announce, "TOLD_WITHIN_SECONDS", 1.5)
+        if begun:
+            stage.sentence_seconds = 3.0
+        else:
+            stage.slow[NEWS] = asyncio.Event()
+        told = tell(stage)
+        if not begun:
+            assert not await asyncio.wait_for(told, 10)
+            stage.slow[NEWS].set()
+            await stage.until(lambda: NEWS in stage.finished_speech)
+            await stage.silence()
+        else:
+            assert await asyncio.wait_for(told, 10)
+        assert stage.played.count(NEWS) == begun
+
+    play(scene)
+
+
+def test_what_the_output_has_begun_with_is_never_said_twice(
+    play: Play, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop of a reminder comes while the output still hands over the first piece."""
+
+    async def scene(stage: Stage) -> None:
+        write, resume, begun = stage._output.write_audio_frame, asyncio.Event(), 0
+
+        async def waits(frame: OutputAudioRawFrame) -> bool:
+            nonlocal begun
+            if any(frame.audio):
+                begun += 1
+                await resume.wait()
+            return await write(frame)
+
+        monkeypatch.setattr(stage._output, "write_audio_frame", waits)
+        told = tell(stage)
+        await stage.until(lambda: begun == 1)
+        assert stage.gate._announcements.cutter is not None
+        stage.gate._announcements.cutter()
+        await stage.settle()
+        resume.set()
+        assert not await asyncio.wait_for(told, 10)
+        await stage.silence()
+        assert begun == 1
 
     play(scene)
 

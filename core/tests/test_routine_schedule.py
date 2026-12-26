@@ -19,7 +19,7 @@ from pebbo.routines.storage import forget_starts_in, routine_book
 from pebbo.routines.sun import sun_times
 from pebbo.routines.tools import dry_run
 from pebbo.store import Person, Store
-from pebbo.tools.registry import ToolContext, ToolResult
+from pebbo.tools.registry import Tool, ToolContext, ToolResult
 
 __all__ = ["home", "sara", "store"]
 
@@ -317,45 +317,60 @@ def test_an_interrupted_run_is_not_repeated_in_the_second_hour(
     file = tmp_path / "home.sqlite3"
     database = Store(file)
     person = database.add_person("Alex", "owner")
-    actions = [LIGHT, {"type": "say", "text": "Fertig."}]
+    last = {"type": "tool", "tool": "last", "arguments": {}}
+    actions = [LIGHT, {"type": "say", "text": "Fertig."}, last]
     active_routine(
         database, person, trigger={"type": "time", "at": "02:30"}, actions=actions, cooldown_minutes=15
     )
     lights = Lights()
     said: list[str] = []
-    raised = {"error": RuntimeError, "cancelled": asyncio.CancelledError, "killed": Killed}
+    raised = {"cancelled": asyncio.CancelledError, "killed": Killed}
 
     async def speak(text: str, _allowed: Callable[[], bool]) -> int:
         said.append(text)
+        if len(said) == 1 and issue == "error":
+            raise RuntimeError("synthetic")
+        return 1
+
+    async def last_step(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        # The run does not wait for its words, so only a step can still be cut off.
         if len(said) == 1 and issue in raised:
             raise raised[issue]("synthetic")
-        return 1
+        return ToolResult("Gemacht.")
+
+    registry = registry_with_lights(lights)
+    registry.register(Tool("last", "Tut etwas.", {"type": "object"}, last_step))
 
     def results() -> list[tuple[str, list[str]]]:
         return [(r.result, [a["outcome"] for a in r.actions]) for r in routine_book(database).runs()]
 
-    scheduler = RoutineScheduler(database, registry_with_lights(lights), speak)
+    scheduler = RoutineScheduler(database, registry, speak)
     first, second = (datetime.fromisoformat(text) for text in FOLDS[0][2:])
     tick(scheduler, first - timedelta(seconds=3))
     with monkeypatch.context() as patch:
         if issue == "killed":
             patch.setattr(scheduler.book, "record_run", refuse)
-        if issue in ("cancelled", "killed"):
+        if issue in raised:
             with pytest.raises(raised[issue]):
                 tick(scheduler, first + timedelta(seconds=2))
         else:
             tick(scheduler, first + timedelta(seconds=2))
     assert len(lights.calls) == len(said) == 1
-    # The lamp was switched. Whether the sentence was heard is not known.
-    interrupted = [] if issue == "killed" else [("partial", ["switched", "interrupted"])]
-    assert results() == (interrupted if issue in raised else [("done", ["switched", "spoken"])])
+    # What became of the lamp and of the words is known. What became of the step cut off is not.
+    logged: dict[str, list[tuple[str, list[str]]]] = {
+        "error": [("partial", ["switched", "interrupted", "done"])],
+        "cancelled": [("partial", ["switched", "spoken", "interrupted"])],
+        "killed": [],
+        "none": [("done", ["switched", "spoken", "done"])],
+    }
+    assert results() == logged[issue]
     before = (second - timedelta(seconds=3)).astimezone(clock.timezone())
     assert today_routines(database, person, before) == []
 
     if restart:
         database.close()
         database = Store(file)
-        scheduler = RoutineScheduler(database, registry_with_lights(lights), speak)
+        scheduler = RoutineScheduler(database, registry, speak)
     tick(scheduler, second - timedelta(seconds=3))
     tick(scheduler, second + timedelta(seconds=2))
     assert len(lights.calls) == len(said) == 1, "the second 02:30 repeated the first"
@@ -364,7 +379,7 @@ def test_an_interrupted_run_is_not_repeated_in_the_second_hour(
     tick(scheduler, monday - timedelta(seconds=3))
     tick(scheduler, monday + timedelta(seconds=2))
     assert len(lights.calls) == len(said) == 2, "the next day has its own start"
-    assert results()[0] == ("done", ["switched", "spoken"])
+    assert results()[0] == ("done", ["switched", "spoken", "done"])
     database.close()
 
 
