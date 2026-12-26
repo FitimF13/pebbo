@@ -26,7 +26,7 @@ export function Devices() {
         {(items) => {
           const paired = items.filter((device) => device.status === 'paired');
           const waiting = items.some((device) => device.status === 'pending');
-          const notes = items.flatMap(({ replaces, drops }) => (replaces ? t.devices.replaces(replaces, drops ?? []) : []));
+          const notes = items.flatMap(({ replaces, drops }) => (replaces ? t.devices.replaces(replaces, (drops ?? []).join(', ')) : []));
           return (
             <>
               {paired.length === 0 ? (
