@@ -92,16 +92,6 @@ def allowed_hosts(book: CalendarBook) -> set[str]:
     return {s.host for s in book.sources() if s.external and s.allow_external}
 
 
-def apply_guard(book: CalendarBook, previous: set[str] | None = None) -> set[str]:
-    """Allow exactly the external hosts the owner allowed. Returns them."""
-    hosts = allowed_hosts(book)
-    netguard.allow(hosts)
-    stale = (previous or set()) - hosts
-    if stale:
-        netguard.revoke(stale)
-    return hosts
-
-
 def sync_source(store: Store, source: CalendarSource, fetch: Fetch = fetch_url) -> int:
     """Read a subscription again. Returns the number of events, raises on failure."""
     book = calendar_book(store)
@@ -144,12 +134,11 @@ class CalendarSync:
         self._fetch = fetch
         self._interval = interval
         self._task: asyncio.Task[None] | None = None
-        self._hosts: set[str] = set()
         self._guard_lock = threading.Lock()
 
     def refresh_guard(self) -> None:
         with self._guard_lock:
-            self._hosts = apply_guard(calendar_book(self._store), self._hosts)
+            self._store.public_hosts.update("calendars", allowed_hosts(calendar_book(self._store)))
 
     async def sync(self, source_id: int) -> int:
         source = calendar_book(self._store).source(source_id)

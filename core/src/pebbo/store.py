@@ -22,6 +22,7 @@ from typing import Literal
 import numpy as np
 
 from pebbo import restored
+from pebbo.public_hosts import PublicHosts
 from pebbo.vault import Vault, default_key_dir
 
 # How alike a misheard name must be to a household member's name (0 to 1).
@@ -271,6 +272,7 @@ class Store:
         # name. They end with it. A table in their module would keep both for good, even one with
         # weak keys, because its values hold the key.
         self.services: dict[str, object] = {}
+        self.public_hosts = PublicHosts()
         # Before an introduction is transcribed we cannot know which name it will mention.
         self._people_revision = 0
         with self._lock:
@@ -288,6 +290,7 @@ class Store:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+        self.public_hosts.close()
 
     # People ---------------------------------------------------------------
 

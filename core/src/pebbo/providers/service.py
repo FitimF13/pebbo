@@ -27,7 +27,7 @@ from typing import Protocol
 
 from loguru import logger
 
-from pebbo import clock, netguard
+from pebbo import clock
 from pebbo.providers import wire
 from pebbo.providers.foreign import usable
 from pebbo.providers.privacy import Judgement, asked_outside, judge, wording
@@ -213,7 +213,7 @@ class Providers:
                 consent, number, by_itself, wire.Call(consent.provider, consent.key, question, still_holds)
             )
             self._calls[asked] = None
-            netguard.allow((consent.provider.host,))
+            self.store.public_hosts.update(asked, {consent.provider.host})
         return asked
 
     async def _ask(self, asked: _Asked, seconds: float) -> Outside:
@@ -259,29 +259,10 @@ class Providers:
         try:
             with self._lock:
                 self._calls.pop(asked, None)
-                host = asked.call.provider.host
-                in_use = any(other.call.provider.host == host for other in self._calls)
-                if not in_use and host not in self._hosts_of_others():
-                    netguard.revoke((host,))
+                self.store.public_hosts.update(asked, set())
         finally:
             self.book.finish(asked.number, seconds, outcome, status)
         logger.info("Asked the provider at {}: {} after {:.1f} s", asked.call.provider.host, outcome, seconds)
-
-    def _hosts_of_others(self) -> set[str]:
-        """Hosts the owner allowed for a calendar or an integration, which stay allowed.
-
-        Empty if that cannot be found out. Then the host is closed for them as well, until they are
-        changed or Pebbo starts again.
-        """
-        from pebbo.calendars.storage import calendar_book
-        from pebbo.calendars.sync import allowed_hosts
-        from pebbo.tools.mcp import wanted_public_hosts
-
-        try:
-            return wanted_public_hosts(self.store) | allowed_hosts(calendar_book(self.store))
-        except Exception as error:
-            logger.warning("Could not read who else needs the host: {}", type(error).__name__)
-            return set()
 
     # Changing ----------------------------------------------------------------
 

@@ -886,12 +886,12 @@ class McpTools:
         """Remove a server's tools, for example after the owner deleted it."""
         self._drop(server_id)
         self._status.pop(server_id, None)
-        self._sync_public_hosts()
+        self.refresh_guard()
 
     async def refresh_server(self, server_id: int) -> ServerStatus:
         """List the server's tools again and register them. Never raises."""
         self._drop(server_id)
-        self._sync_public_hosts()
+        self.refresh_guard()
         server = self._store.mcp_server(server_id)
         if server is None:
             self._status.pop(server_id, None)
@@ -990,15 +990,13 @@ class McpTools:
         self._switching.discard(server_id)
         self._names = {name: known for name, known in self._names.items() if known[0] != server_id}
 
-    def _sync_public_hosts(self) -> None:
+    def refresh_guard(self) -> None:
         """Let exactly the public hosts the owner allowed through the network guard."""
         wanted = wanted_public_hosts(self._store)
-        added, removed = wanted - self._public_hosts, self._public_hosts - wanted
+        added = wanted - self._public_hosts
+        self._store.public_hosts.update("integrations", wanted)
         if added:
-            netguard.allow(added)
             logger.info("Network guard allows the public integration hosts {}", sorted(added))
-        if removed:
-            netguard.revoke(removed)
         self._public_hosts = wanted
 
     def public_hosts(self) -> set[str]:
