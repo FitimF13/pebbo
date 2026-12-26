@@ -78,6 +78,20 @@ _LEADS_IN = re.compile(
     r"|merke?|dir|bitte|dass|hey|hallo|pebbo|oh|ach|sorry|entschuldigung"
     r"|yes|well|now|and|but|that|so|remember|please|note"
 )
+# "Korrigiere das bitte, ich ..." and "That's wrong, I ..." say no more than "Nein, ich ...". They are not
+# part of the statement, so their "nicht" denies nothing. "Das stimmt nicht, dass ich ..." is another thing:
+# there the rest is what is wrong.
+_SAYS_WRONG = re.compile(
+    r"^(?:(?:nein|no|hey|hallo|pebbo|oh|ach|sorry|entschuldigung)[,.!]? )*"
+    r"(?:(?:bitte |please )?(?:korrigiere?|ändere?|ändre|berichtige?|correct|change|fix|update)"
+    r" (?:das|es|that|it)(?: (?:bitte|mal|doch|noch|please))*"
+    r"|(?:das|es) stimmt(?: (?:so|jetzt|leider|aber))* nicht(?: (?:mehr|ganz))*"
+    r"|das ist(?: (?:so|jetzt|leider|aber))* (?:falsch|veraltet|nicht (?:mehr )?(?:richtig|wahr))"
+    r"|(?:that|it)(?:'s| is) (?:wrong|outdated|(?:not|no longer) (?:right|true|correct)(?: any ?more)?))"
+    r"(?=, (?!(?:dass|das|that|wenn|if|ob|whether|weil|because|was|what|wie|how)\b)| [-–—] | (?:ich|i)\b)",
+    re.IGNORECASE,
+)
+_CALLS_PEBBO = re.compile(r"^(?:(?:hey|hallo|okay|ok),? )?pebbo[,:.!]? ")
 # Subjects that a part without a statement of its own can have.
 _SUBJECT = re.compile(r"ich|er|sie|wir|ihr|du|man|i|he|she|they|we|you")
 # "Ich wohne auch in Basel" speaks for both. "Also, ich wohne ..." only leads in, "Also, I live ..." does not.
@@ -108,7 +122,7 @@ _IRREGULAR = {"habe": "hat", "hab": "hat", "bin": "ist", "have": "has", "am": "i
 
 def says_exactly(sentence: str, fact: str) -> bool:
     """Whether the sentence names this fact in full as what is to be forgotten or no longer true."""
-    said, verb_last = _statement(_plain(sentence))
+    said, verb_last = _statement(_to_pebbo(sentence))
     words, stored = _words(said), _words(_plain(fact))
     if not words or not stored:
         return False
@@ -153,7 +167,9 @@ def says_of_themselves(text: str, new: str, old: str, others: Iterable[str] = ()
     known = facts.union(*map(content_words, others))
     elsewhere = known - facts
     # What Pebbo is asked to forget is no statement.
-    sentences = _SENTENCE_END.split(_ASKS_TO_FORGET.sub("", text))
+    sentences = [
+        _SAYS_WRONG.sub("nein", sentence) for sentence in _SENTENCE_END.split(_ASKS_TO_FORGET.sub("", text))
+    ]
     about = [sentence for sentence in sentences if content_words(sentence) & facts]
     said = " ".join(about).lower()
     # "mit" and "ohne" are no content words, but can be all that changed.
@@ -245,7 +261,7 @@ def refers_back(sentence: str) -> bool:
     "Vergiss das, ich trinke Kaffee" often comes without its comma from speech recognition. So any article
     right after the request counts, also where it belongs to a noun. Then Pebbo asks once too often.
     """
-    text = _plain(sentence)
+    text = _to_pebbo(sentence)
     if _THEN_FORGET_IT.fullmatch(text):
         return True
     found = _FORGET_THAT.fullmatch(text)
@@ -257,6 +273,10 @@ def refers_back(sentence: str) -> bool:
 
 def _plain(text: str) -> str:
     return " ".join(text.lower().replace("’", "'").split()).rstrip(".! ")
+
+
+def _to_pebbo(sentence: str) -> str:
+    return _CALLS_PEBBO.sub("", _plain(sentence))
 
 
 def _statement(text: str) -> tuple[str, bool]:

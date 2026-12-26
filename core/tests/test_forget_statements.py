@@ -416,6 +416,7 @@ NOT_IN_FULL = [
     ("War in den Ferien", "Vergiss, dass wir in den Ferien waren"),
     ("Alarm code is 4711", "Forget my alarm code"),
     ("Tom likes black tea", "Forget Tom likes tea"),
+    ("Trinkt Kaffee mit Zucker", "Hey Pebbo, vergiss, dass ich Kaffee trinke"),
     ("Schwester heisst Mia", "Vergiss, wie meine Schwester heisst"),
     ("Schwester heisst Mia", "Vergiss das mit meiner Schwester und Lea"),
     ("Trinkt Kaffee ohne Zucker", "Vergiss, dass ich dir von meinem Kaffee erzählt habe"),
@@ -562,6 +563,9 @@ IN_FULL = [
     ("Lives in Bern", "I no longer live in Bern."),
     ("Is vegan", "I'm not vegan any more."),
     ("Tom lives in Bern", "Forget Tom lives in Bern."),
+    ("Trinkt Kaffee mit Zucker", "Hey Pebbo, vergiss, dass ich Kaffee mit Zucker trinke."),
+    ("Trinkt Kaffee", "Hallo Pebbo vergiss dass ich Kaffee trinke"),
+    ("Drinks coffee", "Okay Pebbo, forget that I drink coffee."),
 ]
 
 # (what is stored, a sentence that names it in full, though the request itself only says "das" or "es")
