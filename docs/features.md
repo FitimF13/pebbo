@@ -106,6 +106,7 @@ Safety rules:
 
 - Routines keep working when no language model is available.
 - Routines affecting shared devices are visible to the whole household. Routines that unlock doors, disable alarms or affect someone else need the owner's approval.
+- Older routines without a record of which steps guard the home stay paused until the owner [checks the devices and approves the steps](approvals.md#reviewing-an-older-routine) in the control centre.
 - Pebbo points out contradicting routines while teaching and asks which one wins.
 - "Probier es jetzt" (try it now) runs a routine once, or shows what it would do without acting.
 - Every run is logged with its trigger, the checked conditions and the actions taken.

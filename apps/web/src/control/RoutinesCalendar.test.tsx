@@ -70,6 +70,39 @@ const responses: Record<string, unknown> = {
   ],
 };
 
+test.each(['de', 'en'] as const)('requires a new look at each device before approval in %s', async (language) => {
+  const { common, routines: t } = MESSAGES[language];
+  const old = { ...routine, id: 3, version: 'old', name: 'Abends', status: 'paused', needs_owner: true, needs_review: true, description: 'Um vier schliessen.' };
+  const step = { text: 'Haustür abschliessen', tool: 'haus_HassTurnOn', targets: [{ name: 'Haustür', area: 'Flur', domain: 'lock', kind: '' }] };
+  const review = 'POST /routines/3/preview';
+  const core = mockCore({
+    '/routines': [old],
+    '/routine-runs': [],
+    [review]: { preview: null, steps: [] },
+    'POST /routines/3/status': refuse(409, 'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.'),
+  });
+  renderPanel(<Routines people={people} />, language);
+  await screen.findByText(t.reviewNeeded);
+  const approve = common.actionOn(t.approveReview, old.name);
+  expect(screen.queryByText(t.status.active)).toBeNull();
+  expect(screen.queryByRole('button', { name: common.actionOn(t.resume, old.name) })).toBeNull();
+  press(common.actionOn(t.review, old.name));
+  await screen.findByText(t.recreate);
+  expect(screen.queryByRole('button', { name: approve })).toBeNull();
+  core.answers[review] = { preview: 'first', steps: [step] };
+  press(common.actionOn(t.review, old.name));
+  await screen.findByText(step.text);
+  for (const value of ['Flur', 'lock', step.tool]) expect(document.body.textContent).toContain(value);
+  await core.received('POST', '/routines/3/preview', { version: 'old' });
+  core.answers[review] = { preview: 'second', steps: [{ ...step, targets: [{ ...step.targets[0], area: 'Garage' }] }] };
+  await waitFor(() => expect(button(approve).disabled).toBe(false));
+  press(approve);
+  await core.received('POST', '/routines/3/status', { version: 'old', status: 'active', preview: 'first' });
+  await screen.findByText(/Garage/);
+  expect(core.calls.filter(({ url }) => url.endsWith('/status'))).toHaveLength(1);
+  expect(screen.queryByText(/Flur/)).toBeNull();
+});
+
 test('lists routines, approves, pauses, tries and shows the run log', async () => {
   const core = mockCore(responses);
   renderPanel(<Routines people={people} />);

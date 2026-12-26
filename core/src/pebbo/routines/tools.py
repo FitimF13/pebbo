@@ -682,6 +682,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         lines = []
         for routine in routines[:8]:
             state = {"active": "", "paused": " (pausiert)"}.get(routine.status, " (wartet auf Freigabe)")
+            if routine.needs_review:
+                state = " (pausiert, der Besitzer muss die Geräte im Kontrollzentrum prüfen und freigeben)"
             lines.append(f"«{routine.name}»{state}: {routine_text(routine, context.store, person)}")
         count = len(routines)
         head = "Du hast eine Routine." if count == 1 else f"Du hast {count} Routinen."
@@ -713,7 +715,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return ToolResult(NOT_FOUND, ok=False, outcome="missing")
         if current.version != routine.version:
             return ToolResult(ROUTINE_CHANGED, ok=False, outcome="changed")
-        if resume and not approved(store, current):
+        if resume and (current.needs_review or not approved(store, current)):
             # Only the control centre approves again, whoever asks here.
             return ToolResult(
                 f"{name} muss zuerst der Besitzer im Kontrollzentrum freigeben.", ok=False, outcome="waiting"

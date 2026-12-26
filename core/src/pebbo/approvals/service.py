@@ -76,7 +76,7 @@ from pebbo.approvals.storage import (
     approval_book,
     voices_stand,
 )
-from pebbo.routines.model import CLOCK_CONDITIONS, CLOCK_TRIGGERS
+from pebbo.routines.model import CLOCK_CONDITIONS, CLOCK_TRIGGERS, describe_action
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import Person, Store
 from pebbo.tools.registry import REVOKED, TOOL_CHANGED, Tool, ToolContext, ToolRegistry, ToolResult, passive
@@ -119,6 +119,21 @@ class _Binding:
     digest: str
 
 
+@dataclass(frozen=True)
+class RoutinePreview:
+    steps: list[dict[str, Any]]
+    preview: str | None
+
+
+@dataclass(frozen=True)
+class _Decision:
+    routine: Routine
+    owner: Person
+    grants: set[str]
+    rules: list[Rule]
+    review: RoutinePreview
+
+
 class Approvals:
     """Holds sensitive calls until the right person approves exactly that call, once."""
 
@@ -153,7 +168,7 @@ class Approvals:
         fresh, context.look_again = context.look_again, False
         info = self._info(tool)
         # Whether a player is available changes at any time, so an earlier reading does not count.
-        fresh = fresh or (info is not None and info.plays_at_home)
+        fresh = fresh or bool(context.reviewed_step) or (info is not None and info.plays_at_home)
         devices = context.devices = await self._devices(tool, fresh=fresh)
         # Reading the devices took a moment. Nothing is awaited from here until the call runs or
         # is held, so the tool, the people and their roles are judged as they are now.
@@ -175,6 +190,8 @@ class Approvals:
         # Both can end while the tool still connects.
         context.still_free = lambda: self._ended(tool, arguments, verdict.targets, context)
         if verdict.policy == "allow":
+            if not self._still_allowed(tool, arguments, verdict, context):
+                return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
             return None
         if (approver := self._routine_covers(tool, arguments, verdict, context)) is not None:
             self.book.log(
@@ -262,11 +279,27 @@ class Approvals:
         if verdict.policy == "refuse":
             return self._refuse(tool, verdict, context.requester or context.person, context.origin)
         free = (
-            verdict.policy == "allow" or self._routine_covers(tool, arguments, verdict, context) is not None
+            self._still_allowed(tool, arguments, verdict, context)
+            if verdict.policy == "allow"
+            else self._routine_covers(tool, arguments, verdict, context) is not None
         )
         if free and verdict.targets == targets:
             return None
         return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+
+    def _still_allowed(
+        self, tool: Tool, arguments: dict[str, Any], verdict: Verdict, context: ToolContext
+    ) -> bool:
+        """A reviewed lock that became a lamp must not slip through as a harmless call."""
+        if not context.reviewed_step:
+            return True
+        routine, owner = self._approved_routine(int(context.origin.partition(":")[2]))
+        return (
+            routine is not None
+            and owner is not None
+            and routine.version == context.routine_version
+            and context.reviewed_step == self._step(routine, tool, arguments, verdict)
+        )
 
     def _routine_covers(
         self, tool: Tool, arguments: dict[str, Any], verdict: Verdict, context: ToolContext
@@ -304,9 +337,16 @@ class Approvals:
         approver = self.store.person(routine.approved_by) if routine.approved_by is not None else None
         return routine, approver if approver is not None and approver.role == "owner" else None
 
-    def _step(self, routine: Routine, tool: Tool, arguments: dict[str, Any], verdict: Verdict) -> str:
+    def _step(
+        self,
+        routine: Routine,
+        tool: Tool,
+        arguments: dict[str, Any],
+        verdict: Verdict,
+        rules: list[Rule] | None = None,
+    ) -> str:
         """A fingerprint of one step of a routine as the owner approves it."""
-        rules = applying(tool.name, verdict.targets, self.book.rules())
+        rules = applying(tool.name, verdict.targets, self.book.rules() if rules is None else rules)
         bound = {
             "routine": [routine.id, routine.created_at, routine.approved_by],
             "starts": [routine.trigger, routine.conditions],
@@ -318,10 +358,21 @@ class Approvals:
             "policy": verdict.policy,
             "rules": [[r.tool, r.device, r.policy, r.domain, r.definition, r.source] for r in rules],
         }
+        if routine.reviewed:
+            bound["rule_ids"] = [r.id for r in rules]
         text = json.dumps(bound, sort_keys=True, ensure_ascii=False, default=str)
         return hashlib.sha256(text.encode()).hexdigest()
 
-    async def approve_routine(self, shown: Routine, approver: Callable[[], Person | None]) -> Routine | None:
+    async def preview_routine(
+        self, shown: Routine, approver: Callable[[], Person | None], version: str
+    ) -> RoutinePreview:
+        """Resolve the very same steps as a yes, without changing anything."""
+        decision = await self._resolve_routine(shown, approver, version)
+        return decision.review if decision else RoutinePreview([], None)
+
+    async def approve_routine(
+        self, shown: Routine, approver: Callable[[], Person | None], *, preview: str = "", version: str = ""
+    ) -> Routine | None:
         """Activate a routine the owner approves and remember what they approved with it.
 
         ``shown`` is the version the owner saw or was read. ``approver`` is asked after the
@@ -335,9 +386,29 @@ class Approvals:
         without a device list and every step of a routine that not only the clock starts are left
         out, so they are held when the routine runs.
         """
+        if (shown.unmarked or shown.reviewed) and not (preview and version):
+            return None
+        decision = await self._resolve_routine(shown, approver, version)
+        if decision is None or preview != decision.review.preview:
+            return None
+        return self.book.approve_routine(
+            decision.routine,
+            decision.grants,
+            decision.owner.id,
+            self._now(),
+            checked=(decision.owner.voice_epoch, decision.rules) if preview else None,
+        )
+
+    async def _resolve_routine(
+        self, shown: Routine, approver: Callable[[], Person | None], version: str
+    ) -> _Decision | None:
+        reviewing = shown.unmarked or shown.reviewed
         overviews: dict[str, list[dict[str, str]] | None] = {}
+        tools = {}
         for action in shown.actions:
             tool = self.registry.get(str(action.get("tool", ""))) if action.get("type") == "tool" else None
+            if tool is not None:
+                tools[tool.name] = tool
             if tool is not None and tool.source not in overviews:
                 overviews[tool.source] = await self._devices(tool, fresh=True)
         # Nothing is awaited from here on: the approver and the tools are read again, and the
@@ -345,21 +416,59 @@ class Approvals:
         owner = approver()
         if owner is None or owner.role != "owner":
             return None
-        routine = replace(shown, status="active", approved_by=owner.id)
+        actions = [
+            dict(action, reviewed_step="") if reviewing and action["type"] == "tool" else action
+            for action in shown.actions
+        ]
+        routine = replace(shown, status="active", approved_by=owner.id, actions=actions)
+        rules = self.book.rules()
+        details: list[dict[str, Any]] = []
         steps: set[str] = set()
         for action in routine.actions:
-            tool = self.registry.get(str(action.get("tool", ""))) if action.get("type") == "tool" else None
-            if tool is None or tool.source not in overviews:
+            if action["type"] != "tool":
+                if reviewing:
+                    details.append({"text": describe_action(action, True), "tool": "", "targets": []})
+                continue
+            tool = self.registry.get(action["tool"])
+            if tool is None or tools.get(tool.name) is not tool:
+                if reviewing:
+                    return None
                 continue
             arguments = action.get("arguments", {})
             plan = self.registry.preview(tool.name, arguments)
+            verdict = classify(tool, self._info(tool), arguments, overviews[tool.source], rules)
+            if reviewing:
+                targets = verdict.targets
+                if (
+                    not plan.text
+                    or plan.problem
+                    or verdict.policy == "refuse"
+                    or not targets
+                    # A selector such as a floor can only be overestimated by the policy.
+                    # Do not present such an estimate as the exact devices of a step.
+                    or not any(arguments.get(key) for key in ("name", "area", "domain"))
+                    or not arguments.keys() <= {"name", "area", "domain", "position"}
+                    or not arguments.keys() <= (tool.parameters.get("properties") or {}).keys()
+                    or (arguments.get("name") and len(targets) != 1)
+                    or any(not target["name"] or not target["domain"] for target in targets)
+                    or len({tuple(sorted(t.items())) for t in targets}) != len(targets)
+                ):
+                    return None
+                details.append({"text": plan.text, "tool": tool.name, "targets": targets})
+                action.update(spoken=plan.text, guarded=plan.needs_owner)
+                action["reviewed_step"] = self._step(routine, tool, arguments, verdict, rules)
             spelled_out = bool(plan.text) and not plan.problem and action.get("spoken") == plan.text
-            verdict = self._verdict(tool, arguments, overviews[tool.source])
             held = verdict.policy in ("confirm", "owner") and bool(verdict.targets)
             held = held and _only_by_clock(routine)
             if action.get("guarded") is True and spelled_out and held:
-                steps.add(self._step(routine, tool, arguments, verdict))
-        return self.book.approve_routine(shown, steps, owner.id, self._now())
+                steps.add(action.get("reviewed_step") or self._step(routine, tool, arguments, verdict, rules))
+        token = ""
+        if reviewing:
+            # The stored random version never leaves the core. The page version also binds
+            # names in the description, and the epoch distinguishes a reused owner number.
+            bound = [shown.version, version, owner.id, owner.voice_epoch, actions, details]
+            token = hashlib.sha256(json.dumps(bound, sort_keys=True).encode()).hexdigest()
+        return _Decision(routine, owner, steps, rules, RoutinePreview(details, token))
 
     # Decisions ------------------------------------------------------------
 

@@ -10,14 +10,16 @@ be listed now, the answer is 409 and nothing happens. The same goes for a page t
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from pebbo.approvals.service import Approvals, RoutinePreview
 from pebbo.routines.engine import RoutineScheduler
 from pebbo.routines.storage import Routine, RoutineRun
-from pebbo.routines.tools import approve, dry_run, routine_text, shown_version
+from pebbo.routines.tools import dry_run, routine_text, shown_version
 from pebbo.store import Person, Store
 
 GONE = "Diese Routine gibt es nicht mehr."
@@ -36,6 +38,7 @@ class RoutineOut(BaseModel):
     status: Literal["draft", "active", "paused"]
     waiting_for_owner: bool
     needs_owner: bool
+    needs_review: bool
     trigger: dict[str, Any]
     conditions: list[dict[str, Any]]
     actions: list[dict[str, Any]]
@@ -57,9 +60,13 @@ class RoutineRunOut(BaseModel):
     dry_run: bool
 
 
-class RoutineStatusIn(BaseModel):
-    status: Literal["active", "paused"]
+class RoutineView(BaseModel):
     version: str = ""
+
+
+class RoutineStatusIn(RoutineView):
+    status: Literal["active", "paused"]
+    preview: str = ""
 
 
 class RoutineTestOut(BaseModel):
@@ -80,7 +87,7 @@ def _run(run: RoutineRun) -> RoutineRunOut:
     )
 
 
-def routines_router(store: Store, scheduler: RoutineScheduler) -> APIRouter:
+def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approvals) -> APIRouter:
     router = APIRouter(prefix="/api/control")
     book = scheduler.book
 
@@ -100,6 +107,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler) -> APIRouter:
             status=routine.status,
             waiting_for_owner=routine.waiting_for_owner,
             needs_owner=routine.needs_owner,
+            needs_review=routine.needs_review,
             trigger=routine.trigger,
             conditions=routine.conditions,
             actions=routine.actions,
@@ -128,9 +136,30 @@ def routines_router(store: Store, scheduler: RoutineScheduler) -> APIRouter:
     def current_owner() -> Person | None:
         return next((person for person in store.people() if person.role == "owner"), None)
 
+    def approver_for(routine_id: int, version: str) -> Callable[[], Person | None]:
+        owner = current_owner()
+        if owner is None:
+            raise HTTPException(409, "Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.")
+
+        def approver() -> Person | None:
+            # Reading the devices took a moment. The page and the owner must still match.
+            shown(routine_id, version)
+            now = current_owner()
+            return now if now == owner else None
+
+        return approver
+
     @router.get("/routines")
     def routines() -> list[RoutineOut]:
         return [out(routine) for routine in book.routines()]
+
+    @router.post("/routines/{routine_id}/preview")
+    async def preview(routine_id: int, body: RoutineView) -> RoutinePreview:
+        routine = shown(routine_id, body.version)
+        if not routine.needs_review:
+            raise HTTPException(409, OUTDATED)
+
+        return await approvals.preview_routine(routine, approver_for(routine_id, body.version), body.version)
 
     @router.post("/routines/{routine_id}/status")
     async def set_status(routine_id: int, body: RoutineStatusIn) -> RoutineOut:
@@ -138,18 +167,13 @@ def routines_router(store: Store, scheduler: RoutineScheduler) -> APIRouter:
         if body.status == "active":
             if routine.status == "draft" and not routine.waiting_for_owner:
                 raise HTTPException(400, "Diese Routine hat die Person noch nicht bestätigt.")
-            owner = current_owner()
-            if routine.needs_owner and owner is None:
-                raise HTTPException(409, "Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.")
-
-            def approver() -> Person | None:
-                # Reading the devices took a moment. The page must still show what there is.
-                shown(routine_id, body.version)
-                now = current_owner()
-                return now if now is not None and owner is not None and now.id == owner.id else None
-
             if routine.needs_owner:
-                changed = await approve(scheduler.engine.registry, book, routine, approver)
+                changed = await approvals.approve_routine(
+                    routine,
+                    approver_for(routine_id, body.version),
+                    preview=body.preview,
+                    version=body.version,
+                )
             else:
                 changed = book.activate(routine)
         else:

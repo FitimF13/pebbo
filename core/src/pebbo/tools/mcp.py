@@ -594,6 +594,12 @@ _OPENING = OPENING
 _ONLY = {"hasssetposition": _OPENING, "hasslightset": frozenset({"light"})}
 
 
+def may_guard_home(tool: str) -> bool:
+    """Recognise candidates even before the integration connects. Never grants any permission."""
+    intent = tool.rsplit("_", 1)[-1].lower()
+    return intent in _DEVICE_INTENTS and intent != "hasslightset"
+
+
 def _parts(value: Any) -> list[str]:
     """The text values of an argument or attribute, which may be a list or separated by commas."""
     items = value if isinstance(value, list) else str("" if value is None else value).split(",")

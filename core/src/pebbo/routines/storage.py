@@ -146,6 +146,29 @@ class Routine:
     def waiting_for_owner(self) -> bool:
         return self.status == "draft" and self.confirmed_at is not None
 
+    @property
+    def unmarked(self) -> bool:
+        """An owner decision from before Pebbo recorded which device steps guard the home."""
+        if not self.needs_owner or any("guarded" in step for step in self.actions):
+            return False
+        calls = [step for step in self.actions if step["type"] == "tool"]
+        if not calls:
+            return False
+        from pebbo.tools.mcp import may_guard_home
+
+        return any(may_guard_home(step["tool"]) for step in calls)
+
+    @property
+    def reviewed(self) -> bool:
+        """An older routine already approved with a preview. Renewals need one too."""
+        return any("reviewed_step" in step for step in self.actions)
+
+    @property
+    def needs_review(self) -> bool:
+        if self.status == "draft" and not self.waiting_for_owner:
+            return False
+        return self.unmarked or (self.reviewed and self.status != "active")
+
 
 @dataclass(frozen=True)
 class RoutineRun:
@@ -187,6 +210,14 @@ class RoutineBook:
                 "UPDATE routines SET uid = ? WHERE id = ? AND uid = ''",
                 [(_random(), number) for number in numbers],
             )
+            # Before the scheduler, briefing or chat can list these as active. The steps
+            # themselves stay untouched until the owner has seen and approved their targets.
+            for row in self._db.execute(
+                "SELECT * FROM routines WHERE needs_owner AND status != 'draft'"
+            ).fetchall():
+                routine = _routine(row)
+                if routine.unmarked and (routine.status == "active" or routine.approved_by is not None):
+                    _change(self._db, routine, "status = 'paused', approved_by = NULL")
 
     def add(
         self,
@@ -467,14 +498,18 @@ def _change(db: sqlite3.Connection, shown: Routine, assignments: str, *values: o
     return _routine(rows[0]) if rows else None
 
 
-def activate_in(db: sqlite3.Connection, shown: Routine, approved_by: int | None) -> Routine | None:
+def activate_in(
+    db: sqlite3.Connection, shown: Routine, approved_by: int | None, *, reviewed: bool = False
+) -> Routine | None:
     """Activate a routine within the caller's transaction, see ``ApprovalBook.approve_routine``."""
     return _change(
         db,
         shown,
-        "status = 'active', confirmed_at = COALESCE(confirmed_at, ?), approved_by = COALESCE(?, approved_by)",
+        "status = 'active', confirmed_at = COALESCE(confirmed_at, ?), "
+        "approved_by = COALESCE(?, approved_by), actions = COALESCE(?, actions)",
         time.time(),
         approved_by,
+        json.dumps(shown.actions, ensure_ascii=False) if reviewed else None,
     )
 
 
