@@ -27,6 +27,7 @@ from pebbo.routines.talk import RoutineTalk
 from pebbo.store import Person, Store, VoiceClaim
 from pebbo.timers import LocalTimers
 from pebbo.voice.sentences import Sentence, carried_over
+from pebbo.voice.untold import untold_for
 from pebbo.voice.wake import only_a_call, words_of
 
 if TYPE_CHECKING:
@@ -39,6 +40,8 @@ _SECONDS_TO_LOSE_IDENTITY = 3.0
 _CALL_SECONDS = 1.0
 # Stretches of speech remembered for one turn. While Pebbo sleeps there can be many.
 _MAX_VOICES = 50
+# Of how many conversations before this one Pebbo still knows which facts it replaced.
+_EARLIER = 10
 
 
 def _unclear(result: Identification, seconds: float) -> bool:
@@ -201,6 +204,12 @@ class SpokenTurn:
             and all(voice.said is not None and only_a_call(voice.said) for voice in call)
         )
 
+    def by_guests(self) -> bool:
+        """Whether nobody Pebbo knows can have said any of it: each stretch that may have become words
+        was clearly someone else on its own."""
+        speech = [voice for voice in (*self.late, *self.voices) if voice.worded is not False]
+        return bool(speech) and all(voice.known and voice.own_guest for voice in speech)
+
     def unknown_voice(self) -> np.ndarray | None:
         """The fingerprint of the one unknown voice that spoke this turn, ``None`` if unsure.
 
@@ -268,6 +277,8 @@ class ConversationState:
     sentences: list[Sentence] = field(default_factory=list)
     # What the memory tools stored and removed in this conversation, oldest first.
     memory_changes: list[MemoryChange] = field(default_factory=list)
+    # The same of the last conversations, so an old fact that is said again there takes nothing away.
+    earlier_changes: list[list[MemoryChange]] = field(default_factory=list)
     people_in_conversation: set[int] = field(default_factory=set)
     # The latest voice request made in this conversation for each name.
     claims: dict[str, VoiceClaim] = field(default_factory=dict)
@@ -280,6 +291,8 @@ class ConversationState:
     history_guest: bool = False
     # The question about a routine Pebbo asked in this conversation. Never shared with another one.
     routines: RoutineTalk = field(default_factory=RoutineTalk)
+    # What Pebbo hears and speaks (``pebbo.languages``). Most of its sentences are German for now.
+    language: str = "de"
     # A chat on the paired phone of ``person``. Its token says who writes, a voice only suggests it.
     by_phone: bool = False
     # The phone of this chat was removed. A message still being thought about does nothing more.
@@ -368,7 +381,11 @@ class ConversationState:
             self._let_go(ended)
         if self.person is not None:
             self.person = people[self.person.id]
-        return {(person.id, person.voice_epoch) for person in people.values()}
+        valid = {(person.id, person.voice_epoch) for person in people.values()}
+        untold_for(self.store).keep_only(valid)
+        for changes in self.earlier_changes:
+            changes[:] = [change for change in changes if (change.person_id, change.epoch) in valid]
+        return valid
 
     def _let_go(self, ended: set[int]) -> None:
         for person_id in ended:
@@ -410,13 +427,14 @@ class ConversationState:
         """Whether a voice request made in this conversation is still open."""
         return any(self.store.voice_claim_state(claim.id) == "open" for claim in self.claims.values())
 
-    def surely(self, person_id: int) -> bool:
-        """Whether the last message is certainly from this person, not just carried over to them."""
+    def surely(self, person_id: int, turn: SpokenTurn | None = None) -> bool:
+        """Whether the last message, or that of ``turn``, is certainly from this person, not just carried
+        over to them."""
         if self.by_phone:
             return self.person is not None and self.person.id == person_id and not self.ended
-        if not self.turns:
+        if turn is None and not self.turns:
             return False
-        turn = self.turns[-1]
+        turn = turn or self.turns[-1]
         # Once the turn was handled, a voice identified later no longer makes it the person's.
         return turn.surely_from == person_id if turn.settled else turn.spoken_by(person_id)
 
@@ -462,6 +480,13 @@ class ConversationState:
     def words_from_unknown_speech(self) -> None:
         """Words arrive that cannot be tied to any speech, so the turn they are in is nobody's."""
         self._voices.insert(0, Voice(self._heard, fresh=False, whole=False, done=True, worded=True))
+
+    def surely_speaking(self) -> int | None:
+        """Who spoke since the last turn, 0 for a guest. ``None`` unless every stretch of speech that may
+        have become words was recognised as the same one's by now."""
+        speech = [voice for voice in (*self._late, *self._voices) if voice.worded is not False]
+        speakers = {0 if voice.own_guest else voice.own_person_id for voice in speech}
+        return speakers.pop() if len(speakers) == 1 and all(voice.known for voice in speech) else None
 
     def words_dropped(self, latest: bool) -> None:
         """The words transcribed until now, such as a "mhm" while Pebbo speaks, are in no turn.
@@ -756,6 +781,7 @@ class ConversationState:
         # Whose sentences are still open: deleting their voice from now on also ends those.
         kept = since | {sentence.person_id for sentence in self.sentences}
         self._epochs = {person_id: epoch for person_id, epoch in self._epochs.items() if person_id in kept}
+        self.earlier_changes = [*self.earlier_changes, self.memory_changes][-_EARLIER:]
         # A new list: the decisions still under way keep the one of their own conversation.
         self.memory_changes = []
         self.claims.clear()

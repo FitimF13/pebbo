@@ -339,7 +339,7 @@ def _unsure_yes(context: ToolContext) -> ToolResult:
     question = talk.waits()
     if question is None or question.kind == "forget":
         return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
-    talk.ask(replace(question, asked_at=time.time()))
+    talk.ask(replace(question, asked_at=time.time()), context.sentence)
     whole = "speichere" if question.kind == "save" else "lösch"
     return ToolResult(
         f"{UNSURE} Sag bitte im ganzen Satz: Ja, {whole} die Routine.", ok=False, outcome="unsure"
@@ -391,7 +391,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         spelled_out = all(plan.text and not plan.problem for plan in plans)
         approves = routine.needs_owner and spelled_out and _may_approve(context, person)
         text = routine_text(routine, context.store, person)
-        talk_of(context).ask(question_about("save", routine, person, text, approves=approves))
+        question = question_about("save", routine, person, text, approves=approves)
+        talk_of(context).ask(question, context.sentence)
         if approves:
             return APPROVE_QUESTION
         if not routine.needs_owner:
@@ -406,7 +407,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         text = routine_text(routine, context.store, person)
         if question.kind == "delete":
             talk_of(context).ask(
-                replace(question, name=routine.name, text=text, asked_at=time.time(), direct=True)
+                replace(question, name=routine.name, text=text, asked_at=time.time(), direct=True),
+                context.sentence,
             )
             ask = f"{text} Soll ich «{routine.name}» wirklich löschen?"
         else:
@@ -605,7 +607,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 return gone(context, question)
             return ToolResult(DISCARDED, outcome="discarded")
         if consent == "unsure":
-            talk.ask(replace(question, asked_at=time.time()))
+            talk.ask(replace(question, asked_at=time.time()), context.sentence)
             whole = "speichere" if question.kind == "save" else "lösch"
             return ToolResult(
                 f"{UNSURE} Sag bitte im ganzen Satz: Ja, {whole} die Routine.", ok=False, outcome="unsure"
@@ -694,7 +696,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             book.delete(draft)
             dropped = f"Den Entwurf «{draft.name}» speichere ich nicht. "
         text = routine_text(routine, store, person)
-        talk.ask(question_about("delete", routine, person, text))
+        talk.ask(question_about("delete", routine, person, text), context.sentence)
         return ToolResult(
             f"{dropped}{text} Soll ich {label(routine, store, person)} wirklich löschen?", outcome="asked"
         )

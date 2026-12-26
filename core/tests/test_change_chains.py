@@ -14,9 +14,11 @@ from collections.abc import Sequence
 from typing import Any
 
 import pytest
+from test_fact_corrections import changed
 from test_profile_changes import (
     CINNAMON,
     HONEY,
+    MILK,
     NO_CINNAMON,
     PLAIN,
     SWEET,
@@ -30,7 +32,7 @@ from pebbo.store import QUOTED_SUMMARY, Memory, Person
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import UNCLEAR_OLD_FACT
 from pebbo.tools.registry import ToolContext
-from pebbo.voice.assistant import ActionAgent
+from pebbo.voice.assistant import ActionAgent, told_later
 
 __all__ = ["decisions"]  # Fixture.
 
@@ -38,7 +40,6 @@ pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
 LITTLE = "Trinkt Kaffee mit wenig Zucker"
 MUCH = "Trinkt Kaffee mit viel Zucker"
-MILK = "Trinkt Kaffee mit Milch"
 PLAYS = "Spielt Tennis"
 SAID = ("Ich trinke meinen Kaffee ohne Zucker", "Nein, mit wenig Zucker", "Doch lieber mit viel Zucker")
 FORGET_IT = "Vergiss das bitte wieder."
@@ -121,8 +122,10 @@ def nothing_changed_is_said(said: list[str]) -> bool:
 def test_three_corrections_in_three_sentences_leave_one_fact(decisions: Decisions, naming: str) -> None:
     async def talk(room: Room) -> None:
         coffee_and_tea(room)
-        for (text, actions), new in zip(corrections(naming), (PLAIN, LITTLE, MUCH), strict=True):
-            assert await room.ask(room.alex.id, text, actions) == [f"Alles klar, geändert: {new}."]
+        steps = zip(corrections(naming), (SWEET, PLAIN, LITTLE), (PLAIN, LITTLE, MUCH), strict=True)
+        for (text, actions), old, new in steps:
+            say = changed(new, old if naming == "nothing" else "")
+            assert await room.ask(room.alex.id, text, actions) == [say]
         assert sorted(room.facts(room.alex)) == sorted([MUCH, SWEET_TEA])
 
     scene(talk, decisions)
@@ -144,7 +147,7 @@ def test_three_corrections_in_one_decision_leave_what_it_does_not_call_outdated(
             assert said and said[-1].endswith(f"Alles klar, geändert: {MUCH}.")
         else:
             assert sorted(room.facts(room.alex)) == sorted([PLAIN, LITTLE, MUCH, SWEET_TEA])
-            told = [f"Alles klar, geändert: {PLAIN}."]
+            told = [changed(PLAIN, SWEET if naming == "nothing" else "")]
             assert said == [" ".join(told + [f"Hab ich mir gemerkt: {text}." for text in (LITTLE, MUCH)])]
 
     scene(talk, decisions)
@@ -195,7 +198,9 @@ def test_a_chain_ends_where_someone_else_changed_the_fact(
         await carried_out(gates[1], done)
         assert store.facts(room.alex.id) == before
         await carried_out(gates[2], done)
-        said = [text for text in await room.acted() if PLAIN not in text]
+        note = f"{told_later(['changed'])} "  # Of the first, which nobody heard.
+        said = [text.removeprefix(note) for text in await room.acted()]
+        said = [text for text in said if PLAIN not in text]
         if naming == "what is stored":
             # The third correction names what the second one never got to store.
             beside, *others = store.facts(room.alex.id)
@@ -294,7 +299,7 @@ def test_the_last_one_after_a_correction_is_the_corrected_fact_or_nothing(
         if order == "as said":
             for gate in (coffee, correction, request):
                 await carried_out(gate, done)
-            assert f"Soll ich «{PLAIN}» vergessen?" in await room.acted()
+            assert (await room.acted())[-1].endswith(f"Soll ich «{PLAIN}» vergessen?")
             assert room.facts(room.alex) == [PLAIN, PLAYS]
             await room.agree_to_forget(room.alex.id, PLAIN)
             assert room.facts(room.alex) == [PLAYS]

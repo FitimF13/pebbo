@@ -369,8 +369,16 @@ _FUNCTION_WORDS = (
         "today tomorrow yesterday said last"
     )
 )  # fmt: skip
-_ENDINGS = frozenset(["", *["e", "en", "er", "es", "em", "et", "est", "st", "t", "n", "s"]])
-_ENDING = re.compile(r"(?:en|er|es|em|st|e|t|n|s)$")
+_ENDINGS = frozenset(["", *["e", "en", "es", "em", "et", "est", "st", "t", "n", "s"]])
+# "roter" is a form of "rot", but "Fussballer" is none of "Fussball", and nothing tells the two apart. So
+# words that differ in "-er" belong together loosely: enough to ask about a fact, not to prefer it.
+_LOOSE_ENDINGS = _ENDINGS | {"er", "ers", "ern", "ert"}
+_ENDING = re.compile(r"(?:en|es|em|st|e|t|n|s)$")
+# "-er" makes a person of a thing ("Fussballer", "footballer") or a plural ("Kinder", "Lieder"). It counts
+# as a plural after a d, t or b that follows an e, i, ä, ö or ü. Others, such as "Männer" and "Häuser",
+# are no form of their singular here, because the vowel changes as well. English has no such plural.
+_WITH_ER = re.compile(r"(?P<stem>\w{2,}?)er(?:n|s)?$")
+_PLURAL_IN_ER = re.compile(r"[eiäöü][^aeiouyäöü]*[dtb]$")
 
 
 _BY_NO_MEANS = re.compile(r"\bauf (?:gar )?keinen fall\b|\bunter keinen umständen\b|\bkeinesfalls\b")
@@ -1185,7 +1193,7 @@ def _closeness(word: str, others: Iterable[str]) -> int:
 def _same(first: str, second: str) -> bool:
     """Whether two words belong together, like "cat" and "cats", "Kaffee" and "Kaffeevorliebe" or
     "Allergie" and "allergisch"."""
-    if first.removesuffix("s") == second.removesuffix("s"):
+    if first.removesuffix("s") == second.removesuffix("s") or _inflected(first, second, _LOOSE_ENDINGS):
         return True
     shorter = min(len(first), len(second))
     if shorter < 5:
@@ -1302,10 +1310,10 @@ def _plain_words(text: str) -> list[str]:
     return [_HAVE_OR_BE.get(word, word) for word in _WORD.findall(words)]
 
 
-def _inflected(first: str, second: str) -> bool:
+def _inflected(first: str, second: str, endings: frozenset[str] = _ENDINGS) -> bool:
     """Whether two words only differ in their ending. "Tennis" and "Tischtennis" do not."""
     stem = sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], zip(first, second, strict=False)))
-    return first == second or (stem >= 3 and first[stem:] in _ENDINGS and second[stem:] in _ENDINGS)
+    return first == second or (stem >= 3 and first[stem:] in endings and second[stem:] in endings)
 
 
 def says_only_that(text: str) -> bool:
@@ -1462,7 +1470,20 @@ def _cancels(clause: Sequence[str]) -> bool:
 def content_words(text: str) -> set[str]:
     """The words that say what a sentence is about, without their usual endings."""
     words = (word for word in _WORD.findall(text.lower().replace("ß", "ss")) if word not in _FUNCTION_WORDS)
-    return {_ENDING.sub("", word) if len(word) > 4 else word for word in words}
+    return {without_ending(word) for word in words}
+
+
+def without_ending(word: str) -> str:
+    """One form for the singular, the plural and the cases of a word, and another one for a person that
+    is named after it: "football" and "footballs", but "footballer" and "footballers"."""
+    if len(word) <= 4:
+        return word
+    if word.endswith("erinnen"):
+        word = word.removesuffix("nen")  # "Fussballerinnen"
+    if found := _WITH_ER.fullmatch(word):
+        stem = found["stem"]
+        return stem if _PLURAL_IN_ER.search(stem) else f"{stem}er"
+    return _ENDING.sub("", word)
 
 
 def subject_words(text: str) -> set[str]:
@@ -1477,6 +1498,5 @@ def is_outdated(quote: str, old: str, new: str) -> bool:
     about the same things ("Kaffee" and "Zucker", when only "mit" became "ohne").
     """
     said, before = content_words(quote), content_words(old)
-    return bool(said & (before - content_words(new))) or (
-        bool(before) and len(said & before) >= min(2, len(before))
-    )
+    again = {word for word in before if any(_inflected(word, other, _LOOSE_ENDINGS) for other in said)}
+    return bool(again - content_words(new)) or (bool(before) and len(again) >= min(2, len(before)))

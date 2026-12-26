@@ -16,6 +16,9 @@ Such a tool is also not started once the person has spoken again or the conversa
 since their sentence. If someone is speaking when it is about to start, Pebbo first waits for what
 they say and then checks everything again. What was already sent to a device stays done.
 
+Setting a reminder, remembering and forgetting are ``revocable`` instead: what was said since the
+sentence is read, and only words that take the request back stop them (decision 176).
+
 The registry is where a call is carried out, so the checks sit here: it reads the person again,
 checks the tool's permission and asks its :class:`Guard` whether the call needs an approval
 first (see ``pebbo.approvals``). Voice, text chat and routines all run their tools through it.
@@ -26,7 +29,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
-from itertools import count
+from itertools import chain, count
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from loguru import logger
@@ -37,6 +40,7 @@ from pebbo.voice.sentences import Sentence
 if TYPE_CHECKING:
     from pebbo.calendars.storage import CalendarView
     from pebbo.routines.storage import Routine
+    from pebbo.routines.talk import Said
     from pebbo.store import Memory, PendingReminders
     from pebbo.voice.session import SpokenTurn
 
@@ -78,6 +82,8 @@ _MOMENTS = count(1)
 Consent = Literal["given", "question", "change", "refused", "unclear", "failed"]
 # Reads the person's last sentence again for an action, described in German. Never raises.
 ConsentCheck = Callable[[str], Awaitable[Consent]]
+# The same for what the person said after that sentence, which comes second.
+SecondThoughts = Callable[[str, str], Awaitable[Consent]]
 
 
 class Listening(Protocol):
@@ -127,6 +133,12 @@ class ToolContext:
     state: Any = None
     # Set in a conversation. A routine runs without it: the person agreed when they saved it.
     consent: ConsentCheck | None = None
+    # Set in a conversation as well: reads what was said since for a tool that is ``revocable``.
+    second_thoughts: SecondThoughts | None = None
+    # What was said since the sentence and does not take back the call that runs now, and whether
+    # Pebbo stopped waiting for words it never understood.
+    settled_words: str = field(default="", repr=False)
+    words_given_up: bool = False
     # Pebbo assumes a known person is speaking, but did not surely hear their voice in this
     # turn. ``person`` is then ``None``: nothing is done for them or read about them.
     unsure: bool = False
@@ -218,6 +230,13 @@ class ToolContext:
     # first one, so no call replaces what a later one remembers, unless it names it. ``remember``
     # adds its own.
     remembers: list[str] = field(init=False, default_factory=list, repr=False)
+    # How many seconds this decision has waited so far to learn who spoke, for all its calls together.
+    waited: float = field(init=False, default=0.0)
+    # Whether the rest of the turn was given up, see :meth:`not_heard`.
+    turn_given_up: bool = field(init=False, default=False)
+    # The question the sentence can answer, as it was when the sentence was taken up. Someone else who
+    # speaks since then does not change that.
+    answers: Any = field(init=False, default=None, repr=False)
     _conversation: int = field(init=False)
     # When the sentence was taken up (see ``_MOMENTS``).
     _taken_up: int = field(init=False)
@@ -256,6 +275,7 @@ class ToolContext:
                 self.last_created = current
         if self.cuts is None:
             self.cuts = self._cuts_now()
+        self.answers = self.talk.waits() if self.talk is not None else None
 
     def same_conversation(self) -> bool:
         """Whether the conversation the tool was asked for in still goes on. What the state
@@ -327,6 +347,19 @@ class ToolContext:
                 before.append(change.removed)
         return here, before
 
+    def guessed(self) -> list[Memory]:
+        """The speaker's facts that this conversation or one of the last ones replaced although nobody
+        named them."""
+        earlier: list[list[MemoryChange]] = getattr(self.state, "earlier_changes", [])
+        return [
+            change.removed
+            for change in chain(*earlier, self._changes)
+            if change.removed is not None
+            and change.stored is not None
+            and not change.named
+            and self._same_voice(change)
+        ]
+
     def _same_voice(self, change: MemoryChange) -> bool:
         person = self.person
         return person is not None and (change.person_id, change.epoch) == (person.id, person.voice_epoch)
@@ -394,8 +427,43 @@ class ToolContext:
         return int(getattr(self.talk, "cuts", 0))
 
     def cut_off(self) -> bool:
-        """Whether someone spoke again, or the conversation ended, since this turn began."""
-        return self._cuts_now() != self.cuts
+        """Whether someone spoke again, the conversation ended or the turn was given up since it began."""
+        return self.turn_given_up or self._cuts_now() != self.cuts
+
+    def said_since(self) -> tuple[list[Said], str]:
+        """What the person said after the sentence while Pebbo was still busy with it, and its words.
+
+        Also what may be theirs. What someone else surely said takes back nothing of theirs."""
+        person_id = self.person.id if self.person is not None else None
+        since: list[Said] = getattr(self.talk, "since", [])
+        mine = [said for said in since if said.cut > (self.cuts or 0) and said.speaker in (None, person_id)]
+        # Together, because "Moment ... doch nicht" can be two turns.
+        return mine, " ".join(said.text for said in mine if said.text)
+
+    def only_others_spoke(self) -> bool:
+        """Whether nobody spoke since the sentence but other people who were surely recognised, and the
+        conversation still goes on. A guest may be two voices at once, the person's among them, and a cut
+        without words after it may have been anyone."""
+        if not self.cut_off():
+            return True
+        if self.turn_given_up or getattr(self.talk, "ended", False):
+            return False
+        nobody = (None, 0, self.person.id if self.person is not None else None)
+        said = [said for said in getattr(self.talk, "since", []) if said.cut > (self.cuts or 0)]
+        return bool(said) and said[-1].cut == self._cuts_now() and all(s.speaker not in nobody for s in said)
+
+    def words_are_new(self, *, careful: bool) -> bool:
+        """Whether something was said, or is being said, that a revocable call was not checked for.
+
+        ``careful`` if words that nobody understood count as well."""
+        if self.floor is not None and self.floor.open and not self.words_given_up:
+            return True
+        if careful and self.floor is not None and self.floor.lost != self.lost:
+            return True  # It may have been a no, whatever was understood after it.
+        said, words = self.said_since()
+        return words != self.settled_words or any(
+            (s.stop and not s.text) or (careful and s.unclear) for s in said
+        )
 
     def stopped(self) -> ToolResult | None:
         """The result if whoever asked lost the right to, or spoke again or left, else ``None``."""
@@ -430,10 +498,26 @@ class ToolContext:
         stopped = self.interrupted()
         return self.not_heard() if stopped is LISTEN_FIRST else stopped
 
+    async def spoken_into(self) -> ToolResult | None:
+        """Like :meth:`halted`, for a yes that others cannot take back (decision 176): why it does not
+        count any more, or ``None`` if :meth:`only_others_spoke`. Waits a moment to learn who it was."""
+        for _attempt in range(_ATTEMPTS):
+            understood = self.floor is None or await self.floor.understood(self.lost)
+            if self.talk is not None:
+                self.waited = await self.talk.speakers_known(self.cuts or 0, self.waited)
+            if not self.stands() or not self.only_others_spoke():
+                return ToolResult(ok=False, outcome=CUT_OFF)
+            if not understood:
+                break
+            if self.floor is None or not (self.floor.open or self.floor.lost != self.lost):
+                return None
+        return self.not_heard()
+
     def not_heard(self) -> ToolResult:
-        """Give the turn up: nothing else it wanted is started either."""
+        """Give the turn up: nothing else it wanted is started either. Other turns go on."""
+        self.turn_given_up = True
         if self.talk is not None:
-            self.talk.cut_off()
+            self.talk.unheard(self.sentence)
         return ToolResult(NOT_HEARD, ok=False, outcome="not heard")
 
 
@@ -481,6 +565,11 @@ class Tool:
     source: str = "pebbo"
     # Whether the person's sentence is read a second time before the tool runs.
     consent: bool = False
+    # Whether the person can take the request back until it takes effect, by saying so. Other words
+    # do not stop it, unlike a tool with ``consent``. "careful" is for what cannot be undone: in
+    # doubt nothing happens. "undoable" happens in doubt, because a dropped reminder nobody hears
+    # about does more harm than one that can be cancelled.
+    revocable: Literal["", "undoable", "careful"] = ""
     preview: Callable[[dict[str, Any]], Preview] | None = None
     # What the tool says to a voice that is nobody's for sure, in place of the general sentence.
     # It gets no person and must neither read nor change anything of one.
@@ -631,11 +720,7 @@ class ToolRegistry:
             return None
         if (stopped := context.stopped()) is not None:
             return stopped
-        plan = self.preview(tool.name, arguments).text
-        if not plan:
-            details = "".join(f", {key}: {value}" for key, value in arguments.items())
-            plan = f"das Werkzeug «{tool.description.split('. ', 1)[0]}» benutzen{details}"
-        consent = await context.consent(plan)
+        consent = await context.consent(self._plan(tool, arguments))
         if (stopped := context.stopped()) is not None:
             return stopped
         if consent == "given":
@@ -644,6 +729,55 @@ class ToolRegistry:
             return ToolResult(NOT_CHECKED, ok=False, outcome="unchecked")
         # A question gets its answer from the conversation model, so there is nothing to add.
         return ToolResult("" if consent == "question" else NOT_WANTED, ok=False, outcome="unwanted")
+
+    def _plan(self, tool: Tool, arguments: dict[str, Any]) -> str:
+        """The call in German, for the second look."""
+        plan = self.preview(tool.name, arguments).text
+        if plan:
+            return plan
+        details = "".join(f", {key}: {value}" for key, value in arguments.items())
+        return f"das Werkzeug «{tool.description.split('. ', 1)[0]}» benutzen{details}"
+
+    async def _taken_back(
+        self, tool: Tool, arguments: dict[str, Any], context: ToolContext
+    ) -> ToolResult | None:
+        """The result of not running a revocable tool because the person took the request back since
+        their sentence, else ``None`` (decision 176).
+
+        Hears out whoever is speaking and waits a moment to learn who it was. The end of the
+        conversation takes nothing back. Asks no model unless something was said. :meth:`_withdrawn`
+        checks right before the tool runs that nothing was said after this.
+
+        In doubt, a ``careful`` tool is not run and any other one is. ``unsure`` in the result says
+        that the words may be someone else's, so the person has to hear that nothing was done.
+        """
+        if not tool.revocable or context.second_thoughts is None:
+            return None
+        careful = tool.revocable == "careful"
+        if context.floor is not None and careful and not await context.floor.understood(context.lost):
+            return context.not_heard()
+        if context.floor is not None and not careful and not context.words_given_up:
+            # What was lost before does not matter here, but whoever is speaking now may take it back.
+            context.words_given_up = not await context.floor.understood()
+        if context.talk is not None:
+            context.waited = await context.talk.speakers_known(context.cuts or 0, context.waited)
+        said, words = context.said_since()
+        dropped = ToolResult(ok=False, outcome="unwanted" if passive(arguments) else CUT_OFF)
+        if any(s.stop and not s.text for s in said):
+            return dropped
+        if careful and any(s.unclear for s in said):
+            return context.not_heard()
+        if any(s.text and s.speaker is None for s in said) and not passive(arguments):
+            dropped.data["unsure"] = True
+        if words != context.settled_words:
+            meant = await context.second_thoughts(self._plan(tool, arguments), words)
+            doubtful = meant == "failed" and (careful or any(s.stop for s in said))
+            if doubtful:
+                dropped.data["unchecked"] = True
+            if meant in ("refused", "change") or doubtful:
+                return dropped
+        context.settled_words = words
+        return None
 
     async def _carry_out(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         """Ask the guard and run the tool, or :data:`LISTEN_FIRST` if someone began to speak before
@@ -675,6 +809,10 @@ class ToolRegistry:
         if context.still_free is not None and (ended := context.still_free()) is not None:
             # A rule, the source's settings or a device changed, or the approval of the routine ended.
             return ended
+        if tool.revocable and context.second_thoughts is not None:
+            careful = tool.revocable == "careful"
+            if context.words_are_new(careful=careful):
+                return LISTEN_FIRST
         return context.interrupted() if tool.consent else None
 
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
@@ -699,7 +837,10 @@ class ToolRegistry:
             unwanted = await self._without_consent(tool, arguments, context)
             if unwanted is not None:
                 return unwanted
+            context.settled_words, context.words_given_up = "", False
             for _attempt in range(_ATTEMPTS):
+                if (taken_back := await self._taken_back(tool, arguments, context)) is not None:
+                    return taken_back
                 if tool.consent and (halted := await context.halted()) is not None:
                     return halted
                 result = await self._carry_out(tool, arguments, context)

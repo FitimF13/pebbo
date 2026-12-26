@@ -36,8 +36,9 @@ class Floor:
     def __init__(self) -> None:
         # Whether Pebbo still thinks, acts or has something to say about the last turn.
         self.owes: Callable[[], bool] = lambda: False
-        # Called when the person cut Pebbo off, with whether they want it to stop.
-        self.on_cut: Callable[[bool], None] = lambda _stop: None
+        # Called when the person cut Pebbo off, with whether they want it to stop, and with their
+        # words if these begin or continue a turn.
+        self.on_cut: Callable[[bool, str], None] = lambda _stop, _text: None
         # How often speech was never understood. Only grows.
         self.lost = 0
         # How many transcripts were heard and sorted. Only grows.
@@ -110,9 +111,10 @@ class Floor:
         self._unread, self._unread_since, self._given_up = 0, None, True
         self._changed.set()
 
-    def cut(self, *, stop: bool) -> None:
-        """The person spoke again. ``stop`` if they want Pebbo to stop rather than something else."""
-        self.on_cut(stop)
+    def cut(self, *, stop: bool, text: str = "") -> None:
+        """The person spoke again. ``stop`` if they want Pebbo to stop rather than something else.
+        ``text`` is what they said, unless it is dropped. Without either, nobody knows what they said."""
+        self.on_cut(stop, text)
 
     async def understood(self, since: int | None = None) -> bool:
         """Wait until everything begun to be said is understood. False if that took too long.

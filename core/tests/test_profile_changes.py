@@ -30,6 +30,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection
 from test_approvals import give_phone, pairing_of
+from test_fact_corrections import beside, changed
 from test_reminder_time import LORD_HOWE, Household
 from test_routine_chat import TEACH, YES, light
 from test_routine_voice import VoiceRoom, play
@@ -67,6 +68,7 @@ from pebbo.tools.registry import (
     ToolResult,
 )
 from pebbo.voice import assistant, sentences, summary
+from pebbo.voice.assistant import FROM_BEFORE, WHERE_TO_LOOK
 from pebbo.voice.summary import keep_summary
 
 __all__ = ["decisions", "play"]  # Fixtures.
@@ -681,7 +683,7 @@ def test_a_correction_in_two_calls_belongs_to_one_decision(decisions: Decisions,
         said = await room.acted()
         if change == "none":
             assert room.facts(room.alex) == ["Trinkt Kaffee ohne Zucker"]
-            assert said == ["Alles klar, geändert: Trinkt Kaffee ohne Zucker."]
+            assert said == [changed("Trinkt Kaffee ohne Zucker", old.text)]
         else:
             assert room.store.facts(room.alex.id) == before
             assert not any("geändert:" in text or "vergessen:" in text for text in said)
@@ -764,20 +766,25 @@ async def overtaken(
     first: Actions,
     second: Actions,
     *,
+    words: tuple[str, str] = (
+        "Ich trinke meinen Kaffee mit Zucker",
+        "Nein, das mit dem Kaffee stimmt so nicht",
+    ),
     speakers: tuple[int, int] | None = None,
     between: Callable[[], None] | None = None,
 ) -> list[str]:
     """Two sentences. What the first asked for is only done after Pebbo began to decide on the second.
 
-    ``first`` must change the first speaker's facts. ``between`` runs once it did, before the second
-    decision is made. Returns what Pebbo says about the second sentence.
+    A fact is only replaced if ``words`` plainly say so. ``first`` must change
+    the first speaker's facts. ``between`` runs once it did, before the second decision is made.
+    Returns what Pebbo says about the second sentence.
     """
     one, two = speakers or (room.alex.id, room.alex.id)
     before, decided = room.store.facts(one), len(decisions.told)
     earlier = decisions.hold()
     decisions.next = list(first)
     await room.speak(one)
-    room.write("Ich trinke meinen Kaffee mit Zucker")
+    room.write(words[0])
     await room.handle()
     async with asyncio.timeout(5):
         while len(decisions.told) == decided:
@@ -787,7 +794,7 @@ async def overtaken(
     if one != two:
         room.silence += 6
     await room.speak(two)
-    room.write("Nein, das mit dem Kaffee stimmt so nicht")
+    room.write(words[1])
     await room.handle()
     async with asyncio.timeout(5):
         while len(decisions.told) == decided + 1:
@@ -800,7 +807,12 @@ async def overtaken(
         between()
     room.frames.clear()
     later.set()
-    return await room.acted()
+    said = " ".join(await room.acted())
+    # What Pebbo did for the first sentence was not heard. Whoever said it hears so now, without what it
+    # was (decision 176), and nobody else does.
+    note, found, rest = said.partition(WHERE_TO_LOOK["de"])
+    assert note.startswith(FROM_BEFORE["de"]) if one == two else not found, said
+    return [text for text in [(rest if found else said).strip()] if text]
 
 
 @pytest.mark.parametrize("named", [False, True])
@@ -809,7 +821,7 @@ def test_two_facts_of_one_decision_correct_each_other_only_by_name(decisions: De
 
     async def talk(room: Room) -> None:
         both = [fact(SWEET), fact(PLAIN, SWEET if named else "")]
-        said = await room.ask(room.alex.id, "Kaffee mit Zucker. Nein, merk es dir ohne Zucker.", both)
+        said = await room.ask(room.alex.id, "Ich trinke Kaffee mit Zucker. Nein, ohne Zucker.", both)
         assert sorted(room.facts(room.alex)) == ([PLAIN] if named else [SWEET, PLAIN])
         effect = "Alles klar, geändert" if named else "Hab ich mir gemerkt"
         assert said and said[-1].endswith(f"{effect}: {PLAIN}.")
@@ -855,7 +867,7 @@ def test_a_correction_after_forgetting_leaves_a_similar_fact_alone(decisions: De
         both = [("forget", {"what": "Kaffee"}), fact(PLAIN, SWEET if named else "")]
         said = await room.ask(room.alex.id, "Vergiss den Kaffee mit Zucker, ich trinke ihn ohne.", both)
         assert sorted(room.facts(room.alex)) == [PLAIN, SWEET_TEA]
-        assert said == [f"Alles klar, geändert: {PLAIN}."]
+        assert said == [changed(PLAIN, "" if named else SWEET)]
 
     scene(talk, decisions)
 
@@ -896,12 +908,13 @@ def test_a_sentence_corrects_what_the_one_before_it_stored_meanwhile(
             before.extend(store.facts(room.alex.id))
 
         correction = [fact(PLAIN, SWEET if named else "")]
-        said = await overtaken(room, decisions, [fact(SWEET)], correction, between=someone_else)
+        words = ("Ich trinke Kaffee mit Zucker", "Nein, Kaffee trinke ich ohne Zucker")
+        said = await overtaken(room, decisions, [fact(SWEET)], correction, words=words, between=someone_else)
         name, known = decisions.told[-1]
         assert name == "Alex" and SWEET not in known, "decided before the first fact was stored"
         if change == "none":
             assert room.facts(room.alex) == [PLAIN]
-            assert said == [f"Alles klar, geändert: {PLAIN}."]
+            assert said == [changed(PLAIN, "" if named else SWEET)]
         else:
             assert store.facts(room.alex.id) == before
             assert not any("geändert:" in text or "gemerkt:" in text for text in said)
@@ -909,10 +922,11 @@ def test_a_sentence_corrects_what_the_one_before_it_stored_meanwhile(
     scene(talk, decisions)
 
 
-MILK = "Trinkt Kaffee mit Milch"
-HONEY = "Trinkt Kaffee mit Honig"
+# In lower case, or decision 176 would take them for names and keep both beside each other.
+MILK = "Trinkt Kaffee mit milch"
+HONEY = "Trinkt Kaffee mit honig"
 # A close variant of the coffee without sugar itself, which decision 51 takes for its next version.
-PLAIN_WITH_MILK = "Trinkt Kaffee ohne Zucker, mit Milch"
+PLAIN_WITH_MILK = "Trinkt Kaffee ohne Zucker, mit milch"
 # What a further correction says it replaces, after the coffee with sugar became coffee without.
 NAMES = {"the first fact": SWEET, "its successor": PLAIN, "nothing": ""}
 # A fact, what it is corrected to, and a third that is close to the first but not to the second.
@@ -922,6 +936,15 @@ NEIGHBOURS = {
     "tea in English": ("Drinks coffee with sugar", "Drinks plain coffee", "Drinks tea with sugar"),
     "toast": ("Mag Brot mit Butter", "Mag Brot ohne Butter", "Mag Toast mit Butter"),
 }
+
+
+# What is said for the second and the third of them.
+NEIGHBOURS_SAID = {
+    "tea": ("Kaffee trinke ich jetzt ohne Zucker", "Tee trinke ich aber mit Zucker"),
+    "tea in English": ("I drink plain coffee now", "I drink tea with sugar"),
+    "toast": ("Brot mag ich jetzt ohne Butter", "Toast mag ich aber mit Butter"),
+}
+WITHOUT_THEN_MILK = ("Kaffee trinke ich jetzt ohne Zucker", "Nein, Kaffee trinke ich mit Milch")
 
 
 def further(names: str) -> tuple[str, dict[str, Any]]:
@@ -960,7 +983,8 @@ def test_a_further_correction_replaces_what_took_the_place_of_the_fact_it_names(
     context, _successor = corrected_once(room)
     tool, arguments = further(names)
     result = asyncio.run(builtin_tools().call(tool, arguments, context))
-    assert (result.outcome, result.say) == ("stored", f"Alles klar, geändert: {arguments['text']}.")
+    unnamed = "" if names == "its successor" else PLAIN
+    assert (result.outcome, result.say) == ("stored", changed(arguments["text"], unnamed))
     assert sorted(room.facts(room.alex)) == sorted([arguments["text"], SWEET_TEA])
 
 
@@ -985,7 +1009,7 @@ def test_a_fact_that_only_resembles_the_replaced_one_is_stored_next_to_its_succe
     assert said == f"Alles klar, geändert: {second}."
     result = asyncio.run(registry.call(*fact(third, first if named else ""), begun[-1]))
     if named and sentences == 2:
-        assert (result.outcome, result.say) == ("stored", f"Alles klar, geändert: {third}.")
+        assert (result.outcome, result.say) == ("stored", changed(third, second))
         assert room.facts(room.alex) == [third]
     else:
         assert (result.outcome, result.say) == ("stored", f"Hab ich mir gemerkt: {third}.")
@@ -997,23 +1021,22 @@ def test_a_fact_that_only_resembles_the_replaced_one_is_stored_next_to_its_succe
 def test_coffee_and_tea_in_any_order_of_the_decisions_are_both_kept(
     decisions: Decisions, order: str, language: str
 ) -> None:
-    first, second, third = NEIGHBOURS["tea" if language == "German" else "tea in English"]
+    case = "tea" if language == "German" else "tea in English"
+    (first, second, third), words = NEIGHBOURS[case], NEIGHBOURS_SAID[case]
 
     async def talk(room: Room) -> None:
         room.store.add_memory(room.alex.id, "fact", first)
         coffee, tea = [fact(second, first)], [fact(third)]
         if order == "one decision":
-            said = await room.ask(
-                room.alex.id, "Kaffee jetzt ohne Zucker, aber Tee mit Zucker.", coffee + tea
-            )
+            said = await room.ask(room.alex.id, f"{words[0]}. {words[1]}.", coffee + tea)
             assert said == [f"Alles klar, geändert: {second}. Hab ich mir gemerkt: {third}."]
         elif order == "overlapping":
-            said = await overtaken(room, decisions, coffee, tea)
+            said = await overtaken(room, decisions, coffee, tea, words=words)
             name, known = decisions.told[-1]
             assert name == "Alex" and first in known and second not in known, "decided before the correction"
         else:
-            await room.ask(room.alex.id, "Kaffee trinke ich jetzt ohne Zucker.", coffee)
-            said = await room.ask(room.alex.id, "Aber Tee mit Zucker.", tea)
+            await room.ask(room.alex.id, words[0], coffee)
+            said = await room.ask(room.alex.id, words[1], tea)
             name, known = decisions.told[-1]
             assert name == "Alex" and second in known and first not in known, "decided after the correction"
         assert sorted(room.facts(room.alex)) == sorted([second, third])
@@ -1031,11 +1054,11 @@ def test_sugar_then_none_then_milk_ends_the_same_in_any_order_of_the_decisions(
     async def talk(room: Room) -> None:
         room.store.add_memory(room.alex.id, "fact", SWEET)
         if order == "one decision":
-            await room.ask(
-                room.alex.id, "Kaffee ohne Zucker und mit Milch.", [fact(PLAIN, SWEET), fact(MILK)]
-            )
+            both = [fact(PLAIN, SWEET), fact(MILK)]
+            await room.ask(room.alex.id, "Kaffee trinke ich jetzt ohne Zucker, aber mit Milch.", both)
         elif order == "overlapping":
-            await overtaken(room, decisions, [fact(PLAIN, SWEET)], [fact(MILK)])
+            words = ("Kaffee trinke ich jetzt ohne Zucker", "Und mit Milch")
+            await overtaken(room, decisions, [fact(PLAIN, SWEET)], [fact(MILK)], words=words)
         else:
             await room.ask(room.alex.id, "Kaffee trinke ich jetzt ohne Zucker.", [fact(PLAIN, SWEET)])
             await room.ask(room.alex.id, "Und mit Milch.", [fact(MILK)])
@@ -1056,8 +1079,8 @@ def test_a_variant_of_both_the_replaced_fact_and_its_successor_replaces_the_succ
     begun = [ToolContext(store, room.alex, room.state, origin="voice") for _ in range(2)]
     for context in begun:
         context.facts_at_decision = store.facts(room.alex.id)
-    for text, context in zip((much, little), begun, strict=True):
-        assert asyncio.run(registry.call(*fact(text), context)).say == f"Alles klar, geändert: {text}."
+    for text, old, context in zip((much, little), (SWEET, much), begun, strict=True):
+        assert asyncio.run(registry.call(*fact(text), context)).say == changed(text, old)
     assert room.facts(room.alex) == [little]
 
 
@@ -1149,7 +1172,7 @@ STANDING = {
         "Drinks tea with sugar",
     ),
 }
-NO_HONEY = "Trinkt Kaffee ohne Honig"
+NO_HONEY = "Trinkt Kaffee ohne honig"
 
 
 @pytest.mark.parametrize("named", [False, True])
@@ -1158,11 +1181,11 @@ NO_HONEY = "Trinkt Kaffee ohne Honig"
 def test_a_variant_of_a_fact_that_stands_corrects_it_in_any_order_of_the_decisions(
     decisions: Decisions, case: str, order: str, named: bool
 ) -> None:
-    """ "Kaffee jetzt ohne Zucker, aber Tee mit Zucker", and the tea was stored without sugar.
+    """ "Kaffee trinke ich jetzt ohne Zucker, Tee aber mit Zucker", and the tea was stored without sugar.
 
     In German the tea with sugar is even closer to the coffee with sugar. That one was replaced, so
     it is out of the question, and decision 51 holds for the tea that stands."""
-    first, second, neighbour, last = STANDING[case]
+    (first, second, neighbour, last), words = STANDING[case], NEIGHBOURS_SAID[case]
     assert similarity(last, neighbour) >= SAME_TOPIC > similarity(last, second)
     assert "English" in case or similarity(last, first) > similarity(last, neighbour)
 
@@ -1171,20 +1194,18 @@ def test_a_variant_of_a_fact_that_stands_corrects_it_in_any_order_of_the_decisio
             room.store.add_memory(room.alex.id, "fact", text)
         coffee, tea = [fact(second, first)], [fact(last, neighbour if named else "")]
         if order == "one decision":
-            said = await room.ask(
-                room.alex.id, "Kaffee jetzt ohne Zucker, aber Tee mit Zucker.", coffee + tea
-            )
+            said = await room.ask(room.alex.id, f"{words[0]}. {words[1]}.", coffee + tea)
         elif order == "overlapping":
-            said = await overtaken(room, decisions, coffee, tea)
+            said = await overtaken(room, decisions, coffee, tea, words=words)
             name, known = decisions.told[-1]
             assert name == "Alex" and first in known and second not in known, "decided before the correction"
         else:
-            await room.ask(room.alex.id, "Kaffee trinke ich jetzt ohne Zucker.", coffee)
-            said = await room.ask(room.alex.id, "Aber Tee mit Zucker.", tea)
+            await room.ask(room.alex.id, words[0], coffee)
+            said = await room.ask(room.alex.id, words[1], tea)
             name, known = decisions.told[-1]
             assert name == "Alex" and second in known and first not in known, "decided after the correction"
         assert sorted(room.facts(room.alex)) == sorted([second, last])
-        assert said[-1].endswith(f"Alles klar, geändert: {last}.")
+        assert said[-1].endswith(changed(last, "" if named else neighbour))
 
     scene(talk, decisions)
 
@@ -1202,15 +1223,16 @@ def test_milk_after_honey_was_replaced_ends_the_same_in_any_order_of_the_decisio
         for text in (SWEET, HONEY):
             room.store.add_memory(room.alex.id, "fact", text)
         honey, milk = [fact(NO_HONEY, HONEY)], [fact(MILK)]
+        words = ("Kaffee trinke ich jetzt ohne Honig", "Ich trinke Kaffee mit Milch")
         if order == "one decision":
-            said = await room.ask(room.alex.id, "Kaffee ohne Honig, mit Milch.", honey + milk)
+            said = await room.ask(room.alex.id, f"{words[0]}. {words[1]}.", honey + milk)
         elif order == "overlapping":
-            said = await overtaken(room, decisions, honey, milk)
+            said = await overtaken(room, decisions, honey, milk, words=words)
         else:
-            await room.ask(room.alex.id, "Kaffee trinke ich jetzt ohne Honig.", honey)
-            said = await room.ask(room.alex.id, "Mit Milch.", milk)
+            await room.ask(room.alex.id, words[0], honey)
+            said = await room.ask(room.alex.id, words[1], milk)
         assert sorted(room.facts(room.alex)) == [MILK, NO_HONEY]
-        assert said[-1].endswith(f"Alles klar, geändert: {MILK}.")
+        assert said[-1].endswith(changed(MILK, SWEET))
 
     scene(talk, decisions)
 
@@ -1242,16 +1264,16 @@ def test_only_a_forgotten_fact_keeps_a_similar_one_from_being_replaced(
     assert result.outcome == "stored"
     if removed == "forgotten":
         assert result.say == f"Hab ich mir gemerkt: {MILK}."
-        assert sorted(room.facts(room.alex)) == [MILK, SWEET]
+        assert sorted(room.facts(room.alex)) == sorted([MILK, SWEET])
     elif named and sentences == 1:
         assert result.say == f"Hab ich mir gemerkt: {MILK}."
-        assert sorted(room.facts(room.alex)) == [MILK, SWEET, NO_HONEY]
+        assert sorted(room.facts(room.alex)) == sorted([MILK, SWEET, NO_HONEY])
     else:
-        assert result.say == f"Alles klar, geändert: {MILK}."
-        assert sorted(room.facts(room.alex)) == ([MILK, SWEET] if named else [MILK, NO_HONEY])
+        assert result.say == changed(MILK, NO_HONEY if named else SWEET)
+        assert sorted(room.facts(room.alex)) == sorted([MILK, SWEET] if named else [MILK, NO_HONEY])
 
 
-CINNAMON, NO_CINNAMON = "Trinkt Kaffee mit Zimt", "Trinkt Kaffee ohne Zimt"
+CINNAMON, NO_CINNAMON = "Trinkt Kaffee mit zimt", "Trinkt Kaffee ohne zimt"
 # Three things one decision does: correct the cinnamon, forget the honey, and store the milk.
 THREE_CALLS = {
     "correct": fact(NO_CINNAMON, CINNAMON),
@@ -1302,8 +1324,7 @@ def test_a_fact_the_conversation_forgot_has_no_successor() -> None:
 def test_three_versions_of_a_fact_leave_the_last_unless_one_decision_gives_two(
     decisions: Decisions, order: str, names: str
 ) -> None:
-    """What one decision remembers goes only when the call gives its very text. The first fact leads
-    to it only from another sentence."""
+    """What the same sentence says holds beside the rest of it, also if a call names it as outdated."""
 
     async def talk(room: Room) -> None:
         for text in (SWEET_TEA, SWEET):
@@ -1311,14 +1332,16 @@ def test_three_versions_of_a_fact_leave_the_last_unless_one_decision_gives_two(
         tool, arguments = further(names)
         both = [fact(PLAIN, SWEET), (tool, arguments)]
         if order == "one decision":
-            said = await room.ask(room.alex.id, "Kaffee ohne Zucker, genauer gesagt mit Milch.", both)
+            said = await room.ask(room.alex.id, "Kaffee trinke ich jetzt ohne Zucker, aber mit Milch.", both)
         else:
-            said = await overtaken(room, decisions, both[:1], both[1:])
-        kept, effect = [arguments["text"], SWEET_TEA], "Alles klar, geändert"
-        if order == "one decision" and names != "its successor":
-            kept, effect = [*kept, PLAIN], "Hab ich mir gemerkt"
+            said = await overtaken(room, decisions, both[:1], both[1:], words=WITHOUT_THEN_MILK)
+        text = arguments["text"]
+        kept, say = [text, SWEET_TEA], changed(text, "" if names == "its successor" else PLAIN)
+        if order == "one decision":
+            kept.append(PLAIN)
+            say = beside(text) if names == "its successor" else f"Hab ich mir gemerkt: {text}."
         assert sorted(room.facts(room.alex)) == sorted(kept)
-        assert said and said[-1].endswith(f"{effect}: {arguments['text']}.")
+        assert said and said[-1].endswith(say)
 
     scene(talk, decisions)
 
@@ -1348,13 +1371,18 @@ def test_a_sentence_corrects_what_the_one_before_it_put_in_place_meanwhile(
 
         tool, arguments = further(names)
         said = await overtaken(
-            room, decisions, [fact(PLAIN, SWEET)], [(tool, arguments)], between=someone_else
+            room,
+            decisions,
+            [fact(PLAIN, SWEET)],
+            [(tool, arguments)],
+            words=WITHOUT_THEN_MILK,
+            between=someone_else,
         )
         name, known = decisions.told[-1]
         assert name == "Alex" and SWEET in known and PLAIN not in known, "decided before the first correction"
         if change == "none":
             assert room.facts(room.alex) == [arguments["text"]]
-            assert said == [f"Alles klar, geändert: {arguments['text']}."]
+            assert said == [changed(arguments["text"], PLAIN)]
         else:
             assert store.facts(room.alex.id) == before
             assert not any("geändert:" in text or "gemerkt:" in text for text in said)

@@ -13,6 +13,7 @@ question counts only once it was played to its end, so one that was never heard 
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
@@ -20,6 +21,7 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     from pebbo.store import Memory
     from pebbo.tools.registry import Consent, ToolContext
+    from pebbo.voice.sentences import Sentence
 
 # How long a question waits for its answer.
 OPEN_SECONDS = 10 * 60
@@ -52,10 +54,39 @@ class OpenQuestion:
     direct: bool = True
     # The fact to forget, as it was when Pebbo named it. Then nothing above is about a routine.
     fact: Memory | None = None
+    # The sentence Pebbo asked it for. Several are decided on at once, and each has only its own question.
+    asked_for: Sentence | None = field(default=None, repr=False, compare=False)
 
 
 def question_to_forget(fact: Memory, person_id: int) -> OpenQuestion:
     return OpenQuestion("forget", 0, person_id, "", fact.text, version="", uid="", fact=fact)
+
+
+@dataclass
+class Said:
+    """What was said while Pebbo was still busy with an earlier sentence (decision 176)."""
+
+    # The number of the cut it was, see ``RoutineTalk.cuts``.
+    cut: int
+    # Empty for a mere stop, which gets no turn of its own.
+    text: str
+    # Whether it holds a stop word.
+    stop: bool
+    # Who surely said it, 0 for a guest. ``None`` while nobody knows.
+    speaker: int | None = None
+    # Whether it is a whole turn. Until its turn is handled, the pieces of a sentence stand alone.
+    turn: bool = False
+    # Whether the voice was looked at. If ``speaker`` is ``None`` then, nobody will ever know.
+    placed: bool = False
+    # Words over a private announcement. Nobody knows what the person said and what Pebbo did.
+    unclear: bool = False
+
+
+# How long an effect waits to learn who said something: the pause after which a sentence counts as
+# finished, and the identification of the voice.
+SPEAKER_SECONDS = 5.0
+# How much of it is kept. A decision takes seconds.
+_KEPT = 20
 
 
 @dataclass
@@ -71,6 +102,9 @@ class RoutineTalk:
     refused: str = ""
     # Grows whenever Pebbo is cut off, so a yes still being thought about is no longer taken.
     cuts: int = 0
+    # What was said with these cuts, oldest first, as far as Pebbo understood it.
+    since: list[Said] = field(default_factory=list)
+    _placed: asyncio.Event = field(default_factory=asyncio.Event, repr=False, compare=False)
     # A voice conversation: a question can be answered only after :meth:`heard`.
     aloud: bool = False
     # The question that is still to be spoken.
@@ -102,7 +136,13 @@ class RoutineTalk:
             return None
         return question
 
-    def ask(self, question: OpenQuestion) -> None:
+    def ask(self, question: OpenQuestion, sentence: Sentence | None = None) -> None:
+        """Put this question, for ``sentence``. Nobody hears one for an older sentence than the open
+        question is for, so that one stays."""
+        newest = self.question.asked_for if self.question is not None else None
+        if sentence is not None and newest is not None and newest.began > sentence.began:
+            return
+        question.asked_for = sentence
         self.question, self.last = question, question.uid or self.last
         if self.aloud:
             question.direct, self.unspoken = False, question
@@ -125,10 +165,57 @@ class RoutineTalk:
             if self.unspoken is before:
                 self.unspoken = None
 
-    def cut_off(self) -> None:
-        """Someone spoke, or the conversation ended, before Pebbo had finished thinking and speaking."""
+    def cut_off(
+        self,
+        text: str = "",
+        *,
+        stop: bool = False,
+        turn: bool = False,
+        unclear: bool = False,
+        answered: bool = False,
+    ) -> Said | None:
+        """Someone spoke, or the conversation ended, before Pebbo had finished thinking and speaking.
+
+        ``text`` is what they said, if it is known, ``stop`` whether it holds a stop word and ``turn``
+        whether it is all of their turn. It then takes the place of its pieces. ``unclear`` words are
+        noted without their text. If the last turn is ``answered``, only an older request is still open,
+        and what Pebbo asked since can be answered. Returns the entry, so that who said it can be
+        filled in.
+        """
         self.cuts += 1
-        self.unheard()
+        if not answered:
+            self.unheard()
+        if turn:
+            stop = stop or any(said.stop for said in self.since if said.text and not said.turn)
+            self.since = [said for said in self.since if said.turn or not said.text]
+        if not text and not stop and not unclear:
+            return None
+        said = Said(self.cuts, text, stop, turn=turn, unclear=unclear)
+        self.since = [*self.since, said][-_KEPT:]
+        return said
+
+    def said_by(self, said: Said, speaker: int | None) -> None:
+        """The voice of a turn was looked at. ``None`` if it is nobody's for sure."""
+        said.speaker, said.placed = speaker, True
+        self._placed.set()
+
+    async def speakers_known(self, after: int, waited: float = 0.0) -> float:
+        """Wait until it is known who said what came after this cut, but only for a moment. Returns how
+        long that took in all, with what the same decision has ``waited`` before.
+
+        A transcript is there before the voice is looked at. After the end nobody does that any more.
+        """
+        began = time.monotonic()
+        try:
+            while not self.ended and any(
+                said.text and not said.placed and said.cut > after for said in self.since
+            ):
+                self._placed.clear()
+                left = SPEAKER_SECONDS - waited - (time.monotonic() - began)
+                await asyncio.wait_for(self._placed.wait(), max(0.0, left))
+        except TimeoutError:
+            pass
+        return waited + time.monotonic() - began
 
     def spoke_of_something_else(self, *, asked: bool) -> None:
         """Pebbo says something else, which a bare yes may now be about.
@@ -141,9 +228,14 @@ class RoutineTalk:
         if asked:
             self.unspoken = None
 
-    def unheard(self) -> None:
-        """What Pebbo was about to say was never spoken. A bare yes does not answer its question."""
+    def unheard(self, sentence: Sentence | None = None) -> None:
+        """What Pebbo was about to say was never spoken. A bare yes does not answer its question.
+
+        With ``sentence`` that was only what it had to say about this one.
+        """
         if self.question is not None:
+            if sentence is not None and self.question.asked_for is not sentence:
+                return
             self.question.direct = False
         self.unspoken = None
 
@@ -151,6 +243,7 @@ class RoutineTalk:
         """The conversation is over, and with it everything Pebbo asked in it."""
         self.cut_off()
         self.question, self.ended = None, True
+        self._placed.set()
 
     def unsure_block(self) -> str:
         """What the action agent learns in a turn that is nobody's for sure: that a question
@@ -204,30 +297,38 @@ def talk_of(context: ToolContext) -> RoutineTalk:
     return context.talk if isinstance(context.talk, RoutineTalk) else RoutineTalk()
 
 
-async def agreed(context: ToolContext, action: str) -> Consent | Literal["unsure", "cut off", "not heard"]:
+async def agreed(
+    context: ToolContext, action: str, *, others_may_speak: bool = False
+) -> Consent | Literal["unsure", "cut off", "not heard"]:
     """The second look at the person's sentence. Without one, nothing counts as agreed.
 
     Even a clear yes does not count if nobody knows for sure who said it, or if someone spoke
     again while Pebbo was still thinking. Someone who is speaking right now is heard out first.
     Afterwards ``context.person`` is up to date, because
     their role may have changed since they were asked.
+
+    With ``others_may_speak``, what someone else who is surely recognised says meanwhile leaves the yes
+    alone (:meth:`pebbo.tools.registry.ToolContext.spoken_into`).
     """
     if context.consent is None or context.person is None:
         return "unclear"
     talk, person_id = talk_of(context), context.person.id
     cuts = talk.cuts
     consent = await context.consent(action)
-    if talk.cuts != cuts or not context.stands():
+    if not context.stands() or (talk.cuts != cuts and not others_may_speak):
         return "cut off"
-    if consent != "given":
+    if consent != "given" and not others_may_speak:
         return consent
-    halted = await context.halted()
+    halted = await (context.spoken_into() if others_may_speak else context.halted())
     if halted is not None:
         return "not heard" if halted.say else "cut off"
+    if consent != "given":
+        return consent
     person = context.store.person(person_id)
     if person is None:
         return "cut off"
-    if context.state is None or not context.state.surely(person_id):
+    turn = context.turn if others_may_speak else None
+    if context.state is None or not context.state.surely(person_id, turn):
         return "unsure"
     context.person = person
     return "given"
