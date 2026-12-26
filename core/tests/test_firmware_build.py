@@ -103,12 +103,12 @@ def test_every_source_is_pinned(builder: ModuleType) -> None:
 
 
 def test_the_build_uses_only_the_public_registry(
-    builder: ModuleType, monkeypatch: pytest.MonkeyPatch
+    builder: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("IDF_COMPONENT_REGISTRY_URL", "https://registry.example.com/")
     monkeypatch.setenv("IDF_COMPONENT_API_TOKEN", "synthetic")
     monkeypatch.setenv("MSYSTEM", "MINGW64")
-    env = builder.build_environment(Path("work"))
+    env = builder.build_environment(tmp_path, tmp_path / "storage")
     assert env["IDF_COMPONENT_REGISTRY_URL"] == "https://components.espressif.com/"
     assert "IDF_COMPONENT_API_TOKEN" not in env
     assert "MSYSTEM" not in env
@@ -128,6 +128,7 @@ def test_a_failed_build_leaves_no_image_that_looks_new(
         raise SystemExit("synthetic")
 
     monkeypatch.setattr(builder, "HERE", tmp_path)
+    monkeypatch.setattr(builder, "check_sources", lambda _folder: None)
     monkeypatch.setattr(builder, "check_idf", fail)
     monkeypatch.setattr(sys, "argv", ["build_firmware.py", "--core", "192.168.1.50"])
     with pytest.raises(SystemExit, match="synthetic"):
@@ -154,11 +155,30 @@ def test_the_patch_leaves_no_way_to_choose_another_core() -> None:
     files = {part.split(" b/", 1)[0]: part for part in patch.split("diff --git a/")[1:]}
     ota = files["main/ota.cc"]
     assert '-    std::string url = settings.GetString("ota_url");' in ota
-    assert re.findall(r"^\+    (?!//)(.*)$", ota, re.MULTILINE) == ["return CONFIG_OTA_URL;"]
+    # Every line it adds: the address, and asking for the result of pairing without a challenge.
+    assert re.findall(r"^\+    (?!//)(.*)$", ota, re.MULTILINE) == [
+        "return CONFIG_OTA_URL;",
+        "if (!has_activation_code_ && !has_activation_challenge_) {",
+    ]
     assert "+    config.show_ota_config = false;" in files["main/boards/common/wifi_board.cc"]
+    # The core hears "Hey Pebbo": the body has no wake word of its own.
+    settings = (FIRMWARE / "xiaozhi" / "sdkconfig.pebbo").read_text(encoding="utf-8")
+    assert "CONFIG_WAKE_WORD_DISABLED=y" in settings.splitlines()
+    # What the board erases at start is written to the flash, not only forgotten until a restart.
+    assert files["main/settings.cc"].count("+        dirty_ = true;") == 2
     socket = files["main/protocols/websocket_protocol.cc"]
     assert '-    std::string url = settings.GetString("url");' in socket
     assert "+    std::string url = CONFIG_OTA_URL;" in socket
+
+
+def test_only_a_refused_conversation_counts_as_a_refusal(
+    body: Callable[..., Callable[..., list[str]]],
+) -> None:
+    """The body asks to be paired again after some of these, so nothing else may count."""
+    run = body(f"http://{CORE}/xiaozhi/ota/")
+    asked = ["GET 101", "GET 403", "GET 500", "GET 503", "GET 404", "GET nothing", "POST 403", "GET 401"]
+    answers = [line for line in run(*(f"ask {each}" for each in asked)) if line != OPENS]
+    assert answers == [f"refusals {count}" for count in (0, 1, 1, 1, 1, 1, 1, 2)]
 
 
 def test_a_setting_without_effect_stops_the_build(builder: ModuleType) -> None:

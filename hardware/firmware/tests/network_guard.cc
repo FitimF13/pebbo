@@ -1,5 +1,6 @@
 // Runs Pebbo's network guard (core_only_network.cc) without a body. Reads one command per line
 // and answers each with one line. core/tests/test_firmware_build.py builds and drives it.
+#include "core_address.h"
 #include "core_only_network.h"
 
 #include <sstream>
@@ -29,6 +30,20 @@ int main() {
             ok = network.CreateWebSocket(1)->Connect(a.c_str()).has_value();
         } else if (command == "tcp") {
             ok = network.CreateTcp(0)->Connect(a, std::stoi(b)).has_value();
+        } else if (command == "ask") {
+            // "ask GET 403": a request over a connection to the core, and its answer in pieces.
+            auto tcp = network.CreateTcp(1);
+            std::string received;
+            tcp->OnStream([&received](const std::string& data) { received += data; });
+            auto core = *ParseCoreAddress(CoreOnlyNetwork::CoreUrl());
+            tcp->Connect(core.host, core.port);
+            std::string text = b == "nothing" ? "" : "HTTP/1.1 " + b + " Synthetic\r\n\r\nHTTP/1.1 403";
+            for (size_t i = 0; i < text.size(); i += 5) {
+                answer.push_back(text.substr(i, 5));
+            }
+            tcp->Send(a + " /xiaozhi/v1/ HTTP/1.1\r\n\r\n");
+            std::cout << (received == text ? "refusals " : "changed ") << CoreOnlyNetwork::Refusals() << "\n";
+            continue;
         } else if (command == "tls") {
             ok = network.CreateSsl(0)->Connect(a, std::stoi(b)).has_value();
         } else if (command == "udp") {

@@ -46,7 +46,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 ### Body
 
-- A Pebbo body built from an ESP32-S3-BOX-3 with open xiaozhi-esp32 firmware and Pebbo's board code, a printable case with glowing wings, and a shopping list. The firmware is built from pinned sources and connects only to the core that was named when it was built. It has not been tested on a real body yet. See [hardware](../hardware/README.md) and [Pebbo bodies](devices.md).
+- A Pebbo body built from an ESP32-S3-BOX-3 with open xiaozhi-esp32 firmware and Pebbo's board code, a printable case with glowing wings, and a shopping list. The firmware is built from pinned sources, which are fetched and checked in a step of their own before anything of them runs, and connects only to the core that was named when it was built. Its own code is tested against the core in a simulator, but it has not run on a real body yet. The body shows a pause in red and in words, dims at night, laughs when it is tapped and shows a new code when it was removed. See [hardware](../hardware/README.md) and [Pebbo bodies](devices.md).
 - Removing a body in the control centre stops its conversation at once, also in the middle of a sentence, and nothing that was asked for through it is started any more. A body that connects again replaces its earlier connection, and the core limits what bodies can send and how many talk at the same time. See [connections](devices.md#connections).
 
 ### Phone
@@ -88,7 +88,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 ### Known limits
 
-- The body firmware and case are not yet verified on a printed and assembled unit. The supplied STL files should not be printed yet: the [print list](../hardware/print-list.md) names the errors found in them.
+- The body firmware and case are not yet verified on a printed and assembled unit. The script that fetches the firmware's sources has not been run against the real servers yet, only against a stand-in. The supplied STL files should not be printed yet: the [print list](../hardware/print-list.md) names the errors found in them.
 - The PC app was tested in jsdom and in a browser with a synthetic core and microphone, not yet with a real screen reader. A screen reader on loudspeakers can wake Pebbo and be taken for a person in an open conversation, so use headphones.
 - The token of a Pebbo body is stored in the database as it was issued, not encrypted or hashed. Protecting it is part of the privacy review in [issue 41](https://github.com/FitimF13/pebbo/issues/41).
 - The key for the stored credentials is protected by the access rights of its file only. `pebbo secrets migrate` cannot remove earlier values from backups made before it, or from places of the disk the database once used, and it does not look for remains of credentials that were all removed before it ran, see [stored credentials](running.md#after-updating-from-an-earlier-version).

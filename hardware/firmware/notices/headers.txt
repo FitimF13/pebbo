@@ -88,7 +88,7 @@ compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rt
 compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/messages_members.h	GPL-3.0-or-later WITH GCC-exception-3.1	21
 compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/os_defines.h	GPL-3.0-or-later WITH GCC-exception-3.1	64
 compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/time_members.h	GPL-3.0-or-later WITH GCC-exception-3.1	21
-compiler/xtensa-esp-elf/include/c++/15.2.0/algorithm	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	22
+compiler/xtensa-esp-elf/include/c++/15.2.0/algorithm	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	23
 compiler/xtensa-esp-elf/include/c++/15.2.0/array	GPL-3.0-or-later WITH GCC-exception-3.1	48
 compiler/xtensa-esp-elf/include/c++/15.2.0/atomic	GPL-3.0-or-later WITH GCC-exception-3.1	30
 compiler/xtensa-esp-elf/include/c++/15.2.0/backward/auto_ptr.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
@@ -161,7 +161,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/predefined_ops.h	GPL-3.0-or-late
 compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ptr_traits.h	GPL-3.0-or-later WITH GCC-exception-3.1	61
 compiler/xtensa-esp-elf/include/c++/15.2.0/bits/quoted_string.h	GPL-3.0-or-later WITH GCC-exception-3.1	21
 compiler/xtensa-esp-elf/include/c++/15.2.0/bits/range_access.h	GPL-3.0-or-later WITH GCC-exception-3.1	59
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_algo.h	GPL-3.0-or-later WITH GCC-exception-3.1	22
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_algo.h	GPL-3.0-or-later WITH GCC-exception-3.1	23
 compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_algobase.h	GPL-3.0-or-later WITH GCC-exception-3.1	58
 compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_base.h	GPL-3.0-or-later WITH GCC-exception-3.1	61
 compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_cmp.h	GPL-3.0-or-later WITH GCC-exception-3.1	61
@@ -268,7 +268,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/numbers	GPL-3.0-or-later WITH GCC-exc
 compiler/xtensa-esp-elf/include/c++/15.2.0/optional	GPL-3.0-or-later WITH GCC-exception-3.1	38
 compiler/xtensa-esp-elf/include/c++/15.2.0/ostream	GPL-3.0-or-later WITH GCC-exception-3.1	21
 compiler/xtensa-esp-elf/include/c++/15.2.0/pstl/execution_defs.h	Apache-2.0 WITH LLVM-exception	45
-compiler/xtensa-esp-elf/include/c++/15.2.0/pstl/glue_algorithm_defs.h	Apache-2.0 WITH LLVM-exception	22
+compiler/xtensa-esp-elf/include/c++/15.2.0/pstl/glue_algorithm_defs.h	Apache-2.0 WITH LLVM-exception	23
 compiler/xtensa-esp-elf/include/c++/15.2.0/pstl/glue_memory_defs.h	Apache-2.0 WITH LLVM-exception	39
 compiler/xtensa-esp-elf/include/c++/15.2.0/pstl/pstl_config.h	Apache-2.0 WITH LLVM-exception	64
 compiler/xtensa-esp-elf/include/c++/15.2.0/ratio	GPL-3.0-or-later WITH GCC-exception-3.1	31
@@ -1373,7 +1373,7 @@ xiaozhi-esp32/build/bootloader/config/sdkconfig.h	generated	33
 xiaozhi-esp32/build/config/sdkconfig.h	generated	697
 xiaozhi-esp32/main/application.h	-	10
 xiaozhi-esp32/main/assets.h	-	21
-xiaozhi-esp32/main/assets/lang_config.h	-	8
+xiaozhi-esp32/main/assets/lang_config.h	-	9
 xiaozhi-esp32/main/audio/audio_codec.h	-	16
 xiaozhi-esp32/main/audio/audio_debugger.h	-	15
 xiaozhi-esp32/main/audio/audio_engine.h	-	14
