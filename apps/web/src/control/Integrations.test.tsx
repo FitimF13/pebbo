@@ -46,17 +46,17 @@ test('a connected server shows its tool name warning alongside usable tools', as
   expect(screen.getByText(/2 tools/)).toBeDefined();
 });
 
-test('an address with a hidden part is used as the core shows it and says what to do', async () => {
-  const message = 'Gesperrt: Die Adresse enthält hinter ? oder # einen Teil, der ein Schlüssel sein kann. Pebbo sendet ihn nicht und zeigt ihn nicht an. Trage die https://-Adresse ohne diesen Teil ein und einen neuen Schlüssel als Zugangstoken. Lösche danach den alten auf dem Server.';
-  const entry: Integration = { ...broken, url: 'https://203.0.113.9/mcp?…', public_host: null, status: { ...broken.status, message } };
+test.each(['https://203.0.113.9/mcp?…', 'https://…@203.0.113.9/mcp'])('an address with a hidden part is used as the core shows it and says what to do: %s', async (shown) => {
+  const message = 'Gesperrt: Die Adresse enthält vor dem @ oder hinter ? oder # einen Teil, der ein Schlüssel sein kann. Pebbo sendet ihn nicht und zeigt ihn nicht an. Trage die https://-Adresse ohne diesen Teil ein und einen neuen Schlüssel als Zugangstoken. Lösche danach den alten auf dem Server.';
+  const entry: Integration = { ...broken, url: shown, public_host: null, status: { ...broken.status, message } };
   const core = mockCore({ '/integrations': [entry], 'PATCH /integrations/2': entry });
   renderPanel(<Integrations />, 'en');
-  expect(await screen.findByText(/^Blocked: the address has a part after \? or # that can be a key/)).toBeDefined();
-  expect(screen.getByText('https://203.0.113.9/mcp?… · No token')).toBeDefined();
+  expect(await screen.findByText(/^Blocked: the address has a part before the @ or after \? or # that can be a key/)).toBeDefined();
+  expect(screen.getByText(`${shown} · No token`)).toBeDefined();
   fireEvent.click(button('Change address: Werkstatt'));
   fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: 'https://203.0.113.9/mcp' } });
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { shown: 'https://203.0.113.9/mcp?…', url: 'https://203.0.113.9/mcp' });
+  await core.received('PATCH', '/integrations/2', { shown, url: 'https://203.0.113.9/mcp' });
 });
 
 test('shows status, permission and allowed public hosts, never a token', async () => {

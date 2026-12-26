@@ -193,12 +193,12 @@ const KNOWN = new Map<string, Translation>([
     'Blocked: Pebbo sends no credentials over http://. Set up HTTPS on the server and enter its https:// address with a new access token. Then delete the old one on the server.',
   ),
   same(
-    'Gesperrt: Die Adresse enthält hinter ? oder # einen Teil, der ein Schlüssel sein kann. Pebbo sendet ihn nicht und zeigt ihn nicht an. Trage die https://-Adresse ohne diesen Teil ein und einen neuen Schlüssel als Zugangstoken. Lösche danach den alten auf dem Server.',
-    'Blocked: the address has a part after ? or # that can be a key. Pebbo does not send it and does not show it. Enter the https:// address without that part and a new key as the access token. Then delete the old one on the server.',
+    'Gesperrt: Die Adresse enthält vor dem @ oder hinter ? oder # einen Teil, der ein Schlüssel sein kann. Pebbo sendet ihn nicht und zeigt ihn nicht an. Trage die https://-Adresse ohne diesen Teil ein und einen neuen Schlüssel als Zugangstoken. Lösche danach den alten auf dem Server.',
+    'Blocked: the address has a part before the @ or after ? or # that can be a key. Pebbo does not send it and does not show it. Enter the https:// address without that part and a new key as the access token. Then delete the old one on the server.',
   ),
   same(
-    'In einer Adresse steht hinter ? oder # oft ein Schlüssel, darum wurde nichts gespeichert. Lass diesen Teil weg und trage einen Schlüssel als Zugangstoken ein.',
-    'In an address there is often a key after ? or #, so nothing was stored. Leave that part out and enter a key as the access token.',
+    'In einer Adresse steht vor dem @ und hinter ? oder # oft ein Schlüssel, darum wurde nichts gespeichert. Lass diesen Teil weg und trage einen Schlüssel als Zugangstoken ein.',
+    'In an address there is often a key before the @ and after ? or #, so nothing was stored. Leave that part out and enter a key as the access token.',
   ),
   same(
     'Gesperrt: Eine öffentliche Adresse erreicht Pebbo nur über https://.',

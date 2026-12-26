@@ -54,8 +54,8 @@ CLEARTEXT_NOT_STORED = (
     "HTTPS ein und verwende seine https://-Adresse mit einem neuen Zugangstoken."
 )
 PART_NOT_STORED = (
-    "In einer Adresse steht hinter ? oder # oft ein Schlüssel, darum wurde nichts gespeichert. Lass diesen "
-    "Teil weg und trage einen Schlüssel als Zugangstoken ein."
+    "In einer Adresse steht vor dem @ und hinter ? oder # oft ein Schlüssel, darum wurde nichts gespeichert. "
+    "Lass diesen Teil weg und trage einen Schlüssel als Zugangstoken ein."
 )
 TOKEN_NOT_NEW = (
     "Das ist der bisherige Zugangstoken. Erstelle auf dem Server einen neuen für die https://-Adresse "  # noqa: S105

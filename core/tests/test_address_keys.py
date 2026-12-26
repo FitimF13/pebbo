@@ -1,4 +1,4 @@
-"""An address with a part after ``?`` or ``#`` can hold a key: it gets no request, and nobody sees it."""
+"""A part before the ``@`` or after ``?`` or ``#`` can be a key: no request, and nobody sees it."""
 
 from __future__ import annotations
 
@@ -40,6 +40,19 @@ KEY = "synthetic-key-77"
 ROUTE = "/api/control/integrations"
 # The name of a key is up to the server, so none of these can be told from a harmless setting.
 PARTS = [f"?token={KEY}", f"?api_key={KEY}", f"?view={KEY}", f"?{KEY}", f"#{KEY}", f"?set=1#{KEY}"]
+# A user name or a password, also one with a character that cuts the address short.
+LOGINS = [f"{KEY}@", f"alex:{KEY}@", f":{KEY}@", f"alex:x@{KEY}@"]
+LOGINS += [f"alex:{KEY}{cut}x@" for cut in "/?#"] + [f"alex:1{cut}{KEY}@" for cut in "?#"]
+ONE_OF_EACH = [f"?token={KEY}", f"alex:{KEY}@"]
+
+
+def holding(url: str, part: str) -> str:
+    """An address with a part that can be a key, at the place where such a part stands."""
+    return url.replace("://", f"://{part}", 1) if part.endswith("@") else url + part
+
+
+def as_shown(url: str, part: str) -> str:
+    return holding(url, "…@" if part.endswith("@") else f"{part[0]}…")
 
 
 class Server:
@@ -95,14 +108,14 @@ def serving(server: Any, scheme: str) -> Iterator[str]:
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
-@pytest.mark.parametrize("part", PARTS)
+@pytest.mark.parametrize("part", PARTS + LOGINS)
 def test_an_earlier_entry_gets_no_request(
     server: Server, lines: list[str], monkeypatch: pytest.MonkeyPatch, scheme: str, part: str
 ) -> None:
     """Not at the start, after a restart, by hand, from doctor or after another change to it."""
     looked_up: list[Any] = []
     with serving(server, scheme) as url:
-        store, client = stored(url + part)
+        store, client = stored(holding(url, part))
         [before] = store.mcp_servers()
         monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **_: looked_up.append(args))
         said = []
@@ -111,7 +124,7 @@ def test_an_earlier_entry_gets_no_request(
                 [entry] = wait_for_status(started)
             said.append(json.dumps(entry, ensure_ascii=False))
             assert (entry["status"]["state"], entry["status"]["message"]) == ("error", PART_BLOCKED)
-            assert entry["url"] == f"{url}{part[0]}…" and entry["public_host"] is None
+            assert entry["url"] == as_shown(url, part) and entry["public_host"] is None
         said.append(client.post(f"{ROUTE}/1/refresh").text)
         item = asyncio.run(doctor._server(before))
         assert item.status == "error" and "is blocked" in item.message and "access token" in item.fix
@@ -125,9 +138,10 @@ def test_an_earlier_entry_gets_no_request(
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
+@pytest.mark.parametrize("part", ONE_OF_EACH)
 @pytest.mark.parametrize("way", [read_the_devices, answer_someone, command, approve, run_the_routine])
 def test_nothing_that_uses_its_tools_reaches_it(
-    house: Household, way: Callable[[Household], None], scheme: str
+    house: Household, way: Callable[[Household], None], part: str, scheme: str
 ) -> None:
     """Its tools are even listed, so each way is tried as far as it goes."""
     if way is approve:
@@ -136,17 +150,18 @@ def test_nothing_that_uses_its_tools_reaches_it(
         approved_routine(house)
     there = Watched(fake_home_assistant().streamable_http_app(stateless_http=True, json_response=True))
     with serving(there, scheme) as url:
-        as_earlier(house.store, house.server.id, f"{url}?token={KEY}")
+        as_earlier(house.store, house.server.id, holding(url, part))
         way(house)
-    assert there.requests == 0 and house.stored().url.endswith(KEY)
+    assert there.requests == 0 and house.stored().url == holding(url, part)
 
 
 def test_the_rule_is_the_same_for_every_scheme_and_name() -> None:
-    for part in PARTS:
-        assert all(
-            keeps_back(f"{scheme}://home.example.net/mcp{part}", False) for scheme in ("http", "https")
-        )
-    for plain in ("", "?", "#", "?#"):
+    for part in PARTS + LOGINS:
+        for scheme in ("http", "https"):
+            assert keeps_back(holding(f"{scheme}://home.example.net/mcp", part), False)
+            assert KEY not in mcp.shown_address(holding(f"{scheme}://home.example.net/mcp", part))
+    # The path is the owner's own: nothing tells a key in it from a name.
+    for plain in ("", "?", "#", "?#", "/@scope/server", "/alex@home", f"/{KEY}"):
         assert not keeps_back(f"https://home.example.net/mcp{plain}", True)
 
 
@@ -159,12 +174,12 @@ def test_a_token_in_its_field_keeps_its_own_message(server: Server) -> None:
         assert (shown["status"]["state"], shown["url"]) == ("connected", f"{url}?")
 
 
-@pytest.mark.parametrize("part", ["?token=x", "#x"])
+@pytest.mark.parametrize("part", ["?token=x", "#x", "x@", "alex:x@"])
 def test_an_earlier_refusal_or_outage_brings_no_attempt(server: Server, part: str) -> None:
     """The status is the one from before the update, the entry the one that was refused then."""
     clock, store = Clock(), Store(":memory:")
     with serving(server, "https") as url:
-        entry = store.add_mcp_server("Werkstatt", url + part, "")
+        entry = store.add_mcp_server("Werkstatt", holding(url, part), "")
         tools = McpTools(store, ToolRegistry(), sleep=clock.sleep)
 
         async def scene() -> None:
@@ -181,11 +196,12 @@ def test_an_earlier_refusal_or_outage_brings_no_attempt(server: Server, part: st
     assert server.requests == []
 
 
-def test_correcting_the_address_takes_nothing_along(server: Server) -> None:
+@pytest.mark.parametrize("part", ONE_OF_EACH)
+def test_correcting_the_address_takes_nothing_along(part: str) -> None:
     """No token, no key, no word for the home, and no path that counts as the same server."""
     every, assist = "https://127.0.0.1:9/api/mcp", "https://127.0.0.1:9/api/mcp/assist"
-    assert corrected(every, assist) and not corrected(f"{every}?token={KEY}", assist)
-    store, client = stored(f"{every}?token={KEY}", "synthetic-token")
+    assert corrected(every, assist) and not corrected(holding(every, part), assist)
+    store, client = stored(holding(every, part), "synthetic-token")
     set_home(store, store.mcp_servers()[0], True)
     shown = client.get(ROUTE).json()[0]["url"]
 
@@ -195,7 +211,7 @@ def test_correcting_the_address_takes_nothing_along(server: Server) -> None:
     assert (move().status_code, move().json()["detail"]) == (400, TOKEN_STAYS)
     for old in ("synthetic-token", KEY):
         assert (move(token=old).status_code, move(token=old).json()["detail"]) == (400, TOKEN_NOT_NEW)
-    assert store.mcp_servers()[0].url.endswith(KEY)
+    assert store.mcp_servers()[0].url == holding(every, part)
 
     moved = move(token="synthetic-new")  # noqa: S106
     assert moved.status_code == 200 and not moved.json()["home_assistant"]
@@ -203,22 +219,23 @@ def test_correcting_the_address_takes_nothing_along(server: Server) -> None:
     assert (entry.url, entry.token) == (assist, "synthetic-new")
 
 
-def test_a_corrected_entry_without_a_token_has_none(server: Server) -> None:
+@pytest.mark.parametrize("part", ONE_OF_EACH)
+def test_a_corrected_entry_without_a_token_has_none(server: Server, part: str) -> None:
     with serving(server, "https") as url:
-        store, client = stored(f"{url}?token={KEY}")
-        moved = client.patch(f"{ROUTE}/1", json={"shown": f"{url}?…", "url": url}).json()
+        store, client = stored(holding(url, part))
+        moved = client.patch(f"{ROUTE}/1", json={"shown": as_shown(url, part), "url": url}).json()
     assert moved["status"]["state"] == "connected" and not moved["has_token"]
     assert store.mcp_servers()[0].token == "" and {query for _path, query in server.requests} == {""}
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
-@pytest.mark.parametrize("part", PARTS)
+@pytest.mark.parametrize("part", PARTS + LOGINS)
 def test_no_new_address_of_this_kind_is_stored(server: Server, scheme: str, part: str) -> None:
     address = f"{scheme}://127.0.0.1:9/mcp"
     store, client = stored(address)
     for body in ({}, {"token": "synthetic-token"}, {"allow_public": True}, {"home_assistant": True}):
-        added = client.post(ROUTE, json={"name": "Neu", "url": address + part, **body})
-        changed = client.patch(f"{ROUTE}/1", json={"shown": address, "url": address + part, **body})
+        added = client.post(ROUTE, json={"name": "Neu", "url": holding(address, part), **body})
+        changed = client.patch(f"{ROUTE}/1", json={"shown": address, "url": holding(address, part), **body})
         for answer in (added, changed):
             assert (answer.status_code, answer.json()["detail"]) == (400, PART_NOT_STORED)
             assert KEY not in answer.text
@@ -226,11 +243,12 @@ def test_no_new_address_of_this_kind_is_stored(server: Server, scheme: str, part
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
-def test_an_earlier_entry_can_be_changed_without_its_hidden_part(scheme: str) -> None:
+@pytest.mark.parametrize("part", ONE_OF_EACH)
+def test_an_earlier_entry_can_be_changed_without_its_hidden_part(part: str, scheme: str) -> None:
     address = f"{scheme}://127.0.0.1:9/mcp"
-    store, client = stored(f"{address}?token={KEY}", "synthetic-token")
+    store, client = stored(holding(address, part), "synthetic-token")
     [shown] = [entry["url"] for entry in client.get(ROUTE).json()]
-    assert shown == f"{address}?…"
+    assert shown == as_shown(address, part)
 
     def change(**body: Any) -> McpServer:
         answer = client.patch(f"{ROUTE}/1", json={"shown": shown, **body})
@@ -245,20 +263,21 @@ def test_an_earlier_entry_can_be_changed_without_its_hidden_part(scheme: str) ->
     assert change(token="").token == ""
     again = client.patch(f"{ROUTE}/1", json={"shown": shown, "token": "synthetic-new"})
     assert (again.status_code, again.json()["detail"]) == (400, PART_NOT_STORED)
-    assert store.mcp_servers()[0].url == f"{address}?token={KEY}"
+    assert store.mcp_servers()[0].url == holding(address, part)
 
-    for seen in (None, address, f"{address}?token=other"):
+    for seen in (None, address, f"{address}?token=other", holding(address, "alex:other@")):
         answer = client.patch(f"{ROUTE}/1", json={"shown": seen, "name": "Neu"})
         assert (answer.status_code, answer.json()["detail"]) == (409, MOVED)
         assert client.request("DELETE", f"{ROUTE}/1", json={"shown": seen}).status_code == 409
 
     assert change(url="https://127.0.0.1:9/mcp", token="synthetic-new").url == "https://127.0.0.1:9/mcp"  # noqa: S106
-    store.update_mcp_server(1, shown="https://127.0.0.1:9/mcp", url=f"{address}?token={KEY}")
+    store.update_mcp_server(1, shown="https://127.0.0.1:9/mcp", url=holding(address, part))
     assert client.request("DELETE", f"{ROUTE}/1", json={"shown": shown}).status_code == 204
     assert store.mcp_servers() == []
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
+@pytest.mark.parametrize("part", ONE_OF_EACH)
 def test_reports_and_a_restore_do_not_repeat_it(
     server: Server,
     database: Path,
@@ -267,11 +286,12 @@ def test_reports_and_a_restore_do_not_repeat_it(
     into: Path,
     cli: Any,
     capsys: Any,
+    part: str,
     scheme: str,
 ) -> None:
     said: list[str] = []
     with serving(server, scheme) as url:
-        address = f"{url}?token={KEY}"
+        address = holding(url, part)
         with closing(Store(database)) as store:
             store.add_person("Sam", "owner")
             store.add_mcp_server("Home Assistant", address, "")
@@ -289,7 +309,7 @@ def test_reports_and_a_restore_do_not_repeat_it(
         _code, review = cli("review", "--data-dir", into)
         said.append(json.dumps(review))
         [message] = [item["message"] for item in review["items"] if item["id"] == "integration-1"]
-        assert "does not connect to it: its address has a part after ? or #" in message
+        assert "does not connect to it: its address has a part before the @ or after ? or #" in message
         said.append(json.dumps(release(cli, into)))
         for _start in range(2):
             with (

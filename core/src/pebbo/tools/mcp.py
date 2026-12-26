@@ -19,11 +19,11 @@ Rules:
 - A server that is down or misbehaves never breaks the conversation: listing and calling
   report a status or a short German sentence instead of raising.
 - Credentials never leave over plain HTTP, whatever asks for it and wherever the server is
-  (:func:`keeps_back`), and a request with credentials follows no redirect. What follows a ``?``
-  or ``#`` in an address can be a key (:func:`hidden_part`): Pebbo connects to no such address and
-  never shows that part. A public address is reached over HTTPS only. Over HTTPS every connection
-  checks chain, validity and name with the certificates this computer already has
-  (:func:`local_anchors`).
+  (:func:`keeps_back`), and a request with credentials follows no redirect. What stands before
+  the ``@`` or after a ``?`` or ``#`` in an address can be a key (:func:`hidden_part`): Pebbo
+  connects to no such address and never shows that part. A public address is reached
+  over HTTPS only. Over HTTPS every connection checks chain, validity and name with the
+  certificates this computer already has (:func:`local_anchors`).
 - Tokens and tool arguments are never logged at ``INFO``.
 - In a conversation a tool runs only after the person's sentence was read a second time and
   asks for it (``Tool.consent``), unless the server marks the tool as read-only.
@@ -99,9 +99,9 @@ CLEARTEXT = (
 )
 # For an address with a part that can be a key (:func:`hidden_part`), over HTTPS as well.
 PART_BLOCKED = (
-    "Gesperrt: Die Adresse enthält hinter ? oder # einen Teil, der ein Schlüssel sein kann. Pebbo sendet ihn "
-    "nicht und zeigt ihn nicht an. Trage die https://-Adresse ohne diesen Teil ein und einen neuen Schlüssel "
-    "als Zugangstoken. Lösche danach den alten auf dem Server."
+    "Gesperrt: Die Adresse enthält vor dem @ oder hinter ? oder # einen Teil, der ein Schlüssel sein kann. "
+    "Pebbo sendet ihn nicht und zeigt ihn nicht an. Trage die https://-Adresse ohne diesen Teil ein und "
+    "einen neuen Schlüssel als Zugangstoken. Lösche danach den alten auf dem Server."
 )
 PUBLIC_CLEARTEXT = "Gesperrt: Eine öffentliche Adresse erreicht Pebbo nur über https://."
 BAD_URL = "Die Adresse muss mit http:// oder https:// beginnen."
@@ -294,19 +294,36 @@ def clear_address(url: str) -> bool:
     return rest == "" or (rest[1:].isdigit() and bool(port))
 
 
+def _login(url: str) -> str:
+    """The user name and password in an address, everything before its ``@``, or "".
+
+    An ``@`` in the path is the owner's own, as in ``https://host/@scope/mcp``. A ``/``, ``?`` or ``#``
+    in a password cuts the address short. So everything up to the last ``@`` counts in an address
+    nobody can read, and in one where a ``?`` or ``#`` follows without a path.
+    """
+    address = re.sub(r"^\s*[A-Za-z][A-Za-z0-9+.-]*://", "", url)
+    if not clear_address(url) or re.match(r"[^/?#]*[?#]", address):
+        return address.rpartition("@")[0]
+    return re.split(r"[/?#]", address, maxsplit=1)[0].rpartition("@")[0]
+
+
 def hidden_part(url: str) -> bool:
-    """Whether an address has anything after its first ``?`` or ``#``, which counts as a key.
+    """Whether an address has a user name or password, or anything after its first ``?`` or ``#``.
 
     The only place that decides it. Some servers take their key there. What it is called is up to
     the server, so nothing tells a key from a harmless setting, and every such part is treated as
     one. Read from the text alone, so it also holds for an address nobody can read.
     """
-    return re.search(r"[?#][?#]*[^?#]", url.strip()) is not None
+    return _login(url) != "" or re.search(r"[?#][?#]*[^?#]", url.strip()) is not None
 
 
 def shown_address(url: str) -> str:
     """An address as Pebbo shows it: a part that can be a key (:func:`hidden_part`) is left out."""
-    return re.sub(r"([?#]).*", r"\1…", url, count=1, flags=re.DOTALL) if hidden_part(url) else url
+    if not hidden_part(url):
+        return url
+    login = _login(url)
+    without = url.replace(f"{login}@", "…@", 1) if login else url
+    return re.sub(r"([?#]).*", r"\1…", without, count=1, flags=re.DOTALL)
 
 
 def home_anchor(server: McpServer) -> str:
@@ -540,7 +557,7 @@ def blocked(server: McpServer) -> bool:
 
 def used_before(server: McpServer, token: str) -> bool:
     """Whether a token is one a blocked entry had already, in its field or in its address."""
-    earlier = re.split(r"[?#]", server.url, maxsplit=1)[1:]
+    earlier = [_login(server.url), *re.split(r"[?#]", server.url, maxsplit=1)[1:]]
     known = [text for part in earlier for text in (part, unquote(part))]
     return blocked(server) and (token == server.token or any(token in text for text in known))
 

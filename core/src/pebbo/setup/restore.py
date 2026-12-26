@@ -837,9 +837,9 @@ _BLOCKED = (
 
 
 _BLOCKED_PART = (
-    "Pebbo does not connect to it: its address has a part after ? or # that can be a key. After the release, "
-    "enter its https:// address without that part and a new key as the access token in the control centre, "
-    "and delete the old key on the server."
+    "Pebbo does not connect to it: its address has a part before the @ or after ? or # that can be a key. "
+    "After the release, enter its https:// address without that part and a new key as the access token "
+    "in the control centre, and delete the old key on the server."
 )
 
 

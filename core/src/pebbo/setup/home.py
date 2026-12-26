@@ -198,9 +198,9 @@ MOVED = (
     "address in the control centre and run setup again."
 )
 PART_BLOCKED = (
-    "The stored Home Assistant entry is blocked: its address has a part after ? or # that can be a key. "
-    "Nothing was sent or changed. Give its https:// address without that part and a new access token with "
-    "--home-assistant-token-file, then delete the old key in Home Assistant."
+    "The stored Home Assistant entry is blocked: its address has a part before the @ or after ? or # that "
+    "can be a key. Nothing was sent or changed. Give its https:// address without that part and a new access "
+    "token with --home-assistant-token-file, then delete the old key in Home Assistant."
 )
 NOT_ENCRYPTED = f"Pebbo sends no credentials over http://. Nothing was stored. {USE_HTTPS}"
 

@@ -34,17 +34,18 @@ A server that needs no token can still be added with an `http://` address on the
 
 ### A key belongs in the token field, not in the address
 
-Some servers can take a key as a part of the address, after a `?` or a `#`. An address is not kept like a key: it is shown, copied and written to logs, also by other programs. So:
+Some servers can take a key as a part of the address, after a `?` or a `#`, or a user name and password before an `@`. An address is not kept like a key: it is shown, copied and written to logs, also by other programs. So:
 
-- **New addresses:** Pebbo stores no address with anything after `?` or `#`, neither with `http://` nor with `https://`. What such a part is called is up to the server, so Pebbo cannot tell a key from a harmless setting and makes no exceptions. Enter the address without it and the key as the access token, which Pebbo stores encrypted and sends as `Authorization: Bearer`. A server that takes its key or a setting in the address only cannot be connected.
+- **New addresses:** Pebbo stores no address with a user name or password, or with anything after `?` or `#`, neither with `http://` nor with `https://`. What such a part is called is up to the server, so Pebbo cannot tell a key from a harmless setting and makes no exceptions. Enter the address without it and the key as the access token, which Pebbo stores encrypted and sends as `Authorization: Bearer`. A server that takes its key, its password or a setting in the address only cannot be connected.
 - **An entry from an earlier version** stays stored exactly as it is, but it is blocked like [an entry with `http://` and a token](#an-entry-with-http-from-an-earlier-version), over `https://` as well. Pebbo sends nothing to it and does not look up its name, whether at the start, after a restore, with **Neu verbinden**, for a command, a routine or an approval. It stays so until you correct the address.
-- **What you see:** the control centre and its API show `?…` or `#…` instead of that part, and `pebbo doctor`, `pebbo setup` and the review of a restored backup only say that there is one and what to do. You can still rename such an entry, change who may use it, turn it off and remove it.
+- **What you see:** the control centre and its API show `…@`, `?…` or `#…` instead of that part, and `pebbo doctor`, `pebbo setup` and the review of a restored backup only say that there is one and what to do. You can still rename such an entry, change who may use it, turn it off and remove it.
+- **A key in the path cannot be recognised.** Pebbo cannot tell it from the name of a folder, for example in `https://example.net/mcp/<key>`. It connects to such an address and shows all of it, so whoever sees it can use the key. If a server offers only such an address, create one for Pebbo alone and have it revoked on the server as soon as somebody else may have seen it.
 
 To put it right, create a new key on the server, choose **Adresse ändern** and enter the `https://` address without that part. Enter the new key in the same form if it asks for a token, otherwise with **Token ändern**. Nothing goes along to the corrected address: not the key from the address, not a stored token, not what you allowed for its devices and tools, and no approval. For the home's Home Assistant choose **Als Home Assistant führen** again, and approve each routine that waits, as described for [an entry with `http://`](#an-entry-with-http-from-an-earlier-version). Then delete the old key on the server: the old part is not encrypted in Pebbo's local database, and it can still be found there and in earlier backups after the change.
 
 ### An entry with http:// from an earlier version
 
-An entry with an `http://` address and a token, or a user name or password in the address, stays stored as it is, but it is blocked: Pebbo sends nothing to it, whether at the start, with **Neu verbinden**, for a command, a routine or an approval, or after a restore. The control centre and `pebbo doctor` say so, and a routine that needs it is shown as **Gesperrt**. To use it again:
+An entry with an `http://` address and a token stays stored as it is, but it is blocked: Pebbo sends nothing to it, whether at the start, with **Neu verbinden**, for a command, a routine or an approval, or after a restore. The control centre and `pebbo doctor` say so, and a routine that needs it is shown as **Gesperrt**. To use it again:
 
 1. Set up HTTPS as above and check the address in the browser.
 2. Create a **new** token in Home Assistant (step 3 below).
