@@ -506,10 +506,20 @@ async function prepare(call, run) {
   };
   const walkOneWay = async (state, modifiers) => {
     const seen = new Set();
+    let last;
+    let stays = 0;
     // In a dialog, the way round leads out of the page and in again.
     for (let outside = 0; outside < 2; ) {
       await key('Tab', 9, modifiers);
       const { index, name, problem } = await evaluate(focused);
+      // A field for a time has a stop each for the hour, the minute, the half of the day and the button for its list.
+      if (index !== undefined && index === last) {
+        if (++stays < 4) continue;
+        problems.push(`${run.name}, ${state}: ${name} does not let the Tab key go on`);
+        break;
+      }
+      last = index;
+      stays = 0;
       if (seen.has(index)) break;
       if (index === undefined) {
         outside++;
