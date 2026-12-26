@@ -1035,28 +1035,32 @@ class Store:
         text = " ".join(text.split())
         if not text:
             raise ValueError("A memory needs text.")
-        with self._lock, self._db:
-            # Also keeps another process from writing in between.
-            self._db.execute("BEGIN IMMEDIATE")
-            row = self._db.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
-            now = self._memory(row) if row else None
-            # First, also if the entry went together with its person.
-            asked = seen or now
-            if origin and asked is not None and asked.person_id is not None:
-                self.check_pairing_locked(asked.person_id, origin, pairing)
-            if seen is not None and now != seen:
-                raise MemoryChanged
-            if now is None or now.text == text:
-                return
-            self._db.execute("UPDATE memories SET text = ? WHERE id = ?", (text, memory_id))
-            quotes = self._db.execute(
-                "SELECT id, text FROM memories WHERE person_id = ? AND kind = 'summary' AND source = ?",
-                (now.person_id, QUOTED_SUMMARY),
-            ).fetchall()
-            old = [
-                (WITHDRAWN_SUMMARY, quote["id"]) for quote in quotes if outdated and outdated(quote["text"])
-            ]
-            self._db.executemany("UPDATE memories SET source = ? WHERE id = ?", old)
+        with self._lock:
+            with self._db:
+                # Also keeps another process from writing in between.
+                self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+                now = self._memory(row) if row else None
+                # First, also if the entry went together with its person.
+                asked = seen or now
+                if origin and asked is not None and asked.person_id is not None:
+                    self.check_pairing_locked(asked.person_id, origin, pairing)
+                if seen is not None and now != seen:
+                    raise MemoryChanged
+                if now is None or now.text == text:
+                    return
+                self._db.execute("UPDATE memories SET text = ? WHERE id = ?", (text, memory_id))
+                quotes = self._db.execute(
+                    "SELECT id, text FROM memories WHERE person_id = ? AND kind = 'summary' AND source = ?",
+                    (now.person_id, QUOTED_SUMMARY),
+                ).fetchall()
+                old = [
+                    (WITHDRAWN_SUMMARY, quote["id"])
+                    for quote in quotes
+                    if outdated and outdated(quote["text"])
+                ]
+                self._db.executemany("UPDATE memories SET source = ? WHERE id = ?", old)
+            # Only once it is stored: a conversation must not let go of what still stands.
             number = self._edits[-1].number + 1 if self._edits else 1
             self._edits.append(Edit(number, now.person_id, now.text, text))
 

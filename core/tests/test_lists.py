@@ -377,6 +377,120 @@ def test_the_answer_names_the_only_list_if_the_sentence_may_mean_another(
     assert result.ok and ("«Einkauf»" in result.say) == named, result.say
 
 
+OPEN_TASKS = [
+    ("de", "Aufgabenliste", "Deine Aufgaben: Fenster putzen."),
+    ("de", "Aufgaben", "Deine Aufgaben: Fenster putzen."),
+    ("de", "meine To-do-Liste", "Deine Aufgaben: Fenster putzen."),
+    ("en", "to-do list", "Your tasks: Fenster putzen."),
+    ("en", "my task list", "Your tasks: Fenster putzen."),
+    ("en", "tasks", "Your tasks: Fenster putzen."),
+]
+
+
+@pytest.mark.parametrize("kind", [None, "task", "list"])
+@pytest.mark.parametrize(("language", "name", "reads"), OPEN_TASKS)
+def test_the_task_list_is_the_tasks_without_a_list(
+    store: Store, sara: Person, language: str, name: str, reads: str, kind: str | None
+) -> None:
+    more = {"kind": kind} if kind else {}
+
+    def reading(**arguments: str) -> str:
+        return ask(store, sara, "show_entries", language=language, **arguments).say
+
+    # Without any task it is empty, not unknown.
+    assert reading(list=name, **more) == (
+        "Da steht bei dir nichts Offenes." if language == "de" else "You have nothing open there."
+    )
+    add(store, sara, "Fenster putzen", kind="task")
+    add(store, sara, "Milch", name="Einkauf")
+    assert reading(list=name, **more) == reads
+    # Noting something there makes no second list, whatever kind the model gives, and nothing twice.
+    noted = ask(
+        store, sara, "add_entry", language=language, entries=["Post", "Fenster putzen"], list=name, **more
+    )
+    assert noted.say == (
+        "Notiert bei deinen Aufgaben: Post. Das steht schon bei deinen Aufgaben: Fenster putzen."
+        if language == "de"
+        else "Noted with your tasks: Post. That is already with your tasks: Fenster putzen."
+    )
+    assert [(e.kind, e.list_name) for e in entry_book(store).entries(sara.id)] == [
+        ("task", ""),
+        ("list", "Einkauf"),
+        ("task", ""),
+    ]
+    both = reads.removesuffix(".") + (" und Post." if language == "de" else " and Post.")
+    assert reading(list=name, **more) == reading(kind="task") == both
+    # The list with a name of its own stays apart.
+    assert "Milch" in reading(list="Einkauf") and "Post" not in reading(list="Einkauf")
+
+
+@pytest.mark.parametrize(
+    ("language", "name", "noted", "reads"),
+    [
+        ("de", "Pläne", "Notiert bei deinen Plänen: Ans Meer.", "Deine Pläne: Ans Meer."),
+        ("en", "my plans", "Noted with your plans: Ans Meer.", "Your plans: Ans Meer."),
+    ],
+)
+def test_the_plans_without_a_name(
+    store: Store, sara: Person, language: str, name: str, noted: str, reads: str
+) -> None:
+    add(store, sara, "Zelt kaufen", name="Ferien", kind="list")
+    said = ask(store, sara, "add_entry", language=language, entries=["Ans Meer"], kind="list", list=name)
+    assert said.say == noted
+    assert ask(store, sara, "show_entries", language=language, list=name).say == reads
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+@pytest.mark.parametrize("old", ["Aufgabenliste", "To-do"])
+def test_an_older_list_called_like_the_tasks_is_not_lost(
+    store: Store, sara: Person, language: str, old: str
+) -> None:
+    """Pebbo made such lists before. They are read, ticked off and not doubled with the tasks."""
+    add(store, sara, "Fenster putzen", kind="task")
+    add(store, sara, "Keller", name="Vorher")
+    db, lock = store.extension("")
+    with lock, db:
+        db.execute("UPDATE list_entries SET list_name = ? WHERE list_name = 'Vorher'", (old,))
+    for arguments in ({"list": "Aufgaben"}, {"list": "to-do list"}, {"kind": "task"}, {"list": old}, {}):
+        said = ask(store, sara, "show_entries", language=language, **arguments).say
+        assert "Fenster putzen" in said and "Keller" in said, (arguments, said)
+    assert ask(store, sara, "add_entry", entries=["Keller"], kind="task", list="Aufgaben").outcome == "known"
+    sentence = "Keller auf der Aufgabenliste" if language == "de" else "Keller on my to-do list"
+    done = ask(store, sara, "finish_entry", sentence, language=language, what="Keller", list="Aufgaben")
+    assert done.ok, done.say
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+def test_one_list_for_every_tool_however_it_is_written(store: Store, sara: Person, language: str) -> None:
+    add(store, sara, "Schal", name="Geschenke Oma")
+    name = "Geschenke-Oma-Liste" if language == "de" else "«Geschenke Oma» list"
+    assert "Schal" in ask(store, sara, "show_entries", language=language, list=name).say
+    ask(store, sara, "add_entry", language=language, entries=["Tee"], kind="list", list=name)
+    # "The list" is no name, whatever kind the model gives.
+    ask(store, sara, "add_entry", language=language, entries=["Post"], kind="task", list="Liste")
+    assert [n for n, _, _ in entries_of(store, sara)] == ["Geschenke Oma", "Geschenke Oma", ""]
+
+
+@pytest.mark.parametrize(
+    ("language", "said"), [("de", "Hanteln von der Fitnessliste"), ("en", "Hanteln off my fitness list")]
+)
+def test_a_name_that_ends_in_s_is_found_by_every_tool(
+    store: Store, sara: Person, language: str, said: str
+) -> None:
+    add(store, sara, "Hanteln", name="Fitness")
+    add(store, sara, "Milch", name="Einkauf")
+    assert "Hanteln" in ask(store, sara, "show_entries", language=language, list="Fitness").say
+    for tool in CHANGES:
+        more = {"text": "Hanteln"} if tool == "change_entry" else {}
+        for name in ("", "Fitness", "Fitnessliste"):
+            result = ask(store, sara, tool, said, language=language, what="Hanteln", list=name, **more)
+            assert result.ok, (tool, name, result.say)
+            if tool == "finish_entry":
+                ask(store, sara, tool, said, what="Hanteln", open_again=True)
+            if tool == "remove_entry":
+                add(store, sara, "Hanteln", name="Fitness")
+
+
 def test_words_of_an_entry_name_no_list(store: Store, sara: Person) -> None:
     add(store, sara, "Milch für Oma", "Party Deko", "Post", name="Einkauf")
     add(store, sara, "Blumen", name="Oma")

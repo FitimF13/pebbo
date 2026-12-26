@@ -32,7 +32,10 @@ from pebbo.lists import (
     TooMany,
     entry_book,
     list_key,
+    nameless_kind,
     shown_name,
+    stands_on,
+    words_of,
 )
 from pebbo.store import Person
 from pebbo.tools.corrections import same_text
@@ -61,13 +64,6 @@ NOT_IN_A_ROUTINE = (
 _MOST_READ = 10
 # "The list" names none.
 _JUST_A_LIST = ("", "list", "liste", "listen")
-# What people call the entries that stand on no list of their own, by their kind.
-_NAMELESS: dict[EntryKind, tuple[str, ...]] = {
-    "list": (),
-    "task": ("aufgabe", "aufgaben", "task", "to do", "todo"),
-    "plan": ("plan", "pläne"),
-}
-_WORD = re.compile(r"[\w'’]+|[^\s\w«»\"„“”‚‘-]")
 _LIST_WORD = re.compile(r"\w+liste|(?:check|shopping|todo|wish)list", re.IGNORECASE)
 # Words before "list" that say what to do or which one, and do not belong to its name.
 _NOT_A_NAME = re.compile(
@@ -209,7 +205,7 @@ def _placed(context: ToolContext, entry: ListEntry, text: str, *, always: bool =
     places = {(e.kind if not e.list_name else "", e.list_name) for e in _bound(context)}
     said = _without(context.utterance, [entry.text])
     elsewhere = _SAYS_WHERE.search(said) and not _named_lists(
-        said, {_key(name) for _, name in places if name}
+        said, {list_key(name) for _, name in places if name}
     )
     if len(places) < 2 and not elsewhere and not always:
         return text
@@ -272,7 +268,9 @@ async def add_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     if not texts:
         return ToolResult(ok=False, outcome="empty")
     name = shown_name(text_argument(arguments, "list"))
-    kind = _kind(arguments) or ("list" if name else "task")
+    kind = nameless_kind(name) or _kind(arguments) or ("list" if name else "task")
+    if kind != "list" and list_key(name) in _JUST_A_LIST:
+        name = ""
     if any(len(text) > MAX_TEXT for text in texts) or len(name) > MAX_NAME:
         return _no(context, "too long", "invalid")
     due = _due(context, arguments)
@@ -316,11 +314,11 @@ async def show_entries(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     name, kind = shown_name(text_argument(arguments, "list")), _kind(arguments)
     entries = entry_book(context.store).entries(person.id)
     if list_key(name) not in _JUST_A_LIST:
-        entries = [e for e in entries if e.list_name and list_key(e.list_name) == list_key(name)]
-        if not entries:
+        entries = [e for e in entries if stands_on(e, name)]
+        if not entries and nameless_kind(name) is None:
             return ToolResult(_text(context, "no list", name=f"«{name}»"), outcome="listed")
     elif kind is not None:
-        entries = [e for e in entries if e.kind == kind]
+        entries = [e for e in entries if e.kind == kind or nameless_kind(e.list_name) == kind]
     entries = [e for e in entries if not e.done]
     if not entries:
         return ToolResult(_text(context, "nothing open"), outcome="listed")
@@ -349,17 +347,6 @@ def _phrase(text: str) -> re.Pattern[str]:
     return re.compile(rf"(?<!\w){re.escape(' '.join(text.casefold().split()).rstrip('.'))}(?!\w)")
 
 
-def _key(name: str) -> str:
-    """Like :func:`list_key`, also for a name with a hyphen or in quotes: "Party-Liste", "«Party»"."""
-    return list_key(" ".join(_WORD.findall(name)))
-
-
-def _stands_on(entry: ListEntry, key: str) -> bool:
-    if entry.list_name and _key(entry.list_name) == key:
-        return True
-    return key in _NAMELESS["task" if entry.kind == "list" and not entry.list_name else entry.kind]
-
-
 def _without(sentence: str, texts: Sequence[str]) -> str:
     """The sentence without the first of these texts that stands in it. Its words name no list."""
     for text in sorted(filter(None, texts), key=len, reverse=True):
@@ -370,12 +357,12 @@ def _without(sentence: str, texts: Sequence[str]) -> str:
 
 
 def _named_lists(sentence: str, known: set[str]) -> dict[str, str]:
-    """The lists a sentence names, by :func:`_key`, each as it was said.
+    """The lists a sentence names, by :func:`list_key`, each as it was said.
 
     A list the person has, or the call names, may be named alone: "von der Party". Any other one is
     recognised by the word for a list: "Partyliste", "the party list", "Liste Party".
     """
-    words = _WORD.findall(sentence)
+    words = words_of(sentence)
     named: list[tuple[int, int]] = []
     for i, word in enumerate(words):
         lower = word.casefold()
@@ -398,12 +385,12 @@ def _named_lists(sentence: str, known: set[str]) -> dict[str, str]:
     longest = 1 + max((len(key.split()) for key in known), default=0)
     for first in range(len(words)):
         for last in range(first + 1, min(first + longest, len(words)) + 1):
-            if _key(" ".join(words[first:last])) in known and subject_words(words[first]):
+            if list_key(" ".join(words[first:last])) in known and subject_words(words[first]):
                 named.append((first, last))
     # "The birthday party list" is not the one called "Party".
     whole = [a for a in named if not any(b[0] <= a[0] and a[1] <= b[1] and a != b for b in named)]
     said = [" ".join(words[first:last]) for first, last in whole]
-    return {_key(name): shown_name(name) for name in said if _key(name) not in _JUST_A_LIST}
+    return {list_key(name): shown_name(name) for name in said if list_key(name) not in _JUST_A_LIST}
 
 
 def _on_the_list(
@@ -415,8 +402,8 @@ def _on_the_list(
     sentence, Pebbo asks.
     """
     name, what = shown_name(text_argument(arguments, "list")), text_argument(arguments, "what")
-    asked = "" if _key(name) in _JUST_A_LIST else _key(name)
-    lists = {_key(e.list_name) for e in _bound(context) if e.list_name}
+    asked = "" if list_key(name) in _JUST_A_LIST else list_key(name)
+    lists = {list_key(e.list_name) for e in _bound(context) if e.list_name}
     said = _without(context.utterance, [*(e.text for e in matching), what])
     new = text_argument(arguments, "text")
     if not _named_lists(new, set()):
@@ -425,16 +412,16 @@ def _on_the_list(
     if asked and not named:
         # Without a sentence there is only the call. Else the model alone chose this list, which is fine
         # only if it changes nothing: all that fits stands there anyway.
-        if context.utterance and not (matching and all(_stands_on(e, asked) for e in matching)):
+        if context.utterance and not (matching and all(stands_on(e, name) for e in matching)):
             return _no(context, "list meant", "ambiguous")
         named = {asked: name}
     if not named:
         return matching
     if len(named) > 1 or (asked and asked not in named):
         return _no(context, "list meant", "ambiguous")
-    [(key, shown)] = named.items()
-    there = [e for e in _bound(context) if _stands_on(e, key)]
-    if not there and key not in {word for words in _NAMELESS.values() for word in words}:
+    [shown] = named.values()
+    there = [e for e in _bound(context) if stands_on(e, shown)]
+    if not there and nameless_kind(shown) is None:
         says = [_text(context, "no list", name=f"«{shown}»"), _text(context, "list meant")]
         return ToolResult(" ".join(says), ok=False, outcome="missing")
     found = [e for e in matching if e in there]

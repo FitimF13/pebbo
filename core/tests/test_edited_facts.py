@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
@@ -226,6 +227,36 @@ def test_what_is_said_after_the_change_stays() -> None:
 
     room = scene(play)
     assert GERMAN[0] in room.quotes(room.sara)[0]
+
+
+def test_an_edit_that_was_not_stored_is_told_to_nobody(
+    screens: Screens, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, sara = screens.store, screens.sara
+    fact = store.add_memory(sara.id, "fact", OLD)
+    database = store._db
+
+    class FullDisk:
+        """The database, whose commit fails and takes everything back."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(database, name)
+
+        def __enter__(self) -> None:
+            database.__enter__()
+
+        def __exit__(self, *_error: object) -> None:
+            database.rollback()
+            raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "_db", FullDisk())
+        with pytest.raises(sqlite3.OperationalError):
+            edit_fact(store, fact, NEW)
+    assert store.facts(sara.id) == [fact]
+    assert store.edits_since(0, {sara.id}) == (0, [])
+    edit_fact(store, fact, NEW)
+    assert [edit.new for edit in store.edits_since(0, {sara.id})[1]] == [NEW]
 
 
 def test_an_edit_is_told_once_and_only_to_whom_it_concerns(screens: Screens) -> None:

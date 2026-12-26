@@ -50,7 +50,15 @@ _ARTICLE = re.compile(
     r"^(?:(?:auf|in|on|to)\s+)?(?:(?:der|die|das|den|dem|meine?[rnm]?|the|my|a|an|eine?[rnm]?)\s+)+",
     re.IGNORECASE,
 )
+# Hyphens and quotation marks are no part of a name.
+_WORD = re.compile(r"[\w'’]+|[^\s\w«»\"„“”‚‘-]")
 _CALLED_LIST = re.compile(r"(?<=\w)(?:s?[\s-]*liste|s?[\s-]+list)$")
+
+# What people call the tasks and plans that stand on no list of their own, and the one key for it.
+_NAMELESS: dict[str, tuple[str, EntryKind]] = {
+    **dict.fromkeys(("aufgabe", "aufgaben", "task", "to do", "todo"), ("aufgaben", "task")),
+    **dict.fromkeys(("plan", "pläne"), ("pläne", "plan")),
+}
 
 
 class EntryChanged(LookupError):
@@ -110,8 +118,34 @@ def shown_name(name: str) -> str:
 
 
 def list_key(name: str) -> str:
-    """What two names of the same list have in common: "Einkaufsliste", "die Einkauf-Liste" and "Einkauf"."""
-    return _CALLED_LIST.sub("", shown_name(name).casefold()).removesuffix("s")
+    """What two names of the same list have in common: "Einkaufsliste", "die Einkauf-Liste" and "Einkauf".
+
+    Everything that looks for a list by its name compares these, and :func:`stands_on` says what is on it.
+    """
+    name = shown_name(" ".join(words_of(name)))
+    key = _CALLED_LIST.sub("", name.casefold())
+    # "Fitness" and "Fitnessliste" lose a different number of them on the way here.
+    key = key.rstrip("s") or key
+    return _NAMELESS[key][0] if key in _NAMELESS else key
+
+
+def words_of(text: str) -> list[str]:
+    return _WORD.findall(text)
+
+
+def nameless_kind(name: str) -> EntryKind | None:
+    """The kind whose entries without a list are meant: "Aufgabenliste", "my to-do list", "Pläne"."""
+    return _NAMELESS.get(list_key(name), ("", None))[1]
+
+
+def stands_on(entry: ListEntry, name: str) -> bool:
+    """Whether the entry is on the list of this name. "Aufgabenliste" are all tasks, and what an older
+    Pebbo kept on a list with such a name."""
+    if entry.list_name and list_key(entry.list_name) == list_key(name):
+        return True
+    # A list entry without a list is shown with the tasks.
+    kind = "task" if entry.kind == "list" and not entry.list_name else entry.kind
+    return kind == nameless_kind(name)
 
 
 class EntryBook:
@@ -156,19 +190,26 @@ class EntryBook:
     ) -> tuple[list[ListEntry], list[ListEntry]]:
         """Add entries, all or none. Returns the new ones and those that already stood there open.
 
-        A list is found again under any of its names, see :func:`list_key`. Raises ``LookupError`` if
-        the voice or the pairing that asked for it is gone.
+        A list is found again under any of its names, see :func:`list_key`. The "Aufgabenliste" is no list
+        of its own but the tasks without one. Raises ``LookupError`` if the voice or the pairing that
+        asked for it is gone.
         """
         added: list[ListEntry] = []
         known: list[ListEntry] = []
         name = cleaned(shown_name(name), MAX_NAME)
+        if (nameless := nameless_kind(name)) is not None:
+            kind, name = nameless, ""
         with self._lock, self._db:
             self._asked_by(person, origin, pairing)
             present = self._entries(person.id)
             same_list = [
                 e
                 for e in present
-                if list_key(e.list_name) == list_key(name) and (name or (e.kind == kind and not e.list_name))
+                if (
+                    list_key(e.list_name) == list_key(name)
+                    if name
+                    else (e.kind == kind and not e.list_name) or nameless_kind(e.list_name) == kind
+                )
             ]
             if name and same_list:
                 # One list has one name and one kind, whatever the next sentence calls it.

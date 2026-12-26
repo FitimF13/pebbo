@@ -36,7 +36,7 @@ Every person has their own lists, tasks and plans (decision 182). Nobody else ca
 
 | You say or write | What happens |
 | --- | --- |
-| "Setz Milch und Brot auf die Einkaufsliste" (put milk and bread on the shopping list) | Pebbo notes both. The list needs no setting up. What already stands there open is not added twice. |
+| "Setz Milch und Brot auf die Einkaufsliste" (put milk and bread on the shopping list) | Pebbo notes both. The list needs no setting up. "Aufgabenliste" or "to-do list" is no list of its own but your tasks. What already stands there open is not added twice. |
 | "Neue Aufgabe: Fenster putzen bis Freitag" (new task: clean the windows by Friday) | A task with a day. Pebbo does not remind you of it, for that ask for a [reminder](#reminders-and-delivery). |
 | "Was steht auf meiner Einkaufsliste?" (what is on my shopping list?) | Pebbo reads out what is open, at most ten entries. |
 | "Die Milch ist erledigt" (the milk is done) | The entry is ticked off. You can open it again. |
