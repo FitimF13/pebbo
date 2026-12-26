@@ -89,7 +89,10 @@ STOP_WORDS = frozenset(
     {"stopp", "stop", "halt", "warte", "moment", "ruhe", "still", "aufhören", "pause", "nein"}
 )
 # These stop Pebbo when nothing else is said: "Falsch!" is a stop, "Das ist nicht schlecht" is not.
-LONE_STOP_WORDS = frozenset({"nicht", "falsch", "abbrechen", "abbruch", "nee", "nö", "lass"})
+# "No" as well: "There is no milk" is none.
+LONE_STOP_WORDS = frozenset(
+    {"nicht", "falsch", "abbrechen", "abbruch", "nee", "nö", "lass", "no", "nope", "nah"}
+)
 # "Warte mal", "Moment bitte": Pebbo stops and listens. "Nein" is an answer, not a hold.
 HOLD_WORDS = frozenset({"warte", "wart", "moment", "momentchen", "sekunde"})
 _HOLD_FILLERS = frozenset({"mal", "bitte", "kurz", "eine", "einen", "ganz", "doch", "noch", "pebbo"})

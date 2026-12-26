@@ -233,28 +233,164 @@ def test_only_what_she_says_of_herself_is_a_correction(home: Home, sara: Person,
     assert sorted(memory.text for memory in home.store.facts(sara.id)) == sorted([old, new])
 
 
-@pytest.mark.parametrize(
-    ("said", "goes"),
-    [
-        ("Ich wohne nicht mehr in Bern, sondern in Basel?", False),
-        ("Wohne ich jetzt in Basel?", False),
-        ("Ich wohne gern hier. Wohne ich jetzt in Basel?", False),
-        ("Ich wohne jetzt in Basel. Wie wird dort das Wetter?", True),
-        ("Weisst du es schon? Ich wohne jetzt in Basel.", True),
-    ],
-)
-def test_nothing_goes_for_a_question_even_if_the_model_names_it(
-    home: Home, sara: Person, said: str, goes: bool
+BERN, BASEL = "Wohnt in Bern", "Wohnt in Basel"
+LIVED, LIVES = "Lives in Bern", "Lives in Basel"
+COFFEE, PLAIN_COFFEE = "Drinks coffee with sugar", "Drinks plain coffee"
+MAY_12, MAY_13 = "Hat am 12. Mai Geburtstag", "Hat am 13. Mai Geburtstag"
+AT_8, AT_9 = "Trainiert um 8.30 Uhr", "Trainiert um 9.30 Uhr"
+# (the old fact, the new one, what she says)
+OWN = [
+    (BERN, BASEL, "Ich wohne nicht mehr in Bern, sondern in Basel."),
+    (BERN, BASEL, "Ich wohne jetzt in Basel"),
+    (BERN, BASEL, "Ja. Ich wohne jetzt in Basel, nicht mehr in Bern."),
+    (BERN, BASEL, "Jetzt wohne ich in Basel."),
+    (BERN, BASEL, "Seit Montag wohne ich in Basel."),
+    (BERN, BASEL, "Merk dir bitte, dass ich jetzt in Basel wohne."),
+    (BERN, BASEL, "Weisst du es schon? Ich wohne jetzt in Basel."),
+    (BERN, BASEL, "Alex kommt heute vorbei. Ich wohne jetzt in Basel."),
+    (BERN, BASEL, "In Basel wohne ich jetzt."),
+    (SWEET, PLAIN, "Kaffee trinke ich jetzt ohne Zucker."),
+    (BERN, BASEL, "Nein, in Basel."),
+    (BERN, BASEL, "Ich wohne jetzt in Basel statt in Bern."),
+    (BERN, BASEL, "Vergiss das mit Bern, ich wohne jetzt in Basel."),
+    (LIVED, LIVES, "Forget that I live in Bern. I live in Basel now."),
+    ("Tochter Mia ist 7", "Tochter Mia ist 8", "Meine Tochter Mia ist jetzt 8."),
+    (LIVED, LIVES, "I don't live in Bern any more, I live in Basel."),
+    (LIVED, LIVES, "Actually, I live in Basel now."),
+    (LIVED, LIVES, "Please remember that I live in Basel now."),
+    (MAY_12, MAY_13, "Ich habe am 13. Mai Geburtstag."),
+    (MAY_12, MAY_13, "Mein Geburtstag ist am 13. Mai, nicht am 12."),
+    ("Has a birthday on 12 May", "Has a birthday on 13 May", "No, my birthday is on 13 May."),
+    (AT_8, AT_9, "Ich trainiere jetzt um 9.30 Uhr."),
+    (SWEET, PLAIN, "Nein, ohne Zucker"),
+    (SWEET, PLAIN, "Ich trinke Kaffee nicht mehr mit, sondern ohne Zucker."),
+    ("Isst gern Fisch", "Isst nicht gern Fisch", "Ich esse nicht gern Fisch"),
+    ("Raucht", "Raucht nicht", "Ich rauche nicht mehr."),
+    ("Isst nie Fleisch", "Isst Fleisch", "Ich esse jetzt Fleisch."),
+    ("Likes dogs", "Does not like dogs", "I don't like dogs."),
+    ("Likes dogs", "Doesn't like dogs", "I do not like dogs any more."),
+    ("Eats meat", "Never eats meat", "I never eat meat."),
+]
+IN_DOUBT = [
+    # Somebody else.
+    (BERN, BASEL, "Alex wohnt nicht mehr in Bern, sondern in Basel. Ich wohne auch in Basel."),
+    (BERN, BASEL, "Ich wohne auch in Basel. Alex wohnt nicht mehr in Bern."),
+    (BERN, BASEL, "Er wohnt nicht mehr in Bern, sondern in Basel."),
+    (BERN, BASEL, "Mein Bruder wohnt jetzt in Basel."),
+    (BERN, BASEL, "Ich habe einen Bruder in Basel."),
+    (BERN, BASEL, "Ich glaube Alex wohnt jetzt in Basel"),
+    (BERN, BASEL, "Nein, Alex in Basel."),
+    (BERN, BASEL, "Ich wohne in Bern und Alex in Basel."),
+    (BERN, BASEL, "Vergiss nicht, dass Alex in Basel wohnt."),
+    (LIVED, LIVES, "I live in Bern and Alex in Basel."),
+    (SWEET, PLAIN, "Ich trinke Kaffee mit Zucker und Alex ohne Zucker."),
+    (SWEET, PLAIN, "Ich trinke Kaffee mit Zucker Alex ohne Zucker"),
+    (LIVED, LIVES, "Alex lives in Basel now. I live in Basel too."),
+    (LIVED, LIVES, "My brother doesn't live in Bern any more, I live in Basel"),
+    (LIVED, LIVES, "I think Alex lives in Basel now"),
+    # A quote, or what somebody says.
+    (BERN, BASEL, "«Ich wohne nicht mehr in Bern, sondern in Basel»"),
+    (BERN, BASEL, "Alex sagt: Ich wohne jetzt in Basel."),
+    (BERN, BASEL, "Alex sagt, ich wohne jetzt in Basel."),
+    (BERN, BASEL, "Alex sagt ich wohne jetzt in Basel"),
+    (BERN, BASEL, "Ich wohne jetzt in Basel, sagt Alex."),
+    (LIVED, LIVES, 'Alex said "I live in Basel now"'),
+    (LIVED, LIVES, "Alex says I live in Basel now."),
+    # A question, also next to a statement and without its mark.
+    (BERN, BASEL, "Ich wohne nicht mehr in Bern, sondern in Basel?"),
+    (BERN, BASEL, "Wohne ich jetzt in Basel"),
+    (BERN, BASEL, "Wo in Basel wohne ich"),
+    (SWEET, PLAIN, "Welchen Kaffee trinke ich ohne Zucker"),
+    (BERN, BASEL, "Alex wohnt in Basel. Wohne ich auch in Basel?"),
+    (BERN, BASEL, "Ich wohne gern hier. Wohne ich jetzt in Basel?"),
+    (BERN, BASEL, "Ich wohne jetzt in Basel. Oder?"),
+    (BERN, BASEL, "Kannst du dir merken, dass ich jetzt in Basel wohne?"),
+    (LIVED, LIVES, "Alex lives in Basel. Do I live in Basel too?"),
+    (LIVED, LIVES, "I live in Basel now, right?"),
+    # A point that ends no sentence.
+    (MAY_12, MAY_13, "Ist mein Geburtstag am 13. Mai?"),
+    (MAY_12, MAY_13, "Habe ich Geburtstag am 13. Mai?"),
+    (MAY_12, MAY_13, "Ich habe am 13. Mai Geburtstag?"),
+    (AT_8, AT_9, "Trainiere ich um 9.30 Uhr?"),
+    (AT_8, AT_9, "Ich trainiere ca. um 9.30 Uhr, z. B. Montag?"),
+    ("Arbeitet bei Dr. Meier", "Arbeitet bei Dr. Huber", "Arbeite ich bei Dr. Huber?"),
+    # No plain statement that the new fact holds.
+    (BERN, BASEL, "Wenn ich in Basel wohne, wird alles besser."),
+    (BERN, BASEL, "Ich möchte in Basel wohnen."),
+    (BERN, BASEL, "Ich wohne nicht in Basel."),
+    (BERN, BASEL, "Ich wohne in Bern statt in Basel."),
+    (BERN, BASEL, "Ich wohne in Basel und in Bern."),
+    (BERN, BASEL, "Ich wohne gern hier."),
+    (SWEET, PLAIN, "Ich trinke Kaffee mit Zucker."),
+    (SWEET, PLAIN, "Ich trinke Kaffee nicht ohne Zucker."),
+    ("Trinkt keinen Kaffee", "Trinkt Kaffee", "Ich trinke keinen Kaffee."),
+    ("Raucht nicht", "Raucht", "Ich rauche nicht."),
+    ("Raucht", "Raucht nicht", "Ich rauche gern."),
+    ("Never eats meat", "Eats meat", "I never eat meat."),
+    (BERN, BASEL, "Das stimmt nicht mehr."),
+    (LIVED, LIVES, "I want to live in Basel."),
+    (LIVED, LIVES, "If I live in Basel, I need a boat."),
+]
+
+
+@pytest.mark.parametrize(("old", "new", "said"), OWN)
+def test_a_fact_goes_for_what_she_plainly_says_of_herself(
+    home: Home, sara: Person, old: str, new: str, said: str
 ) -> None:
-    old, new = "Wohnt in Bern", "Wohnt in Basel"
     home.store.add_memory(sara.id, "fact", old)
     call = remember(new)
     call[1]["replaces"] = old
-    answer = home.phone(sara).says(said, call)
-    assert answer.endswith(changed(new) if goes else beside(new))
-    # Asked once more, the new fact is known and still takes nothing away.
-    home.phone(sara).says(said, call)
-    assert sorted(memory.text for memory in home.store.facts(sara.id)) == ([new] if goes else [new, old])
+    assert home.phone(sara).says(said, call).endswith(changed(new))
+    assert [memory.text for memory in home.store.facts(sara.id)] == [new]
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["the model names it", "the model does not"])
+@pytest.mark.parametrize(("old", "new", "said"), IN_DOUBT)
+def test_in_doubt_both_stay_even_if_the_model_names_the_old_one(
+    home: Home, sara: Person, old: str, new: str, said: str, named: bool
+) -> None:
+    home.store.add_memory(sara.id, "fact", old)
+    call = remember(new)
+    if named:
+        call[1]["replaces"] = old
+    for _ in range(2):  # Said once more, the new fact is known and still takes nothing away.
+        home.phone(sara).says(said, call)
+        assert sorted(memory.text for memory in home.store.facts(sara.id)) == sorted([old, new])
+
+
+@pytest.mark.parametrize(
+    ("said", "old", "new", "other", "plain"),
+    [
+        (
+            "Kaffee trinke ich jetzt ohne Zucker, aber Tee mit Zucker.",
+            SWEET,
+            PLAIN,
+            "Trinkt Tee mit Zucker",
+            True,
+        ),
+        (
+            "I drink plain coffee now, but tea with sugar.",
+            COFFEE,
+            PLAIN_COFFEE,
+            "Drinks tea with sugar",
+            True,
+        ),
+        ("Alex wohnt in Bern. Ich wohne jetzt in Basel.", BERN, BASEL, "Alex wohnt in Bern", False),
+        ("Ich wohne in Bern und Alex in Basel.", BERN, BASEL, "Alex wohnt in Basel", False),
+        ("Ich wohne gern hier, Alex in Basel.", BERN, BASEL, "Alex wohnt in Basel", False),
+        ("Ich trinke gern Kaffee, Alex ohne Zucker.", SWEET, PLAIN, "Alex trinkt Kaffee ohne Zucker", False),
+        ("I live here, and Alex in Basel.", LIVED, LIVES, "Alex lives in Basel", False),
+    ],
+)
+def test_another_fact_of_the_same_words_neither_helps_nor_hinders(
+    home: Home, sara: Person, said: str, old: str, new: str, other: str, plain: bool
+) -> None:
+    home.store.add_memory(sara.id, "fact", old)
+    call = remember(new)
+    call[1]["replaces"] = old
+    home.phone(sara).says(said, call, remember(other))
+    facts = [memory.text for memory in home.store.facts(sara.id)]
+    assert (new in facts, old in facts) == (True, not plain)
 
 
 def test_nothing_goes_by_a_guess_for_a_question(home: Home, sara: Person) -> None:

@@ -57,7 +57,7 @@ Pebbo compares the new fact with every stored fact of the person who speaks (dec
 
 Whenever Pebbo chose the replaced fact itself, for a variant or another number, it says so: “Alles klar, geändert: Trinkt Kaffee ohne Zucker. Dafür habe ich «Trinkt Kaffee mit Zucker» gelöscht.” To undo it, say that the new one is wrong and the old one still holds. If you only repeat the old fact, Pebbo keeps both and replaces nothing else for it, also in the next conversations ([limits](forgetting.md#limits)).
 
-A question replaces nothing: after “Wohne ich nicht mehr in Bern, sondern in Basel?” no fact goes, also if the action agent names the old one. If it takes the new one for a fact, both stay. The same goes for a request with a question mark, such as “Kannst du dir merken, dass ich jetzt in Basel wohne?”.
+A fact goes only for a plain statement of yours about yourself, also if the action agent names the old one: “Ich wohne jetzt in Basel”, “Mein Geburtstag ist am 13. Mai” or, right after, “Nein, ohne Zucker”. The statement has the verb of the fact or “mein” with a word of it. Every sentence that shares a word with one of the two facts has to be one. Otherwise both stay, and Pebbo says that it changed no earlier entry. So it is for a question, also if only the end of what you say is one or if it is a request (“Kannst du dir merken, dass ich jetzt in Basel wohne?”), for a quote, for what somebody else does or says, for a wish or a condition, for a statement without its verb (“Kaffee ohne Zucker”), and for one in other words (“Ich bin nach Basel gezogen”). A point after a number or a short word, as in “13. Mai” or “Dr. Meier”, ends no sentence.
 
 ## When a person leaves or a voice is deleted
 

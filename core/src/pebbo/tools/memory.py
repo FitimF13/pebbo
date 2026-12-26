@@ -44,7 +44,7 @@ from pebbo.voice.forgetting import (
     says_only_that,
     subject_words,
 )
-from pebbo.voice.named_fact import asks_whether, refers_back, says_exactly, says_instead
+from pebbo.voice.named_fact import refers_back, says_exactly, says_instead, says_of_themselves
 from pebbo.voice.summary import withdraw_outdated
 
 # From here on (0 to 1) two different texts are almost the same: what differs may be a typing error
@@ -158,18 +158,12 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     # What else this decision remembers, new or stored before. A call may name one of these as outdated.
     others = [t for t in context.remembers if not same_fact(t, fact) and not same_fact(t, old)]
     stored = settle(facts, fact, old, others)
-    only_asked = asks_whether(context.utterance, fact)
-    if only_asked and stored.replaced is not None:
-        # Nothing goes for a question, also if the call names the old fact.
-        stored = Settled(known=any(same_fact(m.text, fact) for m in facts), unclear=True)
     quiet = passive(arguments)
     if stored.known:
         # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
         context.sentence.note(next(m for m in facts if same_fact(m.text, fact)))
         return ToolResult(outcome="known")
-    settled = (
-        stored if view is None or only_asked else _in_view(context, view, facts, fact, old, others, stored)
-    )
+    settled = stored if view is None else _in_view(context, view, facts, fact, old, others, stored)
     if settled is None:
         # Someone else stored, edited or deleted it during the wait, or its number was reused.
         return ToolResult(ok=False, outcome="changed")
@@ -177,6 +171,13 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
         # The person says again what Pebbo had replaced on its own. Guessing again would cost the next one.
         settled = Settled(unclear=True)
     replaced = settled.replaced
+    said = context.utterance
+    if replaced is not None and said and not says_of_themselves(said, fact, replaced.text, context.remembers):
+        # Also if the call names the old fact. Without a sentence the caller decided.
+        settled, replaced = Settled(unclear=True), None
+        if known := next((m for m in facts if same_fact(m.text, fact)), None):
+            context.sentence.note(known)
+            return ToolResult(outcome="known")
     # No entry with the old text stays among the person's facts, and the new one is stored once.
     removed = [
         m

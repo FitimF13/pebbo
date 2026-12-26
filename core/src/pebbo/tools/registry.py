@@ -138,7 +138,7 @@ class ToolContext:
     # What was said since the sentence and does not take back the call that runs now, and whether
     # Pebbo stopped waiting for words it never understood.
     settled_words: str = field(default="", repr=False)
-    gave_up: bool = False
+    words_given_up: bool = False
     # Pebbo assumes a known person is speaking, but did not surely hear their voice in this
     # turn. ``person`` is then ``None``: nothing is done for them or read about them.
     unsure: bool = False
@@ -227,7 +227,7 @@ class ToolContext:
     # How many seconds this decision has waited so far to learn who spoke, for all its calls together.
     waited: float = field(init=False, default=0.0)
     # Whether the rest of the turn was given up, see :meth:`not_heard`.
-    given_up: bool = field(init=False, default=False)
+    turn_given_up: bool = field(init=False, default=False)
     # The question the sentence can answer, as it was when the sentence was taken up. Someone else who
     # speaks since then does not change that.
     answers: Any = field(init=False, default=None, repr=False)
@@ -422,7 +422,7 @@ class ToolContext:
 
     def cut_off(self) -> bool:
         """Whether someone spoke again, the conversation ended or the turn was given up since it began."""
-        return self.given_up or self._cuts_now() != self.cuts
+        return self.turn_given_up or self._cuts_now() != self.cuts
 
     def said_since(self) -> tuple[list[Said], str]:
         """What the person said after the sentence while Pebbo was still busy with it, and its words.
@@ -440,7 +440,7 @@ class ToolContext:
         without words after it may have been anyone."""
         if not self.cut_off():
             return True
-        if self.given_up or getattr(self.talk, "ended", False):
+        if self.turn_given_up or getattr(self.talk, "ended", False):
             return False
         nobody = (None, 0, self.person.id if self.person is not None else None)
         said = [said for said in getattr(self.talk, "since", []) if said.cut > (self.cuts or 0)]
@@ -450,7 +450,7 @@ class ToolContext:
         """Whether something was said, or is being said, that a revocable call was not checked for.
 
         ``careful`` if words that nobody understood count as well."""
-        if self.floor is not None and self.floor.open and not self.gave_up:
+        if self.floor is not None and self.floor.open and not self.words_given_up:
             return True
         if careful and self.floor is not None and self.floor.lost != self.lost:
             return True  # It may have been a no, whatever was understood after it.
@@ -509,7 +509,7 @@ class ToolContext:
 
     def not_heard(self) -> ToolResult:
         """Give the turn up: nothing else it wanted is started either. Other turns go on."""
-        self.given_up = True
+        self.turn_given_up = True
         if self.talk is not None:
             self.talk.unheard(self.sentence)
         return ToolResult(NOT_HEARD, ok=False, outcome="not heard")
@@ -734,9 +734,9 @@ class ToolRegistry:
         careful = tool.revocable == "careful"
         if context.floor is not None and careful and not await context.floor.understood(context.lost):
             return context.not_heard()
-        if context.floor is not None and not careful and not context.gave_up:
+        if context.floor is not None and not careful and not context.words_given_up:
             # What was lost before does not matter here, but whoever is speaking now may take it back.
-            context.gave_up = not await context.floor.understood()
+            context.words_given_up = not await context.floor.understood()
         if context.talk is not None:
             context.waited = await context.talk.speakers_known(context.cuts or 0, context.waited)
         said, words = context.said_since()
@@ -815,7 +815,7 @@ class ToolRegistry:
             unwanted = await self._without_consent(tool, arguments, context)
             if unwanted is not None:
                 return unwanted
-            context.settled_words, context.gave_up = "", False
+            context.settled_words, context.words_given_up = "", False
             for _attempt in range(_ATTEMPTS):
                 if (taken_back := await self._taken_back(tool, arguments, context)) is not None:
                     return taken_back

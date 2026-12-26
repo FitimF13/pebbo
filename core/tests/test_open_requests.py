@@ -10,8 +10,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import Coroutine
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,7 +19,7 @@ from fake_ollama import Call, tool_calls, verdict
 from pipecat.frames.frames import LLMFullResponseEndFrame, LLMFullResponseStartFrame, LLMTextFrame
 from pipecat.processors.frame_processor import FrameDirection
 from test_doubtful_words import UNDONE, next_answer
-from test_floor import Play
+from test_floor import LONGEST_PAUSE, Play
 from test_overlapping_turns import begin, say
 from test_routine_chat import Home, home, store
 from test_taken_back import COFFEE, FORGET, KEEP, REMIND, Weighing, asked, slow, stored
@@ -98,6 +97,36 @@ def test_a_no_reaches_a_request_from_before_the_last_answer(
         before = stored(stage)
         await stage.say(stage.sara.id, words)
         await stage.silence()
+        deciding.set()
+        await decided(stage)
+        assert stored(stage) == before
+
+    play(scene)
+
+
+@CALLS
+@pytest.mark.parametrize("words", ["No", "No.", "Nope", "No, thanks", "Nah", "Nein", "Nö", "Nee", "Stop"])
+@pytest.mark.parametrize("when", ["while Pebbo answers", "after the answer"])
+def test_a_short_no_counts_while_the_request_is_decided(
+    play: Play, call: Call, words: str, when: str
+) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.store.add_memory(stage.sara.id, "fact", COFFEE)
+        before = stored(stage)
+        stage.does(call, consent="ablehnung")
+        deciding = stage.hold("decide")
+        spoken = stage.slow["Mach ich!"] = asyncio.Event()
+        await stage.say(stage.sara.id, "Vergiss, dass ich Kaffee trinke")
+        await stage.while_thinking("decide")
+        if when == "while Pebbo answers":
+            await stage.until(lambda: stage.speaking)
+        else:
+            spoken.set()
+            await stage.until(lambda: "Mach ich!" in stage.played and not stage.speaking)
+        stage.quiet()
+        stage.script["consent"] = verdict("ablehnung")
+        await stage.say(stage.sara.id, words)
+        spoken.set()
         deciding.set()
         await decided(stage)
         assert stored(stage) == before
@@ -265,6 +294,7 @@ def test_only_someone_else_who_is_surely_known_leaves_her_yes_alone(
             # Two voices of the same length are nobody's for sure.
             if who == "unclear":
                 stage.finished = False
+                stage.clock.stop()
                 await stage.say(stage.alex.id, "Also")
                 stage.finished = True
             await stage.say(voices.get(who, stage.sara.id), words)
@@ -312,16 +342,15 @@ def test_speech_lost_during_the_second_look_keeps_the_fact(play: Play, who: str)
 def test_all_tools_of_a_decision_share_the_wait_for_the_speaker(monkeypatch: pytest.MonkeyPatch) -> None:
     now, waits = 0.0, []
 
-    @asynccontextmanager
-    async def timeout(seconds: float) -> AsyncIterator[None]:
+    async def wait_for(waiting: Coroutine[Any, Any, Any], seconds: float) -> None:
         """Whoever waits here waits to the end, without any time passing for the test."""
         nonlocal now
+        waiting.close()
         waits.append(seconds)
         now += seconds
         raise TimeoutError
-        yield
 
-    monkeypatch.setattr(talk, "asyncio", SimpleNamespace(timeout=timeout))
+    monkeypatch.setattr(talk, "asyncio", SimpleNamespace(wait_for=wait_for))
     monkeypatch.setattr(talk, "time", SimpleNamespace(monotonic=lambda: now, time=time.time))
     store = Store(":memory:")
     state = ConversationState(store, None)
@@ -361,7 +390,9 @@ def test_a_no_in_a_sentence_of_several_voices_counts_and_she_hears_of_it(
         other = stage.alex.id if first == "alex" else GUEST
         voices = [stage.sara.id, other] if first == "sara" else [other, stage.sara.id]
         stage.finished = False
+        stage.clock.stop()  # She pauses as long as she may, however busy the computer is.
         await stage.say(voices[0], "Nein, das soll")
+        await stage.clock.advance(LONGEST_PAUSE)
         stage.finished = True
         await stage.say(voices[1], "bitte doch so bleiben")
         deciding.set()

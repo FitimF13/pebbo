@@ -63,6 +63,7 @@ from pebbo.delivery import Said, delivery_for
 from pebbo.models_router import ComputeDevice
 from pebbo.people.speaker import SAMPLE_RATE, SpeakerRecognizer
 from pebbo.providers.service import AT_HOME, Outside
+from pebbo.routines import talk
 from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
 from pebbo.store import Person, Role, Store
@@ -155,6 +156,9 @@ class Clock:
         waiting = (turn_end, turn_analyzer_user_turn_stop_strategy, user_turn_controller, timer_stop)
         for module in waiting:
             monkeypatch.setattr(module, "asyncio", Waits())
+        # How long an effect waits to learn who spoke. When a question was asked stays the wall clock's.
+        monkeypatch.setattr(talk, "asyncio", Waits())
+        monkeypatch.setattr(talk, "time", SimpleNamespace(monotonic=self.now, time=time.time))
 
 
 @dataclass

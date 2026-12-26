@@ -285,8 +285,8 @@ def forget(what: str) -> Actions:
     return [("forget", {"what": what})]
 
 
-async def remember(room: Room, slow: Slow, who: int, fact: str) -> None:
-    text = f"Merk dir bitte: {fact}."
+async def remember(room: Room, slow: Slow, who: int, fact: str, said: str | None = None) -> None:
+    text = said or f"Merk dir bitte: {fact}."
     slow.scripts[text] = ([("remember", {"text": fact, "explicit": True})], None)
     await say(room, who, text)
     await room.acted()  # Said to its end, so nothing of it is still to be told.
@@ -683,7 +683,7 @@ def test_a_statement_still_being_stored_is_not_said_to_be_missing(slow: Slow, co
     async def play(room: Room) -> None:
         if corrected:
             await remember(room, slow, room.sara.id, sweet)
-        await remember(room, slow, room.sara.id, plain)
+        await remember(room, slow, room.sara.id, plain, "Ich trinke Kaffee ohne Zucker.")
         assert plain in room.facts(room.sara) and sweet not in room.facts(room.sara)
         actions: Actions = [("remember", {"text": sweet, "explicit": True})]
         storing = await begin(room, slow, room.sara.id, "Ich trinke Kaffee wieder mit Zucker.", actions)

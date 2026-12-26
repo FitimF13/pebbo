@@ -207,12 +207,12 @@ class RoutineTalk:
         """
         began = time.monotonic()
         try:
-            async with asyncio.timeout(max(0.0, SPEAKER_SECONDS - waited)):
-                while not self.ended and any(
-                    said.text and not said.placed and said.cut > after for said in self.since
-                ):
-                    self._placed.clear()
-                    await self._placed.wait()
+            while not self.ended and any(
+                said.text and not said.placed and said.cut > after for said in self.since
+            ):
+                self._placed.clear()
+                left = SPEAKER_SECONDS - waited - (time.monotonic() - began)
+                await asyncio.wait_for(self._placed.wait(), max(0.0, left))
         except TimeoutError:
             pass
         return waited + time.monotonic() - began

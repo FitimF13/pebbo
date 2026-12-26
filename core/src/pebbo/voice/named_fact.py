@@ -13,7 +13,7 @@ which fact to ask about.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 from pebbo.voice.forgetting import content_words
 
@@ -54,7 +54,48 @@ _INSTEAD = (
         "i do not {} {} any more",
     ),
 )
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+# A point also ends "13.", "z. B." and "Dr.". It ends a sentence only after a longer word and before a
+# capital letter. Otherwise what follows is the same sentence.
+_SENTENCE_END = re.compile(
+    r"(?<=[!?])\s+|(?<=[^\W\d_]{4}\.)(?<!\b(?i:prof|sept|evtl|inkl)\.)(?<!\b(?i:approx)\.)\s+(?=[A-ZÄÖÜ])"
+)
+_CLAUSE_END = re.compile(r"[,;:.!–—]+(?:\s+|$)|\s+-\s+|\b(?:und|aber|während|and|but|while)\b")
+_WORD = re.compile(r"\w+")
+_QUOTE = re.compile(r"[«»‹›„“”‚\"]")
+_NOT = re.compile(r"\b(?:nicht|kein\w*|nie|statt|anstatt|not|no|never|instead)\b")
+# Where a sentence goes on with what holds instead, or with what no longer does.
+_NEXT_PART = re.compile(r"[,;:.]\s|\b(?:sondern|aber|but|ich|i)\b|(?=\b(?:statt|anstatt|instead)\b)")
+_WITH = re.compile(r"\b(?:mit|ohne|with|without)\b")
+_ASKS_TO_FORGET = re.compile(
+    rf"\b{_REQUEST}\b(?:[,:]? (?:dass?|es|that|it|about)\b[^,.;!?]*)?", re.IGNORECASE
+)
+# Words before a statement that change nothing in it, and among them those that begin a correction and
+# those after which "ich" follows its verb.
+_SINCE = re.compile(r"jetzt|nun|heute|mittlerweile|inzwischen|neuerdings")
+_CORRECTS = re.compile(r"(?:nein|nee|nö|doch|no|nope|actually)\b")
+_LEADS_IN = re.compile(
+    rf"{_SINCE.pattern}|{_CORRECTS.pattern}|ja|also|übrigens|und|aber|sondern|eigentlich|lieber|okay|ok"
+    r"|merke?|dir|bitte|dass|hey|hallo|pebbo|oh|ach|sorry|entschuldigung"
+    r"|yes|well|now|and|but|that|so|remember|please|note"
+)
+# Subjects that a part without a statement of its own can have.
+_SUBJECT = re.compile(r"ich|er|sie|wir|ihr|du|man|i|he|she|they|we|you")
+_BEFORE_VERB = ("now", "do", "does", "not", "never")
+# What may stand with a word of the fact before "ich": "In Basel wohne ich". Not "wo" or "welchen".
+_SMALL = re.compile(r"in|im|am|an|um|bei|auf|mit|ohne|den|dem|der|die|das|meine?[nmr]?")
+_OTHER_CLAUSE = re.compile(r"\b(?:wenn|falls|ob|if|whether|vielleicht|maybe|perhaps|sagt|sagte|says|said)\b")
+_STRONG = {
+    "esse": "isst",
+    "fahre": "fährt",
+    "lese": "liest",
+    "laufe": "läuft",
+    "nehme": "nimmt",
+    "schlafe": "schläft",
+    "sehe": "sieht",
+    "spreche": "spricht",
+    "trage": "trägt",
+    "treffe": "trifft",
+}
 _DENIED = re.compile(r"\b(?:nicht|kein\w*|mehr|not|no|more)\b")
 _ARTICLE = re.compile(r"d(?:er|ie|as|en|em|es)|ein(?:e[nmrs]?)?|the|an?")
 _MINE = re.compile(r"mein(?:e[nmrs]?)?|my")
@@ -89,15 +130,103 @@ def says_instead(sentence: str, old: str, new: str) -> bool:
     return False
 
 
-def asks_whether(text: str, fact: str) -> bool:
-    """Whether the speaker only asks about ``fact``: "Wohne ich jetzt in Basel?" No other sentence of theirs
-    has as many of its words as the question. A polite request with a question mark counts as well."""
-    said: dict[bool, int] = {True: 0, False: -1}
-    for sentence in _SENTENCE_END.split(text):
-        if words := content_words(sentence):
-            asks = "?" in sentence
-            said[asks] = max(said[asks], len(words & content_words(fact)))
-    return "?" in text and said[True] > said[False]
+def says_of_themselves(text: str, new: str, old: str, others: Iterable[str] = ()) -> bool:
+    """Whether the speaker plainly says of themselves that ``new`` holds: "Ich wohne jetzt in Basel",
+    "Mein Geburtstag ist am 13. Mai", or short for it, "Nein, ohne Zucker". Only then may it take the place
+    of ``old`` (decision 176).
+
+    Every sentence that shares a word with one of the two has to be such a statement, and nothing may be a
+    quote or end in a question. A question, somebody else, a wish, a condition and whatever this does not
+    know are doubt. ``others`` are further facts the same words led to.
+    """
+    text, new, old = (
+        " ".join(said.replace("’", "'").replace("n't", " not").split()) for said in (text, new, old)
+    )
+    if _QUOTE.search(text) or text.endswith("?"):
+        return False
+    facts, fresh = content_words(new) | content_words(old), content_words(new) - content_words(old)
+    stale = content_words(old) - content_words(new) if fresh else set()
+    known = facts.union(*map(content_words, others))
+    elsewhere = known - facts
+    # What Pebbo is asked to forget is no statement.
+    sentences = _SENTENCE_END.split(_ASKS_TO_FORGET.sub("", text))
+    about = [sentence for sentence in sentences if content_words(sentence) & facts]
+    said = " ".join(about).lower()
+    # "mit" and "ohne" are no content words, but can be all that changed.
+    was, now = _with_or_without(old) - _with_or_without(new), _with_or_without(new) - _with_or_without(old)
+    # So can "nicht" or "never": "Ich rauche nicht" is no reason to remember "Raucht".
+    denies = _denies(new)
+    if denies != _denies(old) and denies != _denies(said):
+        return False
+    for part in _NEXT_PART.split(said):
+        denied, words = _denies(part), content_words(part)
+        if was and now and not denied and was | now <= _with_or_without(part):
+            return False  # "Ich trinke Kaffee mit Zucker Alex ohne Zucker"
+        if words & elsewhere and not words & fresh:
+            continue  # "I drink plain coffee now, but tea with sugar", and the tea is another fact.
+        # "Ich wohne nicht in Basel", "Ich wohne in Bern und Alex in Basel"
+        if (words & stale and not denied) or (
+            denied and not denies and (words & fresh or now & _with_or_without(part))
+        ):
+            return False
+    own = [_own_statement(sentence, new, facts, known) for sentence in about]
+    stated = " ".join(own)
+    return all(own) and fresh <= content_words(stated) and now <= _with_or_without(stated)
+
+
+def _denies(text: str) -> bool:
+    return _NOT.search(text.lower()) is not None
+
+
+def _with_or_without(text: str) -> set[str]:
+    return set(_WITH.findall(text.lower()))
+
+
+def _own_statement(sentence: str, new: str, facts: set[str], known: set[str]) -> str:
+    """What of the sentence the speaker says of themselves. Empty if it is in doubt that they do."""
+    if "?" in sentence:
+        return ""
+    text = sentence.lower().replace("'m", " am").replace("'ve", " have")
+    # "Does not like dogs", "Never eats meat"
+    verb = next((word for word in _WORD.findall(new.lower()) if word not in _BEFORE_VERB), "")
+    own, stated = _CORRECTS.match(text) is not None, ""
+    for clause in _CLAUSE_END.split(text):
+        words = _WORD.findall(clause)
+        start = next((i for i, word in enumerate(words) if not _LEADS_IN.fullmatch(word)), len(words))
+        lead, rest = words[:start], words[start:]
+        named = content_words(" ".join(rest))
+        if _is_own(lead, rest, verb, known):
+            own = True
+        elif verb in rest or any(map(_SUBJECT.fullmatch, rest)) or named - known:
+            return ""
+        elif named - facts:
+            continue  # "Alex in Basel", and Alex is in another fact.
+        stated += f" {clause}"
+    return stated if own else ""
+
+
+def _is_own(lead: Sequence[str], rest: Sequence[str], verb: str, known: set[str]) -> bool:
+    """Whether a clause says something of "ich" with the verb of the fact, or of a "mein" thing in it."""
+
+    def says(word: str) -> bool:
+        return verb in _third_person(word) or _STRONG.get(word) == verb
+
+    if len(rest) < 2 or _OTHER_CLAUSE.search(" ".join(rest)):
+        return False
+    if _MINE.fullmatch(rest[0]):
+        return content_words(rest[1]) <= known and bool(content_words(rest[1]))
+    if rest[0] in ("ich", "i"):
+        spoken = [word for word in rest[1:] if word not in _BEFORE_VERB]
+        # "Ich wohne in Basel", and after "dass" the verb comes last.
+        return bool(spoken) and (says(spoken[0]) or ("dass" in lead and says(spoken[-1])))
+    # "Jetzt wohne ich in Basel", "Kaffee trinke ich ohne Zucker", but "Wohne ich in Basel" asks.
+    before = [*lead, *rest][: [*lead, *rest].index("ich")] if "ich" in rest else []
+    if len(before) < 2 or not says(before[-1]):
+        return False
+    if _SINCE.fullmatch(before[-2]) or before[0] in ("seit", "ab"):
+        return True
+    first = [word for word in before[:-1] if not _LEADS_IN.fullmatch(word) and not _SMALL.fullmatch(word)]
+    return bool(first) and all(content_words(word) and content_words(word) <= known for word in first)
 
 
 def refers_back(sentence: str) -> bool:

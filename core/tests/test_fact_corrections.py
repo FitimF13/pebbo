@@ -1966,18 +1966,24 @@ def test_the_app_chat_names_each_effect_as_it_happened(
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "question"),
+    ("old", "new", "said", "question"),
     [
-        ("Drinks coffee with sugar", "Drinks coffee without sugar", "How do I drink my coffee?"),
+        (
+            "Drinks coffee with sugar",
+            "Drinks coffee without sugar",
+            "I drink my coffee without sugar now",
+            "How do I drink my coffee?",
+        ),
         (
             "Tochter Mia hat am 12. Mai Geburtstag",
             "Tochter Mia hat am 13. Mai Geburtstag",
+            "Meine Tochter Mia hat am 13. Mai Geburtstag",
             "Wann hat Mia Geburtstag?",
         ),
     ],
 )
 def test_a_correction_in_the_app_chat_survives_a_restart_and_leaves_no_old_text(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, new: str, question: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, new: str, said: str, question: str
 ) -> None:
     monkeypatch.setenv("PEBBO_HOST", "0.0.0.0")  # noqa: S104 - only read, nothing binds
     monkeypatch.delenv("PEBBO_APP_ADDRESS", raising=False)
@@ -1995,16 +2001,16 @@ def test_a_correction_in_the_app_chat_survives_a_restart_and_leaves_no_old_text(
 
     # Sara's phone names the fact in the words Alex's has. Only her own is corrected.
     model.says(new, replaces=old)
-    reply = client.post("/api/app/chat", json={"text": "Das stimmt nicht mehr"}, headers=phone_of_sara)
+    reply = client.post("/api/app/chat", json={"text": said}, headers=phone_of_sara)
     assert reply.status_code == 200 and reply.json()["actions"] == [changed(new)]
     assert texts(store, alex.id) == sorted([old, UNRELATED]) and texts(store, sara.id) == [new]
 
     model.says(new, replaces=old)
-    reply = client.post("/api/app/chat", json={"text": "Das stimmt nicht mehr"}, headers=phone_of_alex)
+    reply = client.post("/api/app/chat", json={"text": said}, headers=phone_of_alex)
     assert reply.status_code == 200 and reply.json()["actions"] == [changed(new)]
     # Said again, it is known and nothing is announced.
     model.says(new, replaces=old)
-    again = client.post("/api/app/chat", json={"text": "Das stimmt nicht mehr"}, headers=phone_of_alex)
+    again = client.post("/api/app/chat", json={"text": said}, headers=phone_of_alex)
     assert again.json()["actions"] == []
 
     restarted = Store(database)
