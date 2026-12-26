@@ -5,6 +5,7 @@ import threading
 import time
 from collections.abc import Collection
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -28,7 +29,10 @@ __all__ = ["settings"]  # The delivery tests' clock and local network.
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
 
-def test_an_identical_replacement_owns_its_own_audio_and_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("late", [False, True], ids=["stopped before", "stopped while the new one waits"])
+def test_an_identical_replacement_owns_its_own_audio_and_receipt(
+    monkeypatch: pytest.MonkeyPatch, late: bool
+) -> None:
     home = Home()
     api = Phones(home)
     _, alex = api.pair(home.alex)
@@ -46,6 +50,14 @@ def test_an_identical_replacement_owns_its_own_audio_and_receipt(monkeypatch: py
             speaker = stage.loudspeaker
             speaker.pause_after = CHUNK_SECONDS
             router = home.delivery.router
+            removed, stopped = stage.announcements.removed, asyncio.Event()
+
+            def noted(*stages: Any, again: bool = False) -> None:
+                removed(*stages, again=again)
+                if stages == ("synthesis",):  # Said by the gate, the last one that the stop reaches.
+                    stopped.set()
+
+            monkeypatch.setattr(stage.announcements, "removed", noted)
             assert await router.run() == []
             await asyncio.wait_for(speaker.handoff.wait(), 10)
             try:
@@ -58,21 +70,39 @@ def test_an_identical_replacement_owns_its_own_audio_and_receipt(monkeypatch: py
                 _, phone = api.pair(kim)
                 home.clock.advance(home.delivery.whereabouts.near_after + 1)
                 await stage.hears(kim)
+                await asyncio.wait_for(stopped.wait(), 10)
+                if late:
+                    synthesise = stage.announcements.synthesise
+
+                    def overtaken(number: int) -> bool:
+                        # What the gate does when the stop arrives only now.
+                        monkeypatch.setattr(stage.announcements, "synthesise", synthesise)
+                        stage.announcements.interrupted()
+                        stage.announcements.removed("synthesis", again=True)
+                        return synthesise(number)
+
+                    monkeypatch.setattr(stage.announcements, "synthesise", overtaken)
                 assert await router.run() == []
                 router.closed([previous])
                 assert api.acknowledge(alex, [old.id]) == 401
                 assert api.notifications(phone) == []
             finally:
                 speaker.reading.set()
+            if late:
+                # Not a word was said, so it waits on the right phone and may still be said once.
+                assert await rounds(home, 1) == [("queued", "withdrawn")]
+                assert speaker.heard(2) == 0 and api.acknowledge(alex, [old.id]) == 401
+                assert [(n["id"], n["spoken"]) for n in api.notifications(phone)] == [(new.id, False)]
             assert await rounds(home, 1) == [("spoken", None)]
             assert speaker.heard(1) == CHUNK_SECONDS
             # After the near window the new reminder uses the late wording, a 600 ms tone.
             assert stage.voice.texts[-1].startswith("Kim, du hattest")
             assert speaker.heard(2) == 0.6
             (current,) = home.delivery.book.open()
-            assert current.played_at == home.clock() and current.queued_at is None
+            assert current.played_at == home.clock() and (current.queued_at is not None) == late
             home.clock.advance(180)
-            assert await rounds(home, 1) == [("queued", "unacknowledged")]
+            if not late:
+                assert await rounds(home, 1) == [("queued", "unacknowledged")]
             assert [(n["id"], n["spoken"]) for n in api.notifications(phone)] == [(new.id, True)]
             assert await home.round() == []
 

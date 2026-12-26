@@ -650,7 +650,8 @@ def test_a_number_given_away_while_the_right_is_checked_is_not_the_person_who_as
         reads += 1
         if reads == 2:  # Directly before the tool runs.
             store.remove_person(alex.id)
-            store.add_person("Mia", "adult")
+            give_numbers_again(store)
+            assert store.add_person("Mia", "adult").id == alex.id
         return person(person_id)
 
     monkeypatch.setattr(store, "person", read)

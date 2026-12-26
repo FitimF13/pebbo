@@ -21,6 +21,7 @@ import test_mcp
 from clients import change_entry
 from httpcore2._async.http11 import AsyncHTTP11Connection
 from mcp_server import mcp_url
+from number_reuse import give_numbers_again
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from test_approvals import give_phone, pairing_of, set_role
 from test_mcp import fake_home_assistant
@@ -200,7 +201,9 @@ def nothing(_house: House) -> None:
 
 def lose_the_asking_phone(house: House) -> None:
     house.store.remove_phone(house.phones["Jonas"])
-    give_phone(house.store, house.jonas, 2)  # Another pairing does not make up for it.
+    give_numbers_again(house.store)
+    # Another pairing does not make up for it, not even with the same number.
+    assert give_phone(house.store, house.jonas, 2) == house.phones["Jonas"]
 
 
 def lose_the_approving_phone(house: House) -> None:
@@ -277,6 +280,7 @@ def test_an_approved_call_ends_with_its_person_even_if_someone_gets_their_number
 ) -> None:
     def replace_the_requester(house: House) -> None:
         house.store.remove_person(house.jonas.id)
+        give_numbers_again(house.store)
         assert house.store.add_person("Mia", "adult").id == house.jonas.id
 
     house.rule("owner")
@@ -863,6 +867,7 @@ def the_teacher_leaves(house: House) -> None:
 
 def the_teacher_is_replaced(house: House) -> None:
     house.store.remove_person(house.jonas.id)
+    give_numbers_again(house.store)
     assert house.store.add_person("Mia", "adult").id == house.jonas.id
 
 
