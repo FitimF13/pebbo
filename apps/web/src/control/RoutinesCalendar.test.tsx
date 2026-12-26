@@ -7,8 +7,8 @@ import { Calendar } from './Calendar';
 import { Routines } from './Routines';
 
 const people: Person[] = [
-  { id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 },
-  { id: 2, name: 'Mia', role: 'child', voice_enabled: true, voice_samples: 1 },
+  { id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'control centre' },
+  { id: 2, name: 'Mia', role: 'child', voice_enabled: true, voice_samples: 1, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'phone' },
 ];
 
 const routine = {

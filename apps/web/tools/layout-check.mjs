@@ -88,10 +88,10 @@ const approval = {
 const CLOSED = [['done', 'done'], ['failed', 'failed'], ['failed', 'interrupted'], ['denied', ''], ['revoked', ''], ['expired', ''], ['invalid', 'routine'], ['invalid', 'voice'], ['invalid', LONG]];
 const DATA = {
   '/people': [
-    { id: 1, name: LONG, role: 'owner', voice_enabled: true, voice_samples: 3 },
-    { id: 2, name: 'Test Person', role: 'colleague', voice_enabled: true, voice_samples: 2 },
+    { id: 1, name: LONG, role: 'owner', voice_enabled: true, voice_samples: 3, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'control centre' },
+    { id: 2, name: 'Test Person', role: 'colleague', voice_enabled: true, voice_samples: 2, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'phone' },
   ],
-  '/voice-claims': [{ id: 7, claimed_name: LONG, person_id: null, created_at: 0, outdated: false }],
+  '/voice-claims': [{ id: 7, claimed_name: LONG, person_id: null, created_at: 0, outdated: false, agreed: true, candidates: [1, 2] }],
   '/memories': [
     { id: 5, person_id: 1, kind: 'fact', text: TEXT, source: 'learned', created_at: 0 },
     { id: 6, person_id: 1, kind: 'summary', text: TEXT, source: 'withdrawn', created_at: 0 },

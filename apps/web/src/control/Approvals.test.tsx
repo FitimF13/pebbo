@@ -64,7 +64,7 @@ const closed = (request: AppApproval, status: AppApproval['status'], outcome = '
   can_deny: false,
 });
 
-const people = [{ id: 1, name: 'Sara', role: 'owner', voice_enabled: true, voice_samples: 3 }];
+const people = [{ id: 1, name: 'Sara', role: 'owner', voice_enabled: true, voice_samples: 3, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'control centre' }];
 const wait = (ms = 10) => act(() => vi.advanceTimersByTimeAsync(ms));
 const settle = () => wait(SETTLE_MS + 50);
 
@@ -1127,7 +1127,7 @@ describe('what moves the buttons from above locks them', () => {
     look();
     await settle();
     expect(locked()).toBe('false');
-    core.answers['/voice-claims'] = [{ id: 5, claimed_name: 'Mia', person_id: null, created_at: seconds, outdated: false }];
+    core.answers['/voice-claims'] = [{ id: 5, claimed_name: 'Mia', person_id: null, created_at: seconds, outdated: false, agreed: true, candidates: [1] }];
     await wait(3300);
     expect(screen.getByText(/Eine neue Stimme/)).toBeDefined();
     expect(locked()).toBe('true');

@@ -63,9 +63,52 @@ Whenever Pebbo chose the replaced fact itself, for a variant or another number, 
 
 A fact goes only for a plain statement of yours about yourself, also if the action agent names the old one: “Ich wohne jetzt in Basel”, “Mein Geburtstag ist am 13. Mai” or, right after, “Nein, ohne Zucker”. The statement has the verb of the fact or “mein” with a word of it. Every sentence that shares a word with one of the two facts has to be one. Otherwise both stay, and Pebbo says that it changed no earlier entry. So it is for a question, also if only the end of what you say is one or if it is a request (“Kannst du dir merken, dass ich jetzt in Basel wohne?”), for a quote, for what somebody else does or says, for a wish or a condition, with “auch” or “too” (“Ich wohne auch in Basel”), for a statement without its verb (“Kaffee ohne Zucker”), and for one in other words (“Ich bin nach Basel gezogen”). A point after a number or a short word, as in “13. Mai” or “Dr. Meier”, ends no sentence.
 
+## Consent to voice recognition
+
+Pebbo recognises a voice and learns from it only while the consent of that person is stored ([decision 183](decisions.md)). A new profile starts without it. Nobody agrees for someone else, not even the owner.
+
+| Way | What the person does |
+|---|---|
+| In a conversation | Says name and permission in one whole sentence, for example "Ich bin Sara und du darfst dir meine Stimme merken" or "I am Sara and you may remember my voice". The full name works (see the limits below), a first name only if it fits exactly one profile. Then someone confirms in the control centre whose voice it is. |
+| On their own paired phone | Reads what is stored and agrees. Pebbo learns the voice when they introduce themselves. |
+| In the control centre | Only the owner, for their own voice, after reading what is stored. The page names the text it showed, as the phone does, so one from before a change agrees to nothing. |
+
+An introduction without the permission stores no voice. There is one exception: the consent of a profile stands, and the whole sentence is "Ich bin", "Ich heisse", "Mein Name ist", "I am" or "My name is" with exactly the name of that profile. Then the voice waits for the confirmation in the control centre as another sample.
+
+In every other case Pebbo stores nothing and asks for the sentence with the permission: after a similar name or a part of it, after "Hier ist Sara" or "Sara hier", which somebody else can say, and as soon as anything but a greeting or a thank you stands beside the name. It never says that sentence itself, so its own echo cannot agree.
+
+Pebbo counts only a fixed set of affirmative sentences, from the first word to the last, with something written like a name in the place of the name. Anything else is no consent: "Ich bin nicht einverstanden, ...", a question, a condition, a quote, "Hier ist Sara, ..." or a "nein, doch nicht" at the end. In doubt Pebbo asks once more. It does not ask someone who just said no.
+
+**The name** is the one that was said, never one the action agent came up with. If a first name fits several profiles, Pebbo asks for the full name and stores nothing. Whoever says more than the profile holds is somebody else: "Sara Meier" is not the profile "Sara". A genitive is never a name of one's own: Pebbo asks "Sara's mom", "Alex' Frau" and "I'm Chris mom", as speech recognition may write it, for their own name, and "Saras Mann" if it knows a Sara. A question ("Ist Sara hier?") introduces nobody, and neither does a sentence with a no or a prohibition in it ("Ich bin Sara, nein danke"). A request without a profile can be assigned once its name fits exactly one.
+
+Speech recognition can mishear a name, so a similar one still finds the profile. The request keeps the name as it was said, and the control centre shows both and says so when they differ: "Lea" was said, the profile is "Lena". This takes the permission in the same sentence. The control centre also says whether the request holds it or an earlier consent of the profile counts, and Pebbo itself only ever repeats the name it heard. Until somebody confirms it, nothing changes for Lena, and a pause of hers goes on. If the profile gets another name in the meantime, the request no longer agrees for it.
+
+**Taking it back right away:** if the next sentence of an unknown voice holds any no or another usual way to take something back ("Bitte nicht", "Warte", "Ich verbiete es", "I changed my mind"), the request is gone, whatever the no was about. A new introduction makes a new one. Later in the same conversation it has to be about the voice: "Merk dir meine Stimme nicht". After the confirmation the person pauses it or takes it back as below.
+
+What a person can do later:
+
+- **Pause:** Pebbo recognises nothing and learns nothing. The fingerprint stays for when they resume. The person's part of a running conversation ends as if the voice were deleted.
+- **Take it back:** the fingerprint, the consent and the open requests are deleted in one step.
+
+On the phone all of this also works away from home, [over the relay](relay.md#what-may-pass). It is the same person on the same paired phone, and the core checks the pairing again in the step that stores the decision. Away from home Pebbo hears nobody, so it learns no voice there. A phone with several Pebbos agrees with each one separately: the consent belongs to the Pebbo that stores it, and none of them learns about the others.
+
+Without a consent that stands, Pebbo treats a voice like one it does not know: as a guest's, never as another person's. It compares it with the voices of the others as it does for every guest, and does not look at the stored one.
+
+The owner can switch recognition off for anyone and delete a stored voice. Only the person can pause it, resume it or agree again.
+
+**After an update from a version that recorded no consent**, every stored voice is paused. Nothing is deleted. The owner agrees in the control centre, everyone else on their phone, and the stored voice is used again. Whoever agrees in a conversation gets a new fingerprint. The control centre shows who still has to decide.
+
+**Going back to that earlier version:** it knows only the switch in the profile. So the update turns the switch off for everyone who has not agreed, and again at every start. The earlier version then recognises only people whose consent stood when it was last closed. What is lost is that switch, which was on for everyone by default, never a voice. The earlier version does not ask for a consent, though: whoever turns the switch on there is recognised there. This version does not take that for a consent. Turning recognition off there ends the consent, and turning it on during a pause does too, so after the next update the person is asked again. During a pause it is off there already, so turning it off there changes nothing: the consent stays paused, and nobody is recognised. Two triggers in the database file see to that. A backup leaves them out. One that the earlier version makes of this database holds them, and only this version can restore it, not the earlier one. So keep a backup from before you go back.
+
+**Children:** Pebbo stores no voice of a child and refuses every way above. A child's voice from an earlier version is no longer used and can be deleted in the control centre.
+
+The core stores who agreed, when, in which way and to which text. It keeps no copy of the sentence.
+
+**Limits:** the control centre has no sign-in of its own, so whoever sits at this computer acts as the owner there. An owner who pairs their own phone as somebody else, or confirms a guest who claims to be Sara, gets around the rule. Pebbo recognises a name by its capital letters, as speech recognition writes them, so "Ich bin Vegetarier und du darfst dir meine Stimme merken" is stored under that word until someone confirms or rejects it. A name that looks like a refusal, such as "Ned" or "Löscher", counts as one: Pebbo keeps nothing and does not ask again. With such a last name the first name works, with such a first name the voice cannot be taught yet. Voice recognition does not prove who someone is.
+
 ## When a person leaves or a voice is deleted
 
-SQLite can reuse the number of a removed person. The store keeps an in-memory counter for each number. Removing the person, resetting their voice or disabling recognition advances it. At speech start Pebbo records the counters only for people with a stored voice and recognition enabled. A voice first registered during recognition can count from the next stretch. When recognition finishes, a changed counter invalidates the old speaker's part of the conversation, including any open question, pending decision and summary. Other people can continue.
+SQLite can reuse the number of a removed person. The store keeps an in-memory counter for each number. Removing the person, resetting their voice, pausing or disabling recognition advances it. At speech start Pebbo records the counters only for people with a stored voice and a consent that stands. A voice first registered during recognition can count from the next stretch. When recognition finishes, a changed counter invalidates the old speaker's part of the conversation, including any open question, pending decision and summary. Other people can continue.
 
 - Voice learning, fact changes, reminder tools and the saving, withdrawal and pruning of quotes check the counter when writing. Saving a routine draft checks the original speaker's counter under the same lock as voice resets and removals.
 - Open requests to link a voice are stored and outlive the counter, so the same change deletes them: those in the person's name, and those that name nobody, because they could be assigned to that person. Nothing brings one back, also after a restart. A new introduction makes a new request, also in the same conversation. After a rejection in the control centre it does not, until the conversation ends or the voice of the person it named is taken back ([decision 129](decisions.md)).

@@ -9,6 +9,7 @@ from pebbo.app import create_app
 from pebbo.store import Store
 from pebbo.voice.assistant import CONTEXT_MARKER, context_message, conversation_messages, refresh
 from pebbo.voice.session import ConversationState
+from pebbo.voice_consent import AGREED_TO
 
 
 @pytest.fixture
@@ -76,7 +77,7 @@ def test_control_api_manages_people_memories_reminders_and_claims(store: Store) 
     assert client.get("/api/control/reminders").json()[0]["due_text"]
     assert client.delete(f"/api/control/reminders/{reminder.id}").status_code == 204
 
-    claim = store.add_voice_claim("Sara", np.ones(8, dtype=np.float32))
+    claim = store.add_voice_claim("Sara", np.ones(8, dtype=np.float32), agreed_to=AGREED_TO)
     assert client.get("/api/control/voice-claims").json()[0]["person_id"] == sara["id"]
     confirmed = client.post(f"/api/control/voice-claims/{claim.id}/confirm", json={"person_id": sara["id"]})
     assert confirmed.status_code == 204

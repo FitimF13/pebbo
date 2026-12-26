@@ -492,7 +492,14 @@ def test_a_backup_waits_for_a_key_change_and_holds_its_result(
     assert finished(rotation, copying) and rotated[0].ok and made[0].ok
     contents = archive.read(target, PASSWORD)
     assert contents.keyring == (data_dir / "keys" / "keyring.json").read_bytes()
-    assert contents.sealed == 3 and contents.database == database.read_bytes()
+    assert contents.sealed == 3
+    # Everything in the database is in the backup, except the triggers of the voice consent.
+    with closing(archive.open_database(database.read_bytes())) as live:
+        everything = list(live.iterdump())
+    with closing(archive.open_database(contents.database)) as copy:
+        kept = list(copy.iterdump())
+    left_out = [line for line in everything if line.startswith("CREATE TRIGGER voice_switched_")]
+    assert len(left_out) == 2 and kept == [line for line in everything if line not in left_out]
 
 
 def test_a_running_core_stores_a_credential_completely_before_or_after_the_backup(

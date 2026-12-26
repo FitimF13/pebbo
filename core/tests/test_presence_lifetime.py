@@ -139,7 +139,7 @@ def test_a_reminder_that_waits_is_not_said_once_the_voice_it_relies_on_is_gone(h
         return await home.round()
 
     # The reminder of a removed person is gone. Otherwise it goes to the phone.
-    kept = how in ("voice reset", "voice off")
+    kept = how not in ("replaced", "removed")
     assert scene(play) == ([("queued", "withdrawn")] if kept else [])
     assert home.said == []
     assert home.outbox(home.alex) == (["Privates von Alex"] if kept else [])

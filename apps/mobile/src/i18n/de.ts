@@ -1,6 +1,7 @@
 /** German texts. This file defines which texts exist, en.ts must have the same ones. */
 import type { Expression, Role, RoutineResult } from '@pebbo/contracts';
 import type { ErrorCode } from '../errors';
+import { voiceDe } from './voice';
 
 export const de = {
   tabs: { chat: 'Chat', reminders: 'Erinnerungen', approvals: 'Freigaben', memories: 'Gedächtnis', settings: 'Einstellungen' },
@@ -369,6 +370,7 @@ export const de = {
     unpaired: 'Handy entkoppelt',
     unpairText: 'Danach kann dieses Handy nicht mehr mit Pebbo chatten, bis du es neu koppelst.',
   },
+  voice: voiceDe,
   roles: { owner: 'Besitzer', adult: 'Erwachsen', child: 'Kind', colleague: 'Kollege' } as Record<Role, string>,
 };
 

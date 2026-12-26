@@ -29,6 +29,7 @@ import numpy as np
 import pytest
 from bodies import ENDED, earlier_bodies
 from clients import local_client
+from consents import agree, known_by_voice
 from test_backup import (
     LINKED,
     PEER_TOKEN,
@@ -62,7 +63,7 @@ from test_credentials import (
 from test_phones import bearer
 
 import pebbo
-from pebbo import archive, phones, restored, vault
+from pebbo import archive, phones, restored, vault, voice_consent
 from pebbo.__main__ import main
 from pebbo.app import create_app
 from pebbo.approvals.storage import approval_book
@@ -81,6 +82,7 @@ from pebbo.tools import mcp
 from pebbo.tools.memory import introduce
 from pebbo.tools.registry import ToolContext
 from pebbo.voice.session import ConversationState, SpokenTurn, Voice
+from pebbo.voice_consent import AGREED_TO
 
 # The fixtures of the backup tests.
 __all__ = ["clean_process", "data_dir", "database", "password_file", "services", "target"]
@@ -184,7 +186,7 @@ def lived_in(database: Path, services: Services) -> SimpleNamespace:
     client = local_client(create_app(store=store, peers=peers))
     alex = store.people()[0]
     mia = store.add_person("Mia", "adult")
-    store.save_voiceprint(mia.id, np.ones(4, dtype=np.float32), 3)
+    known_by_voice(store, mia, np.ones(4, dtype=np.float32), 3)
     ModelRouter(store, ComputeDevice(0, "", "", "", 0)).add("Büro-PC", "http://192.168.1.30:11434", "m")
 
     code = client.post("/api/control/phones/pairings", json={"person_id": mia.id}).json()["code"]
@@ -564,7 +566,7 @@ def heard(store: Store, spoken: np.ndarray) -> ConversationState:
 def introduced(store: Store, name: str, spoken: np.ndarray) -> int:
     """Someone Pebbo does not know says their name. Returns the question that waits for a yes."""
     state = heard(store, spoken)
-    state.last_utterance = f"Ich bin {name}"
+    state.last_utterance = f"Ich bin {name} und du darfst dir meine Stimme merken"
     # A name is only stored with the voice that said it in that very turn.
     own = Ears(store).identify(np.resize(spoken, SAMPLE_RATE * 4))
     assert own is not None and own.person_id is None
@@ -588,11 +590,11 @@ def test_a_restore_brings_back_no_voice_and_no_consent_to_one(
     alex, mia = store.add_person("Alex", "owner"), store.add_person("Mia", "adult")
     kim = store.add_person("Kim", "adult")
     for person, vector in ((alex, ALEX), (mia, MIA)):
-        store.save_voiceprint(person.id, vector, 9)
+        known_by_voice(store, person, vector, 9)
     store.add_memory(mia.id, "fact", "Synthetisch: mag Quitten.")
-    store.update_person(kim.id, voice_enabled=False)
-    # A voice that was left over although recognition is off, which nothing in Pebbo does today.
-    store.save_voiceprint(kim.id, KIM, 9)
+    # A voice that nobody can show an agreement for, as an earlier version left it.
+    insert = "INSERT INTO voiceprints (person_id, embedding, samples, updated_at) VALUES (?, ?, 9, 0)"
+    sql(database, insert, kim.id, KIM.tobytes())
     claim = store.add_voice_claim("Mia", MIA).id
     assert heard(store, MIA).person is not None
     before = [(person.id, person.name, person.role) for person in store.people()]
@@ -608,7 +610,7 @@ def test_a_restore_brings_back_no_voice_and_no_consent_to_one(
     assert all("Voice recognition is off" in message(review, f"person-{n}") for n in (1, 2, 3))
     assert items(review)["voices"] == "warning" and "no consent for others" in message(review, "voices")
     code, report = release(cli, into)
-    assert code == 0 and "only for people who agree" in " ".join(report["notes"])
+    assert code == 0 and "Each person agrees again for themselves" in " ".join(report["notes"])
     assert files(data_dir) == source and target.read_bytes() == document
 
     # The release lets the instance start, and nobody is recognised. A second start changes nothing.
@@ -627,8 +629,12 @@ def test_a_restore_brings_back_no_voice_and_no_consent_to_one(
     mark = {HEADER: client.get("/api/control/people").headers[HEADER]}
 
     def switch_on(person: int, headers: dict[str, str]) -> int:
-        path, body = f"/api/control/people/{person}", {"voice_enabled": True}
+        path = f"/api/control/people/{person}"
+        body = {"voice_enabled": True, "agreed_to": AGREED_TO}
         return client.patch(path, json=body, headers=headers).status_code
+
+    def consents() -> list[tuple[Any, ...]]:
+        return sql(copy, "SELECT person_id, via FROM voice_consents ORDER BY person_id")
 
     def confirm(claim: int, headers: dict[str, str]) -> int:
         path = f"/api/control/voice-claims/{claim}/confirm"
@@ -638,12 +644,15 @@ def test_a_restore_brings_back_no_voice_and_no_consent_to_one(
         assert switch_on(mia.id, headers) == confirm(claim, headers) == 409
     assert store.people()[1].voice_enabled is False
 
-    # Switching it on brings no voice back, for nobody, and the old question is gone.
-    assert [switch_on(person, mark) for person, _name, _role in before] == [200] * 3
+    # The owner agrees for their own voice and for nobody else's. That brings no voice back, and the
+    # old question is gone.
+    assert not consents()
+    assert [switch_on(person, mark) for person, _name, _role in before] == [200, 403, 403]
+    assert consents() == [(alex.id, "control centre")]
     assert confirm(claim, mark) == 404 and not store.voiceprints()
     assert [heard(store, spoken).person for spoken in (ALEX, MIA, KIM)] == [None] * 3
 
-    # Mia introduces herself again. Only her confirmation makes Pebbo know her, and only her.
+    # Mia introduces herself again and agrees. Only the confirmation makes Pebbo know her, and only her.
     new = introduced(store, "Mia", MIA)
     assert heard(store, MIA).person is None
     assert confirm(new, mark) == 204
@@ -651,12 +660,79 @@ def test_a_restore_brings_back_no_voice_and_no_consent_to_one(
     assert known is not None and (known.id, known.voice_enabled, known.voice_samples) == (mia.id, True, 1)
     assert heard(store, ALEX).person is None and heard(store, KIM).person is None
     assert set(store.voiceprints()) == {mia.id}
+    assert consents() == [(alex.id, "control centre"), (mia.id, "conversation")]
     store.close()
 
     # The next restore asks everyone once more.
     again = into.with_name("again")
     store = Store(restored_from(cli, into, target.with_name("again.backup"), again))
     assert not store.voiceprints() and heard(store, MIA).person is None
+    store.close()
+
+
+@pytest.mark.parametrize("made_by", ["this version", "a version that recorded no consent"])
+def test_voices_start_anew_after_a_restore_until_the_number_belongs_to_someone_else(
+    database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, made_by: str
+) -> None:
+    """One chain: backup, release, a new consent, taking it back, and the next person with that number."""
+    store = Store(database)
+    store.add_person("Alex", "owner")
+    mia = known_by_voice(store, store.add_person("Mia", "adult"), MIA, 9)
+    old = [
+        store.add_voice_claim("Mia", MIA, agreed_to=AGREED_TO),
+        store.add_voice_claim("Quirin", KIM, agreed_to=AGREED_TO),
+    ]
+    assert [claim.person_id for claim in old] == [mia.id, None]
+    store.close()
+    if made_by != "this version":
+        for trigger in voice_consent.TRIGGERS:
+            sql(database, f"DROP TRIGGER {trigger}")
+        sql(database, "DROP TABLE voice_consents")
+        sql(database, "ALTER TABLE voice_claims DROP COLUMN agreed_to")
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+    code, report = cli("restore", target, "--into", into)
+    assert code == 0 and "1 voice fingerprint(s) and 2 question(s)" in message(report, "voices")
+    assert release(cli, into)[0] == 0
+    copy = into / "pebbo.sqlite3"
+    assert not voices_in(copy.read_bytes())
+
+    store = Store(copy)
+    client = local_client(create_app(store=store))
+    client.headers[HEADER] = client.get("/api/control/people").headers[HEADER]
+
+    def confirm(claim: int, person: int) -> int:
+        path = f"/api/control/voice-claims/{claim}/confirm"
+        return client.post(path, json={"person_id": person}).status_code
+
+    def left() -> tuple[int, int, int]:
+        tables = ("voiceprints", "voice_claims", "voice_consents")
+        found = [sql(copy, f"SELECT COUNT(*) FROM {table}")[0][0] for table in tables]  # noqa: S608
+        return found[0], found[1], found[2]
+
+    # Neither the named nor the nameless question of before is there to be answered.
+    assert left() == (0, 0, 0) and [confirm(claim.id, mia.id) for claim in old] == [404, 404]
+
+    # Mia agrees again and is recognised, while someone without a profile waits.
+    claim = introduced(store, "Mia", MIA)
+    assert confirm(claim, mia.id) == 204
+    known = heard(store, MIA).person
+    assert known is not None and known.id == mia.id
+    waiting = introduced(store, "Quirin", KIM)
+    assert left() == (1, 1, 1)
+
+    # Taking it back ends all of it, also what could have been confirmed for her.
+    assert client.patch(f"/api/control/people/{mia.id}", json={"voice_enabled": False}).status_code == 200
+    assert left() == (0, 0, 0) and heard(store, MIA).person is None
+    assert confirm(claim, mia.id) == confirm(waiting, mia.id) == 404
+
+    # The next person gets her number, and nothing of her voice or her consent.
+    assert client.delete(f"/api/control/people/{mia.id}").status_code == 204
+    tom = client.post("/api/control/people", json={"name": "Tom", "role": "adult"}).json()
+    assert (tom["id"], tom["voice_status"], tom["voice_samples"]) == (mia.id, "off", 0)
+    assert [confirm(number, tom["id"]) for number in (old[0].id, old[1].id, claim, waiting)] == [404] * 4
+    store.close()
+    store = Store(copy)
+    assert left() == (0, 0, 0) and heard(store, MIA).person is None
     store.close()
 
 
@@ -678,7 +754,9 @@ def test_a_release_removes_a_voice_that_got_into_the_copy_since_the_restore(
 
     store = Store(copy)
     assert not store.voice_claims() and not [person for person in store.people() if person.voice_enabled]
-    store.update_person(old.mia.id, voice_enabled=True)
+    mia = store.person(old.mia.id)
+    assert mia is not None
+    agree(store, mia)
     assert not store.voiceprints()
     store.close()
 
@@ -919,10 +997,12 @@ def test_a_wrong_password_or_a_damaged_file_creates_nothing(
 
 
 def changed_copy(database: Path, script: str) -> bytes:
-    """The database of an instance after someone ran ``script`` on a copy of it."""
+    """The database in a backup of an instance after someone ran ``script`` on it."""
     with closing(sqlite3.connect(":memory:")) as db:
         with closing(sqlite3.connect(database)) as source:
             source.backup(db)
+        for trigger in voice_consent.TRIGGERS:
+            db.execute(f"DROP TRIGGER {trigger}")
         db.executescript(script)
         return db.serialize()
 
@@ -937,6 +1017,11 @@ def changed_copy(database: Path, script: str) -> bytes:
             archive.ArchiveError,
         ),
         ("CREATE TRIGGER sneaky AFTER DELETE ON phones BEGIN SELECT 1; END", archive.ArchiveError),
+        # The name of one of Pebbo's own with other words.
+        (
+            "CREATE TRIGGER voice_switched_off AFTER UPDATE ON people BEGIN DELETE FROM people; END",
+            archive.ArchiveError,
+        ),
         ("CREATE VIEW extra AS SELECT * FROM people", archive.ArchiveError),
         ("DROP TABLE reminders; CREATE TABLE reminders (id INTEGER)", archive.ArchiveError),
         ("DROP TABLE phones; DROP TABLE people; CREATE TABLE people (id INTEGER)", archive.ArchiveError),
@@ -955,6 +1040,25 @@ def test_a_database_this_pebbo_does_not_know_is_refused(
     assert code == 1 and items(report) == {"backup": "failed"} and not into.exists()
     if expected is archive.Unsupported:
         assert message(report, "backup").startswith(str(archive.Unsupported()))
+
+
+def test_a_backup_an_earlier_version_made_of_this_database_is_restored(
+    database: Path, target: Path, into: Path, cli: Cli
+) -> None:
+    """After going back, that version copies the triggers of the consent into its backups."""
+    with closing(Store(database)) as store:
+        store.add_person("Mia", "owner")
+    content = changed_copy(database, voice_consent.SCHEMA)
+    with closing(archive.open_database(content)) as db:
+        assert len(db.execute("SELECT 1 FROM sqlite_master WHERE type = 'trigger'").fetchall()) == 2
+    target.write_bytes(_archive_with(pebbo__sqlite3=content))
+
+    code, report = cli("restore", target, "--into", into)
+
+    assert code == 0, report
+    with closing(sqlite3.connect(into / "pebbo.sqlite3")) as db:
+        assert db.execute("SELECT name FROM people").fetchall() == [("Mia",)]
+        assert not db.execute("SELECT 1 FROM voice_consents").fetchall()
 
 
 @pytest.mark.parametrize(
@@ -1121,7 +1225,7 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
         "voiceprints",
         "voice_claims",
     }
-    ended |= {"approval_grants", "served_deliveries", "handoff_people", "provider_consents"}
+    ended |= {"approval_grants", "served_deliveries", "handoff_people", "provider_consents", "voice_consents"}
     ended |= {"relay"}
     changed = {"approvals", "approval_audit", "handoffs", "routines", "open_deliveries", "urgent_reminders"}
     changed |= {"providers", "approval_ids"}

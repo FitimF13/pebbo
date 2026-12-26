@@ -19,7 +19,17 @@ const KNOWN = new Map<string, Translation>([
   same('Die erste Person ist der Besitzer.', 'The first person is the owner.'),
   same('Es gibt schon einen Besitzer.', 'There is already an owner.'),
   same('Der Besitzer kann nicht entfernt werden.', 'The owner cannot be removed.'),
-  same('Stimmerkennung ist für diese Person ausgeschaltet.', 'Voice recognition is turned off for this person.'),
+  same(
+    'Diese Person hat der Stimmerkennung nicht zugestimmt. Das kann nur sie selbst, im Gespräch oder an ihrem gekoppelten Handy.',
+    'This person has not agreed to voice recognition. Only they can do that, in a conversation or on their paired phone.',
+  ),
+  same(
+    'Nur die Person selbst kann der Stimmerkennung zustimmen, im Gespräch oder an ihrem gekoppelten Handy.',
+    'Only the person themselves can agree to voice recognition, in a conversation or on their paired phone.',
+  ),
+  same('Stimmen von Kindern werden nicht gespeichert.', 'The voices of children are not stored.'),
+  same('Dafür fehlt die Zustimmung zur Stimmerkennung.', 'The consent to voice recognition is missing for this.'),
+  same('Wozu du zustimmst, hat sich geändert. Lies es noch einmal.', 'What you agree to has changed. Please read it again.'),
   same('Diese Anfrage gibt es nicht mehr.', 'This request no longer exists.'),
   same('Diese Anfrage gilt für eine andere Person.', 'This request is for another person.'),
   same(

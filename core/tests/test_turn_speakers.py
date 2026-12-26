@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from consents import known_by_voice, pause
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -30,7 +31,7 @@ from pipecat.frames.frames import (
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection
 
-from pebbo.people.speaker import MIN_SECONDS, SAMPLE_RATE, Identification
+from pebbo.people.speaker import MIN_SECONDS, SAMPLE_RATE, Identification, best_match
 from pebbo.store import QUOTED_SUMMARY, WITHDRAWN_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import (
@@ -79,10 +80,7 @@ class Voices:
 
     @staticmethod
     def enrol(store: Store, person: Person) -> Person:
-        store.save_voiceprint(person.id, np.eye(16, dtype=np.float32)[person.id], 1)
-        enrolled = store.person(person.id)
-        assert enrolled is not None
-        return enrolled
+        return known_by_voice(store, person, np.eye(16, dtype=np.float32)[person.id])
 
     def __init__(self) -> None:
         self.unclear: set[int] = set()
@@ -431,6 +429,49 @@ def test_each_speaker_gets_only_their_own_words() -> None:
     assert room.quotes(room.sara) == [f"Sara sagte: «{COFFEE}»"]
     assert room.quotes(room.alex) == [f"Alex sagte: «{TENNIS}»"]
     assert not any("Pfefferminz" in m.text or "Schön" in m.text for m in room.store.all_memories())
+
+
+@pytest.mark.parametrize("ends", ["paused", "taken back", "no consent recorded"])
+def test_without_a_consent_a_stored_voice_is_a_guests_and_nobody_elses(
+    monkeypatch: pytest.MonkeyPatch, decisions: Decisions, ends: str
+) -> None:
+    """Compared as the real recogniser does, with the voices the store hands out (decision 183)."""
+    embed = Voices.identify
+
+    async def play(room: Room) -> None:
+        def identify(voices: Voices, samples: np.ndarray) -> Identification | None:
+            heard = embed(voices, samples)
+            return heard and Identification(
+                *best_match(heard.embedding, room.store.voiceprints()), heard.embedding
+            )
+
+        monkeypatch.setattr(Voices, "identify", identify)
+        sara, alex = room.sara, room.alex
+        await room.ask(sara.id, COFFEE, [])
+        assert room.state.person is not None and room.state.person.id == sara.id
+        await room.ask(alex.id, TENNIS, [])
+        kept = room.facts(sara)
+        if ends == "paused":
+            pause(room.store, sara)
+        elif ends == "taken back":
+            room.store.withdraw_voice(sara.id)
+        else:
+            # As after an update: the switch and the voice are there, but nobody agreed.
+            database, _lock = room.store.extension("")
+            database.execute("DELETE FROM voice_consents WHERE person_id = ?", (sara.id,))
+
+        assert await room.ask(sara.id, TEA, REMEMBER) == [GUEST_UNKNOWN]
+        stands_alone(room, TEA)
+        turn = room.state.turns[-1]
+        assert room.state.person is None and turn.by_guests() and not turn.doubtful
+        assert (turn.acts_for, turn.surely_from) == (None, None)
+        assert room.facts(sara) == kept and room.facts(alex) == []
+        # Alex is still recognised, and gets nothing of what the unknown voice said.
+        await room.ask(alex.id, "Danke Pebbo", [])
+        assert room.state.person is not None and room.state.person.id == alex.id
+        assert not any(TEA in text for text in room.conversation())
+
+    scene(play, decisions)
 
 
 def test_a_busy_computer_makes_nobody_a_guest_here(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -859,6 +900,21 @@ def test_a_first_sentence_recognised_in_time_as_a_guests_gets_the_answer_for_gue
 
 
 @pytest.mark.parametrize("words", ["Ich bin Mia und heute zu Besuch", "I am Mia and visiting today"])
+def test_an_introduction_as_the_first_sentence_asks_before_it_keeps_the_voice(
+    decisions: Decisions, words: str
+) -> None:
+    async def play(room: Room) -> None:
+        said = await room.ask(GUEST, words, [("introduce", {"name": "Mia"})], seconds=3.0)
+        assert len(said) == 1 and "dass ich mir deine Stimme merken darf" in said[0]
+        # Whoever is asked also hears what is kept, and no name, because more was said than one.
+        assert "keine Aufnahme" in said[0] and "Mia" not in said[0]
+
+    assert scene(play, decisions).store.voice_claims() == []
+
+
+@pytest.mark.parametrize(
+    "words", ["Ich bin Mia und du darfst dir meine Stimme merken", "I am Mia and you may remember my voice"]
+)
 @pytest.mark.parametrize("in_time", [True, False])
 def test_an_introduction_as_the_first_sentence_still_works(
     decisions: Decisions, words: str, in_time: bool
@@ -1193,14 +1249,15 @@ def test_an_introduction_in_an_unsure_turn_still_works(decisions: Decisions) -> 
         await room.ask(room.sara.id, "Hallo Pebbo", [])
         said = await room.ask(GUEST, "Ich bin Mia", [("introduce", {"name": "Mia"})], seconds=0.8)
         assert said == [
-            "Sag mir bitte noch einmal in einem ganzen Satz, dass du Mia bist, damit ich mir deine "
-            "Stimme merken kann."
+            "Sag mir bitte in einem Satz, dass du Mia bist und dass ich mir deine Stimme merken darf. Ich "
+            "speichere davon nur einen Stimmabdruck auf diesem Pebbo, keine Aufnahme, und du kannst es "
+            "jederzeit zurücknehmen."
         ]
         nothing_personal(room)
         # The next sentence is long enough, but says no name: it may be someone else's.
         assert await room.ask(GUEST, "Ich bin heute zu Besuch", [], seconds=3.0) == []
         assert room.store.voice_claims() == []
-        again = "Ich bin Mia und heute zu Besuch"
+        again = "Ich bin Mia und du darfst dir meine Stimme merken"
         said = await room.ask(GUEST, again, [("introduce", {"name": "Mia"})], seconds=3.0)
         assert room.state.person is None and len(said) == 1 and "Mia" in said[0]
 

@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pytest
 from clients import local_client
+from consents import known_by_voice
 from fastapi.testclient import TestClient
 from loguru import logger
 from pipecat.frames.frames import (
@@ -83,6 +84,7 @@ from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
 from pebbo.voice.summary import keep_summary
+from pebbo.voice_consent import AGREED_TO
 
 ZONE = ZoneInfo("Europe/Zurich")
 MINUTE = 60.0
@@ -335,7 +337,7 @@ class Home:
                 self.enrol(person)
 
     def enrol(self, person: Person) -> None:
-        self.store.save_voiceprint(person.id, np.eye(4, dtype=np.float32)[person.id], 1)
+        known_by_voice(self.store, person, np.eye(4, dtype=np.float32)[person.id])
 
     def desk(self, name: str = "desk") -> Desk:
         return Desk(self, name)
@@ -688,8 +690,8 @@ def test_the_away_switch_and_switched_off_voice_recognition_win() -> None:
     assert api.control.patch(f"/api/control/people/{home.sara.id}", json=change).status_code == 200
     assert home.place(home.sara) == "unknown"
     # Switching it back on does not bring back what Pebbo heard before.
-    change = {"voice_enabled": True}
-    assert api.control.patch(f"/api/control/people/{home.sara.id}", json=change).status_code == 200
+    agrees = {"voice_enabled": True, "agreed_to": AGREED_TO}
+    assert api.control.patch(f"/api/control/people/{home.sara.id}", json=agrees).status_code == 200
     assert home.place(home.sara) == "unknown"
 
 

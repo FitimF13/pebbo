@@ -17,7 +17,7 @@ from test_restore import (
     release,
 )
 
-from pebbo import archive
+from pebbo import archive, voice_consent
 from pebbo import restored as hold
 from pebbo.instances.peers import PeerError, Peers
 from pebbo.setup import restore
@@ -103,7 +103,9 @@ def test_private_handoffs_through_two_restores(
             for table in ("peers", "peer_invites", "handoff_people"):
                 assert not db.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608
             assert not db.execute("PRAGMA foreign_key_check").fetchall()
-            assert not db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger', 'view')").fetchall()
+            # The backup held none, or the restore would have refused it. These are the core's own again.
+            added = db.execute("SELECT name FROM sqlite_master WHERE type IN ('trigger', 'view')")
+            assert {row[0] for row in added} == set(voice_consent.TRIGGERS)
         # The hold comes before any change the peer service makes when a core starts.
         held = inside(target)
         with pytest.raises(hold.NotReleased):

@@ -15,9 +15,11 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 from loguru import logger
 
+from pebbo import voice_consent
 from pebbo.app import create_app
 from pebbo.instances.api import register_handoff_tool
 from pebbo.instances.peers import SCHEMA, PeerError, Peers
+from pebbo.setup import backup
 from pebbo.store import Store
 from pebbo.tools.registry import ToolContext, ToolRegistry
 
@@ -369,6 +371,9 @@ def test_the_schema_alone_can_retire_pairings_and_count_drafts_without_archiving
         pending = [peers.prepare(person.name, PRIVATE, "Home").id for _ in range(2)]
 
     # A backup contains only the main schema. Recovery installs the rules from the running core.
+    with closing(sqlite3.connect(path)) as db:
+        image = backup._image(db)
+    path.write_bytes(image)
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("PRAGMA foreign_keys = ON")
         assert not db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger', 'view')").fetchall()
@@ -414,7 +419,8 @@ def test_a_live_early_v2_database_keeps_receipts_when_the_identifier_moves(tmp_p
         assert peers.receive(token, "b" * 32, "Work", owner.name, "Earlier reminder")
         assert len(store.reminders()) == 1
     with closing(sqlite3.connect(path)) as db:
-        assert not db.execute("SELECT 1 FROM sqlite_master WHERE type = 'trigger'").fetchall()
+        left = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+        assert left == set(voice_consent.TRIGGERS)
         assert "delivery" not in {row[1] for row in db.execute("PRAGMA table_info(handoffs)")}
 
 

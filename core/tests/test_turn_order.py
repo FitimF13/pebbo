@@ -836,10 +836,10 @@ def test_a_name_from_before_the_end_is_not_stored_with_the_next_voice(decisions:
         await goodbye(room, lambda: room.hear(GUEST, 3.0))
         decisions.next = [("introduce", {"name": "Tom"})]
         await room.hear(OTHER_GUEST, 3.0)
-        await room.understand("Hey Pebbo, ich bin Tom aus Bern", latest=False)
+        await room.understand("Hey Pebbo, ich bin Tom, du darfst dir meine Stimme merken", latest=False)
         await room.understand(HERS)
         # Nobody is assumed to speak, and still it is not a guest's turn like any other.
-        asks_again(room, f"Hey Pebbo, ich bin Tom aus Bern {HERS}")
+        asks_again(room, f"Hey Pebbo, ich bin Tom, du darfst dir meine Stimme merken {HERS}")
         assert room.store.voice_claims() == []
         await room.says(OTHER_GUEST, "Was weisst du über mich?", 3.0)
         assert room.model.sent[-1][1:] == ["Was weisst du über mich?"]

@@ -9,8 +9,8 @@ import { Phones } from './Phones';
 import { Shell } from './shell';
 
 const people: Person[] = [
-  { id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 },
-  { id: 2, name: 'Sara', role: 'adult', voice_enabled: true, voice_samples: 0 },
+  { id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'control centre' },
+  { id: 2, name: 'Sara', role: 'adult', voice_enabled: true, voice_samples: 0, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'phone' },
 ];
 
 /** A core with one phone. Its fields say what became of the code it gives out, as `GET /phones` does. */

@@ -214,7 +214,7 @@ def test_a_chain_ends_where_someone_else_changed_the_fact(
 
 
 @pytest.mark.parametrize("naming", NAMING)
-@pytest.mark.parametrize("how", ["removed", "voice reset", "voice off"])
+@pytest.mark.parametrize("how", ["removed", "voice reset", "voice off", "voice paused"])
 def test_a_chain_goes_on_when_someone_else_is_removed(
     decisions: Decisions, done: list[int], how: str, naming: str
 ) -> None:
@@ -335,7 +335,7 @@ def test_a_chain_ends_with_the_voice_that_began_it(
             store.add_memory(now.id, "summary", QUOTE, source=QUOTED_SUMMARY)
         # Ending the right changes nothing that is shown: the facts stay as they were corrected.
         before = shown(room, room.alex)
-        if how in ("voice reset", "voice off"):
+        if how not in ("replaced", "removed"):
             assert [memory.text for memory in before[0]] == [PLAIN, SWEET_TEA]
         for gate in gates[1:]:
             await carried_out(gate, done)

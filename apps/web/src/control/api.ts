@@ -8,6 +8,11 @@ export interface Person {
   role: Role;
   voice_enabled: boolean;
   voice_samples: number;
+  /** "ask": a voice is stored, but no consent of this person, so it is not used. */
+  voice_status: 'on' | 'paused' | 'ask' | 'off';
+  /** When and how the person agreed, while that stands. */
+  voice_agreed_at: number | null;
+  voice_agreed_via: 'conversation' | 'phone' | 'control centre' | null;
 }
 
 export interface Memory {
@@ -34,6 +39,10 @@ export interface VoiceClaim {
   created_at: number;
   /** From an earlier version of Pebbo: it links nobody and can only be rejected. */
   outdated: boolean;
+  /** Whether the permission was said in this very request. */
+  agreed: boolean;
+  /** The people the core would link this voice to right now. */
+  candidates: number[];
 }
 
 export interface Device {
@@ -97,7 +106,7 @@ export const send = (method: string, body?: unknown): RequestInit =>
 export const controlApi = {
   people: () => request<Person[]>('/people'),
   addPerson: (name: string, role: Role) => request<Person>('/people', send('POST', { name, role })),
-  updatePerson: (id: number, patch: { name?: string; voice_enabled?: boolean }) =>
+  updatePerson: (id: number, patch: { name?: string; voice_enabled?: boolean; agreed_to?: string; voice_paused?: boolean }) =>
     request<Person>(`/people/${id}`, send('PATCH', patch)),
   removePerson: (id: number) => request<void>(`/people/${id}`, send('DELETE')),
   resetVoice: (id: number) => request<void>(`/people/${id}/voice`, send('DELETE')),

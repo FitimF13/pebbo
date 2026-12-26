@@ -8,6 +8,7 @@ import { afterEach, expect, vi } from 'vitest';
 import type { AppApproval, AppMemory, AppNotification, AppReminder, AppRoutine, DeliveryView } from '@pebbo/contracts';
 import { App, type Services } from '../App';
 import type { ValueStore } from '../storage';
+import { FakeVoice } from './voice';
 
 const native = vi.hoisted(() => ({
   locales: [{ languageTag: 'de-CH', languageCode: 'de' }] as { languageTag: string; languageCode: string }[],
@@ -187,6 +188,7 @@ export class FakePebbo {
   change: 'answered' | 'unanswered' | 'lost' = 'answered';
   /** The bodies of the changes to the delivery settings. */
   changes: object[] = [];
+  readonly voice = new FakeVoice();
   /** What each acknowledgement named. */
   acknowledged: number[][] = [];
   offline = false;
@@ -218,6 +220,7 @@ export class FakePebbo {
     if (this.status) return Response.json({ detail: 'Eine Meldung vom Core.' }, { status: this.status });
     if (refused) return Response.json({ detail: 'Dieses Handy ist nicht gekoppelt.' }, { status: 401 });
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, string>) : {};
+    if (path.startsWith('/voice')) return this.voice.answer(method, path, body);
     const done = new Response(null, { status: 204 });
     const id = Number.parseInt(path.split('/')[2] ?? '', 10);
     const unknownRoute = () => Response.json({ detail: 'Not Found' }, { status: 404 });

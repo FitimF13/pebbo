@@ -254,6 +254,53 @@ describe('changing between them', () => {
     expect(announced).toEqual([]);
   });
 
+  test('the state of my voice is that of the Pebbo that is shown, and so is what I agree to', async () => {
+    const since = { samples: 6, agreed_at: 1_766_000_000, agreed_via: 'conversation' } as const;
+    const { home, office } = await startBoth({}, (one) => one.voice.set({ status: 'on', ...since }));
+    openTab('Einstellungen');
+    expect(await screen.findByText(de.voice.states.on)).toBeDefined();
+    fireEvent.click(button(de.voice.withdraw));
+
+    // Until the other one has answered, nothing is said about the voice.
+    const gate = later();
+    office.gate = gate.promise;
+    await show('Büro');
+    openTab('Einstellungen');
+    expect(screen.queryByText(de.voice.states.on)).toBeNull();
+    expect(screen.queryByRole('button', { name: de.voice.pause })).toBeNull();
+    await gate.arrive();
+    expect(await screen.findByText(de.voice.states.off)).toBeDefined();
+    // The question whether to take it back was about the one before.
+    await answerDialog(de.voice.confirm);
+    await settle();
+    expect([home.voice.decided, office.voice.decided]).toEqual([[], []]);
+
+    fireEvent.click(button(de.voice.agree));
+    expect(await screen.findByText(de.voice.states.on)).toBeDefined();
+    expect([home.voice.decided, office.voice.decided]).toEqual([[], ['agree']]);
+    expect(home.voice.view).toMatchObject(since);
+  });
+
+  test('a late answer about my voice stays with the Pebbo that gave it', async () => {
+    const { home, office } = await startBoth();
+    openTab('Einstellungen');
+    await screen.findByText(de.voice.states.off);
+    const gate = later();
+    home.gate = gate.promise;
+    fireEvent.click(button(de.voice.agree));
+    await show('Büro');
+    openTab('Einstellungen');
+    expect(await screen.findByText(de.voice.states.off)).toBeDefined();
+    announced.length = 0;
+    await gate.arrive();
+    await settle();
+    expect(home.voice.decided).toEqual(['agree']);
+    expect(office.voice.decided).toEqual([]);
+    expect(screen.getByText(de.voice.states.off)).toBeDefined();
+    expect(screen.queryByText(de.voice.states.on)).toBeNull();
+    expect(announced).toEqual([]);
+  });
+
   test('a late refusal of the one before ends nothing until that one is shown', async () => {
     const { home, services } = await startBoth();
     const gate = later();

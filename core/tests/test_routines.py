@@ -820,7 +820,7 @@ def voice_removed(store: Store, person: Person) -> None:
 
 
 def recognition_switched_off(store: Store, person: Person) -> None:
-    store.update_person(person.id, voice_enabled=False)
+    store.withdraw_voice(person.id)
 
 
 @pytest.mark.parametrize("ends", [None, replace_person, voice_removed, recognition_switched_off])

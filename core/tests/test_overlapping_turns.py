@@ -845,10 +845,18 @@ def test_the_log_stays_short_and_forgets_what_never_finished() -> None:
 @pytest.mark.parametrize(
     ("text", "then", "claimed"),
     [
-        ("Mein Freund Tom kommt heute noch vorbei.", "Hallo zusammen, ich bin Tom.", False),
+        (
+            "Mein Freund Tom kommt heute noch vorbei.",
+            "Hallo Pebbo, ich bin Tom, du darfst dir meine Stimme merken.",
+            False,
+        ),
         # Its own sentence would do, but not once someone goes on speaking (decision 160).
-        ("Hallo zusammen, ich bin Tom.", "Mein Freund kommt heute noch vorbei.", False),
-        ("Hallo zusammen, ich bin Tom.", "", True),
+        (
+            "Hallo Pebbo, ich bin Tom, du darfst dir meine Stimme merken.",
+            "Mein Freund kommt heute noch vorbei.",
+            False,
+        ),
+        ("Hallo Pebbo, ich bin Tom, du darfst dir meine Stimme merken.", "", True),
         ("Mein Freund Tom kommt heute noch vorbei.", "", False),
     ],
 )

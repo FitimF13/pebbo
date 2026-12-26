@@ -13,7 +13,8 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -22,9 +23,22 @@ from typing import Literal
 import numpy as np
 from loguru import logger
 
-from pebbo import mcp_names, restored
+from pebbo import mcp_names, restored, voice_consent
 from pebbo.public_hosts import PublicHosts
 from pebbo.vault import BODY_TOKENS_TABLE, Vault, default_key_dir
+from pebbo.voice_consent import (
+    AGREED_TO,
+    ChildsVoice,
+    NameUnclear,
+    NotAgreed,
+    SomeoneElsesName,
+    Via,
+    VoiceAnswer,
+    VoiceConsent,
+    VoiceStatus,
+    name_parts,
+    same_name,
+)
 
 # How alike a misheard name must be to a household member's name (0 to 1).
 SIMILAR_NAME = 0.75
@@ -44,7 +58,7 @@ ROLES: tuple[Role, ...] = ("owner", "adult", "child", "colleague")
 # open when a voice was taken back. Whether that happened is not recorded, so they link nobody.
 EARLIER_CLAIMS = 2**32
 # What became of a confirmation of a voice request (see ``Store.confirm_voice_claim``).
-ClaimAnswer = Literal["linked", "no_person", "gone", "other_person", "outdated", "voice_off"]
+ClaimAnswer = Literal["linked", "no_person", "gone", "other_person", "outdated", "child", "not_agreed"]
 # What a conversation can still learn about a request it made. "gone": confirmed or withdrawn.
 ClaimState = Literal["open", "rejected", "gone"]
 # Adds one voice sample to a fingerprint and its sample count (``pebbo.people.speaker.merged``).
@@ -55,7 +69,8 @@ CREATE TABLE IF NOT EXISTS people (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('owner', 'adult', 'child', 'colleague')),
-    voice_enabled INTEGER NOT NULL DEFAULT 1,
+    -- Allows nothing on its own, see voice_consents.
+    voice_enabled INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS voiceprints (
@@ -69,7 +84,9 @@ CREATE TABLE IF NOT EXISTS voice_claims (
     claimed_name TEXT NOT NULL,
     person_id INTEGER REFERENCES people(id) ON DELETE CASCADE,
     embedding BLOB NOT NULL,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    -- What the voice agreed to in the sentence with its name (pebbo.voice_consent.AGREED_TO).
+    agreed_to TEXT
 );
 CREATE TABLE IF NOT EXISTS memories (
     id INTEGER PRIMARY KEY,
@@ -122,11 +139,14 @@ class Person:
     id: int
     name: str
     role: Role
+    # Whether Pebbo may recognise this voice and learn from it right now (``voice_status`` "on").
     voice_enabled: bool
     voice_samples: int
-    # Grows when this number's stored voice is deleted or the person is removed. The database
+    # Grows when this number's stored voice is deleted or paused or the person is removed. The database
     # gives the numbers of removed people away again, so a conversation compares both.
     voice_epoch: int = 0
+    voice_status: VoiceStatus = "off"
+    voice_consent: VoiceConsent | None = None
 
 
 @dataclass(frozen=True)
@@ -174,6 +194,8 @@ class VoiceClaim:
     claimed_name: str
     person_id: int | None
     created_at: float
+    # What the voice agreed to when it introduced itself. ``None``: its person agreed before.
+    agreed_to: str | None = None
 
     @property
     def outdated(self) -> bool:
@@ -224,6 +246,25 @@ def hash_of_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def _fits(said: list[str], stored: list[str], least: float) -> bool:
+    """Whether what was said can be this stored name: its beginning, or its first and last part. Each
+    part has to be at least this similar, a short one the same. More than is stored is another name, and
+    a genitive ("Saras") is never a misheard one."""
+
+    def alike(one: str, other: str) -> bool:
+        if one == other:
+            return True
+        if len(one) < 3 or (one.endswith("s") and not other.endswith("s")):
+            return False
+        return SequenceMatcher(None, one, other).ratio() >= least
+
+    if len(said) > len(stored):
+        return False
+    if all(map(alike, said, stored)):
+        return True
+    return len(said) > 1 and alike(said[0], stored[0]) and alike(said[-1], stored[-1])
+
+
 def keep_only_hashes(db: sqlite3.Connection) -> None:
     """Replace the tokens of bodies that earlier versions stored as they were issued by their hashes.
 
@@ -268,6 +309,8 @@ def forget_voices_in(db: sqlite3.Connection) -> tuple[int, int]:
     about a voice there were.
     """
     db.execute("UPDATE people SET voice_enabled = 0")
+    db.execute(voice_consent.TABLE)  # A copy that an earlier version restored does not have it yet.
+    db.execute("DELETE FROM voice_consents")
     voices = db.execute("DELETE FROM voiceprints").rowcount
     return voices, db.execute("DELETE FROM voice_claims").rowcount
 
@@ -344,6 +387,8 @@ class Store:
             # What a changed or removed row held is overwritten in its place instead of only released.
             self._db.execute("PRAGMA secure_delete = ON")
             self._db.executescript(SCHEMA)
+            self._db.executescript(voice_consent.SCHEMA)
+            voice_consent.add_missing_columns(self._db)
             self._db.executescript(INTEGRATIONS_SCHEMA)
             keep_only_hashes(self._db)
             if self._db.execute(
@@ -355,6 +400,8 @@ class Store:
                     logger.warning("The database file could not be rewritten: {}", type(error).__name__)
             mcp_names.add_missing_columns(self._db)
             self._db.executescript(PHONE_SCHEMA)
+            with self._db:
+                voice_consent.switch_off_without_consent(self._db)
             for row in self._db.execute("SELECT id, person_id FROM phone_pairings"):
                 self._newest_pairings[row["person_id"]] = row["id"]
         # Seals the secrets the core must read back (see ``pebbo.vault``).
@@ -377,7 +424,8 @@ class Store:
             if role == "owner" and self._db.execute("SELECT 1 FROM people WHERE role = 'owner'").fetchone():
                 raise ValueError("This Pebbo already has an owner.")
             cursor = self._db.execute(
-                "INSERT INTO people (name, role, created_at) VALUES (?, ?, ?)", (name, role, time.time())
+                "INSERT INTO people (name, role, voice_enabled, created_at) VALUES (?, ?, 0, ?)",
+                (name, role, time.time()),
             )
             self._people_revision += 1
         person = self.person(int(cursor.lastrowid or 0))
@@ -418,9 +466,9 @@ class Store:
         wanted = name.strip().lower()
         return next((person for person in self.people() if person.name.lower() == wanted), None)
 
-    def find_similar_person(self, name: str, *, among: list[Person] | None = None) -> Person | None:
+    def find_similar_person(self, name: str) -> Person | None:
         """Find a person whose name sounds like ``name``, for names misheard by speech recognition."""
-        people = self.people() if among is None else among
+        people = self.people()
         wanted = name.strip().lower()
         exact = next((person for person in people if person.name.lower() == wanted), None)
         if exact or len(name.strip()) < 3:
@@ -429,9 +477,33 @@ class Store:
         score, person = max(scored, key=lambda pair: pair[0], default=(0.0, None))
         return person if score >= SIMILAR_NAME else None
 
-    def update_person(
-        self, person_id: int, *, name: str | None = None, voice_enabled: bool | None = None
-    ) -> None:
+    def person_called(self, name: str, *, among: list[Person] | None = None) -> Person | None:
+        """The one person a voice can mean with this name, for a consent.
+
+        A first name is enough if it fits one profile, and the full name always does. Parts of a name
+        may be misheard. Raises ``NameUnclear`` if several people could be meant, and
+        ``SomeoneElsesName`` for "Saras Mann" if Pebbo knows a Sara and no Saras.
+        """
+        people = self.people() if among is None else among
+        said = name_parts(name)
+        if not said:
+            return None
+        if len(said) > 1:
+            for person in people:
+                if name_parts(person.name) == said:
+                    return person
+        known = {part for person in people for part in name_parts(person.name)}
+        if any(part.endswith("s") and part[:-1] in known and part not in known for part in said[:-1]):
+            raise SomeoneElsesName("This is someone who belongs to a person with this name.")
+        for least in (1.0, SIMILAR_NAME):
+            found = [person for person in people if _fits(said, name_parts(person.name), least)]
+            if len(found) > 1:
+                raise NameUnclear("This name fits several people.")
+            if found:
+                return found[0]
+        return None
+
+    def update_person(self, person_id: int, *, name: str | None = None) -> None:
         with self._lock, self._db:
             if name is not None and name.strip():
                 changed = self._db.execute(
@@ -448,14 +520,6 @@ class Store:
                 ):
                     self._db.execute("DELETE FROM handoff_people WHERE person_id = ?", (person_id,))
                 self._people_revision += 1
-            if voice_enabled is not None:
-                self._db.execute(
-                    "UPDATE people SET voice_enabled = ? WHERE id = ?", (int(voice_enabled), person_id)
-                )
-                if not voice_enabled:
-                    self._delete_voice(person_id)
-                else:
-                    self._people_revision += 1
 
     def remove_person(self, person_id: int) -> None:
         with self._lock, self._db:
@@ -475,33 +539,160 @@ class Store:
             self._phones_change()  # Theirs are gone with them.
 
     def _person(self, row: sqlite3.Row) -> Person:
-        """Call it with the lock held, so the row and the epoch belong together."""
+        """Call it with the lock held, so the row, the consent and the epoch belong together."""
+        consent, samples = voice_consent.consent_of(self._db, row["id"]), int(row["samples"])
+        status = voice_consent.status(bool(row["voice_enabled"]), samples, consent)
         return Person(
             row["id"],
             row["name"],
             row["role"],
-            bool(row["voice_enabled"]),
-            int(row["samples"]),
+            status == "on",
+            samples,
             self._voice_epochs.get(row["id"], 0),
+            status,
+            consent if status in ("on", "paused") else None,
         )
+
+    def _voice_status(self, person_id: int) -> VoiceStatus | None:
+        """Call it with the lock held. ``None`` if there is no such person."""
+        row = self._db.execute(
+            "SELECT p.voice_enabled, COALESCE(v.samples, 0) FROM people p "
+            "LEFT JOIN voiceprints v ON v.person_id = p.id WHERE p.id = ?",
+            (person_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return voice_consent.status(bool(row[0]), row[1], voice_consent.consent_of(self._db, person_id))
+
+    # Consent to voice recognition (decision 183) ----------------------------
+
+    def agree_as_owner(self, person_id: int, agreed_to: str) -> VoiceAnswer:
+        """The owner agrees in the control centre, which only stands for their own voice."""
+        with self._writing():
+            if self._role(person_id) not in (None, "owner"):
+                return "not_theirs"
+            return self._agree(person_id, agreed_to, "control centre", time.time())
+
+    def agree_by_phone(self, person_id: int, phone_id: int, token_hash: str, agreed_to: str) -> VoiceAnswer:
+        """A person agrees on their own phone. Raises ``LookupError`` once its pairing ended."""
+        with self._writing():
+            self.check_pairing_locked(person_id, f"phone:{phone_id}", token_hash)
+            return self._agree(person_id, agreed_to, "phone", time.time())
+
+    def _role(self, person_id: int) -> Role | None:
+        row = self._db.execute("SELECT role FROM people WHERE id = ?", (person_id,)).fetchone()
+        return row["role"] if row else None
+
+    def _agree(self, person_id: int, agreed_to: str, via: Via, at: float) -> VoiceAnswer:
+        """Call it with the lock held, in a transaction. The only place that switches a voice on."""
+        role = self._role(person_id)
+        if role is None:
+            return "no_person"
+        if role == "child":
+            return "child"
+        if agreed_to != AGREED_TO:
+            return "other_text"
+        if self._voice_status(person_id) == "on":
+            return "done"  # The consent that is there says when and how it was given.
+        self._db.execute(
+            "INSERT OR REPLACE INTO voice_consents (person_id, agreed_to, agreed_at, via) "
+            "VALUES (?, ?, ?, ?)",
+            (person_id, agreed_to, at, via),
+        )
+        self._switch_voice_on(person_id)
+        return "done"
+
+    def _switch_voice_on(self, person_id: int) -> None:
+        self._db.execute("UPDATE people SET voice_enabled = 1 WHERE id = ?", (person_id,))
+        self._people_revision += 1
+
+    def pause_voice(self, person_id: int, pairing: tuple[int, str] | None = None) -> VoiceAnswer:
+        """Neither recognise a voice nor learn from it until its person resumes. Keeps it stored.
+
+        ``pairing`` is the phone and the hash of its token, as for :meth:`agree_by_phone`. Without
+        one it comes from the control centre, where the owner pauses their own voice.
+        """
+        with self._writing():
+            if (refused := self._not_own_voice(person_id, pairing)) is not None:
+                return refused
+            status = self._voice_status(person_id)
+            if status == "on":
+                self._db.execute(
+                    "UPDATE voice_consents SET paused_at = ? WHERE person_id = ?", (time.time(), person_id)
+                )
+                # An earlier version of Pebbo only knows this switch.
+                self._db.execute("UPDATE people SET voice_enabled = 0 WHERE id = ?", (person_id,))
+                self._end_voice(person_id)
+            return "done" if status in ("on", "paused") else "not_agreed"
+
+    def resume_voice(self, person_id: int, pairing: tuple[int, str] | None = None) -> VoiceAnswer:
+        """End a pause. Without a consent that still stands there is nothing to resume."""
+        with self._writing():
+            if (refused := self._not_own_voice(person_id, pairing)) is not None:
+                return refused
+            status = self._voice_status(person_id)
+            if status == "paused":
+                self._db.execute(
+                    "UPDATE voice_consents SET paused_at = NULL WHERE person_id = ?", (person_id,)
+                )
+                self._switch_voice_on(person_id)
+            return "done" if status in ("on", "paused") else "not_agreed"
+
+    def _not_own_voice(self, person_id: int, pairing: tuple[int, str] | None) -> VoiceAnswer | None:
+        """Why this is not the person's own decision. Raises ``LookupError`` once the pairing ended."""
+        if pairing is not None:
+            phone_id, token_hash = pairing
+            self.check_pairing_locked(person_id, f"phone:{phone_id}", token_hash)
+            return None
+        role = self._role(person_id)
+        return None if role == "owner" else "no_person" if role is None else "not_theirs"
+
+    def withdraw_voice(self, person_id: int, pairing: tuple[int, str] | None = None) -> VoiceAnswer:
+        """Take the consent back and delete the voice. The owner may do this for everyone."""
+        with self._writing():
+            if pairing is not None:
+                self._not_own_voice(person_id, pairing)
+            self._db.execute("UPDATE people SET voice_enabled = 0 WHERE id = ?", (person_id,))
+            self._db.execute("DELETE FROM voice_consents WHERE person_id = ?", (person_id,))
+            self._delete_voice(person_id)
+        return "done"
+
+    @contextmanager
+    def _writing(self) -> Iterator[None]:
+        """Hold the write lock of the database from the first read, so nothing comes in between."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                self._db.commit()
+            except BaseException:
+                self._db.rollback()
+                raise
 
     # Voices ---------------------------------------------------------------
 
     def voiceprints(self) -> dict[int, tuple[np.ndarray, int]]:
-        """Return the voice fingerprint and sample count of every person with voice recognition on."""
+        """The voice fingerprint and sample count of everyone whose consent stands, see ``voice_status``.
+
+        Nothing else hands out a stored voice, so whoever is not in here cannot be recognised.
+        """
         with self._lock:
-            rows = self._db.execute(
-                "SELECT v.person_id, v.embedding, v.samples FROM voiceprints v "
-                "JOIN people p ON p.id = v.person_id WHERE p.voice_enabled = 1"
-            ).fetchall()
+            allowed = {person.id for person in self._people() if person.voice_enabled}
+            rows = self._db.execute("SELECT person_id, embedding, samples FROM voiceprints").fetchall()
+            rows = [row for row in rows if row["person_id"] in allowed]
         return {row["person_id"]: (_vector(row["embedding"]), int(row["samples"])) for row in rows}
 
     def save_voiceprint(
         self, person_id: int, embedding: np.ndarray, samples: int, *, epoch: int | None = None
     ) -> bool:
-        """Store a voice. With ``epoch`` only if no voice of this number was deleted since."""
-        with self._lock, self._db:
+        """Store a voice, if its person's consent stands. ``False`` if nothing was stored.
+
+        With ``epoch`` only if no voice of this number was deleted or paused since.
+        """
+        with self._writing():
             if epoch is not None and self._voice_epochs.get(person_id, 0) != epoch:
+                return False
+            if self._voice_status(person_id) != "on":
                 return False
             self._save_voiceprint(person_id, embedding, samples)
         return True
@@ -526,18 +717,27 @@ class Store:
         return self._voice_epochs.get(person_id, 0)
 
     def when_a_voice_ends(self, end: Callable[[], None]) -> None:
-        """Have ``end`` called whenever a voice is deleted, once its epoch is over.
+        """Have ``end`` called whenever a voice is deleted or paused, once its epoch is over.
 
-        It is called with the lock held, in the transaction that deletes the voice, so what it
+        It is called with the lock held, in the transaction that ends the voice, so what it
         ends in the database ends in the same step.
         """
         self._voice_ended.append(end)
 
     def reset_voice(self, person_id: int) -> None:
+        """Delete a voice, so Pebbo learns it anew. The person's consent stays as it is."""
         with self._lock, self._db:
             self._delete_voice(person_id)
 
     def _delete_voice(self, person_id: int) -> None:
+        """Call it with the lock held, in a transaction."""
+        self._delete_voiceprint(person_id)
+        self._end_voice(person_id)
+
+    def _delete_voiceprint(self, person_id: int) -> None:
+        self._db.execute("DELETE FROM voiceprints WHERE person_id = ?", (person_id,))
+
+    def _end_voice(self, person_id: int) -> None:
         """Call it with the lock held. What was recognised by this voice no longer counts.
 
         The epoch ends what runs in memory. Open voice requests are stored and outlive a restart,
@@ -548,7 +748,6 @@ class Store:
         """
         self._people_revision += 1
         self._voice_epochs[person_id] = self._voice_epochs.get(person_id, 0) + 1
-        self._db.execute("DELETE FROM voiceprints WHERE person_id = ?", (person_id,))
         self._db.execute("DELETE FROM voice_claims WHERE person_id = ? OR person_id IS NULL", (person_id,))
         self._rejected_claims = {
             number: named for number, named in self._rejected_claims.items() if named != person_id
@@ -557,27 +756,47 @@ class Store:
             end()
 
     def add_voice_claim(
-        self, claimed_name: str, embedding: np.ndarray, *, revision: int | None = None
+        self,
+        claimed_name: str,
+        embedding: np.ndarray,
+        *,
+        revision: int | None = None,
+        agreed_to: str | None = None,
     ) -> VoiceClaim:
-        """Only propose an introduction if the people have not changed since speech began."""
+        """Keep a voice that introduced itself, until someone confirms whose it is, under the name as
+        it was said: whoever confirms has to see it when it is not quite the name of the profile.
+
+        ``agreed_to`` is what it agreed to in the same sentence. Without that, the person with exactly
+        this name must have agreed before, or it raises ``NotAgreed`` and keeps nothing. So does a name that
+        fits several people (``NameUnclear``). With ``revision``
+        it only proposes the introduction if the people have not changed since speech began.
+        """
         with self._lock, self._db:
             if revision is not None and revision != self._people_revision:
                 raise LookupError("The people this voice was proposed for have changed.")
-            person = self.find_similar_person(claimed_name, among=self._people())
-            if revision is not None and person is not None:
-                claimed_name = person.name
+            person = self.person_called(claimed_name, among=self._people())
+            if person is not None and person.role == "child":
+                raise ChildsVoice("Pebbo keeps no voice of a child.")
+            stands = person is not None and person.voice_enabled and same_name(claimed_name, person.name)
+            if agreed_to != AGREED_TO and not stands:
+                raise NotAgreed("Nobody agreed that this voice may be kept.")
             claim = VoiceClaim(
-                _unused_number(), claimed_name.strip(), person.id if person else None, time.time()
+                _unused_number(),
+                claimed_name.strip(),
+                person.id if person else None,
+                time.time(),
+                agreed_to if agreed_to == AGREED_TO else None,
             )
             self._db.execute(
-                "INSERT INTO voice_claims (id, claimed_name, person_id, embedding, created_at) "
-                "VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO voice_claims (id, claimed_name, person_id, embedding, created_at, agreed_to) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     claim.id,
                     claim.claimed_name,
                     claim.person_id,
                     embedding.astype(np.float32).tobytes(),
                     claim.created_at,
+                    claim.agreed_to,
                 ),
             )
         return claim
@@ -587,8 +806,19 @@ class Store:
         with self._lock:
             rows = self._db.execute("SELECT * FROM voice_claims ORDER BY created_at, id").fetchall()
         return [
-            VoiceClaim(row["id"], row["claimed_name"], row["person_id"], row["created_at"]) for row in rows
+            VoiceClaim(row["id"], row["claimed_name"], row["person_id"], row["created_at"], row["agreed_to"])
+            for row in rows
         ]
+
+    def claim_candidates(self, claim: VoiceClaim) -> list[int]:
+        """The people this request can be confirmed for right now, as :meth:`confirm_voice_claim` decides."""
+        with self._lock:
+            return [
+                person.id
+                for person in self._people()
+                if self._claim_refused(claim.id, claim.claimed_name, claim.person_id, claim.agreed_to, person)
+                is None
+            ]
 
     def reject_voice_claim(self, claim_id: int) -> bool:
         """Remove a request and its voice for good. ``False`` if it is no longer open."""
@@ -599,6 +829,11 @@ class Store:
             self._db.execute("DELETE FROM voice_claims WHERE id = ?", (claim_id,))
             self._rejected_claims[claim_id] = row["person_id"]
         return True
+
+    def withdraw_voice_claim(self, claim_id: int) -> None:
+        """Remove a request because the voice took its consent back. It may agree again."""
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM voice_claims WHERE id = ?", (claim_id,))
 
     def voice_claim_state(self, claim_id: int) -> ClaimState:
         """What became of a request made since the core started."""
@@ -624,19 +859,45 @@ class Store:
                 raise
         return answer
 
+    def _claim_refused(
+        self, claim_id: int, name: str, named: int | None, agreed_to: str | None, person: Person
+    ) -> ClaimAnswer | None:
+        """Why a request cannot be confirmed for a person, ``None`` if it can."""
+        if named not in (None, person.id):
+            return "other_person"
+        if claim_id < EARLIER_CLAIMS:
+            return "outdated"
+        if person.role == "child":
+            return "child"
+        if person.voice_enabled:
+            return None
+        if agreed_to != AGREED_TO:
+            return "not_agreed"
+        # The voice agreed under its own name. That is no consent of someone with another name, also
+        # when the profile it was taken for has been given another one since.
+        try:
+            called = self.person_called(name, among=self._people())
+        except NameUnclear:
+            called = None
+        return None if called is not None and called.id == person.id else "not_agreed"
+
     def _confirm_voice_claim(self, claim_id: int, person_id: int, merge: Merge) -> ClaimAnswer:
-        person = self._db.execute("SELECT voice_enabled FROM people WHERE id = ?", (person_id,)).fetchone()
+        person = next((person for person in self._people() if person.id == person_id), None)
         if person is None:
             return "no_person"
         claim = self._db.execute("SELECT * FROM voice_claims WHERE id = ?", (claim_id,)).fetchone()
         if claim is None:
             return "gone"
-        if claim["person_id"] not in (None, person_id):
-            return "other_person"
-        if claim_id < EARLIER_CLAIMS:
-            return "outdated"
-        if not person["voice_enabled"]:
-            return "voice_off"
+        refused = self._claim_refused(
+            claim_id, claim["claimed_name"], claim["person_id"], claim["agreed_to"], person
+        )
+        if refused is not None:
+            return refused
+        if not person.voice_enabled:
+            # The person agreed with this very voice, so it replaces one that nobody agreed to or
+            # that was paused. Whoever confirms says whose voice it is, nothing else.
+            self._delete_voiceprint(person_id)
+            self._agree(person_id, claim["agreed_to"], "conversation", claim["created_at"])
         current = self._db.execute(
             "SELECT embedding, samples FROM voiceprints WHERE person_id = ?", (person_id,)
         ).fetchone()

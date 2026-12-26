@@ -194,7 +194,7 @@ def test_the_original_choice_must_still_stand(store: Store, change: str) -> None
         elif change == "revoked":
             allowed = False
         elif change == "voice off":
-            store.update_person(alex.id, voice_enabled=False)
+            store.withdraw_voice(alex.id)
         else:
             store.reset_voice(alex.id)
         return "given"
@@ -216,7 +216,7 @@ def test_phone_requires_its_own_live_pairing_even_without_a_chat_callback(store:
         context = ToolContext(store, alex, state, origin=origin, pairing=pairing)
         assert not cancel(context, what="Parcel").ok
         assert store.reminders() == [task]
-    store.update_person(alex.id, voice_enabled=False)
+    store.withdraw_voice(alex.id)
     context = ToolContext(store, alex, state, origin=f"phone:{phone.id}", pairing="pairing")
     assert cancel(context, what="Parcel").ok
 

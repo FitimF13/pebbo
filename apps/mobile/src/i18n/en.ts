@@ -1,4 +1,5 @@
 import type { Strings } from './de';
+import { voiceEn } from './voice';
 
 export const en: Strings = {
   tabs: { chat: 'Chat', reminders: 'Reminders', approvals: 'Approvals', memories: 'Memory', settings: 'Settings' },
@@ -352,5 +353,6 @@ export const en: Strings = {
     unpaired: 'Phone unpaired',
     unpairText: 'This phone can then no longer chat with Pebbo until you pair it again.',
   },
+  voice: voiceEn,
   roles: { owner: 'Owner', adult: 'Adult', child: 'Child', colleague: 'Colleague' },
 };

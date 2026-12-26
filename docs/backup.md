@@ -53,7 +53,7 @@ What does not come back:
 | Codes for pairing that were open | Gone |
 | Waiting approvals, calls that were running | Closed and logged. Pebbo never retries an interrupted call. It may already have changed something. Check the device or service before asking again. |
 | Handoffs that waited for a yes | Kept as failed, without the draft text and the recipient. The report of `restore` and of its `--dry-run` gives their number under `handoffs`. `review` does not repeat it. A handoff may have been delivered after the backup was made, so check the receiving end before preparing it again. See [handoffs after a restore](#what-is-in-it). |
-| Voice fingerprints, the setting that allows voice recognition, open questions about an unknown voice | Removed, and recognition is off for everyone, see [voices need a new yes](#voices-need-a-new-yes) |
+| Voice fingerprints, the consents to voice recognition, open questions about an unknown voice | Removed, and recognition is off for everyone, see [voices need a new yes](#voices-need-a-new-yes) |
 | The word that a server is the home's Home Assistant, if it was said for another address than the server has in the backup | Removed. Otherwise it would count again once the earlier address comes back. Name the server again in the control centre. |
 | That such a word was taken back, or no longer counts, for a server at Home Assistant's address for every entity (`/api/mcp`) | Kept, also when the server has another address in the backup. It allows nothing. It only keeps Pebbo from connecting to that server at that address, after the release and every restart, see [the address of the home's Home Assistant](smart-home.md#the-address-of-the-homes-home-assistant). |
 | Relay for phones away from home | Gone, with its key. Enter the address again and have the operator admit the new line, see [relay](relay.md#switching-it-on). |
@@ -67,7 +67,7 @@ People with their roles, memories, later reminders, calendars, integrations with
 
 A backup does not know who has switched voice recognition off or had their voice deleted since it was made. And the owner's yes to a restore is not the yes of everyone in the household. So the restored copy holds no voice at all, and Pebbo treats everyone who speaks as a guest. The instance the backup was made of and the backup itself keep what they have.
 
-Whoever wants to be recognised agrees again: turn recognition on for this person in the control centre under **Personen**, let them say "Ich bin …" to Pebbo and confirm the new voice in the control centre. Turning recognition on alone brings no earlier voice back, neither does a page that was open before the restore. Memories and other data of a person stay and can be seen in the control centre meanwhile.
+Whoever wants to be recognised agrees again, and only for themselves: they say "Ich bin … und du darfst dir meine Stimme merken" to Pebbo, and you confirm the new voice in the control centre. They can also agree on their own phone once it is paired again. The owner can only turn on their own recognition. See [consent](voices.md#consent-to-voice-recognition). Agreeing alone brings no earlier voice back, neither does a page that was open before the restore. Memories and other data of a person stay and can be seen in the control centre meanwhile.
 
 ### 2. Review
 
@@ -111,7 +111,7 @@ Afterwards:
 1. Start it with `--data-dir <directory>`, or move the directory to the [place of an ordinary instance](running.md#memory-and-reminders) while no Pebbo runs, if nothing is there. Moving on the same drive keeps the access rights. `pebbo doctor` warns if others can read the key.
 2. Reload every page of the control centre that was open. Pebbo refuses changes from a page of before the restore, see below.
 3. If the review named a missing model or voice file, reset the setting in the restored instance with `uv run pebbo setup --data-dir <directory> --unset <name>`. If you keep it and the file or folder is not on this computer, `doctor` and the download name the setting and download nothing, also for a model written as `owner/name`: only the full address `https://huggingface.co/<owner>/<name>` makes it a repository. A network path in a restored `settings.json` makes the settings invalid, so the review names the setting and the instance stays held back. Replace or remove it [as above](#2-review) with `setup --set <name>=<value>` or `--unset <name>`, which changes only the setting it names, then review again. Only a file that `setup` cannot read at all, such as one that is not valid JSON or holds a list as a value, is corrected by hand. Download the models, for the language of the restored settings, with `uv run pebbo setup --data-dir <directory> --download-models`, pair the phones, bodies and the other instance, and resume the routines you still want.
-4. Turn voice recognition on for each person who [agrees to it now](#voices-need-a-new-yes), and let them introduce themselves again.
+4. Let each person who wants to be recognised [agree again](#voices-need-a-new-yes) and introduce themselves.
 5. Replace credentials at their services if someone may have had them since the backup. A restore brings back the key and the credentials of that time.
 6. Keep the earlier data directory until the restored instance works, then delete it.
 

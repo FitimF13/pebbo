@@ -661,7 +661,9 @@ def test_an_introduction_with_a_goodbye_is_taken_up_with_the_voice_of_its_senten
 ) -> None:
     async def scene(stage: Stage) -> None:
         stage.does(("introduce", {"name": "Tom"}))
-        release = await stage.say_with_goodbye(GUEST, "Hey Pebbo, ich bin Tom, tschüss", "decide")
+        release = await stage.say_with_goodbye(
+            GUEST, "Hey Pebbo, ich bin Tom, du darfst dir meine Stimme merken, tschüss", "decide"
+        )
         if since:
             await stage.say(stage.sara.id, since)
         release()

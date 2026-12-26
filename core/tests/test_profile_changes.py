@@ -19,6 +19,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from clients import local_client
+from consents import known_by_voice
 from pipecat.frames.frames import (
     Frame,
     LLMFullResponseEndFrame,
@@ -70,6 +71,7 @@ from pebbo.tools.registry import (
 from pebbo.voice import assistant, sentences, summary
 from pebbo.voice.assistant import FROM_BEFORE, WHERE_TO_LOOK
 from pebbo.voice.summary import keep_summary
+from pebbo.voice_consent import AGREED_TO
 
 __all__ = ["decisions", "play"]  # Fixtures.
 
@@ -1485,8 +1487,6 @@ def test_an_open_question_about_a_routine_ends_with_the_person_it_was_for(play: 
         now = end(room.store, room.alex, how)
         # Recognised under the same number again: the next person, or the voice introduced anew.
         if now is not None:
-            if not now.voice_enabled:
-                room.store.update_person(now.id, voice_enabled=True)
             room.voices.enrol(room.store, now)
             assert await room.says(room.alex.id, "Ja, speichere die Routine", YES) == NOTHING_OPEN
         assert "active" not in room.statuses()
@@ -1551,12 +1551,12 @@ def test_a_confirmation_that_waits_for_a_pause_ends_with_the_voice(
 def test_a_deleted_voice_can_be_introduced_again_in_the_same_conversation(decisions: Decisions) -> None:
     async def talk(room: Room) -> None:
         introduce = [("introduce", {"name": "Alex"})]
-        await room.ask(9, "Ich bin Alex und wohne auch hier", introduce, seconds=4.0)
+        await room.ask(9, "Ich bin Alex", introduce, seconds=4.0)
         [claim] = room.store.voice_claims()
         assert room.store.reject_voice_claim(claim.id)
         await room.ask(room.alex.id, TENNIS, [])
         room.store.reset_voice(room.alex.id)
-        await room.ask(9, "Ich bin Alex und wohne auch hier", introduce, seconds=4.0)
+        await room.ask(9, "Ich bin Alex", introduce, seconds=4.0)
         assert [claim.claimed_name for claim in room.store.voice_claims()] == ["Alex"]
 
     scene(talk, decisions)
@@ -1576,7 +1576,7 @@ def store() -> Iterator[Store]:
 @pytest.mark.parametrize("how", WAYS)
 def test_learning_from_a_sentence_does_not_bring_a_deleted_voice_back(store: Store, how: str) -> None:
     alex = store.add_person("Alex", "adult")
-    store.save_voiceprint(alex.id, VOICE, 3)
+    alex = known_by_voice(store, alex, VOICE, 3)
     recognizer = SpeakerRecognizer.__new__(SpeakerRecognizer)  # Without the model.
     recognizer._store = store
     recognizer.learn(alex, VOICE)
@@ -1586,7 +1586,7 @@ def test_learning_from_a_sentence_does_not_bring_a_deleted_voice_back(store: Sto
     assert not store.save_voiceprint(alex.id, VOICE, 5, epoch=alex.voice_epoch)
     assert store.voiceprints() == {}
     if how == "replaced":
-        store.save_voiceprint(alex.id, VOICE[::-1], 3)
+        known_by_voice(store, alex, VOICE[::-1], 3)
         recognizer.learn(alex, VOICE)
         vector, samples = store.voiceprints()[alex.id]
         assert samples == 3 and np.array_equal(vector, VOICE[::-1])
@@ -1596,7 +1596,7 @@ def test_confirming_a_voice_for_a_person_who_is_removed_at_that_moment(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     alex = store.add_person("Alex", "adult")
-    claim = store.add_voice_claim("Alex", VOICE)
+    claim = store.add_voice_claim("Alex", VOICE, agreed_to=AGREED_TO)
     decide = store.confirm_voice_claim
 
     def replace_and_decide(*decision: Any) -> Any:
@@ -1610,7 +1610,7 @@ def test_confirming_a_voice_for_a_person_who_is_removed_at_that_moment(
     assert store.voiceprints() == {}
 
 
-INTRODUCED = "Ich bin Tom und wohne auch hier"
+INTRODUCED = "Ich bin Tom und du darfst dir meine Stimme merken"
 TOM = [("introduce", {"name": "Tom"})]
 
 
@@ -1629,7 +1629,9 @@ def test_a_name_is_stored_with_the_voice_that_said_it(decisions: Decisions) -> N
     async def talk(room: Room) -> None:
         await room.ask(8, "Wir sind heute zu zweit hier", [], seconds=4.0)
         await room.ask(9, INTRODUCED, TOM, seconds=4.0)
-        await room.ask(8, "Und ich bin Lea aus Bern", [("introduce", {"name": "Lea"})], seconds=4.0)
+        await room.ask(
+            8, "Ich bin Lea, du darfst dir meine Stimme merken", [("introduce", {"name": "Lea"})], seconds=4.0
+        )
         assert claims(room) == {"Tom": 9, "Lea": 8}
 
     scene(talk, decisions)
@@ -1657,9 +1659,9 @@ def test_an_introduction_needs_the_same_person_from_speech_start(decisions: Deci
         if when == "before transcript":
             replace()
         elif when == "new voice":
-            room.store.save_voiceprint(room.alex.id, VOICE, 1)
+            assert room.store.save_voiceprint(room.alex.id, VOICE, 1)
         decisions.next = [("introduce", {"name": "Alex"})]
-        room.write("Ich bin Alex und wohne auch hier")
+        room.write("Ich bin Alex und du darfst dir meine Stimme merken")
         await room.handle()
         said = await room.acted()
         assert decisions.seen and not room.store.voice_claims() and not room.state.claims
@@ -1776,7 +1778,7 @@ def test_an_introduction_can_expire_even_before_the_next_turn(decisions: Decisio
         name = "Alexa" if change == "closer match" else "Alex"
         decisions.next = [("introduce", {"name": name})]
         await room.speak(9, 4.0)
-        room.write(f"Ich bin {name} und wohne auch hier")
+        room.write(f"Ich bin {name} und du darfst dir meine Stimme merken")
         await room.handle()
         while not decisions.told:
             await asyncio.sleep(0.01)

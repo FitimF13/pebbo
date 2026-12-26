@@ -2,6 +2,7 @@
 
 import time
 from collections.abc import Callable
+from email.utils import formatdate
 from pathlib import Path
 from typing import Any
 
@@ -278,6 +279,30 @@ def test_a_code_that_was_replaced_is_still_named(home: Home) -> None:
 
 
 # A pairing that breaks off --------------------------------------------------
+
+
+@pytest.mark.parametrize("phones_clock", [-86_400, 0, 86_400], ids=["behind", "the same", "ahead"])
+@pytest.mark.parametrize("arrived", [False, True], ids=["never arrived", "only its answer was lost"])
+def test_a_code_that_runs_out_while_the_phone_has_no_connection_is_over(
+    home: Home, clock: Clock, arrived: bool, phones_clock: int
+) -> None:
+    """The other half of "a code that ran out while the connection was gone" in App.pairing.test.tsx."""
+    invitation = home.invite(home.sara)
+    if arrived:
+        home.pair(invitation["code"])
+    clock.passes(LIFE + 1)
+
+    # Back in the Wi-Fi, the phone tries the code again. What it thinks the time is decides nothing.
+    date = formatdate(time.time() + phones_clock, usegmt=True)
+    request = {"code": invitation["code"], "name": "Testhandy"}
+    again = home.client.post("/api/app/pair", json=request, headers={"Date": date})
+    assert again.status_code == 404 and home.store.phones() == []
+    assert home.reason(invitation["id"]) == ("unfinished" if arrived else "expired")
+
+    # A new code pairs it, whatever its clock says.
+    request["code"] = home.invite(home.sara)["code"]
+    paired = home.client.post("/api/app/pair", json=request, headers={"Date": date})
+    assert paired.status_code == 200 and home.me(paired.json()["token"]) == 200
 
 
 @pytest.mark.parametrize("restart", [False, True], ids=["running", "restarted"])

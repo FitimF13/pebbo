@@ -6,9 +6,9 @@ import { Providers } from './Providers';
 import type { Preview, Provider } from './providersApi';
 
 const people: Person[] = [
-  { id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 },
-  { id: 2, name: 'Kim', role: 'child', voice_enabled: true, voice_samples: 3 },
-  { id: 3, name: 'Robin', role: 'adult', voice_enabled: true, voice_samples: 3 },
+  { id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'control centre' },
+  { id: 2, name: 'Kim', role: 'child', voice_enabled: true, voice_samples: 3, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'phone' },
+  { id: 3, name: 'Robin', role: 'adult', voice_enabled: true, voice_samples: 3, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'phone' },
 ];
 const provider: Provider = {
   id: 4,
