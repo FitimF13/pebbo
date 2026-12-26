@@ -572,8 +572,12 @@ async function check(call, run) {
       await until('the form to edit', () => evaluate(() => document.querySelector('.entry .card input[type=time]') !== null));
       await look(`${section} edit`);
       await walk(`${section} edit`);
+      // Cancelled, nothing is saved: the form closes and the focus stays on its button.
       await click(row);
+      const left = () => evaluate((which) => document.querySelector('.entry .card') === null && document.activeElement === document.querySelector(which), row);
+      await until('the form closed with the focus on its button', left);
       await click(row, -1);
+      await until('the history', () => evaluate(() => document.querySelector('.entry .run-log') !== null));
       await look(`${section} history`);
     }
     if (section === 'memories' && run.width < 800) {
