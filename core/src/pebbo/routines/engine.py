@@ -22,7 +22,6 @@ from typing import Any, Protocol, cast
 from loguru import logger
 
 from pebbo import clock
-from pebbo.mcp_names import possible
 from pebbo.presence import PresenceEvent, PresenceService, presence_for
 from pebbo.routines.model import Names, describe_action, describe_condition, describe_trigger
 from pebbo.routines.schedule import occurrence
@@ -315,12 +314,11 @@ class RoutineEngine:
             if current:
                 saved = next((a.get("binding") for a in current.actions if a.get("tool") == name), None)
             if not saved:
-                matches = [s for s in self.store.mcp_servers() if possible(s.name, name)]
-                if len(matches) == 1 and matches[0].created_at > routine.created_at:
+                if self.store.tool_newer_than(name, routine.created_at):
                     return "Der Server ist neuer als die Routine. Prüfe das Gerät und den Schritt."
                 return (
-                    "Der Server ist nicht eindeutig. Gib den anderen Servern unterschiedliche Namen "
-                    "und verbinde den gewünschten Server erneut."
+                    "Der Server ist nicht eindeutig. Verbinde die passenden Server erneut, um ihre "
+                    "Werkzeuge zu prüfen. Bleibt der Name mehrdeutig, gib den Servern unterschiedliche Namen."
                 )
         return CHANGED if (saved or "") != tool.binding else ""
 

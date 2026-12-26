@@ -269,6 +269,29 @@ END:VEVENT"""
         assert [o.end.hour for o in agenda if o.end] == [18 if duration == "P1D" else elapsed_end, 18]
 
 
+def test_an_older_calendar_keeps_its_rows_and_picks_up_day_lengths_on_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    freeze(monkeypatch, ZURICH, "2027-03-27")
+    path = tmp_path / "earlier.sqlite3"
+    start = clock.now().replace(hour=18)
+    with closing(Store(path)) as store:
+        book = calendar_book(store)
+        source = book.add_source(None, "Club", "http://127.0.0.1/feed", "127.0.0.1", external=False)
+        old = book.add_event(None, "Club", start, start + timedelta(hours=1), source_id=source.id)
+        # This was the schema before subscriptions distinguished days from elapsed hours.
+        with store._lock, store._db:
+            store._db.execute("ALTER TABLE calendar_events DROP COLUMN nominal_days")
+    with closing(Store(path)) as store:
+        book = calendar_book(store)
+        assert book.event(old.id) == old
+        feed = "BEGIN:VEVENT\nDTSTART:20270327T180000\nDURATION:P1D\nRRULE:FREQ=DAILY;COUNT=2\nEND:VEVENT"
+        sync_source(store, source, lambda _: feed)
+    with closing(Store(path)) as store:
+        agenda = calendar_book(store).occurrences(clock.now(), clock.now() + timedelta(days=3))
+        assert [event.end.hour for event in agenda if event.end] == [18, 18]
+
+
 def test_an_unreadable_recurrence_id_keeps_the_valid_appointment() -> None:
     feed = "BEGIN:VEVENT\nUID:meeting\nRECURRENCE-ID:broken\nDTSTART:20270330T100000\nEND:VEVENT"
     [event] = parse_ics(feed, clock.timezone())

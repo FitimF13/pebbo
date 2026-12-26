@@ -379,12 +379,12 @@ def test_an_older_routine_waits_for_its_first_listing_then_remembers_it(tmp_path
     assert listing.calls == ["Room.Light__Toggle"] * 2
 
 
-@pytest.mark.parametrize("conflict", ["disabled", "offline", "prefix", "younger"])
+@pytest.mark.parametrize("conflict", ["disabled", "offline", "younger"])
 def test_a_legacy_step_does_not_guess_its_server(store: Store, conflict: str) -> None:
     listing = Listing()
     if conflict != "younger":
         other = store.add_mcp_server(
-            "My" if conflict == "prefix" else "My.Home",
+            "My.Home",
             "http://127.0.0.1/other",
             "",
             enabled=conflict != "disabled",
@@ -408,6 +408,127 @@ def test_a_legacy_step_does_not_guess_its_server(store: Store, conflict: str) ->
     assert run and run.result == "skipped" and not listing.calls
     assert ("neuer" if conflict == "younger" else "eindeutig") in run.conditions[-1]["text"]
     assert engine.book.routine(old.id) == old
+
+
+@pytest.mark.parametrize(
+    ("other", "main", "first", "unknown"),
+    [
+        ("Musik", "Musik Küche", True, False),
+        ("Home", "Home 2", False, False),
+        ("My", "My Home", True, True),
+        ("My.Home", "My Home", True, False),
+        ("My.Home", "My Home", False, False),
+    ],
+)
+def test_old_steps_use_listed_names_and_the_longest_unknown_prefix(
+    store: Store, other: str, main: str, first: bool, unknown: bool
+) -> None:
+    listing = Listing()
+    server = store.add_mcp_server(main, "http://127.0.0.1/main", "")
+    second = store.add_mcp_server(other, "http://127.0.0.1/other", "")
+    name = tool_name(main, "Play")
+    old = older_routine(store, name)
+    registry = ToolRegistry()
+    tools = McpTools(store, registry, listing.session)
+    order = [(server.id, "Play"), (second.id, "Stop")]
+    for number, remote in order if first else reversed(order):
+        listing.name = remote
+        listing.offline = second.id if unknown else None
+        asyncio.run(tools.refresh_server(number))
+    engine = RoutineEngine(store, registry)
+    bound = engine.book.routine(old.id)
+    assert bound and bound.actions[0].get("binding")
+    run = asyncio.run(engine.run(old, Firing("Clock", by_clock=True)))
+    assert run and run.result == "done" and listing.calls == ["Play"]
+
+
+def test_a_later_listing_can_disambiguate_the_shorter_prefix(store: Store) -> None:
+    listing = Listing()
+    home = store.add_mcp_server("Home", "http://127.0.0.1/main", "")
+    studio = store.add_mcp_server("Home 2", "http://127.0.0.1/studio", "")
+    old = older_routine(store, "home_2_Play")
+    tools = McpTools(store, ToolRegistry(), listing.session)
+    listing.name = "2_Play"
+    asyncio.run(tools.refresh_server(home.id))
+    assert routine_book(store).routine(old.id) == old
+    listing.name = "Stop"
+    asyncio.run(tools.refresh_server(studio.id))
+    bound = routine_book(store).routine(old.id)
+    assert bound and bound.actions[0].get("binding")
+
+
+def test_an_unregistered_collision_counts_until_a_new_listing_rules_it_out(store: Store) -> None:
+    class Other(Listing):
+        async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
+            return ListToolsResult(
+                tools=[McpTool(name=name, input_schema={"type": "object"}) for name in self.name.split()]
+            )
+
+    listing = Other()
+    first = store.add_mcp_server("My Home", "http://127.0.0.1/main", "")
+    second = store.add_mcp_server("My.Home", "http://127.0.0.1/other", "")
+    old = older_routine(store, "my_home_Play")
+    tools = McpTools(store, ToolRegistry(), listing.session)
+    listing.name = "Play"
+    asyncio.run(tools.refresh_server(first.id))
+    listing.name = "Play Stop"
+    status = asyncio.run(tools.refresh_server(second.id))
+    assert status.message and status.tools == ["my_home_Stop"]
+    assert routine_book(store).routine(old.id) == old
+    listing.name = ""
+    asyncio.run(tools.refresh_server(second.id))
+    current = routine_book(store).routine(old.id)
+    assert current and current.actions[0].get("binding")
+
+
+@pytest.mark.parametrize("history", ["listing", "reservations", "earlier"])
+def test_even_an_offline_server_has_a_known_list_after_restart(tmp_path: Path, history: str) -> None:
+    path = tmp_path / "listed.sqlite3"
+    listing = Listing()
+    with closing(Store(path)) as store:
+        first = store.add_mcp_server("My Home", "http://127.0.0.1/main", "")
+        other = store.add_mcp_server("My.Home", "http://127.0.0.1/other", "")
+        old = older_routine(store, "my_home_Play")
+        listing.name = "Stop"
+        asyncio.run(McpTools(store, ToolRegistry(), listing.session).refresh_server(other.id))
+        with store._lock, store._db:
+            if history == "earlier":
+                store._db.execute("ALTER TABLE mcp_servers DROP COLUMN listed_tools")
+            elif history == "reservations":
+                store._db.execute("UPDATE mcp_servers SET listed_tools = NULL")
+    with closing(Store(path)) as store:
+        listing.offline = other.id
+        listing.name = "Play"
+        asyncio.run(McpTools(store, ToolRegistry(), listing.session).refresh_server(first.id))
+        current = routine_book(store).routine(old.id)
+        assert current and current.actions[0].get("binding")
+
+
+def test_overlapping_refreshes_of_one_server_keep_its_tools(store: Store) -> None:
+    class SlowListing(Listing):
+        active = peak = 0
+
+        async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            await asyncio.sleep(0)
+            self.active -= 1
+            return await super().list_tools(cursor)
+
+    listing = SlowListing()
+    server = store.add_mcp_server("Home", "http://127.0.0.1/main", "")
+    registry = ToolRegistry()
+    tools = McpTools(store, registry, listing.session)
+    name = tool_name(server.name, listing.name)
+
+    async def overlap() -> None:
+        results = await asyncio.gather(tools.refresh_server(server.id), tools.refresh_server(server.id))
+        assert all(result.tools == [name] and not result.message for result in results)
+        assert listing.peak == 1
+        assert tools.status(server.id).tools == [name] and registry.get(name)
+
+    asyncio.run(overlap())
+    asyncio.run(overlap())
 
 
 def test_routine_identity_survives_an_edit_but_a_missing_name_is_unavailable(store: Store) -> None:

@@ -21,8 +21,7 @@ from typing import Literal
 
 import numpy as np
 
-from pebbo import restored
-from pebbo.mcp_names import bind_older_steps
+from pebbo import mcp_names, restored
 from pebbo.public_hosts import PublicHosts
 from pebbo.vault import Vault, default_key_dir
 
@@ -282,6 +281,7 @@ class Store:
             self._db.execute("PRAGMA secure_delete = ON")
             self._db.executescript(SCHEMA)
             self._db.executescript(INTEGRATIONS_SCHEMA)
+            mcp_names.add_missing_columns(self._db)
             self._db.executescript(PHONE_SCHEMA)
             for row in self._db.execute("SELECT id, person_id FROM phone_pairings"):
                 self._newest_pairings[row["person_id"]] = row["id"]
@@ -1030,7 +1030,9 @@ class Store:
         with self._lock, self._db:
             return self._db.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,)).rowcount > 0
 
-    def claim_tool_names(self, server: McpServer, bindings: dict[str, str]) -> set[str]:
+    def claim_tool_names(
+        self, server: McpServer, bindings: dict[str, str], offered: set[str], active: set[str]
+    ) -> set[str]:
         """Reserve each free name for this server until it is deleted, even between listings."""
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
@@ -1049,13 +1051,13 @@ class Store:
                     "SELECT name FROM mcp_tool_names WHERE server_id = ?", (server.id,)
                 )
             }
-            bind_older_steps(
-                self._db,
-                server.id,
-                server.created_at,
-                {name: binding for name, binding in bindings.items() if name in owned},
-            )
+            mcp_names.record_listing(self._db, server.id, offered, active | (bindings.keys() & owned))
             return owned
+
+    def tool_newer_than(self, name: str, created_at: float) -> bool:
+        with self._lock:
+            match = mcp_names.unique_bindings(self._db, {name}).get(name)
+            return match is not None and match[1] > created_at
 
     def _mcp_server(self, row: sqlite3.Row) -> McpServer:
         return mcp_server(row, *self.vault.read(row["token"]))
@@ -1335,6 +1337,7 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
     permission TEXT NOT NULL DEFAULT 'household' CHECK (permission IN ('everyone', 'household', 'owner')),
     enabled INTEGER NOT NULL DEFAULT 1,
     allow_public INTEGER NOT NULL DEFAULT 0,
+    listed_tools TEXT,
     created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS mcp_tool_names (

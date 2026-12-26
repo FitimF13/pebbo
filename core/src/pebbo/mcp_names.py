@@ -21,36 +21,65 @@ def tool_name(server_name: str, name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]", "_", f"{slug(server_name)}_{name}")[:64]
 
 
-def possible(server_name: str, public_name: str) -> bool:
-    # The separator can also occur in a slug or a tool name. "my_home_on" could
-    # come from both "My" and "My Home", even if one is disabled or unreachable.
-    prefix = tool_name(server_name, "")
-    return public_name.startswith(prefix) and len(public_name) > len(prefix)
+def add_missing_columns(db: sqlite3.Connection) -> None:
+    """Older databases only recorded names that the server successfully reserved."""
+    if not any(row[1] == "listed_tools" for row in db.execute("PRAGMA table_info(mcp_servers)")):
+        db.execute("ALTER TABLE mcp_servers ADD COLUMN listed_tools TEXT")
 
 
-def bind_older_steps(
-    db: sqlite3.Connection, server_id: int, created_at: float, bindings: dict[str, str]
-) -> None:
-    """Within the name claim, record only unambiguous identities. Never edit consent or version."""
-    if not bindings or not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'routines'").fetchone():
+def unique_bindings(db: sqlite3.Connection, active: set[str]) -> dict[str, tuple[str, float]]:
+    """Match live tools to older steps, including evidence from currently offline servers."""
+    unknown: list[str] = []
+    owners: dict[str, set[int]] = {}
+    for server_id, server, listed in db.execute("SELECT id, name, listed_tools FROM mcp_servers"):
+        if listed is None:
+            # Before full listings were stored, only successful reservations survived a restart.
+            names = [
+                row[0]
+                for row in db.execute("SELECT name FROM mcp_tool_names WHERE server_id = ?", (server_id,))
+            ]
+            if not names:
+                unknown.append(tool_name(server, ""))
+        else:
+            names = json.loads(listed)
+        for name in names:
+            owners.setdefault(name, set()).add(server_id)
+
+    unique = {}
+    for name, binding, server_id, server, created_at in db.execute(
+        "SELECT t.name, t.binding, s.id, s.name, s.created_at FROM mcp_tool_names t "
+        "JOIN mcp_servers s ON s.id = t.server_id"
+    ):
+        if name not in active or owners.get(name) != {server_id}:
+            continue
+        # A known list outweighs a guessed shorter prefix. An equally specific or longer
+        # unknown prefix still needs a listing before we can attribute this step.
+        prefix = tool_name(server, "")
+        if not any(len(prefix) <= len(other) < len(name) and name.startswith(other) for other in unknown):
+            unique[name] = (binding, created_at)
+    return unique
+
+
+def record_listing(db: sqlite3.Connection, server_id: int, offered: set[str], active: set[str]) -> None:
+    """Keep even empty lists and rejected duplicates. A listing can settle another server's step."""
+    db.execute(
+        "UPDATE mcp_servers SET listed_tools = ? WHERE id = ?", (json.dumps(sorted(offered)), server_id)
+    )
+    if not active or not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'routines'").fetchone():
         return
-    others = [row[0] for row in db.execute("SELECT name FROM mcp_servers WHERE id != ?", (server_id,))]
-    unique = {
-        name: binding
-        for name, binding in bindings.items()
-        if not any(possible(other, name) for other in others)
-    }
+    unique = unique_bindings(db, active)
     if not unique:
         return
     updates = []
-    for row in db.execute("SELECT id, actions FROM routines WHERE created_at >= ?", (created_at,)):
+    for row in db.execute("SELECT id, actions, created_at FROM routines"):
         actions = json.loads(row["actions"])
         changed = False
         for action in actions:
             if action.get("type") != "tool" or "binding" in action:
                 continue
-            if binding := unique.get(action.get("tool", "")):
-                action["binding"] = binding
+            match = unique.get(action.get("tool", ""))
+            if match and match[1] <= row["created_at"]:
+                action["binding"] = match[0]
                 changed = True
         if changed:
             updates.append((json.dumps(actions, ensure_ascii=False), row["id"]))

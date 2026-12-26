@@ -125,7 +125,7 @@ test('pausing, resuming and approving keep the keyboard focus', async () => {
 
 test('explains how to distinguish the possible servers of an older routine', async () => {
   const run = (responses['/routine-runs'] as object[])[0]!;
-  const text = 'Der Server ist nicht eindeutig. Gib den anderen Servern unterschiedliche Namen und verbinde den gewünschten Server erneut.';
+  const text = 'Der Server ist nicht eindeutig. Verbinde die passenden Server erneut, um ihre Werkzeuge zu prüfen. Bleibt der Name mehrdeutig, gib den Servern unterschiedliche Namen.';
   mockCore({
     ...responses,
     '/routine-runs': [{ ...run, result: 'skipped', conditions: [{ text, ok: false }], actions: [] }],
@@ -135,7 +135,7 @@ test('explains how to distinguish the possible servers of an older routine', asy
   await screen.findByText(routines.status.waiting);
   fireEvent.click(button(common.actionOn(routines.log, 'Guten Morgen')));
   expect(screen.getByRole('list', { name: routines.log }).textContent).toContain(
-    'Give the other servers distinct names and reconnect the intended server',
+    'Reconnect the matching servers to check their tools. If the name is still ambiguous, give the servers distinct names.',
   );
 });
 

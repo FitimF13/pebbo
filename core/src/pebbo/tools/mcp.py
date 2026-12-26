@@ -46,6 +46,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
+from weakref import WeakValueDictionary
 
 import httpx2
 from loguru import logger
@@ -855,6 +856,8 @@ class McpTools:
         self._registry = registry
         self._session = session
         self._status: dict[int, ServerStatus] = {}
+        # A contended lock belongs to its event loop. Keep it only while a refresh holds or awaits it.
+        self._refresh_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self._sources: dict[int, str] = {}
         self._live: dict[int, _Live] = {}
         # The servers that offer an intent for devices, whether or not they list any.
@@ -882,6 +885,11 @@ class McpTools:
 
     async def refresh_server(self, server_id: int) -> ServerStatus:
         """List the server's tools again and register them. Never raises."""
+        lock = self._refresh_locks.setdefault(server_id, asyncio.Lock())
+        async with lock:
+            return await self._refresh_server(server_id)
+
+    async def _refresh_server(self, server_id: int) -> ServerStatus:
         self._drop(server_id)
         self.refresh_guard()
         server = self._store.mcp_server(server_id)
@@ -955,7 +963,7 @@ class McpTools:
             for name, candidate in offered.items()
             if candidate is not None and self._registry.get(name) is None
         }
-        owned = self._store.claim_tool_names(server, bindings)
+        owned = self._store.claim_tool_names(server, bindings, set(offered), set(self._names))
         for name, candidate in offered.items():
             if candidate is None or name not in bindings or name not in owned:
                 continue

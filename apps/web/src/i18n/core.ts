@@ -97,8 +97,8 @@ const KNOWN = new Map<string, Translation>([
   ),
   same('Diese Routine gibt es nicht mehr.', 'This routine no longer exists.'),
   same(
-    'Der Server ist nicht eindeutig. Gib den anderen Servern unterschiedliche Namen und verbinde den gewünschten Server erneut.',
-    'More than one server could match. Give the other servers distinct names and reconnect the intended server.',
+    'Der Server ist nicht eindeutig. Verbinde die passenden Server erneut, um ihre Werkzeuge zu prüfen. Bleibt der Name mehrdeutig, gib den Servern unterschiedliche Namen.',
+    'More than one server could match. Reconnect the matching servers to check their tools. If the name is still ambiguous, give the servers distinct names.',
   ),
   same(
     'Der Server ist neuer als die Routine. Prüfe das Gerät und den Schritt.',
