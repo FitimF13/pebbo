@@ -74,6 +74,7 @@ describe('what became of it', () => {
   });
 
   test.each([
+    ['no overview', /Geräte gerade nicht/],
     ['changed', /eine Regel, eine Rolle, ein Gerät/],
     ['approver', /Wer freigegeben hat, darf das nicht mehr/],
     ['pairing', /von dem die Anfrage kam/],

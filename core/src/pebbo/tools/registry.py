@@ -151,6 +151,8 @@ class ToolContext:
     # The devices the approvals judge the call by. They set them. A tool that reads the devices again
     # before it sends replaces them, and the checks above then judge by the new ones.
     devices: list[dict[str, str]] | None = None
+    # For a device action, finish the guard in the connection that will send it.
+    check_devices: Callable[[list[dict[str, str]] | None], ToolResult | None] | None = None
     # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
     # carries the call out sets it, never a model or a client. It names the channel in approvals
     # and their log. For a routine it also says which routine's approval the call may rest on,

@@ -184,6 +184,11 @@ test('a restored request might already have run', () => {
   expect(MESSAGES.en.approvals.invalid.restart).toMatch(/unknown/);
 });
 
+test('an unreadable inventory does not mean a device changed', () => {
+  expect(texts.invalid['no overview']).toMatch(/Geräte gerade nicht/);
+  expect(MESSAGES.en.approvals.invalid['no overview']).toMatch(/could not read/);
+});
+
 test('the end of a routine does not promise that the step asks again', () => {
   // Its approval can cover the step. Resuming renews that only in the control centre, not in the chat.
   expect(texts.invalid.routine).toMatch(/ausgeführt\. Läuft sie später wieder, hängt es von ihrer Freigabe ab, ob der Schritt erneut fragt\.$/);

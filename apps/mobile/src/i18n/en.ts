@@ -199,6 +199,7 @@ export const en: Strings = {
     },
     invalid: {
       restart: 'Pebbo restarted. This request is no longer valid. The outcome is unknown. Check what happened before asking again.',
+      'no overview': 'Pebbo could not read the device list. Nothing happened. Try again later.',
       pairing: 'The phone the request came from is no longer paired. Nothing happened.',
       body: 'The Pebbo body the request came from is no longer paired. Nothing happened.',
       approver: 'Whoever approved it may no longer do so, or their phone is no longer paired. Nothing happened.',

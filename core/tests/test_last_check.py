@@ -438,6 +438,42 @@ def test_a_held_step_that_was_approved_is_only_sent_for_the_routine_as_it_ran(
 # Device actions use the inventory read in the same session -------------------------------
 
 
+@pytest.mark.parametrize("stale", [False, True])
+def test_one_inventory_at_most_for_a_lamp(house: House, stale: bool) -> None:
+    if stale:
+        house.integrations._live[house.server.id].fetched_at = -LIVE_SECONDS
+    house.watched.messages.clear()
+    assert house.ask().ok
+    assert house.watched.messages.count("tools/call") == (2 if stale else 1)
+    assert house.watched.messages.count("initialize") == 1
+    if not stale:
+        assert house.watched.messages[2] == "tools/call"
+
+
+def test_one_inventory_for_an_approved_lamp(house: House) -> None:
+    number = house.held()
+    house.watched.messages.clear()
+    assert house.approve(number).status == "done"
+    assert house.watched.messages.count("tools/call") == 2
+    assert house.watched.messages.count("initialize") == 1
+
+
+def test_unreadable_inventory_does_not_mean_a_device_changed(
+    house: House, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    number = house.held()
+    monkeypatch.setattr(test_mcp, "LIVE", "unreadable")
+    after = house.approve(number)
+    assert (after.status, after.outcome) == ("invalid", "no overview")
+    assert house.watched.sent == []
+
+
+def test_a_simple_call_uses_the_valid_inventory(house: House, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(test_mcp, "LIVE", "unreadable")
+    assert house.ask().ok
+    assert house.watched.sent == ["HassTurnOn"]
+
+
 def lose_the_player(house: House) -> None:
     test_mcp.LIVE = test_mcp.LIVE.replace("state: playing", "state: unavailable")
 
@@ -460,8 +496,12 @@ def test_a_lamp_that_moved_while_connecting_never_gets_the_action(
         decision = house.approve(number)
         assert (decision.status, decision.outcome) == ("invalid", "changed")
     else:
+        routine = approved_routine(house)
         house.meanwhile(moment, move)
-        assert house.ask().outcome == "changed"
+        run = asyncio.run(
+            RoutineEngine(house.store, house.registry).run(routine, Firing("18:00", by_clock=True))
+        )
+        assert run and run.actions[0]["outcome"] == "changed"
     assert house.watched.happens is None and house.watched.sent == []
 
 
@@ -506,8 +546,7 @@ def test_a_request_to_play_without_an_approval_is_judged_by_them_too(
     house: House, monkeypatch: pytest.MonkeyPatch, change: Callable[[House], None], say: str
 ) -> None:
     monkeypatch.setattr(test_mcp, "LIVE", test_mcp.LIVE)  # Restored after the test.
-    # The first reading is for the approvals, the second one belongs to the session that sends.
-    house.meanwhile("tools/call", lambda house: house.meanwhile("tools/call", change))
+    house.meanwhile("tools/call", change)
 
     result = house.ask(PLAY)
 
@@ -567,15 +606,19 @@ def test_a_call_without_an_approval_follows_a_redirect_as_well(
     outcome = house.ask().outcome
 
     assert (outcome, house.watched.sent) == (
-        ("done", ["HassTurnOn"]) if change is nothing else ("revoked", [])
+        ("done", ["HassTurnOn"]) if change is nothing else ("unknown", [])
     )
 
 
-def carried_out(house: House) -> None:
+def carried_out(house: House, *, cached: bool = False) -> None:
     """The lamp's call arrived once and its answer was used, whatever ended while it ran."""
     assert house.watched.happens is None and house.watched.sent == ["HassTurnOn"]
-    # The inventory now comes first, so the session already knows the tools before the action.
-    assert house.watched.messages[-6:] == ["tools/call"] * 2 + ["tools/list"] * 2 + ["tools/call"] * 2
+    # The SDK learns the output schemas after the first call. With a current list that
+    # first call is the action itself.
+    messages = ["tools/call"] * 2 + ["tools/list"] * 2
+    if not cached:
+        messages.extend(["tools/call"] * 2)
+    assert house.watched.messages[-len(messages) :] == messages
     assert house.integrations._live[house.server.id].fetched_at == -LIVE_SECONDS
 
 
@@ -604,7 +647,7 @@ def test_a_redirected_call_without_an_approval_that_was_sent_ends_as_done(
 
     result = house.ask()
 
-    carried_out(house)
+    carried_out(house, cached=True)
     assert (result.ok, result.outcome) == (True, "done")
 
 
@@ -640,8 +683,7 @@ def test_a_redirect_to_another_host_is_refused(house: House, status: int, redire
 
         result = house.ask()
 
-    # The inventory could not be confirmed, or the connection for the action failed.
-    assert (result.ok, result.outcome) == (False, "changed" if redirected == "tools/call" else "failed")
+    assert (result.ok, result.outcome) == (False, "failed")
     assert other.messages == [] and house.watched.sent == []
 
 

@@ -54,7 +54,7 @@ from mcp.types import CallToolResult, Implementation, TextContent
 from mcp.types import Tool as McpTool
 
 from pebbo import __version__, netguard
-from pebbo.approvals.policy import OPENING, ToolInfo, by_device, secured
+from pebbo.approvals.policy import OPENING, ToolInfo, secured
 from pebbo.approvals.storage import approval_book
 from pebbo.store import McpServer, Store
 from pebbo.tools.registry import ContextSource, Preview, Tool, ToolContext, ToolRegistry, ToolResult
@@ -777,8 +777,7 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     The client hands a tool call over only once the server has answered its last message, and may
     have to connect again for it. So the last check sits below it: when the connection stands,
     right before the first byte of the call and once more before its content, also after a
-    redirect. If it fails, the address that would carry the call out never gets a whole one. An
-    address that redirected it before had it, but only sent the client on.
+    redirect. Stopping the next send cannot tell us what an earlier address did with the call.
     """
     if server.locked:
         raise TokenLocked  # Never connect without the token the owner stored.
@@ -956,7 +955,7 @@ class McpTools:
                     name=name,
                     description=f"{server.name}: {description}",
                     parameters=parameters(tool.input_schema),
-                    run=self._runner(server.id, tool.name, name, acts=not only_reads),
+                    run=self._runner(server.id, tool.name, acts=not only_reads),
                     permission=server.permission,
                     source=source,
                     consent=not only_reads,
@@ -1000,7 +999,7 @@ class McpTools:
         name: str,
         arguments: dict[str, Any],
         withdrawn: Callable[[], ToolResult | None] | None = None,
-        judge_by: Callable[[list[dict[str, str]] | None], None] | None = None,
+        judge_by: Callable[[list[dict[str, str]] | None], ToolResult | None] | None = None,
         sending: Callable[[], None] | None = None,
     ) -> CallToolResult | ToolResult:
         """Call a tool on a server. Raises if the server is gone or does not answer.
@@ -1031,16 +1030,18 @@ class McpTools:
             async with asyncio.timeout(CALL_TIMEOUT), self._open(server) as client:
                 if judge_by is not None:
                     reading = True
-                    judge_by(await self._read_devices(server_id, client))
+                    devices = await self._read_devices(server_id, client)
                     reading = False
-                if may_send():
+                    stopped = judge_by(devices)
+                if stopped is None and may_send():
                     result: CallToolResult = await client.call_tool(name, arguments)
                     return result
         except Exception:
             if judge_by is not None and reading and stopped is None:
                 # The devices could not be read, so the call itself was not sent. The last check says why.
-                judge_by(None)
-                may_send()
+                stopped = judge_by(None)
+                if stopped is None:
+                    may_send()
             if stopped is None:
                 raise
         finally:
@@ -1053,11 +1054,13 @@ class McpTools:
         live = self._live.get(server_id)
         if live is None:
             return None
+        # Even a failed or changed reading supersedes a cached list for the next call.
+        live.fetched_at = -LIVE_SECONDS
         result: CallToolResult = await client.call_tool(live.tool, {})
         return None if result.is_error else readable_devices(_text(result))
 
     def _runner(
-        self, server_id: int, name: str, registered: str, *, acts: bool = True
+        self, server_id: int, name: str, *, acts: bool = True
     ) -> Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]:
         async def run(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             dispatched = False
@@ -1066,25 +1069,25 @@ class McpTools:
                 nonlocal dispatched
                 dispatched = True
 
-            def judge_by(devices: list[dict[str, str]] | None) -> None:
-                context.devices = devices
-
             # Only that a call starts. What it is given is the person's, also when the owner asked
             # for details: it can be a code, a name or what someone said.
             logger.debug("MCP server {} tool {} is called", server_id, name)
             try:
                 # Set by the registry, and by the approvals for a call that was approved.
                 withdrawn = context.still_stands or (context.interrupted if acts else None)
-                # A device or room can change while Pebbo connects. The same last check now
-                # judges every device action by the inventory of the connection sending it.
-                info = self.describe(registered)
-                again = judge_by if by_device(info) or (info is not None and info.plays_at_home) else None
-                result = await self.call(server_id, name, arguments, withdrawn, again, sending)
+                result = await self.call(
+                    server_id, name, arguments, withdrawn, context.check_devices, sending
+                )
             except Exception as error:
                 # No traceback: it could carry the arguments or the request headers.
                 logger.warning("MCP tool {} on server {} failed: {}", name, server_id, type(error).__name__)
                 if context.origin.startswith("approval:"):
                     return ToolResult(FAILED, ok=False, outcome="unknown" if dispatched else "not_sent")
+                if context.check_devices is not None and not dispatched:
+                    # Even the connection failed. Apply the same policy as for a missing list.
+                    stopped = context.check_devices(None)
+                    if stopped is not None:
+                        return stopped
                 return ToolResult(FAILED, ok=False, outcome="failed")
             if isinstance(result, ToolResult):
                 if dispatched:
@@ -1153,7 +1156,16 @@ class McpTools:
         # Offering Home Assistant's tool names and a device list does not make a server one. Its
         # tools are judged by them only if the owner said that this is the home's Home Assistant.
         home = is_home(self._store, server)
-        return ToolInfo(intent=known[1], config=config, judged=home and server.id in self._live, home=home)
+        live = self._live.get(server.id) if home and not every_entity(server.url) else None
+        cached = live.overview if live and time.monotonic() - live.fetched_at < LIVE_SECONDS else None
+        return ToolInfo(
+            intent=known[1],
+            config=config,
+            judged=live is not None,
+            home=home,
+            reads_before_send=True,
+            cached=cached,
+        )
 
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         """The devices of a tool source, or ``None`` without a current overview. Never raises.

@@ -435,9 +435,10 @@ def test_without_a_current_overview_even_a_lamp_needs_the_owner(
         "no overview",
         [],
     )
-    # The owner decides knowing that nobody could check the target, and it runs as asked.
-    assert world.decide(approval.id, by=sara).status == "done"
-    assert world.home.calls == [(ON, {"name": "Küchenlicht"})]
+    # Even an owner's yes cannot establish the target while the list is unreadable.
+    after = world.decide(approval.id, by=sara)
+    assert (after.status, after.outcome) == ("invalid", "no overview")
+    assert world.home.calls == []
 
 
 def test_a_device_that_is_not_in_the_overview_is_refused(world: World, sara: Person) -> None:
@@ -622,7 +623,7 @@ def hand_on_ownership(world: World, people: dict[str, Person]) -> None:
         (swap_device, "changed"),
         (add_device, "changed"),
         (drop_device, "changed"),
-        (lose_overview, "changed"),
+        (lose_overview, "no overview"),
         (change_tool, "changed"),
         (change_source, "changed"),
         (remove_tool, "tool"),

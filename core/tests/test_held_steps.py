@@ -150,16 +150,15 @@ class Moments:
 
     def __init__(self) -> None:
         self.happens: dict[str, Callable[[], object]] = {}
-        self.listed = False
         self.lose_answer = False
         self.refusal: Exception | None = None
 
     def at(self, moment: str, happens: Callable[[], object]) -> None:
-        self.happens, self.listed = {moment: happens}, False
+        self.happens = {moment: happens}
 
     def refuse_the_call(self, refusal: Exception) -> None:
         """Let the connection for the approved call of the next decision fail."""
-        self.refusal, self.listed = refusal, False
+        self.refusal = refusal
 
     def now(self, moment: str) -> None:
         happens = self.happens.pop(moment, None)
@@ -168,20 +167,17 @@ class Moments:
 
     @asynccontextmanager
     async def session(self, server: McpServer) -> AsyncIterator[Any]:
-        if self.listed and self.refusal is not None:
-            raise self.refusal
+        if self.refusal is not None:
+            refusal, self.refusal = self.refusal, None
+            raise refusal
         async with open_session(server) as client:
-            if self.listed:
-                # The devices were read for this decision, so this connection is for the call.
-                self.now("connected")
+            self.now("connected")
             send = client.call_tool
 
             async def call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
                 if name == "GetLiveContext":
                     self.now("listing")
-                    devices = await send(name, arguments)
-                    self.listed = True
-                    return devices
+                    return await send(name, arguments)
                 answer = await send(name, arguments)
                 if self.lose_answer:
                     raise ConnectionError("The answer of the stand-in got lost.")
@@ -432,7 +428,7 @@ def test_a_change_while_the_devices_are_read_makes_the_yes_invalid(
 
     assert reply.status_code == 200
     assert (reply.json()["status"], reply.json()["outcome"]) == ("invalid", "routine")
-    assert house.log(number) == [("requested", "guarded device"), ("invalid", "routine")]
+    assert house.log(number) == [("requested", "guarded device"), ("approved", ""), ("invalid", "routine")]
     nothing_ran(house, number, via)
 
 
@@ -979,18 +975,13 @@ def test_a_voice_that_ends_while_its_routine_runs_leaves_no_request(
     house: House, jonas: Person, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     starts_with(house, {"type": "arrive", "who": jonas.id}, [])
-    read = house.approvals._devices
-
-    async def reading(*args: Any, **kwargs: Any) -> Any:
-        devices = await read(*args, **kwargs)
-        voice_reset(house, jonas)
-        return devices
-
-    monkeypatch.setattr(house.approvals, "_devices", reading)
+    monkeypatch.setattr(mcp, "LIVE_SECONDS", 0)
+    house.moments.at("listing", lambda: voice_reset(house, jonas))
     presence_for(house.store).heard(jonas.id)
     asyncio.run(house.scheduler.tick())
 
     # The history says that a person of the routine or their voice was removed.
+    assert not house.moments.happens
     assert house.book.runs()[0].actions[0]["outcome"] == "no person"
     assert house.requests() == [] and house.stand_in.locked == []
 
