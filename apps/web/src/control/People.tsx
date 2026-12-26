@@ -236,7 +236,13 @@ export function People({ people, claims, run }: { people: Person[]; claims: Voic
         ready={name.trim() !== ''}
         onSubmit={() => run(() => controlApi.addPerson(name.trim(), role), t.people.invited(name.trim()))}
         onDone={() => setName('')}
-        note={<p className="hint">{t.people.hint}</p>}
+        note={
+          <>
+            <p className="hint">{t.people.hint}</p>
+            {/* What Pebbo does not say aloud, because it would tell a stranger who lives here (decision 183). */}
+            <p className="hint">{t.people.noRequest}</p>
+          </>
+        }
       >
         <Field label={t.people.firstName} grow>
           <input value={name} onChange={(event) => setName(event.target.value)} maxLength={60} autoComplete="off" />

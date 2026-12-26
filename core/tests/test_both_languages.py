@@ -42,6 +42,8 @@ ELSEWHERE = {
 CONSTANTS = {
     "calendars/storage.py": {"PermissionError"},
     "clock.py": {"MONTHS"},
+    # Shown by a command, each with both languages in one text.
+    "homestack/stack.py": {"NOT_RELEASED", "_STOP_FIRST", "_NO_REPAIR"},
     # Outside models get their instruction in German, which asks for the language of the question.
     "providers/wire.py": {"INSTRUCTION"},
     "remote/gate.py": {"NOT_FROM_OUTSIDE"},
@@ -50,9 +52,11 @@ CONSTANTS = {
     "routines/app_api.py": {"GONE", "OUTDATED", "NOT_YET", "REFUSED"},
     "routines/model.py": {"_EVERY_DAY", "_PARTICIPLES", "_FILLER"},
     "routines/tools.py": {"partition", "_would"},
+    # The state of an integration. The control centre has an English text for each.
     "tools/mcp.py": {
         "AMBIGUOUS_NAMES", "NOT_LOCAL", "BAD_URL", "UNCLEAR", "NOT_FOUND", "UNREACHABLE", "TOKEN_REFUSED",
-        "TOKEN_LOCKED", "EVERY_ENTITY", "ServerStatus",
+        "TOKEN_LOCKED", "EVERY_ENTITY", "ServerStatus", "CLEARTEXT", "PUBLIC_CLEARTEXT", "UNTRUSTED",
+        "REDIRECTED",
     },
     "tools/memory.py": {"sub"},
     "voice/summary.py": {"_SMALL_TALK", "_DECLINE"},

@@ -17,8 +17,8 @@ to tell, speech that was cut or dropped, and an identification that failed or ne
 all count the same. A later clean sentence of the person does not undo that, because the
 other voice may still be in the room.
 
-What a voice said belongs to the stored voice it matched, not to the person's number: the
-database gives the number of a removed person to the next one. So it carries the voice epoch
+What a voice said belongs to the stored voice it matched, not to the person's number: an
+earlier version gave the number of a removed person to the next one. So it carries the voice epoch
 (see ``pebbo.store.Person``), and once that voice was deleted it makes nobody near or home. For
 the near window it counts as another voice for everyone, also for whoever has the number now,
 because whoever spoke may still be there. Only the time is kept for that, not whose voice it was.

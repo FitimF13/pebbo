@@ -75,19 +75,21 @@ For a different language model, pull it and set both names before downloading, f
 
 ## 5. Connect the smart home (optional)
 
-An existing Home Assistant can be connected. Installing one together with Pebbo (`--managed-home`) is not available yet.
+An existing Home Assistant can be connected. Pebbo cannot install one: `--managed-home` is not available yet, and the [home stack](home-stack.md) is not meant for use. Without a Home Assistant, skip this step; everything else works.
 
-1. Guide the owner through steps 1 to 3 of [smart home and music](smart-home.md): enable the MCP server, choose the devices and create a token.
+1. Guide the owner through steps 1 to 3 of [smart home and music](smart-home.md): enable the MCP server, give Home Assistant [HTTPS](smart-home.md#use-https), choose the devices and create a token. Pebbo sends a token over HTTPS only, so setup refuses an `http://` address. Never work around that.
 2. Ask the owner to save the token in a text file outside the repository, without showing it to you.
 3. Connect it:
 
    ```sh
-   uv run pebbo setup --home-assistant-url http://192.168.1.20:8123 --home-assistant-token-file <file>
+   uv run pebbo setup --home-assistant-url https://home.example.net:8123 --home-assistant-token-file <file>
    ```
 
 4. Only when the report says that the token is in the local database, ask the owner to delete the file. After a preview or a failed step it is still needed.
 
 Alternatively, the owner enters the address and token in the control centre.
+
+If `pebbo doctor` says that an entry is blocked, it has an `http://` address from an earlier version. The owner moves it with a new token and deletes the old one, see [an entry with http://](smart-home.md#an-entry-with-http-from-an-earlier-version).
 
 ## 6. Check and start
 

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 from urllib.parse import urlsplit
 
+from pebbo import row_ids
 from pebbo.store import Store
 
 SCHEMA = """
@@ -164,8 +165,15 @@ class ProviderBook:
         base_url = provider_address(base_url)
         with self._lock, self._db:
             row = self._db.execute(
-                "INSERT INTO providers (name, base_url, model, created_at) VALUES (?, ?, ?, ?) RETURNING *",
-                (name.strip(), base_url, model.strip(), time.time()),
+                "INSERT INTO providers (id, name, base_url, model, created_at) "
+                "VALUES (?, ?, ?, ?, ?) RETURNING *",
+                (
+                    row_ids.next_number(self._db, "providers"),
+                    name.strip(),
+                    base_url,
+                    model.strip(),
+                    time.time(),
+                ),
             ).fetchone()
         return _provider(row)
 

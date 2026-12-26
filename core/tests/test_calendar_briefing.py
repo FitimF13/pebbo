@@ -374,7 +374,8 @@ def test_control_api_manages_events_and_subscriptions(store: Store) -> None:
         ).status_code
         == 404
     )
-    assert client.delete(f"/api/control/calendar/events/{event['event_id']}").status_code == 204
+    shown = f"/api/control/calendar/events/{event['event_id']}"
+    assert client.delete(f"{shown}?version={event['version']}").status_code == 204
 
     bad = client.post(
         "/api/control/calendar/sources", json={"person_id": None, "url": "ftp://example.test/x"}

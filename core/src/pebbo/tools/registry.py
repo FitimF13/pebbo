@@ -48,15 +48,13 @@ if TYPE_CHECKING:
 # everyone: also guests. household: recognised household members. owner: only the owner.
 Permission = Literal["everyone", "household", "owner"]
 
+# The same for every voice Pebbo does not recognise, whether it has introduced itself or not. What became
+# of that is for the control centre to say, because it would tell a stranger who has a profile.
 GUEST_UNKNOWN = Phrase(
-    "Dich kenne ich noch nicht. Sag mir zuerst, wie du heisst, dann merke ich mir Sachen für dich.",
-    "I don't know you yet. Tell me your name first, then I'll remember things for you.",
-)
-GUEST_UNCONFIRMED = Phrase(
-    "Das mache ich gern, sobald deine Stimme im Kontrollzentrum bestätigt ist. "
-    "Danach sag es mir einfach nochmal.",
-    "I'd be happy to, as soon as your voice is confirmed in the control centre. "
-    "Just tell me again after that.",
+    "Dafür muss ich deine Stimme erkennen. Hast du dich schon vorgestellt, steht im Kontrollzentrum, wie es "
+    "weitergeht. Sonst sag mir zuerst, wie du heisst.",
+    "I need to recognise your voice for that. If you have already introduced yourself, the control centre "
+    "shows what happens next. Otherwise tell me your name first.",
 )
 OWNER_ONLY = Phrase("Das darf bei mir nur der Besitzer.", "Only the owner may do that here.")
 TOOL_CHANGED = Phrase(
@@ -657,6 +655,8 @@ class ToolRegistry:
         self._tools: dict[str, Tool] = {}
         self._contexts: dict[str, ContextSource] = {}
         self.guard: Guard | None = None
+        # Set while Pebbo stops. An open conversation still ends in peace, but no tool begins any more.
+        self.stopping = False
 
     def register(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
@@ -714,8 +714,7 @@ class ToolRegistry:
                 if tool.unsure is not None:
                     return tool.unsure(context)
                 return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
-            claimed = context.state is not None and context.state.awaits_confirmation()
-            return ToolResult(GUEST_UNCONFIRMED if claimed else GUEST_UNKNOWN, ok=False, outcome="denied")
+            return ToolResult(GUEST_UNKNOWN, ok=False, outcome="denied")
         if tool.permission == "owner" and person.role != "owner":
             return ToolResult(OWNER_ONLY, ok=False, outcome="denied")
         return None
@@ -845,7 +844,7 @@ class ToolRegistry:
         conversation the consent, and the guard. Never raises.
 
         A tool that needs consent is not started once the person spoke again, said stop or left.
-        A call that is already on its way cannot be taken back.
+        A call that is already on its way cannot be taken back. While Pebbo stops, none begins.
 
         What it says is in the language of the context. Every sentence of a tool passes here.
         """
@@ -873,6 +872,8 @@ class ToolRegistry:
                     return taken_back
                 if tool.consent and (halted := await context.halted()) is not None:
                     return halted
+                if self.stopping:
+                    return ToolResult(FAILED, ok=False, outcome="failed")
                 result = await self._carry_out(tool, arguments, context)
                 if result is not LISTEN_FIRST:
                     return result

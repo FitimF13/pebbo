@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 from loguru import logger
 
+from pebbo import row_ids
 from pebbo.local_http import fetch
 from pebbo.netguard import is_home_address
 from pebbo.store import Store
@@ -174,9 +175,15 @@ class ModelRouter:
         base_url = device_address(base_url)
         with self.store._lock, self.store._db:
             self.store._db.execute(
-                "INSERT INTO compute_devices (name, base_url, model, position, created_at) "
-                "SELECT ?, ?, ?, COALESCE(MAX(position), 0) + 1, ? FROM compute_devices",
-                (name.strip()[:40], base_url, model.strip(), time.time()),
+                "INSERT INTO compute_devices (id, name, base_url, model, position, created_at) "
+                "SELECT ?, ?, ?, ?, COALESCE(MAX(position), 0) + 1, ? FROM compute_devices",
+                (
+                    row_ids.next_number(self.store._db, "compute_devices"),
+                    name.strip()[:40],
+                    base_url,
+                    model.strip(),
+                    time.time(),
+                ),
             )
             added = self._devices()[-1]
         self._checked_at = 0.0

@@ -118,6 +118,16 @@ test('shows an unavailable device list without claiming an older routine is paus
   expect(button('Pausieren: Abends')).toBeDefined();
 });
 
+test('shows at the routine that a step is blocked, without calling it active or paused', async () => {
+  const old = { ...routine, id: 3, name: 'Abends', status: 'active', blocked: ['Home Assistant'] };
+  mockCore({ '/routines': [old], '/routine-runs': [] });
+  renderPanel(<Routines people={people} />);
+  await screen.findByText(MESSAGES.de.routines.blocked('Home Assistant'));
+  expect(screen.getByText(MESSAGES.de.routines.status.blocked)).toBeDefined();
+  expect(screen.queryByText(MESSAGES.de.routines.status.active)).toBeNull();
+  expect(button('Pausieren: Abends')).toBeDefined();
+});
+
 test.each(['paused', 'draft'])('an unavailable overview does not prevent activating a %s routine', async (status) => {
   const waiting = status === 'draft';
   const old = { ...routine, id: 3, version: 'old', name: 'Abends', status, waiting_for_owner: waiting, review_unavailable: true };

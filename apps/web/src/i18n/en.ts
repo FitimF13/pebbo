@@ -223,6 +223,7 @@ export const en: Messages = {
     invite: 'Invite',
     invited: (name) => `Invited: ${name}.`,
     hint: 'Pebbo learns voices in passing. When it hears an unknown voice and the person introduces themselves, it first asks whether it may remember the voice. Then a request to confirm appears at the top. It stores only a voice fingerprint, never recordings.',
+    noRequest: 'No request appears? If the name fits several people, the person’s own full name is needed. The voices of children are not stored. After a rejection there is no new request in the same conversation. The voice is told none of this, because it could be a stranger’s.',
   },
 
   memories: {
@@ -252,7 +253,8 @@ export const en: Messages = {
     list: 'Routines',
     emptyTitle: 'No routines yet',
     empty: 'Try saying “Pebbo, jeden Werktag um sieben sagst du mir guten Morgen” (say good morning to me every weekday at seven).',
-    status: { active: 'Active', paused: 'Paused', waiting: 'Waiting for approval', draft: 'Draft' },
+    status: { active: 'Active', blocked: 'Blocked', paused: 'Paused', waiting: 'Waiting for approval', draft: 'Draft' },
+    blocked: (names) => `Steps with “${names}” are blocked and do nothing. The integrations section says what to do.`,
     needsOwner: 'only with the owner’s approval',
     lastRun: (when) => `last run ${when}`,
     everyDay: 'every day',
@@ -635,6 +637,7 @@ export const en: Messages = {
     addressTokenExample: 'Token for the new address',
     addressPublicHint: 'Applies only to the host of this address. For another host it is off until you allow it again.',
     changeToken: 'Change token',
+    moved: 'The address has changed in the meantime. What you typed was discarded. Check the address and open the field again.',
     newToken: 'New token for this integration',
     removeQuestion: (name) => `Really remove this integration: ${name}? Its tools and the stored token are lost.`,
     addTitle: 'Add an integration',
@@ -653,7 +656,7 @@ export const en: Messages = {
     allowPublicHint: 'Only needed if the server is not on the home network. Pebbo then lets exactly this address through its network guard.',
     added: (name) => `Added and connected: ${name}.`,
     addedOnly: (name) => `Added but not connected yet: ${name}. The entry says why.`,
-    hint: 'Pebbo uses the tools of an MCP server like its own and decides by itself when they fit. In Home Assistant, enable the “Model Context Protocol Server” integration, expose the devices you want to Assist and create a long-lived access token. The address is then, for example, http://homeassistant.local:8123/api/mcp/assist. Music from Music Assistant runs through Home Assistant’s media players. The full guide is in docs/smart-home.md.',
+    hint: 'Pebbo uses the tools of an MCP server like its own and decides by itself when they fit. In Home Assistant, enable the “Model Context Protocol Server” integration, expose the devices you want to Assist and create a long-lived access token. The address is then, for example, https://home.example.net:8123/api/mcp/assist. Pebbo sends a token over https:// only. Music from Music Assistant runs through Home Assistant’s media players. The full guide is in docs/smart-home.md.',
   },
 
   compute: {

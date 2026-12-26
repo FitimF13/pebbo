@@ -29,7 +29,7 @@ Give each instance a distinct name and a stable address. Use a trusted network o
 
 Before pairing, set up the owner and the people who will use handoffs on each instance. Use the same full name for the same person on both sides. Check that each name belongs to one person only. The owners must verify the correspondence themselves. A name alone cannot establish that two people in different places are the same person.
 
-1. In the home control centre, section **Büro & Zuhause**, click **Code erzeugen**. The code is valid for ten minutes and disappears once the other instance is connected. After five wrong codes in a row, every open code is withdrawn, so nobody on the network can guess it; just create a new one.
+1. In the home control centre, section **Büro & Zuhause**, click **Code erzeugen**. The code is valid for ten minutes and disappears once the other instance is connected. After five wrong codes in a row, or when Pebbo restarts, every open code is withdrawn; just create a new one. The database holds only its hash.
 2. In the office control centre, same section, enter the home address (for example `http://192.168.1.10:8100`) and the code, then **Verbinden**.
 
 Each instance now holds its own token for the other. The token for calling the other instance is stored encrypted with the instance's own key, and the token the other instance calls with only as a hash (see [stored credentials](running.md#stored-credentials-and-their-key)). Each side remembers which local people had unique names at pairing. No list of people travels between instances.

@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from clients import local_client
 from fake_ollama import Call, FakeOllama, Kind, fake_ollama, tool_calls, verdict, words
+from number_reuse import give_numbers_again
 from routine_probe import TURN_OFF, TURN_ON, SimulatedHome
 
 from pebbo import app, clock, phones
@@ -920,7 +921,7 @@ def test_a_phone_removed_while_pebbo_thinks_changes_nothing(home: Home, sara: Pe
 
 
 def test_a_new_phone_with_an_old_number_starts_from_scratch(home: Home, sara: Person) -> None:
-    # SQLite gives the number of a removed phone to the next one.
+    # An earlier version gave the number of a removed phone to the next one.
     model = ChatModel(f"{home.ollama.url}/v1", "test", "test")
     chat = TextChat(home.store, lambda: model, home.registry)
     home.script = Script(
@@ -931,6 +932,7 @@ def test_a_new_phone_with_an_old_number_starts_from_scratch(home: Home, sara: Pe
     old = home.phone(sara)
     asyncio.run(chat.reply(old.id, sara, "Mach morgens Licht", old.pairing))
     home.store.remove_phone(old.id)
+    give_numbers_again(home.store)
     new = home.phone(sara)
     assert new.id == old.id
     home.script.decide = tool_calls(YES)

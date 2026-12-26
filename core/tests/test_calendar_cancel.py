@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from clients import local_client
 from fake_ollama import fake_ollama
+from number_reuse import give_numbers_again
 from voice_stage import Stage
 
 from pebbo import clock
@@ -351,6 +352,7 @@ def test_change_between_selection_and_delete(
         else:
             store.remove_person(person.id)
             monkeypatch.setattr("pebbo.store.time.time", lambda: NOW.timestamp() + 1)
+            give_numbers_again(store)
             assert store.add_person("Lou", "adult").id == person.id
         expected.extend(book.events())
         return execute(seen, selected, **access)
@@ -467,6 +469,7 @@ def test_channel_and_time_still_apply_at_deletion(
             store.reset_voice(person.id)
         if change == "same name":
             store.remove_person(person.id)
+            give_numbers_again(store)
             assert store.add_person("Kai", "adult").id == person.id
         if change == "phone removed":
             assert phone is not None and store.remove_phone(phone.id)
@@ -582,6 +585,7 @@ def test_voice_cancellation_stays_with_the_original_request(
             store.reset_voice(person.id)
         if change in {"profile", "same name"}:
             store.remove_person(person.id)
+            give_numbers_again(store)
             new = store.add_person("Lou" if change == "profile" else person.name, "adult")
             assert new.id == person.id
             book.add_event(new.id, event.title, TOMORROW)
@@ -1041,6 +1045,28 @@ def test_control_centre_can_select_one_of_two_identical_later_events(store: Stor
     assert replacement.id == second.id
     assert client.delete(chosen).status_code == 409
     assert book.events() == [first, replacement]
+
+
+def test_a_late_deletion_without_a_version_leaves_the_new_appointment(store: Store) -> None:
+    """A page from before the versions sends the number alone, once more or late."""
+    book = calendar_book(store)
+    old = book.add_event(None, "Training", TOMORROW)
+    client = local_client(create_app(store=store))
+    route = f"/api/control/calendar/events/{old.id}"
+    assert client.delete(route).status_code == 409
+    assert book.events() == [old]
+    assert client.delete(f"{route}?version={old.version}").status_code == 204
+    replacement = book.add_event(None, "Zahnarzt", TOMORROW)
+    assert replacement.id == old.id
+    assert client.delete(route).status_code == 409
+    assert client.delete(f"{route}?entire_series=true").status_code == 409
+    assert book.events() == [replacement]
+    assert book.delete_event(replacement.id, version=replacement.version)
+    series = book.add_event(None, "Yoga", TOMORROW, rrule="FREQ=WEEKLY")
+    assert series.id == old.id
+    assert client.delete(route).status_code == 400
+    assert client.delete(f"{route}?entire_series=true").status_code == 409
+    assert book.events() == [series]
 
 
 def test_control_centre_needs_an_explicit_whole_series_confirmation(store: Store) -> None:

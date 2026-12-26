@@ -102,7 +102,19 @@ async def add_event(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
             when = Phrase(" um ", " at ") + spoken_time(existing) if repeated else ""
             say = Phrase("Den Termin{when} habe ich schon.", "I already have that appointment{when}.")
             return ToolResult(say.fill(when=when), outcome="known")
-    book.add_event(owner, title, start, end, all_day=all_day)
+    try:
+        book.add_event(
+            owner,
+            title,
+            start,
+            end,
+            all_day=all_day,
+            asker=person,
+            origin=context.origin,
+            pairing=context.pairing,
+        )
+    except LookupError:
+        return ToolResult(ok=False, outcome="revoked")
     when = spoken_day(start.date(), reference)
     if not all_day:
         when += Phrase(" um ", " at ") + spoken_time(start)

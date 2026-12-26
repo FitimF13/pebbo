@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from fake_ollama import Call
+from number_reuse import give_numbers_again
 from test_forget_questions import forget
 from test_overlapping_turns import begin, say
 from test_routine_chat import Home, home, sara, store
@@ -116,6 +117,7 @@ def test_the_note_ends_with_the_voice(slow: Weighing, how: str) -> None:
             room.store.remove_person(room.alex.id)
             room.store.remove_person(sara.id)
             if how == "number reused":
+                give_numbers_again(room.store)
                 new = room.store.add_person("Mia", "adult")
                 assert new.id == sara.id
                 room.voices.enrol(room.store, new)

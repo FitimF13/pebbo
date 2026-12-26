@@ -231,6 +231,7 @@ export const de = {
     invite: 'Einladen',
     invited: (name: string) => `Eingeladen: ${name}.`,
     hint: 'Pebbo lernt Stimmen nebenbei. Wenn er eine unbekannte Stimme hört und sich die Person vorstellt, fragt er zuerst, ob er sich die Stimme merken darf. Danach erscheint oben eine Anfrage zum Bestätigen. Er speichert nur einen Stimm-Fingerabdruck, nie Aufnahmen.',
+    noRequest: 'Erscheint keine Anfrage? Passt der Name zu mehreren Personen, braucht es den eigenen vollen Namen. Stimmen von Kindern werden nicht gespeichert. Nach einer Ablehnung kommt im selben Gespräch keine neue Anfrage. Der Stimme wird davon nichts gesagt, denn sie könnte fremd sein.',
   },
 
   memories: {
@@ -260,7 +261,8 @@ export const de = {
     list: 'Routinen',
     emptyTitle: 'Noch keine Routinen',
     empty: 'Sag zum Beispiel «Pebbo, jeden Werktag um sieben sagst du mir guten Morgen».',
-    status: { active: 'Aktiv', paused: 'Pausiert', waiting: 'Wartet auf Freigabe', draft: 'Entwurf' },
+    status: { active: 'Aktiv', blocked: 'Gesperrt', paused: 'Pausiert', waiting: 'Wartet auf Freigabe', draft: 'Entwurf' },
+    blocked: (names: string) => `Schritte mit «${names}» sind gesperrt und tun nichts. Was zu tun ist, steht bei den Integrationen.`,
     needsOwner: 'nur mit Freigabe des Besitzers',
     lastRun: (when: string) => `zuletzt ${when}`,
     everyDay: 'jeden Tag',
@@ -651,6 +653,7 @@ export const de = {
     addressTokenExample: 'Token für die neue Adresse',
     addressPublicHint: 'Gilt nur für den Host dieser Adresse. Bei einem anderen Host ist sie aus, bis du sie neu erlaubst.',
     changeToken: 'Token ändern',
+    moved: 'Die Adresse hat sich inzwischen geändert. Deine Eingabe wurde verworfen. Prüfe die Adresse und öffne das Feld neu.',
     newToken: 'Neuer Token für diese Integration',
     removeQuestion: (name: string) =>
       `Diese Integration wirklich entfernen: ${name}? Die Werkzeuge und der gespeicherte Token gehen dabei verloren.`,
@@ -670,7 +673,7 @@ export const de = {
     allowPublicHint: 'Nur nötig, wenn der Server nicht im Heimnetz läuft. Pebbo lässt dann genau diese Adresse durch seine Netzwerksperre.',
     added: (name: string) => `Hinzugefügt und verbunden: ${name}.`,
     addedOnly: (name: string) => `Hinzugefügt, aber noch nicht verbunden: ${name}. Der Grund steht beim Eintrag.`,
-    hint: 'Pebbo benutzt die Werkzeuge eines MCP-Servers wie seine eigenen und entscheidet selbst, wann sie passen. Für Home Assistant aktivierst du dort die Integration «Model Context Protocol Server», gibst die gewünschten Geräte für Assist frei und erstellst einen langlebigen Zugangstoken. Die Adresse ist dann zum Beispiel http://homeassistant.local:8123/api/mcp/assist. Musik aus Music Assistant läuft über die Mediaplayer von Home Assistant. Die ganze Anleitung steht in docs/smart-home.md.',
+    hint: 'Pebbo benutzt die Werkzeuge eines MCP-Servers wie seine eigenen und entscheidet selbst, wann sie passen. Für Home Assistant aktivierst du dort die Integration «Model Context Protocol Server», gibst die gewünschten Geräte für Assist frei und erstellst einen langlebigen Zugangstoken. Die Adresse ist dann zum Beispiel https://home.example.net:8123/api/mcp/assist. Einen Token sendet Pebbo nur über https://. Musik aus Music Assistant läuft über die Mediaplayer von Home Assistant. Die ganze Anleitung steht in docs/smart-home.md.',
   },
 
   compute: {

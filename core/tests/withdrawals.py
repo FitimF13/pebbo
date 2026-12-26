@@ -1,6 +1,7 @@
 """The ways a person's stored voice ends, for the tests of what must end with it."""
 
 from consents import agree, pause
+from number_reuse import give_numbers_again
 
 from pebbo.store import Person, Store
 
@@ -24,6 +25,7 @@ def end(store: Store, person: Person, how: str) -> Person | None:
     else:
         store.remove_person(person.id)
         if how == "replaced":
+            give_numbers_again(store)
             mia = store.add_person("Mia", "adult")
             assert mia.id == person.id, "the database gives the number away again"
     return store.person(person.id)

@@ -7,13 +7,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import uvicorn
 from clients import local_client
 from fastapi.testclient import TestClient
 from loguru import logger
 
 from pebbo import __main__ as command
-from pebbo import netguard, runtime
+from pebbo import netguard, runtime, serving
 from pebbo import store as storage
 from pebbo.access import SERVER_OPTIONS
 from pebbo.models_router import ModelRouter
@@ -25,7 +24,7 @@ MARKER = "synthetic-content-5a8e"
 
 @pytest.fixture
 def served(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[list[tuple[Any, dict[str, Any]]]]:
-    """What ``pebbo serve`` hands to uvicorn. Fakes stand in for the models and the server."""
+    """What ``pebbo serve`` hands to its server. Fakes stand in for the models and the server."""
     calls: list[tuple[Any, dict[str, Any]]] = []
     opened: list[storage.Store] = []
 
@@ -42,7 +41,7 @@ def served(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[list[tup
     monkeypatch.setattr(models, "preload", lambda *_arguments: None)
     monkeypatch.setattr(ollama_setup, "warm_up", lambda *_arguments: None)
     monkeypatch.setattr(ModelRouter, "refresh", lambda _router: None)
-    monkeypatch.setattr(uvicorn, "run", lambda app, **options: calls.append((app, options)))
+    monkeypatch.setattr(serving, "run", lambda app, **options: calls.append((app, options)))
     root = logging.getLogger()
     handlers, level = root.handlers[:], root.level
     yield calls

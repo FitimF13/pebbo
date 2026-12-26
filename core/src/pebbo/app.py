@@ -10,6 +10,7 @@ from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from loguru import logger
 from starlette.types import ASGIApp
 
 from pebbo import __version__
@@ -70,8 +71,15 @@ def create_app(
         # call is held for approval whoever asks for it.
         approvals = registry.guard = Approvals(store, registry, integrations)
 
+    connecting: list[asyncio.Task[None]] = []
+    stopped = False
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        nonlocal stopped
+        stopped = False
+        if registry is not None:
+            registry.stopping = False
         if delivery is not None:
             # Due reminders reach the phone outbox also when no voice pipeline is loaded.
             delivery.router.start()
@@ -83,7 +91,8 @@ def create_app(
             routines.start()
             calendars.start()
         # Connect to the MCP servers in the background, so a slow one never delays the start.
-        connecting = asyncio.create_task(integrations.refresh()) if integrations is not None else None
+        if integrations is not None:
+            connecting.append(asyncio.create_task(integrations.refresh()))
         if approvals is not None:
             approvals.start()
         try:
@@ -92,16 +101,25 @@ def create_app(
             yield
         finally:
             try:
-                await shutdown(connecting)
+                await stop_planned()
             finally:
                 if approvals is not None:
                     approvals.stop()
 
-    async def shutdown(connecting: asyncio.Task[None] | None) -> None:
+    async def stop_planned() -> None:
+        """Nothing begins by itself any more. The server calls this before it waits for open pages
+        (pebbo.serving), and only the first call does something."""
+        nonlocal stopped
+        if stopped:
+            return
+        stopped = True
+        if registry is not None:
+            registry.stopping = True
+        logger.info("Pebbo stops. Nothing begins any more.")
         if relay is not None:
             await relay.stop()
-        if connecting is not None:
-            connecting.cancel()
+        for task in connecting:
+            task.cancel()
         if routines is not None and calendars is not None:
             await routines.stop()
             await calendars.stop()
@@ -112,6 +130,9 @@ def create_app(
         if delivery is not None:
             await delivery.router.stop()
 
+    async def no_conversations() -> None:
+        pass
+
     app = FastAPI(
         title="Pebbo core",
         version=__version__,
@@ -120,6 +141,8 @@ def create_app(
         openapi_url=None,
         lifespan=lifespan,
     )
+    app.state.stop_planned = stop_planned
+    app.state.end_conversations = no_conversations  # Replaced where there is a voice.
 
     from pebbo.access import LocalAccess
     from pebbo.restored import SamePage
@@ -171,6 +194,8 @@ def create_app(
             # Their phones are gone with them, and so is what they wrote or were asking a provider.
             text_chat.drop_unpaired()
             providers.stop_ended()
+            # So are their calendars, whose hosts nobody may reach or look up any more.
+            calendars.refresh_guard()
 
         app.include_router(control_router(store, on_person_removed=person_removed))
         app.include_router(provider_router(providers))
@@ -253,10 +278,13 @@ def _add_voice_routes(app: FastAPI, voice: "VoiceServices") -> None:
     )
 
     from pebbo.voice.pipeline import run_conversation, webrtc_transport
+    from pebbo.voice.webrtc import keep_connections_sound
 
+    keep_connections_sound()
     # No ICE servers: the browser and the core talk directly on the local network, and
     # aiortc would otherwise fall back to a public STUN server.
     handler = SmallWebRTCRequestHandler(ice_servers=[])
+    app.state.end_conversations = handler.close
 
     @app.post("/api/offer")
     async def offer(request: SmallWebRTCRequest, background_tasks: BackgroundTasks) -> dict[str, Any] | None:

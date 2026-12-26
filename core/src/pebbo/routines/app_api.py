@@ -20,6 +20,7 @@ from pebbo.phones import AppSession, RowId
 from pebbo.routines.storage import PairedPerson, Routine, RoutineRun, RunResult, routine_book
 from pebbo.routines.tools import Resume, may_resume, routine_text, saved_routines, shown_version
 from pebbo.store import Person, Store
+from pebbo.tools.mcp import blocked_for
 
 GONE = "Diese Routine gibt es nicht mehr."
 OUTDATED = "Diese Routine hat sich inzwischen geändert. Getan habe ich nichts."
@@ -50,6 +51,8 @@ class AppRoutineOut(BaseModel):
     person: RoutinePersonOut
     # waiting: the person said yes, the owner has not approved it yet.
     status: Literal["active", "paused", "waiting"]
+    # A step needs an integration that is blocked, so it does nothing until the owner moves that.
+    blocked: bool
     # Whether this person can let it run, or what that takes.
     resume: Resume
     last_run: LastRunOut | None
@@ -87,6 +90,7 @@ def add_app_routes(
             description=text,
             person=RoutinePersonOut(id=routine.person_id, name=person.name if person is not None else ""),
             status="waiting" if routine.status == "draft" else routine.status,
+            blocked=bool(blocked_for(store, routine.actions)),
             resume=may_resume(store, guard, routine, viewer, by_phone=True),
             last_run=_last_run(book.last_run(routine)),
         )
