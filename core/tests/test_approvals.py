@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -969,6 +970,14 @@ def test_forgetting_cannot_be_deferred_to_another_turn_or_person(
     assert world.log()[-1] == ("refused", "not approvable")
     assert not world.waiting() and "Zahnarzt" not in world.stored()
     assert world.store.facts(jonas.id) == [fact] and world.store.facts(sara.id) == [other]
+
+
+def test_refusing_to_defer_forget_uses_the_chat_language(world: World, sara: Person) -> None:
+    register_memory_tools(world.registry)
+    world.rule("owner", tool="forget")
+    context = ToolContext(world.store, sara, state=SimpleNamespace(language="en"))
+    result = asyncio.run(world.registry.call("forget", {"what": "dentist"}, context))
+    assert result.outcome == "refused" and "in the app" in result.say
 
 
 def test_a_late_yes_cannot_forget_a_changed_fact(world: World, sara: Person, jonas: Person) -> None:

@@ -229,7 +229,8 @@ class Approvals:
             # Nobody could approve what was selected, so nothing is asked for that cannot happen.
             person_id = requester.id if requester else None
             self._refused(tool, verdict, person_id, context.origin, NOT_APPROVABLE)
-            return ToolResult(tool.not_approvable, ok=False, outcome="refused")
+            english = context.language == "en" and tool.not_approvable_en
+            return ToolResult(english or tool.not_approvable, ok=False, outcome="refused")
         if actor is None or requester is None:
             self._refused(tool, verdict, None, context.origin, "guest")
             return ToolResult(GUEST, ok=False, outcome="refused")
