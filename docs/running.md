@@ -50,6 +50,8 @@ uv run pebbo serve
 
 Pebbo serves the PC app built in `apps/web/dist` by itself. If something is missing, `serve` stops and points to `pebbo doctor`.
 
+Ctrl+C in its window stops Pebbo. From then on no reminder, no routine and no new request takes effect, also in a conversation that is still open. What is already on its way gets a few seconds to finish. Reminders that were due meanwhile follow after the next start.
+
 Open <http://127.0.0.1:8100>, click **Pebbo aufwecken** (Wake Pebbo up) and allow the microphone. Then say "Hey Pebbo" and talk. **Abbrechen** stops waking up.
 
 The page and the control centre speak German and English. They start in the language of your browser, and the switch **Deutsch / English** at the top changes it. This guide names the German buttons. The switch changes only what this browser shows, never the [language Pebbo listens and speaks in](#speech-language). Pebbo itself answers in German for now, so captions and what it writes itself, such as the description of a routine, stay German.

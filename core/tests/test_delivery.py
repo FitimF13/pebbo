@@ -1696,7 +1696,7 @@ def test_a_body_that_stops_taking_audio_in_the_middle_of_a_reminder_gets_no_more
     scene(play)
 
 
-@pytest.mark.parametrize("change", ["away", "speech", "consent", "reset", "quiet", "remove"])
+@pytest.mark.parametrize("change", ["away", "speech", "consent", "pause", "reset", "quiet", "remove"])
 @pytest.mark.parametrize("blocks", [0, 1, 24])
 def test_withdrawal_at_the_loudspeaker_stops_only_this_reminder(change: str, blocks: int) -> None:
     home = Home()
@@ -1710,6 +1710,8 @@ def test_withdrawal_at_the_loudspeaker_stops_only_this_reminder(change: str, blo
             assert api.wifi.put("/api/app/delivery/away", json={"away": True}, headers=alex).is_success
         elif change == "consent":
             assert api.control.patch(person, json={"voice_enabled": False}).is_success
+        elif change == "pause":
+            assert api.control.patch(person, json={"voice_paused": True}).is_success
         elif change == "reset":
             assert api.control.delete(person + "/voice").is_success
         elif change == "remove":

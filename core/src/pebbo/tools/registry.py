@@ -633,6 +633,8 @@ class ToolRegistry:
         self._tools: dict[str, Tool] = {}
         self._contexts: dict[str, ContextSource] = {}
         self.guard: Guard | None = None
+        # Set while Pebbo stops. An open conversation still ends in peace, but no tool begins any more.
+        self.stopping = False
 
     def register(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
@@ -820,7 +822,7 @@ class ToolRegistry:
         conversation the consent, and the guard. Never raises.
 
         A tool that needs consent is not started once the person spoke again, said stop or left.
-        A call that is already on its way cannot be taken back.
+        A call that is already on its way cannot be taken back. While Pebbo stops, none begins.
         """
         tool = self._tools.get(name)
         if tool is None:
@@ -843,6 +845,8 @@ class ToolRegistry:
                     return taken_back
                 if tool.consent and (halted := await context.halted()) is not None:
                     return halted
+                if self.stopping:
+                    return ToolResult("Das hat leider nicht geklappt.", ok=False, outcome="failed")
                 result = await self._carry_out(tool, arguments, context)
                 if result is not LISTEN_FIRST:
                     return result

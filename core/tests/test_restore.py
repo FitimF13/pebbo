@@ -2038,7 +2038,7 @@ def test_an_interrupted_ordinary_instance_waits_as_well_and_recovers_by_starting
     monkeypatch.setattr("pebbo.voice.ollama_setup.warm_up", lambda *_model: None)
     for module in ("models", "actions", "assistant"):
         monkeypatch.setattr(f"pebbo.voice.{module}.warm_up", lambda *_args: None)
-    monkeypatch.setattr("uvicorn.run", lambda *_app, **_options: started.append("served"))
+    monkeypatch.setattr("pebbo.serving.run", lambda *_app, **_options: started.append("served"))
     assert main(["serve", "--data-dir", str(data_dir)]) == 0 and started == ["router", "models", "served"]
     assert stored(database) == before and restored.standing(database) == "free"
 

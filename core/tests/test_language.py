@@ -470,7 +470,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     monkeypatch.setattr("pebbo.voice.actions.warm_up", lambda *_arguments: None)
     monkeypatch.setattr("pebbo.voice.assistant.warm_up", lambda *_arguments: None)
     monkeypatch.setattr("pebbo.models_router.ModelRouter.refresh", lambda _router: None)
-    monkeypatch.setattr("uvicorn.run", lambda *_arguments, **_options: calls.append("served"))
+    monkeypatch.setattr("pebbo.serving.run", lambda *_arguments, **_options: calls.append("served"))
     return calls
 
 

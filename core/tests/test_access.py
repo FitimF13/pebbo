@@ -1,19 +1,26 @@
 """Where a request may come from: the real address, the Host, the Origin and WebSockets."""
 
 import asyncio
+import socket
+import time
+from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 import pytest
 import uvicorn
 from clients import LOCAL_ADDRESS, local_client
-from fastapi import WebSocket
+from fastapi import BackgroundTasks, FastAPI, WebSocket
 from fastapi.testclient import TestClient
 from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocketDisconnect
 
 from pebbo.access import RELAY_HEADERS, SERVER_OPTIONS, allowed
 from pebbo.app import create_app
+from pebbo.serving import Server
 from pebbo.store import Store
+from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult
+from pebbo.voice.session import ConversationState
 
 HOST = "127.0.0.1:8100"
 PAGE = f"http://{HOST}"
@@ -222,3 +229,88 @@ def test_the_server_takes_the_address_from_the_connection_not_from_headers() -> 
 
     assert seen == [LOCAL_ADDRESS]
     assert config.proxy_headers is False and config.access_log is False and config.server_header is False
+
+
+def test_pebbo_stops_although_a_conversation_is_open() -> None:
+    """A conversation is what a request goes on with after its answer, for as long as the page is open.
+    What Pebbo planned ends first, then the conversation, and then the rest of the core."""
+    told: list[str] = []
+
+    async def talk() -> None:
+        told.append("talks")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            told.append("conversation ended")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> Any:
+        yield
+        told.append("core stopped")
+
+    async def stop_planned() -> None:
+        told.append("nothing planned begins")
+
+    app = FastAPI(lifespan=lifespan)
+    app.state.stop_planned = stop_planned
+
+    @app.post("/talk")
+    async def offer(background: BackgroundTasks) -> None:
+        background.add_task(talk)
+
+    async def scene(listening: socket.socket) -> float:
+        server = Server(app, **SERVER_OPTIONS)
+        serving = asyncio.create_task(server.serve([listening]))
+        async with httpx.AsyncClient(trust_env=False, timeout=10) as page:
+            while not server.started:
+                await asyncio.sleep(0.01)
+            await page.post(f"http://127.0.0.1:{listening.getsockname()[1]}/talk")
+            while not told:
+                await asyncio.sleep(0.01)
+            began = time.monotonic()
+            server.should_exit = True  # What Ctrl+C sets.
+            await asyncio.wait_for(serving, 20)
+            return time.monotonic() - began
+
+    with socket.socket() as listening:
+        listening.bind(("127.0.0.1", 0))
+        took = asyncio.run(scene(listening))
+    assert told[:2] == ["talks", "nothing planned begins"] and took < 15
+    assert sorted(told[2:]) == ["conversation ended", "core stopped"]
+
+
+def test_no_tool_begins_once_pebbo_stops_and_a_running_one_acts_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also over a conversation that is still open. After the next start everything works again."""
+    registry = ToolRegistry()
+    monkeypatch.setattr("pebbo.app._registry", lambda: registry)
+    store = Store(":memory:")
+    app = create_app(store=store)
+    context = ToolContext(store, None, ConversationState(store, recognizer=None))
+    began: list[str] = []
+    done: list[str] = []
+
+    async def switch(_context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+        began.append(arguments["lamp"])
+        await asyncio.sleep(0.05)
+        done.append(arguments["lamp"])
+        return ToolResult("Erledigt.")
+
+    registry.register(Tool("switch", "Schaltet.", {"type": "object"}, switch, permission="everyone"))
+
+    async def stopped_meanwhile() -> tuple[ToolResult, ToolResult]:
+        running = asyncio.create_task(registry.call("switch", {"lamp": "before"}, context))
+        while not began:
+            await asyncio.sleep(0)
+        await app.state.stop_planned()
+        await app.state.stop_planned()
+        after = await registry.call("switch", {"lamp": "after"}, context)
+        return await running, after
+
+    for start in (1, 2):
+        began.clear()
+        with local_client(app) as page:
+            assert page.portal is not None
+            before, after = page.portal.call(stopped_meanwhile)
+        assert before.ok and before.say == "Erledigt."
+        assert not after.ok and "Erledigt" not in after.say
+        assert began == ["before"] and done == ["before"] * start

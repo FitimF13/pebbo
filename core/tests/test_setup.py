@@ -636,7 +636,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     calls: dict[str, Any] = {}
     monkeypatch.setattr("pebbo.voice.models.preload", lambda *model: calls.update(speech=model))
     monkeypatch.setattr("pebbo.voice.ollama_setup.warm_up", lambda *model: calls.update(llm=model))
-    monkeypatch.setattr("uvicorn.run", lambda app, **options: calls.update(app=app, **options))
+    monkeypatch.setattr("pebbo.serving.run", lambda app, **options: calls.update(app=app, **options))
     return calls
 
 
