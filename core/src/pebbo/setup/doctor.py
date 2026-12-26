@@ -30,6 +30,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from importlib import metadata
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pebbo import restored, settings, speech_sources, vault
 from pebbo.access import REFUSAL
@@ -603,9 +604,18 @@ async def _server(server: McpServer, word: str = "") -> Item:
             "This integration's address can be read as more than one server. Pebbo does not connect to it.",
             f"In the control centre, write it as {mcp.CLEAR_FORM}.",
         )
-    if server.allow_public:
-        return Item(name, "skipped", "Its public address is allowed, so doctor does not contact it.")
     where = models.address(server.url)
+    if mcp.blocked(server):
+        # Nothing is asked either: without the token the answer would say little.
+        return Item(
+            name,
+            "error",
+            f"{where} is blocked: Pebbo sends no credentials over http://, on no way and to no server.",
+            "Set up HTTPS on that server, enter its https:// address with a new access token in the "
+            "control centre, then delete the old token on the server. See docs/smart-home.md.",
+        )
+    if server.allow_public and urlsplit(server.url).scheme == "https":
+        return Item(name, "skipped", "Its public address is allowed, so doctor does not contact it.")
     try:
         async with asyncio.timeout(mcp.LIST_TIMEOUT), mcp.open_session(server) as client:
             tools = (await client.list_tools()).tools  # The first page is enough.
@@ -614,6 +624,20 @@ async def _server(server: McpServer, word: str = "") -> Item:
             mcp.TOKEN_REFUSED: (
                 f"{where} refused the access token.",
                 "Create a new long-lived token and store it, see docs/smart-home.md.",
+            ),
+            mcp.UNTRUSTED: (
+                f"{where} does not prove with its certificate that it is the server at this address. "
+                "The access token was not sent.",
+                "Use the name the certificate is made for, renew it, or let this computer trust the "
+                "authority that issued it, see docs/smart-home.md.",
+            ),
+            mcp.REDIRECTED: (
+                f"{where} redirects to another address, which Pebbo does not follow.",
+                "Enter the address at which it answers directly.",
+            ),
+            mcp.PUBLIC_CLEARTEXT: (
+                "This integration's address is public, and Pebbo reaches those over https:// only.",
+                "Use its https:// or its local address.",
             ),
             mcp.NOT_LOCAL: (
                 "This integration's address is not on the home network.",

@@ -111,9 +111,10 @@ function Routine({ routine, resting, act }: { routine: AppRoutine; resting: bool
   const { strings, due } = useLocalisation();
   const { person } = useSession();
   const texts = strings.routines;
-  const { name, description, status, resume, last_run: last } = routine;
+  const { name, description, status, blocked, resume, last_run: last } = routine;
   const lines = [
-    texts.states[status],
+    blocked && status === 'active' ? texts.blocked : texts.states[status],
+    ...(blocked && status !== 'active' ? [texts.blocked] : []),
     ...(routine.person.id === person.id ? [] : [texts.taughtBy(routine.person.name)]),
     last ? texts.lastRun(due(last.started_at), texts.results[last.result] ?? texts.otherResult) : texts.never,
     // Also a running one is skipped while the approval is missing. Who may resume matters only once it is paused.

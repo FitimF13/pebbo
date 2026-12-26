@@ -288,15 +288,30 @@ class ApprovalBook:
     def _rules_locked(self) -> list[Rule]:
         return [_rule(row) for row in self._db.execute("SELECT * FROM approval_rules ORDER BY seq")]
 
+    def servers(self) -> list[tuple[int, str, str]]:
+        with self._lock:
+            return mcp_names.addresses(self._db)
+
     def set_rule(
-        self, tool: str, device: str, policy: Policy, domain: str, definition: str, source: str
+        self,
+        tool: str,
+        device: str,
+        policy: Policy,
+        domain: str,
+        definition: str,
+        source: str,
+        servers: list[tuple[int, str, str]] | None = None,
     ) -> Rule:
         """Add the rule for this tool and device, or replace it.
 
         A replaced rule gets a new number, so removing the old one cannot take the new one away.
+        ``servers`` are the entries before the devices were read. If one changed since, the rule
+        relaxes nothing, because the device may have been one of the server before.
         """
         with self._lock, self._db:
             number = _reserve(self._db)
+            if device and servers is not None and servers != mcp_names.addresses(self._db):
+                source = ""
             self._db.execute("DELETE FROM approval_rules WHERE tool = ? AND device = ?", (tool, device))
             self._db.execute(
                 "INSERT INTO approval_rules (id, tool, device, policy, domain, definition, source, "

@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from pebbo.approvals.storage import approval_book
-from pebbo.store import IntegrationPermission, McpServer, Store
+from pebbo.store import AddressChanged, IntegrationPermission, McpServer, Store
 from pebbo.tools.mcp import (
     EVERY_ENTITY,
     UNCLEAR,
@@ -23,9 +23,12 @@ from pebbo.tools.mcp import (
     allowed_host,
     assist_on_the_same_server,
     beyond_assist,
+    blocked,
     clear_address,
+    corrected,
     every_entity,
     forget_home,
+    in_clear,
     is_home,
     public_host,
     refused_word,
@@ -40,6 +43,21 @@ _URL = r"^https?://\S+$"
 TOKEN_STAYS = (
     "Der gespeicherte Zugangstoken gilt nur für die bisherige Adresse. "  # noqa: S105 (a message)
     "Gib den Zugangstoken für die neue Adresse neu ein."
+)
+
+
+CLEARTEXT_NOT_STORED = (
+    "Zugangsdaten gehen nie über http://, darum wurde nichts gespeichert. Richte auf dem Server "
+    "HTTPS ein und verwende seine https://-Adresse mit einem neuen Zugangstoken."
+)
+TOKEN_NOT_NEW = (
+    "Das ist der bisherige Zugangstoken. Erstelle auf dem Server einen neuen für die https://-Adresse "  # noqa: S105
+    "und lösche dort den alten."
+)
+
+MOVED = (
+    "Die Adresse dieser Integration ist nicht mehr die, die diese Seite zeigt. Es wurde nichts "
+    "geändert. Lade die Seite neu, prüfe die Adresse und mach die Eingabe noch einmal."
 )
 
 
@@ -81,6 +99,9 @@ class IntegrationIn(BaseModel):
 
 
 class IntegrationPatch(BaseModel):
+    # The address the owner saw when they decided. Every change needs it, a page from before
+    # this rule sends none.
+    shown: str | None = Field(default=None, max_length=2000)
     name: str | None = Field(default=None, min_length=1, max_length=40)
     url: str | None = Field(default=None, min_length=8, max_length=300, pattern=_URL)
     # None keeps the stored token, an empty string removes it.
@@ -89,6 +110,10 @@ class IntegrationPatch(BaseModel):
     enabled: bool | None = None
     allow_public: bool | None = None
     home_assistant: bool | None = None
+
+
+class IntegrationRemoval(BaseModel):
+    shown: str | None = Field(default=None, max_length=2000)
 
 
 def _status(status: ServerStatus) -> IntegrationStatusOut:
@@ -187,6 +212,22 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             return
         raise HTTPException(400, TOKEN_STAYS)
 
+    def check_encrypted(body: IntegrationPatch, server: McpServer) -> None:
+        """Refuse an address or a token with which credentials would go over plain HTTP.
+
+        Pebbo does not connect to such an entry (:func:`blocked`). One from an earlier version
+        stays as it is, and what sends nothing can still be changed: its name, who may use it,
+        the switch and removing the token. It moves to HTTPS with a token of its own.
+        """
+        if body.url is None and body.token is None:
+            return
+        url = body.url if body.url is not None else server.url
+        given = body.token.strip() if body.token is not None else None
+        if in_clear(url, bool(given) if given is not None else bool(server.token) or server.locked):
+            raise HTTPException(400, CLEARTEXT_NOT_STORED)
+        if given and given == server.token and blocked(server):
+            raise HTTPException(400, TOKEN_NOT_NEW)
+
     @router.get("")
     def list_integrations() -> list[IntegrationOut]:
         return [out(server) for server in store.mcp_servers()]
@@ -197,6 +238,8 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             raise HTTPException(400, UNCLEAR)
         if body.home_assistant and every_entity(body.url):
             raise HTTPException(400, EVERY_ENTITY)
+        if in_clear(body.url, bool(body.token.strip())):
+            raise HTTPException(400, CLEARTEXT_NOT_STORED)
         check_name(body.name)
         try:
             server = store.add_mcp_server(
@@ -218,12 +261,15 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
     @router.patch("/{server_id}")
     async def update_integration(server_id: int, body: IntegrationPatch) -> IntegrationOut:
         server = require(server_id)
+        if body.shown != server.url:
+            raise HTTPException(409, MOVED)
         if body.url is not None and body.url.strip() != server.url and not clear_address(body.url):
             # An address stored earlier stays for correction. A new one has to be clear.
             raise HTTPException(400, UNCLEAR)
         book = approval_book(store)
         word = check_address(body, server)
         check_token(body, server)
+        check_encrypted(body, server)
         if body.name is not None:
             check_name(body.name, server_id)
         try:
@@ -235,7 +281,11 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
                 permission=body.permission,
                 enabled=body.enabled,
                 allow_public=public_after(body, server),
+                same_server=body.url is not None and corrected(server.url, body.url),
+                shown=server.url,
             )
+        except AddressChanged as error:
+            raise HTTPException(409, MOVED) from error
         except sqlite3.IntegrityError as error:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.") from error
         except VaultError as error:
@@ -254,9 +304,15 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
         return out(require(server_id))
 
     @router.delete("/{server_id}", status_code=204)
-    def remove_integration(server_id: int) -> None:
-        server = store.mcp_server(server_id)
-        if server is None or not store.remove_mcp_server(server_id):
+    def remove_integration(server_id: int, body: IntegrationRemoval | None = None) -> None:
+        server = require(server_id)
+        if body is None or body.shown != server.url:
+            raise HTTPException(409, MOVED)
+        try:
+            removed = store.remove_mcp_server(server_id, shown=server.url)
+        except AddressChanged as error:
+            raise HTTPException(409, MOVED) from error
+        if not removed:
             raise HTTPException(404, "Diese Integration gibt es nicht.")
         forget_home(store, server_id)
         integrations.forget(server_id)

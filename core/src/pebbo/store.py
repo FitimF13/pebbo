@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from loguru import logger
@@ -163,6 +163,10 @@ class Memory:
     def same_entry(self, other: Memory) -> bool:
         """The same entry, possibly edited in the control centre."""
         return (self.id, self.person_id, self.generation) == (other.id, other.person_id, other.generation)
+
+
+class AddressChanged(LookupError):
+    """The integration has another address than the owner saw, or is gone."""
 
 
 class MemoryChanged(LookupError):
@@ -1437,10 +1441,20 @@ class Store:
         permission: IntegrationPermission | None = None,
         enabled: bool | None = None,
         allow_public: bool | None = None,
+        same_server: bool = False,
+        shown: str,
     ) -> None:
         """Change the given fields. A ``token`` of ``None`` keeps the stored one.
 
-        Raises ``VaultError`` if a new token cannot be stored safely. Nothing is changed then.
+        ``shown`` is the address the owner saw when they decided. The entry keeps its number when
+        its address changes, so what was meant for one server must not reach the next one.
+
+        With another address the routines that use the server wait for the owner and the rules for
+        its devices relax nothing any more, in the same write. ``same_server`` says that only the
+        path was corrected, see ``mcp.corrected``. With another name the rules relax nothing either.
+
+        Raises ``AddressChanged`` if the entry has another address by now or is gone, and
+        ``VaultError`` if a new token cannot be stored safely. Nothing is changed then.
         """
         changes: dict[str, object] = {
             "name": name.strip() if name is not None else None,
@@ -1451,19 +1465,36 @@ class Store:
             "allow_public": int(allow_public) if allow_public is not None else None,
         }
         changes = {column: value for column, value in changes.items() if value is not None}
-        if not changes:
-            return
         assignments = ", ".join(f"{column} = ?" for column in changes)
         with self.vault.writing() as seal:
+            row = self._db.execute("SELECT name, url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
+            if row is None or row["url"] != shown:
+                raise AddressChanged("The integration has another address by now.")
+            if not changes:
+                return
             if token is not None:
                 changes["token"] = seal(token)
+            moved = url is not None and shown.rstrip("/") != url.strip().rstrip("/")
+            if moved and not same_server:
+                mcp_names.ask_owner_again(self._db, server_id, time.time())
+                mcp_names.only_tighten(self._db, row["name"])
+            elif changes.get("name", row["name"]) != row["name"]:
+                mcp_names.only_tighten(self._db, row["name"])
             self._db.execute(
                 f"UPDATE mcp_servers SET {assignments} WHERE id = ?",  # noqa: S608 (fixed column names)
                 (*changes.values(), server_id),
             )
 
-    def remove_mcp_server(self, server_id: int) -> bool:
+    def remove_mcp_server(self, server_id: int, *, shown: str | None = None) -> bool:
+        """Remove an entry. With ``shown``, raises ``AddressChanged`` like :meth:`update_mcp_server`."""
         with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            row = self._db.execute("SELECT name, url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
+            if row is None:
+                return False
+            if shown is not None and row["url"] != shown:
+                raise AddressChanged("The integration has another address by now.")
+            mcp_names.only_tighten(self._db, row["name"])
             return self._db.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,)).rowcount > 0
 
     def claim_tool_names(self, server: McpServer, bindings: dict[str, str], offered: set[str]) -> set[str]:
@@ -1487,6 +1518,11 @@ class Store:
             }
             mcp_names.record_listing(self._db, server.id, offered)
             return owned
+
+    def servers_of(self, actions: list[dict[str, Any]]) -> set[int]:
+        """The entries whose tools a routine's steps use."""
+        with self._lock:
+            return mcp_names.servers_of(self._db, actions)
 
     def tool_newer_than(self, name: str, created_at: float) -> bool:
         with self._lock:

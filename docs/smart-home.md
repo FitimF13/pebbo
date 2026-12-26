@@ -6,13 +6,41 @@ Everything stays in the home network: Pebbo connects only to MCP servers on priv
 
 Menu names are given in English with the German Home Assistant labels in brackets. They can differ slightly between Home Assistant versions.
 
-The steps below connect a Home Assistant you already run. Without one, Pebbo can install its own, together with Music Assistant, sealed from the internet and prepared with an account, a token and the MCP server: see [home stack](home-stack.md). Steps 2 and 4 then still apply.
+The steps below connect a Home Assistant you already run. That is what is available today. A Home Assistant that Pebbo installs itself, together with Music Assistant, is in preparation and has not been started with the real containers yet: see [home stack](home-stack.md).
 
 ## 1. Enable Home Assistant's MCP server
 
 1. In Home Assistant open **Settings > Devices & services** (Einstellungen > Geräte & Dienste) and choose **Add integration** (Integration hinzufügen).
 2. Search for **Model Context Protocol Server** and add it.
-3. The server is reachable at `http://<home-assistant>:8123/api/mcp`. Pebbo should use the device control set at `http://<home-assistant>:8123/api/mcp/assist`: it contains only the devices exposed to Assist. The full **Home Assistant** set is meant for administrators and can reach every entity, so do not give it to Pebbo. For the home's Home Assistant Pebbo refuses it, see [the address of the home's Home Assistant](#the-address-of-the-homes-home-assistant).
+3. The server is reachable at `https://<home-assistant>:8123/api/mcp` once Home Assistant has HTTPS, see [use HTTPS](#use-https). Pebbo should use the device control set at `https://<home-assistant>:8123/api/mcp/assist`: it contains only the devices exposed to Assist. The full **Home Assistant** set is meant for administrators and can reach every entity, so do not give it to Pebbo. For the home's Home Assistant Pebbo refuses it, see [the address of the home's Home Assistant](#the-address-of-the-homes-home-assistant).
+
+### Use HTTPS
+
+Pebbo sends an access token only over `https://`. This holds for every server, also on the home network and on the same computer, and there is no switch for it: only a certificate shows that the server at the stored address is the right one. So give Home Assistant HTTPS before you connect it. No cloud service is needed.
+
+1. Decide on a name for Home Assistant, for example `home.example.net`, that your router or your local name server resolves to its local IP address. A certificate can also be made for a fixed IP address.
+2. Get a certificate for exactly that name. It can come from a public authority, if you own the domain, or from a small authority of your own that you create with a tool on your computer. Keep the key of your own authority private.
+3. Give Home Assistant the certificate and its key, for example with `ssl_certificate` and `ssl_key` under `http:` in its `configuration.yaml`, or put a reverse proxy with HTTPS in front of it. Follow Home Assistant's own documentation for this. Everything else that uses Home Assistant needs the `https://` address from then on.
+4. If the certificate comes from your own authority, add the authority's certificate (never its key) to the trusted authorities of the computer that runs Pebbo: on Windows to **Trusted Root Certification Authorities**, on Linux to the system's CA certificates.
+5. Open `https://home.example.net:8123` on that computer. The browser must show Home Assistant without a warning and without another address appearing.
+
+Then use `https://home.example.net:8123/api/mcp/assist` with Pebbo.
+
+What Pebbo checks on every connection, also after a restart: the certificate is valid now, comes from an authority this computer trusts, and is made for the name or IP address you entered. Pebbo does not remember a certificate from the first contact. It follows no redirect with a token, not even on the same host, so enter the address at which the server answers directly.
+
+Limits: this way has been tested with stand-ins on one computer, not yet with a real Home Assistant. Pebbo only reads the certificates the computer already has and lets no part of the system fetch missing ones. So the server has to send its intermediate certificates itself, and on Windows a public authority the computer has never used can be missing. On macOS Pebbo reads OpenSSL's certificate file and not the keychain; this has not been tried.
+
+A server that needs no token can still be added with an `http://` address on the home network. A public address always needs HTTPS.
+
+### An entry with http:// from an earlier version
+
+An entry with an `http://` address and a token, or a user name or password in the address, stays stored as it is, but it is blocked: Pebbo sends nothing to it, whether at the start, with **Neu verbinden**, for a command, a routine or an approval, or after a restore. The control centre and `pebbo doctor` say so, and a routine that needs it is shown as **Gesperrt**. To use it again:
+
+1. Set up HTTPS as above and check the address in the browser.
+2. Create a **new** token in Home Assistant (step 3 below).
+3. In Pebbo choose **Adresse ändern** and enter the `https://` address and the new token. Pebbo never takes the old token along and does not accept it for the new address.
+4. Choose **Als Home Assistant führen** again. What you allowed for the old address does not hold for the new one, neither for a tool nor for a device: such a rule stays in the list as not current and can only make things stricter, so set relaxed rules again. Each active routine that uses this server shows **Wartet auf Freigabe** and does nothing until you approve it in the control centre. A paused one stays paused and needs your approval to run again. Nothing from the meantime is caught up, and all other routines go on. The same holds whenever you change the address of a server.
+5. Delete the old token in Home Assistant yourself.
 
 ## 2. Choose which devices Pebbo may use
 
@@ -38,7 +66,7 @@ The MCP server's option **Require an administrator account** is on by default. I
 ## 4. Add it in Pebbo
 
 1. Open Pebbo's control centre, section **Integrationen**.
-2. Enter a name (for example "Home Assistant"), the address from step 1 (for example `http://192.168.1.20:8123/api/mcp/assist`) and the token from step 3.
+2. Enter a name (for example "Home Assistant"), the address from step 1 (for example `https://home.example.net:8123/api/mcp/assist`) and the token from step 3.
 3. Choose who may use it:
    - **Haushalt** (default): recognised household members.
    - **Nur Besitzer**: only the owner.
@@ -56,7 +84,7 @@ The integration named as the home's Home Assistant (step 4) is used only with th
 
 - Adding such an entry, naming an entry with this address, and moving a named entry to it are refused before anything is stored and before the server is contacted. No token is saved, and the answer says to use the address that ends in `/api/mcp/assist`, in German and English, without the token.
 - The path is read the way a server or a proxy in front of it may read it: `/api/mcp/`, `//api/mcp`, `/api/./mcp`, `/api/%6Dcp`, `/API/MCP` and the same with a query are all this address.
-- An entry that an earlier version stored like this stays as it is: Pebbo changes neither its address nor its token nor that it is named. Pebbo does not connect to it, lists no tools, reads no devices, runs no action and lets no public host through the network guard for it, also after a restart. It shows the reason. You can change its address, withdraw **Als Home Assistant führen**, switch it off, rename it, change who may use it, or remove it. A new token, naming it again, switching it on and another way to write the same address are refused until then. For an entry called "Home Assistant", `pebbo setup --home-assistant-url <address>` also moves it to `/api/mcp/assist`, keeps its token as long as the host stays the same, and names it.
+- An entry that an earlier version stored like this stays as it is: Pebbo changes neither its address nor its token nor that it is named. Pebbo does not connect to it, lists no tools, reads no devices, runs no action and lets no public host through the network guard for it, also after a restart. It shows the reason. You can change its address, withdraw **Als Home Assistant führen**, switch it off, rename it, change who may use it, or remove it. A new token, naming it again, switching it on and another way to write the same address are refused until then. For an entry called "Home Assistant", `pebbo setup --home-assistant-url <address>` also moves it to `/api/mcp/assist` and names it. An `https://` entry keeps its token for this one correction, an `http://` one needs HTTPS and a new token.
 - Withdrawing **Als Home Assistant führen** from such an entry does not turn it into an ordinary server that is asked for every entity. Nobody set it up as one. Pebbo remembers that the word was taken back for this entry at this address and keeps refusing it, also after a restart, until its address is corrected or it is removed. To use that address as an ordinary server on purpose, remove the entry and add it again without naming it.
 - Correcting the address and going back does not turn it into such a server either. Once an entry was refused for this address, changing its address back to it is refused before anything is stored, however the path is written and whatever the request says about the token, also after a restart and from another address in between. This holds for the same host and port as they are written: Pebbo compares the text, in lower case, and looks nothing up. Another name or IP address for the same Home Assistant, or another port, is another server to Pebbo, so do not move such an entry to `/api/mcp` under another name of your Home Assistant. Should the entry have that address again without the API, Pebbo does not connect to it. Naming the corrected address ends this: from then on the next point holds for it. The same holds through a [restored backup](backup.md#restore-a-backup): its review shows such an entry as one Pebbo does not connect to, never as the home's Home Assistant, and offers to leave out the whole entry but not the word alone.
 - A named Home Assistant with the right address cannot be moved to `/api/mcp` either, unless the same request withdraws the word and gives the token again.
@@ -69,7 +97,11 @@ What this rule does not cover: Pebbo only knows this one address of Home Assista
 
 A stored token is sent only to the address it was stored for. Changing the address of an entry that has a token, also one that cannot be read at the moment, is refused unless the same request says what happens to the token: in the control centre you type the token for the new address into the second field of **Adresse ändern**, and the API takes `token` with the new token, or an empty one to remove it. This holds for another scheme, host, port or user name and for another path on the same server, because a different service can answer there. The stored token is never shown and never filled in.
 
-The one exception is the correction Pebbo asks for: an entry it refuses because of `/api/mcp` keeps its token when it moves to exactly `/api/mcp/assist` on the same server, without a query. `pebbo setup` has its own rule and never sends a stored token to another host.
+The one exception is the correction Pebbo asks for: an `https://` entry it refuses because of `/api/mcp` keeps its token when it moves to exactly `/api/mcp/assist` on the same server, without a query. `pebbo setup` follows the same rule: for any other address, also another path on the same host, it needs the token again.
+
+### When the connection ends
+
+A refused token, a certificate that is not right and an answer that redirects a request with a token end the connection at once, also when Pebbo only notices during a command. The integration shows the reason, its tools are gone, and Pebbo sends nothing more to it until you change the entry, choose **Neu verbinden** or restart Pebbo. A command that just gets no answer does not end the connection: a single slow answer says little about it, and the next command finds out for itself.
 
 ## How Pebbo uses it
 
@@ -126,7 +158,7 @@ Any MCP server with Streamable HTTP can be added the same way. Pebbo applies the
 
 Pebbo shortens tool names and replaces some punctuation with underscores. If two names in the same list become identical, Pebbo skips both. Built-in tools keep their names. The first integration to register a name keeps it across restarts, even when switched off or unreachable, until the owner removes the integration. The control centre warns beside the affected server. If two updates start together for one server, the second waits for the first. Other tools remain available. Give the other server or tool a distinct name near the beginning and reconnect.
 
-An approval or a routine refers to the original MCP tool name on that server. Another tool with the same shortened name cannot take its place. If the original name changes, review the new tool and teach the routine again. An older step without such a reference can also get it from the owner's [device review](approvals.md#reviewing-an-older-routine). Changing the address, token or permission of the same entry does not change the tool's identity. Permissions and approvals still apply. Replacing the token alone does not cancel a pending approval. As before, renaming a server can change the prefix of the tool name. A routine that uses the old prefix then reports the tool as unavailable.
+An approval or a routine refers to the original MCP tool name on that server. Another tool with the same shortened name cannot take its place. If the original name changes, review the new tool and teach the routine again. An older step without such a reference can also get it from the owner's [device review](approvals.md#reviewing-an-older-routine). Changing the token or permission of the same entry does not change the tool's identity, and permissions and approvals still apply. A new address is another server: a routine that uses the entry needs a new preview and approval there. Replacing the token alone does not cancel a pending approval. As before, renaming a server can change the prefix of the tool name. A routine that uses the old prefix then reports the tool as unavailable.
 
 Older routines keep their approvals. Before matching an older step or an owner's rule for a tool, Pebbo tries every enabled server. A failed connection counts as an attempt. A cancelled check needs another try. Pebbo uses the last successful tool list of each server, including servers now offline. For example, “Home” does not compete with “Home 2” for a tool it never listed. If a server has never answered, a listed tool with a longer matching server prefix takes precedence. An equally long or longer possible prefix needs a list to settle the choice. Reconnect the matching servers first. If the name still clashes, give the servers distinct prefixes.
 

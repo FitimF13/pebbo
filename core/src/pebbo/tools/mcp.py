@@ -17,6 +17,10 @@ Rules:
   connect to it, lists no tools and lets no host through the network guard for it.
 - A server that is down or misbehaves never breaks the conversation: listing and calling
   report a status or a short German sentence instead of raising.
+- Credentials never leave over plain HTTP, whatever asks for it and wherever the server is
+  (:func:`in_clear`), and a request with credentials follows no redirect. A public address is
+  reached over HTTPS only. Over HTTPS every connection checks chain, validity and name with the
+  certificates this computer already has (:func:`local_anchors`).
 - Tokens and tool arguments are never logged at ``INFO``.
 - In a conversation a tool runs only after the person's sentence was read a second time and
   asks for it (``Tool.consent``), unless the server marks the tool as read-only.
@@ -40,6 +44,8 @@ import json
 import re
 import socket
 import sqlite3
+import ssl
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -75,6 +81,12 @@ NOT_LOCAL = (
     "Diese Adresse liegt nicht im Heimnetz. Erlaube die öffentliche Adresse ausdrücklich, "
     "wenn du ihr vertraust."
 )
+# What a request carries could be read, and nothing shows who answers, so it needs HTTPS.
+CLEARTEXT = (
+    "Gesperrt: Pebbo sendet keine Zugangsdaten über http://. Richte auf dem Server HTTPS ein und trage "
+    "seine https://-Adresse mit einem neuen Zugangstoken ein. Lösche danach den alten auf dem Server."
+)
+PUBLIC_CLEARTEXT = "Gesperrt: Eine öffentliche Adresse erreicht Pebbo nur über https://."
 BAD_URL = "Die Adresse muss mit http:// oder https:// beginnen."
 UNCLEAR = (
     "Diese Adresse lässt sich nicht eindeutig lesen. Schreibe sie in der Form http://host:port/pfad: "
@@ -84,8 +96,21 @@ UNCLEAR = (
 NOT_FOUND = "Diese Adresse finde ich nicht."
 UNREACHABLE = "Nicht erreichbar. Läuft der Server und stimmt die Adresse?"
 TOKEN_REFUSED = "Der Server hat den Zugangstoken abgelehnt."  # noqa: S105 (a message)
+UNTRUSTED = (
+    "Das Zertifikat des Servers ist nicht gültig, nicht vertrauenswürdig oder gehört nicht zu dieser "
+    "Adresse. Pebbo hat die Verbindung abgebrochen, bevor der Zugangstoken gesendet wurde."
+)
+REDIRECTED = (
+    "Der Server leitet auf eine andere Adresse um, und Pebbo folgt dem nicht. Trage die Adresse ein, "
+    "unter der er direkt antwortet."
+)
 TOKEN_LOCKED = "Der gespeicherte Zugangstoken ist nicht lesbar. «pebbo doctor» sagt, was fehlt."  # noqa: S105
 DISABLED = "Ausgeschaltet."
+# Said for a command that ended the connection, for example because the token was refused.
+LOST = {
+    "de": "{name} ist nicht mehr verbunden. Warum, steht im Kontrollzentrum.",
+    "en": "{name} is no longer connected. The control centre says why.",
+}
 # Home Assistant's MCP server offers the devices exposed to Assist at ``ASSIST_PATH``. One level
 # up it offers a set for administrators that reaches every entity.
 ASSIST_PATH = "/api/mcp/assist"
@@ -125,6 +150,10 @@ class HostNotAllowed(Exception):
 
 class TokenRefused(Exception):
     """The server answered 401 or 403."""
+
+
+class Redirected(Exception):
+    """The server answered a request that carried credentials with a redirect, which is never followed."""
 
 
 class TokenLocked(Exception):
@@ -404,6 +433,11 @@ def assist_on_the_same_server(before: str, after: str) -> bool:
     return parts.path == ASSIST_PATH and not parts.query and not parts.fragment
 
 
+def corrected(before: str, after: str) -> bool:
+    """Whether a change only corrects the address for every entity to the one for Assist beside it."""
+    return every_entity(before) and assist_on_the_same_server(before, after)
+
+
 def beyond_assist(store: Store, server: McpServer) -> bool:
     """Whether the home's Home Assistant is entered with the address that reaches every entity.
 
@@ -413,6 +447,39 @@ def beyond_assist(store: Store, server: McpServer) -> bool:
     each of its calls waits for an approval.
     """
     return refused_word(approval_book(store).home(server.id), server)
+
+
+def in_clear(url: str, token: bool) -> bool:
+    """Whether credentials would go to this address without HTTPS. The only place that decides it.
+
+    Credentials are an access token and a user name or password in the address. Where the
+    server is makes no difference: over plain HTTP nothing shows that the right one answers,
+    neither on the home network nor on this computer.
+    """
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return False  # Pebbo connects to no address that cannot be read (:func:`clear_address`).
+    return parts.scheme != "https" and (token or "@" in parts.netloc)
+
+
+def has_credentials(server: McpServer) -> bool:
+    """Whether a request to the server carries credentials, also ones that cannot be read right now."""
+    return bool(server.token) or server.locked or "@" in urlsplit(server.url.strip()).netloc
+
+
+def blocked(server: McpServer) -> bool:
+    """Whether Pebbo does not connect to a stored entry because its credentials would go over HTTP.
+
+    Such an entry comes from an earlier version. It stays as it is until the owner changes it.
+    """
+    return in_clear(server.url, bool(server.token) or server.locked)
+
+
+def blocked_for(store: Store, actions: list[dict[str, Any]]) -> list[str]:
+    """The names of the blocked entries a routine's steps need. Until they move, those steps do nothing."""
+    needed = store.servers_of(actions)
+    return [server.name for server in store.mcp_servers() if server.id in needed and blocked(server)]
 
 
 def parameters(schema: dict[str, Any] | None) -> dict[str, Any]:
@@ -699,7 +766,7 @@ async def check_address(server: McpServer) -> None:
     if not clear_address(server.url):
         # Also for an address stored earlier: nothing is looked up or asked for it.
         raise HostNotAllowed(UNCLEAR)
-    if server.allow_public:
+    if server.allow_public and parts.scheme == "https":
         return
     port = parts.port or (443 if parts.scheme == "https" else 80)
     try:
@@ -707,15 +774,15 @@ async def check_address(server: McpServer) -> None:
     except OSError as error:
         raise HostNotAllowed(NOT_FOUND) from error
     if not infos or any(not netguard.is_local_address(str(info[4][0])) for info in infos):
-        raise HostNotAllowed(NOT_LOCAL)
+        raise HostNotAllowed(PUBLIC_CLEARTEXT if server.allow_public else NOT_LOCAL)
 
 
 def public_host(server: McpServer) -> str | None:
     """The host the network guard lets through for this server, if the owner allowed it."""
     if not (server.enabled and server.allow_public and clear_address(server.url)):
         return None
-    host = urlsplit(server.url).hostname
-    return host.lower() if host else None
+    parts = urlsplit(server.url.strip())
+    return parts.hostname.lower() if parts.hostname and parts.scheme == "https" else None
 
 
 def allowed_host(server: McpServer) -> str | None:
@@ -766,6 +833,19 @@ def _may_call_a_tool(request: httpx2.Request) -> bool:
         return True
 
 
+def local_anchors() -> ssl.SSLContext:
+    """What a server's certificate is checked with: OpenSSL and the authorities this computer trusts.
+
+    The usual client would ask Windows or macOS to check the chain, and they may fetch missing
+    certificates from the internet themselves, past the network guard. Here the certificates
+    are only read, from the Windows certificate store or from OpenSSL's folder. Read again for
+    every session, which takes a moment, so an authority the owner adds or removes counts at once.
+    """
+    if sys.platform in ("win32", "darwin"):
+        return ssl.create_default_context()
+    return httpx2.create_ssl_context(trust_env=False)  # On Linux OpenSSL as well, with the system's folders.
+
+
 @asynccontextmanager
 async def open_session(server: McpServer) -> AsyncIterator[Client]:
     """An MCP session with the server, after checking its address.
@@ -774,17 +854,29 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     have to connect again for it. So the last check sits below it: when the connection stands,
     right before the first byte of the call and once more before its content, also after a
     redirect. Stopping the next send cannot tell us what an earlier address did with the call.
+
+    This is the one place credentials leave from, for every way that leads here. They never do
+    over plain HTTP: an entry that would is refused before its host is even looked up, and each
+    request is looked at once more right before it goes. With credentials no redirect is
+    followed, not even one to the same host.
     """
+    if blocked(server):
+        raise HostNotAllowed(CLEARTEXT)
     if server.locked:
         raise TokenLocked  # Never connect without the token the owner stored.
     await check_address(server)
     headers = {"Authorization": f"Bearer {server.token}"} if server.token else {}
-    refused: list[int] = []
+    encrypted = urlsplit(server.url.strip()).scheme == "https"
+    credentials = has_credentials(server)
+    # The MCP client turns HTTP errors into a generic error, so remember here why a server is refused.
+    refused: list[Exception] = []
 
     async def note_refusal(response: httpx2.Response) -> None:
-        # The MCP client turns HTTP errors into a generic error, so remember a refused token here.
         if response.status_code in (401, 403):
-            refused.append(response.status_code)
+            refused.append(TokenRefused(response.status_code))
+        elif credentials and 300 <= response.status_code < 400:
+            refused.append(Redirected(response.status_code))
+            raise refused[-1]  # The MCP client would follow it on the same host.
 
     may_send = _MAY_SEND.get()
 
@@ -794,11 +886,18 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
             raise PermissionError("The call is no longer authorised.")
 
     async def watch(request: httpx2.Request) -> None:
+        if any(isinstance(reason, Redirected) for reason in refused):
+            raise refused[0]
+        if request.url.scheme != "https" and ("authorization" in request.headers or request.url.userinfo):
+            raise HostNotAllowed(CLEARTEXT)
         if may_send is not None and _may_call_a_tool(request):
             request.extensions["trace"] = last_check
 
+    # An entry over plain HTTP trusts no certificate: it does not turn into an HTTPS one on the way.
+    anchors = await asyncio.to_thread(local_anchors) if encrypted else ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     # trust_env=False: no proxy from the environment ever sees the token.
     http = httpx2.AsyncClient(
+        verify=anchors,
         headers=headers,
         timeout=httpx2.Timeout(LIST_TIMEOUT, read=CALL_TIMEOUT),
         trust_env=False,
@@ -818,7 +917,7 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
             yield client
     except Exception as error:
         if refused:
-            raise TokenRefused(refused[0]) from error
+            raise refused[0] from error
         raise
 
 
@@ -841,11 +940,25 @@ def describe(error: BaseException) -> str:
             return str(cause)
         if isinstance(cause, TokenLocked):
             return TOKEN_LOCKED
+        if isinstance(cause, Redirected):
+            return REDIRECTED
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            return UNTRUSTED
         if isinstance(cause, TokenRefused) or (
             isinstance(cause, httpx2.HTTPStatusError) and cause.response.status_code in (401, 403)
         ):
             return TOKEN_REFUSED
     return UNREACHABLE
+
+
+def not_reached(error: BaseException) -> bool:
+    """Whether a server just did not answer, for example because it is off or still starting.
+
+    Anything else needs the owner: a refused token, a certificate that proves nothing, a redirect
+    or an address Pebbo does not connect to. Trying that again would not help and could hand the
+    token or a command to the wrong server.
+    """
+    return describe(error) in (UNREACHABLE, NOT_FOUND)
 
 
 class McpTools:
@@ -949,6 +1062,21 @@ class McpTools:
         self._attempted[server_id] = server.created_at
         self._status[server_id] = status
         return status
+
+    def _note_failure(self, server: McpServer, error: Exception) -> None:
+        """Show at once what a failed call says about the connection.
+
+        A server that refused the call for good loses its tools, so nothing more is sent to it
+        until the owner changes the entry or connects again. One that did not answer keeps
+        them: a single timeout says little, and each command finds out for itself.
+        """
+        if server.id not in self._sources or self._store.mcp_server(server.id) != server:
+            return  # Being listed again, or changed or removed since the call began.
+        if not_reached(error):
+            return
+        self._drop(server.id)
+        self._status[server.id] = ServerStatus("error", describe(error), checked_at=time.time())
+        logger.warning("MCP server {} is no longer connected: {}", server.id, type(error).__name__)
 
     def _open(self, server: McpServer) -> Any:
         """A session with the server, unless its address is one Pebbo does not connect to."""
@@ -1099,8 +1227,10 @@ class McpTools:
                 if stopped is None and may_send():
                     result: CallToolResult = await client.call_tool(name, arguments)
                     return result
-        except Exception:
-            if judge_by is not None and reading and stopped is None:
+        except Exception as error:
+            if stopped is None:
+                self._note_failure(server, error)
+            if judge_by is not None and reading and stopped is None and not_reached(error):
                 # The devices could not be read, so the call itself was not sent. The last check says why.
                 stopped = judge_by(None)
                 if stopped is None:
@@ -1152,6 +1282,11 @@ class McpTools:
                 logger.warning("MCP tool {} on server {} failed: {}", name, server_id, type(error).__name__)
                 if context.origin.startswith("approval:"):
                     return ToolResult(FAILED, ok=False, outcome="unknown" if dispatched else "not_sent")
+                if not not_reached(error):
+                    server = self._store.mcp_server(server_id)
+                    lost = LOST.get(context.language, LOST["de"])
+                    say = lost.format(name=server.name) if server is not None else FAILED
+                    return ToolResult(say, ok=False, outcome="failed")
                 if context.check_devices is not None and not dispatched:
                     # Even the connection failed. Apply the same policy as for a missing list.
                     stopped = context.check_devices(None)

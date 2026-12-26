@@ -17,14 +17,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from clients import local_client
+from clients import change_entry, change_shown, local_client, remove_shown
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_assist_address import ALL, ASSIST, OTHER_TOKEN, ROUTE, refused, stored
 from test_mcp import TOKEN
 
 from pebbo import netguard
-from pebbo.integrations_api import TOKEN_STAYS, integrations_router
+from pebbo.integrations_api import CLEARTEXT_NOT_STORED, TOKEN_STAYS, integrations_router
 from pebbo.setup import doctor
 from pebbo.setup.home import SetupError, assist_url, connect
 from pebbo.setup.report import Report
@@ -80,7 +80,7 @@ class Home:
         return entry
 
     def change(self, entry: dict[str, Any], **body: Any) -> Any:
-        return self.client.patch(f"{ROUTE}/{entry['id']}", json=body)
+        return change_shown(self.client, f"{ROUTE}/{entry['id']}", body)
 
 
 @pytest.fixture
@@ -185,7 +185,7 @@ def test_an_entry_that_is_switched_off_does_not_keep_it_for_later(at_home: Home)
         moved = at_home.change(entry, url=THERE, **change)
         assert moved.status_code == 200 and moved.json()["status"]["state"] == "disabled"
         assert allowed(at_home, entry) == (False, None, set())
-        at_home.store.update_mcp_server(entry["id"], url=HERE, token=TOKEN, allow_public=True)
+        change_entry(at_home.store, entry["id"], url=HERE, token=TOKEN, allow_public=True)
     at_home.change(entry, url=THERE, token=OTHER_TOKEN)
     on = at_home.change(entry, enabled=True)
     assert on.json()["status"]["message"] == NOT_LOCAL and allowed(at_home, entry) == (False, None, set())
@@ -202,9 +202,7 @@ def test_the_owner_can_allow_the_other_host_with_the_change(at_home: Home) -> No
     assert opened == [THERE] and sorted(guard) == [("allow", [OTHER]), ("revoke", [HOST])]
 
 
-@pytest.mark.parametrize(
-    "address", [f"https://{HOST}/other", f"https://{HOST}:8443/mcp", f"http://{HOST}/mcp"]
-)
+@pytest.mark.parametrize("address", [f"https://{HOST}/other", f"https://{HOST}:8443/mcp"])
 def test_the_same_host_stays_allowed(at_home: Home, address: str) -> None:
     entry = at_home.add(token=TOKEN, allow_public=True)
     at_home.seen.take()
@@ -212,6 +210,15 @@ def test_the_same_host_stays_allowed(at_home: Home, address: str) -> None:
     assert moved.status_code == 200 and moved.json()["status"]["message"] == UNREACHABLE
     assert allowed(at_home, entry) == (True, HOST, {HOST})
     assert at_home.seen.take() == ([address], [])
+
+
+def test_the_same_host_without_https_is_refused(at_home: Home) -> None:
+    entry = at_home.add(token=TOKEN, allow_public=True)
+    before = stored(at_home.store, entry["id"])
+    at_home.seen.take()
+    assert refused(at_home.change(entry, url=f"http://{HOST}/mcp", token=OTHER_TOKEN), CLEARTEXT_NOT_STORED)
+    assert stored(at_home.store, entry["id"]) == before
+    assert allowed(at_home, entry) == (True, HOST, {HOST}) and at_home.seen.take() == ([], [])
 
 
 def test_a_refused_change_leaves_address_token_and_permission_together(at_home: Home) -> None:
@@ -362,12 +369,16 @@ def test_an_address_like_this_from_earlier_is_not_used_and_breaks_nothing(
 
     # Nothing that would use it gets through to a server or to the network guard.
     for change in ({"enabled": True}, {"token": OTHER_TOKEN}, {"allow_public": True}, {"url": address}):
-        answer = home.client.patch(path, json=change)
+        answer = change_shown(home.client, path, change)
+        if address == "http://0x7f.1/mcp" and change.keys() & {"token", "url"}:
+            assert refused(answer, CLEARTEXT_NOT_STORED)  # Readable enough to see that it is not HTTPS.
+            continue
         assert answer.status_code == 200 and answer.json()["status"]["message"] == UNCLEAR, change
     again = home.client.post(f"{path}/refresh").json()
     assert again["status"]["message"] == UNCLEAR and again["public_host"] is None
     assert home.integrations.public_hosts() == {HOST} and seen.take() == ([], [])
-    renamed = home.client.patch(path, json={"name": "Keller", "permission": "owner", "enabled": False}).json()
+    new_name = {"name": "Keller", "permission": "owner", "enabled": False}
+    renamed = change_shown(home.client, path, new_name).json()
     assert (renamed["name"], renamed["status"]["state"]) == ("Keller", "disabled")
     store.close()
     assert seen.take() == ([], [("revoke", [HOST])])
@@ -376,7 +387,7 @@ def test_an_address_like_this_from_earlier_is_not_used_and_breaks_nothing(
     items = doctor._servers(database, Report("doctor", tmp_path))
     assert [item.status for item in items] == ["skipped", "skipped"]
     store = Store(database)
-    store.update_mcp_server(old.id, enabled=True, allow_public=False)
+    change_entry(store, old.id, enabled=True, allow_public=False)
     store.close()
     _usual, item = doctor._servers(database, Report("doctor", tmp_path))
     assert item.status == "error" and "http://host:port/path" in item.fix
@@ -387,9 +398,9 @@ def test_an_address_like_this_from_earlier_is_not_used_and_breaks_nothing(
     # The owner corrects it, with its token typed again, and removes it.
     store = Store(database)
     home = started(store, seen)
-    corrected = home.client.patch(path, json={"url": THERE, "token": OTHER_TOKEN, "allow_public": True})
+    corrected = change_shown(home.client, path, {"url": THERE, "token": OTHER_TOKEN, "allow_public": True})
     assert corrected.status_code == 200 and corrected.json()["public_host"] == OTHER
-    assert home.client.delete(path).status_code == 204
+    assert remove_shown(home.client, path).status_code == 204
     store.close()
 
 
@@ -438,7 +449,7 @@ def test_what_was_allowed_for_an_unclear_address_ends_with_it(
     assert seen.take() == ([], [])
 
     # Only the owner's word for the corrected address allows it.
-    store.update_mcp_server(old.id, url=earlier, allow_public=True)
+    change_entry(store, old.id, url=earlier, allow_public=True)
     again = home.change(entry, url=corrected, allow_public=True, **more)
     assert again.status_code == 200
     if enabled:
