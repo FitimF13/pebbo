@@ -71,6 +71,8 @@ CREATE TABLE IF NOT EXISTS routines (
     changed_at REAL NOT NULL DEFAULT 0,
     -- The planned time the clock last started it for. '' if none yet. See RoutineBook.reserve.
     -- Perhaps after a note that says up to when its starts are unknown. See forget_starts_in.
+    -- Below it are later times that a clock which was ahead already used. No comma here: SQLite
+    -- cuts at the nearest one when it drops the last column.
     reserved_start TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS routine_runs (
@@ -96,11 +98,15 @@ def _random() -> str:
 UNKNOWN_UNTIL = "unknown until "
 
 
-def _last_start(reserved: str) -> str:
-    """The planned time in a reservation, with or without a note before it."""
+def _without_note(reserved: str) -> str:
     if not reserved.startswith(UNKNOWN_UNTIL):
         return reserved
     return reserved.removeprefix(UNKNOWN_UNTIL).partition(" ")[2]
+
+
+def _starts(reserved: str) -> list[str]:
+    """The planned times in a reservation, the last start first."""
+    return _without_note(reserved).splitlines()
 
 
 @dataclass(frozen=True)
@@ -137,8 +143,14 @@ class Routine:
 
     @property
     def last_start(self) -> str:
-        """The planned time the clock last started it for. That time does not start it again."""
-        return _last_start(self.reserved_start)
+        """The planned time the clock last started it for."""
+        return next(iter(_starts(self.reserved_start)), "")
+
+    @property
+    def used_starts(self) -> frozenset[str]:
+        """The planned times that do not start it again: the last one, and later ones from before the
+        clock of the computer was set back."""
+        return frozenset(_starts(self.reserved_start))
 
     @property
     def starts_unknown_until(self) -> float | None:
@@ -306,15 +318,20 @@ class RoutineBook:
             rows = self._db.execute("SELECT version FROM routines WHERE status = 'active'").fetchall()
         return frozenset(str(row["version"]) for row in rows)
 
-    def follow_clock(self) -> None:
-        """Bring changes that lie in the future back to now.
+    def follow_clock(self, checked: float) -> None:
+        """Bring changes and runs that lie in the future back to now. ``checked`` is the time of the check.
 
         That happens when the clock of the computer was ahead and was set back. Such a routine
-        would otherwise wait until the clock gets there again.
+        would otherwise wait until the clock gets there again. How long ago a run really was nobody
+        knows, so its gap and its place in the daily limit count from now.
         """
         with self._lock, self._db:
             now = time.time()
             self._db.execute("UPDATE routines SET changed_at = ? WHERE changed_at > ?", (now, now))
+            self._db.execute("UPDATE routines SET last_run_at = ? WHERE last_run_at > ?", (checked, checked))
+            self._db.execute(
+                "UPDATE routine_runs SET started_at = ? WHERE started_at > ?", (checked, checked)
+            )
 
     def expire_drafts(self, before: float) -> int:
         """Remove drafts from before a point in time that never got their person's yes."""
@@ -410,14 +427,24 @@ class RoutineBook:
         ``False`` if that start was taken before, also by a check that is still running, or if the
         routine is no longer the active version that was checked. Reserving is no change: the
         version stays, and so does everything that was decided about the routine.
+
+        Times later than this one were used by a clock that was ahead. They stay taken until a later
+        time starts the routine. The day comes first in ``start``, so the text says which is later.
         """
         with self._lock, self._db:
+            row = self._db.execute(
+                "SELECT reserved_start FROM routines WHERE id = ? AND version = ? AND status = 'active'",
+                (routine.id, routine.version),
+            ).fetchone()
+            taken = _starts(row["reserved_start"]) if row is not None else []
+            if row is None or start in taken:
+                return False
+            later = sorted(other for other in taken if other > start)
             return (
                 self._db.execute(
                     "UPDATE routines SET reserved_start = ? "
-                    "WHERE id = ? AND version = ? AND status = 'active' AND reserved_start != ? "
-                    "AND reserved_start NOT LIKE ?",
-                    (start, routine.id, routine.version, start, f"{UNKNOWN_UNTIL}% {start}"),
+                    "WHERE id = ? AND version = ? AND status = 'active' AND reserved_start = ?",
+                    ("\n".join([start, *later]), routine.id, routine.version, row["reserved_start"]),
                 ).rowcount
                 > 0
             )
@@ -500,7 +527,7 @@ def forget_starts_in(db: sqlite3.Connection, now: float) -> None:
     rows = db.execute("SELECT id, reserved_start FROM routines").fetchall()
     db.executemany(
         "UPDATE routines SET reserved_start = ? WHERE id = ?",
-        [(f"{UNKNOWN_UNTIL}{now!r} {_last_start(row[1])}".rstrip(), row[0]) for row in rows],
+        [(f"{UNKNOWN_UNTIL}{now!r} {_without_note(row[1])}".rstrip(), row[0]) for row in rows],
     )
 
 

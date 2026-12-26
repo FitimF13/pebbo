@@ -523,7 +523,7 @@ class RoutineScheduler:
             events = list(self._events)
             self._events.clear()
         self.book.expire_drafts(time.time() - DRAFT_SECONDS)
-        self.book.follow_clock()
+        self.book.follow_clock(now.timestamp())
         active = self.book.routines(status="active")
         runs: list[RoutineRun | None] = []
         for event, versions in events:

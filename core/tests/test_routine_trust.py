@@ -4,8 +4,9 @@ corrected clock (decision 181). All people and devices are synthetic, and no mod
 import asyncio
 import sqlite3
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,6 +22,7 @@ from test_routines import (
     store,
 )
 
+from pebbo import clock
 from pebbo.presence import PresenceService
 from pebbo.routines.engine import Firing, RoutineEngine, RoutineScheduler
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
@@ -326,3 +328,148 @@ def test_an_update_does_not_bind_a_rule_to_someone_who_came_after_it(tmp_path: P
 
     assert asyncio.run(scheduler.tick(NOON)) == [] and speaker.said == []
     database.close()
+
+
+# A corrected clock ----------------------------------------------------------------------
+
+
+class Corrected:
+    """A core whose clock is set by the test, also across restarts, with a lamp as the effect."""
+
+    def __init__(self, file: Path, monkeypatch: pytest.MonkeyPatch, **routine: Any) -> None:
+        self.file, self.stamp = file, 0.0
+        monkeypatch.setattr("pebbo.routines.storage.time", SimpleNamespace(time=lambda: self.stamp))
+        monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
+        self.lights = Lights()
+        self.store = Store(file)
+        person = self.store.add_person("Mia", "owner")
+        fields = {"actions": [LIGHT], "cooldown_minutes": 15, **routine}
+        self.number = active_routine(self.store, person, **fields).id
+        self.start()
+
+    def start(self) -> None:
+        self.presence = PresenceService(away_after=60)
+        self.scheduler = RoutineScheduler(
+            self.store, registry_with_lights(self.lights), presence=self.presence
+        )
+
+    def restart(self) -> None:
+        self.store.close()
+        self.store = Store(self.file)
+        self.start()
+
+    def tick(self, moment: datetime) -> list[str]:
+        self.stamp = moment.timestamp()
+        return [run.result for run in asyncio.run(self.scheduler.tick(moment))]
+
+    def around(self, moment: datetime) -> list[str]:
+        """The checks right before and after a moment."""
+        return self.tick(moment - timedelta(seconds=3)) + self.tick(moment + timedelta(seconds=2))
+
+    def comes_home(self, moment: datetime) -> list[str]:
+        self.presence.update(moment.timestamp() + 1e9)
+        self.scheduler._events.clear()
+        self.presence = self.scheduler.engine.presence = PresenceService(away_after=60)
+        self.presence.subscribe(self.scheduler._queue)
+        self.presence.heard(1, moment.timestamp())
+        return self.tick(moment)
+
+
+def day(number: int, hour: int, minute: int = 0) -> datetime:
+    return datetime(2027, 5, number, hour, minute, tzinfo=clock.timezone())
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("ahead", [1, 2, 400])
+def test_a_run_from_a_clock_that_was_ahead_does_not_block_the_next_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restart: bool, ahead: int
+) -> None:
+    core = Corrected(tmp_path / "home.sqlite3", monkeypatch, daily_limit=1)
+    wrong = day(3, 7) + timedelta(days=ahead)
+    assert core.around(wrong) == ["done"]
+    # The clock is set right on 3 May at ten, so today's seven o'clock has passed.
+    core.tick(day(3, 10))
+    if restart:
+        core.restart()
+        core.tick(day(3, 10, 1))
+    ran_on = [number for number in range(4, 9) if core.around(day(number, 7)) == ["done"]]
+
+    # The time that already started it does not start it again. Every other one does.
+    assert ran_on == [number for number in range(4, 9) if number != 3 + ahead]
+    assert len(core.lights.calls) == 1 + len(ran_on)
+    runs = routine_book(core.store).runs()
+    assert [run.result for run in runs] == ["done"] * len(core.lights.calls)
+    assert all(run.started_at <= core.stamp for run in runs)
+    core.store.close()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_clock_set_back_a_little_repeats_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restart: bool
+) -> None:
+    core = Corrected(tmp_path / "home.sqlite3", monkeypatch, cooldown_minutes=0)
+    assert core.around(day(3, 7)) == ["done"]
+    core.tick(day(3, 6, 50))
+    if restart:
+        core.restart()
+        core.tick(day(3, 6, 51))
+    assert core.around(day(3, 7)) == [] and len(core.lights.calls) == 1
+    assert core.around(day(4, 7)) == ["done"]
+    core.store.close()
+
+
+def test_a_clock_set_forward_and_back_starts_each_time_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    core = Corrected(tmp_path / "home.sqlite3", monkeypatch, cooldown_minutes=0)
+    core.tick(day(3, 6))
+    # Three days ahead for a moment: what lies in between is not made up for.
+    assert core.tick(day(6, 6)) == [] and core.around(day(6, 7)) == ["done"]
+    core.tick(day(3, 6, 1))
+    assert [core.around(day(number, 7)) for number in range(3, 8)] == [["done"]] * 3 + [[], ["done"]]
+    core.store.close()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_the_gap_and_the_daily_limit_hold_after_a_correction_and_then_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restart: bool
+) -> None:
+    core = Corrected(
+        tmp_path / "home.sqlite3",
+        monkeypatch,
+        trigger={"type": "arrive", "who": "anyone"},
+        cooldown_minutes=30,
+        daily_limit=2,
+    )
+    assert core.comes_home(day(20, 12)) == ["done"]
+    core.tick(day(3, 10))
+    if restart:
+        core.restart()
+    # How long ago the run really was nobody knows, so its gap begins at the correction.
+    assert core.comes_home(day(3, 10, 20)) == ["cooldown"]
+    assert core.comes_home(day(3, 10, 31)) == ["done"]
+    assert core.comes_home(day(3, 12)) == ["limit"]
+    assert core.comes_home(day(4, 9)) == ["done"]
+    core.store.close()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_correction_in_the_night_the_clock_goes_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restart: bool
+) -> None:
+    trigger = {"type": "time", "at": "02:30", "weekdays": []}
+    core = Corrected(tmp_path / "home.sqlite3", monkeypatch, trigger=trigger)
+
+    def local(text: str) -> datetime:
+        return datetime.fromisoformat(text).astimezone(clock.timezone())
+
+    # The clock is an hour ahead and shows the second 02:30 when it is the first one.
+    assert core.around(local("2027-10-31T01:30Z")) == ["done"]
+    core.tick(local("2027-10-31T00:20Z"))
+    if restart:
+        core.restart()
+        core.tick(local("2027-10-31T00:21Z"))
+    assert core.around(local("2027-10-31T00:30Z")) == []
+    assert core.around(local("2027-10-31T01:30Z")) == []
+    assert core.around(local("2027-11-01T01:30Z")) == ["done"]
+    core.store.close()
