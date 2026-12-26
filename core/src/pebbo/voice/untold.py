@@ -22,7 +22,7 @@ _Who = tuple[int, int]
 # its conversation was over, and a request that was dropped because of words nobody could place.
 NotDone = Literal["forgot too late", "left undone"]
 # What took effect, without a word of what it was either.
-Done = Literal["remembered", "changed", "forgotten", "reminder set"]
+Done = Literal["remembered", "changed", "forgotten", "reminder set", "listed"]
 
 
 def _who(person: Person) -> _Who:

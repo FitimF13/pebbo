@@ -39,6 +39,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pebbo import clock
 from pebbo.briefing import personal_lines
 from pebbo.calendars.storage import CalendarView, calendar_book
+from pebbo.lists import EntryView, entry_book
 from pebbo.providers.foreign import Foreign, only_agrees
 from pebbo.routines.model import ROUTINE_TOOLS
 from pebbo.routines.talk import OpenQuestion, RoutineTalk, Said
@@ -167,6 +168,7 @@ _DONE_BEFORE: dict[Done, dict[str, str]] = {
         "en": "What you wanted me to forget is deleted.",
     },
     "reminder set": {"de": "Deine Erinnerung ist gestellt.", "en": "Your reminder is set."},
+    "listed": {"de": "Das steht jetzt so bei deinen Listen.", "en": "Your lists are up to date with that."},
 }
 # Said once with the next answer, after a request to forget that was not carried out before its
 # conversation ended (issue 138). It never says what the request was about.
@@ -186,10 +188,19 @@ _NOT_DONE_BEFORE: dict[NotDone, dict[str, str]] = {
     "left undone": LEFT_UNDONE_BEFORE,
 }
 # What these tools did is said later if nobody heard it. A timer is heard by itself.
-_SAID_LATER = frozenset({"set_reminder", "remember", "forget"})
+_SAID_LATER = frozenset({"set_reminder", "remember", "forget", "add_entry", "finish_entry"})
 # Tools that do something without a second look. What one of them did is not undone with the rest.
 _DONE_AT_ONCE = frozenset(
-    {"start_timer", "cancel_timer", "set_reminder", "cancel_reminder", "remember", "forget"}
+    {
+        "start_timer",
+        "cancel_timer",
+        "set_reminder",
+        "cancel_reminder",
+        "remember",
+        "forget",
+        "add_entry",
+        "finish_entry",
+    }
 )
 # Pebbo stops waiting for the end of its confirmation after this long, if nobody heard of it.
 _SPOKEN_AT_MOST_SECONDS = 60.0
@@ -336,7 +347,13 @@ def confirmation(results: list[tuple[str, ToolResult]]) -> str:
 
 def _said_later(results: list[tuple[str, ToolResult]]) -> list[Done]:
     """What took effect, for the next answer if nobody hears it now."""
-    kinds: dict[str, Done] = {"set_reminder": "reminder set", "remember": "remembered", "forget": "forgotten"}
+    kinds: dict[str, Done] = {
+        "set_reminder": "reminder set",
+        "remember": "remembered",
+        "forget": "forgotten",
+        "add_entry": "listed",
+        "finish_entry": "listed",
+    }
     return [
         "changed" if result.data.get("replaced") else kinds[name]
         for name, result in results
@@ -720,6 +737,7 @@ class ActionAgent:
         after_foreign: bool = False,
         calendar: CalendarView | None = None,
         reminders: PendingReminders | None = None,
+        entries: EntryView | None = None,
     ) -> list[tuple[str, ToolResult]]:
         """Decide what to do after a sentence and do it.
 
@@ -747,7 +765,8 @@ class ActionAgent:
         (:func:`pebbo.voice.forgetting.asks_to_cancel`).
 
         ``calendar`` and ``reminders`` are the appointments and the reminders a cancellation may
-        choose from. Left out, they are read here, before anything is waited for.
+        choose from, and ``entries`` what a change of the person's lists may. Left out, they are read
+        here, before anything is waited for.
 
         A person who was removed or whose voice was deleted gets nothing done from then on, and what
         was already found out for them is not said.
@@ -785,6 +804,7 @@ class ActionAgent:
             sentence=sentence,
             calendar=calendar,
             reminders=reminders,
+            entries=entries,
         )
         results: list[tuple[str, ToolResult]] = []
         try:
@@ -798,6 +818,8 @@ class ActionAgent:
                         tool_context.calendar = calendar_book(self._state.store).view(person)
                     if tool_context.reminders is None:
                         tool_context.reminders = self._state.store.pending_reminders(person)
+                    if tool_context.entries is None:
+                        tool_context.entries = entry_book(self._state.store).view(person)
                 if after_foreign and only_agrees(tool_context.utterance):
                     results = [("decision", UNDECIDED)]
                     tool_context.talk.moved_on(tool_context.talk.question)

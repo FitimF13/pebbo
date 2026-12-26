@@ -1,0 +1,303 @@
+"""Lists, tasks and plans belong to one person, who alone reads and changes them (decision 182)."""
+
+import asyncio
+from collections.abc import Iterator
+from contextlib import closing
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pebbo import clock, lists
+from pebbo.lists import entry_book, list_key
+from pebbo.store import Person, Store
+from pebbo.tools import builtin_tools
+from pebbo.tools.lists import NOT_IN_A_ROUTINE
+from pebbo.tools.registry import GUEST_UNKNOWN, VOICE_UNSURE, Consent, ToolContext, ToolResult
+from pebbo.voice.session import ConversationState
+
+
+@pytest.fixture(autouse=True)
+def local_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
+    monkeypatch.setattr(clock, "now", lambda: datetime(2027, 1, 12, 9, tzinfo=clock.timezone()))
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[Store]:
+    with closing(Store(tmp_path / "home.db")) as home:
+        yield home
+
+
+@pytest.fixture
+def sara(store: Store) -> Person:
+    return store.add_person("Sara", "owner")
+
+
+@pytest.fixture
+def tom(store: Store) -> Person:
+    return store.add_person("Tom", "adult")
+
+
+def ask(
+    store: Store, person: Person | None, tool: str, said: str = "", *, language: str = "de", **arguments: Any
+) -> ToolResult:
+    """One call through the registry, for a sentence of ``person``. A second look says yes."""
+    looks: list[str] = []
+
+    async def given(action: str) -> Consent:
+        looks.append(action)
+        return "given"
+
+    state = ConversationState(store, recognizer=None, language=language)
+    context = ToolContext(store, person, state, origin="voice", utterance=said, consent=given)
+    result = asyncio.run(builtin_tools().call(tool, arguments, context))
+    assert (tool in ("change_entry", "remove_entry")) or not looks
+    return result
+
+
+def add(
+    store: Store, person: Person, *texts: str, name: str = "", kind: str = "list", due: str = ""
+) -> ToolResult:
+    return ask(store, person, "add_entry", entries=list(texts), kind=kind, list=name, due=due)
+
+
+def texts(store: Store, person: Person, *, done: bool | None = None) -> list[str]:
+    return [e.text for e in entry_book(store).entries(person.id) if done is None or e.done == done]
+
+
+@pytest.mark.parametrize(
+    ("language", "name", "says"),
+    [
+        ("de", "die Einkaufsliste", "Notiert auf der Liste «Einkaufsliste»: Milch, Eier und Brot."),
+        ("en", "the shopping list", "Noted on the list «Shopping list»: Milch, Eier and Brot."),
+    ],
+)
+def test_entries_are_kept_with_where_they_come_from(
+    store: Store, sara: Person, tmp_path: Path, language: str, name: str, says: str
+) -> None:
+    result = ask(
+        store, sara, "add_entry", language=language, entries=["Milch", "Eier", "Brot"], kind="list", list=name
+    )
+    assert (result.say, result.outcome) == (says, "added")
+    with closing(Store(tmp_path / "home.db")) as reopened:
+        kept = entry_book(reopened).entries(sara.id)
+    assert [e.text for e in kept] == ["Milch", "Eier", "Brot"]
+    assert {(e.kind, e.source, e.done, e.due_on) for e in kept} == {("list", "voice", False, None)}
+    assert all(e.created_at > 0 for e in kept)
+
+
+def test_one_list_under_several_names_and_nothing_twice(store: Store, sara: Person) -> None:
+    add(store, sara, "Milch", name="Einkaufsliste")
+    again = add(store, sara, "milch.", "Brot", name="Einkauf", kind="task")
+    assert again.say == (
+        "Notiert auf der Liste «Einkaufsliste»: Brot. Das steht schon auf der Liste «Einkaufsliste»: Milch."
+    )
+    assert add(store, sara, "Milch", name="Party").outcome == "added"
+    assert ask(
+        store,
+        sara,
+        "finish_entry",
+        "Milch von der Einkaufsliste ist erledigt",
+        what="Milch",
+        list="Einkaufsliste",
+    ).ok
+    # Bought and needed again.
+    assert add(store, sara, "Milch", name="Einkaufsliste").outcome == "added"
+    keys = {
+        list_key(name) for name in ("Einkaufsliste", "die Einkaufs-Liste", "meine Einkauf", "auf den Einkauf")
+    }
+    assert keys == {"einkauf"} and list_key("my shopping list") == list_key("Shopping")
+
+
+def test_the_list_without_a_name_is_only_clear_if_there_is_one(store: Store, sara: Person) -> None:
+    assert add(store, sara, "Milch", name="Liste").say == "Auf welche Liste soll das?"
+    add(store, sara, "Milch", name="Einkauf")
+    assert add(store, sara, "Brot", name="die Liste").say == "Notiert auf der Liste «Einkauf»: Brot."
+    add(store, sara, "Ballone", name="Party")
+    assert not add(store, sara, "Eier").ok
+    assert texts(store, sara) == ["Milch", "Brot", "Ballone"]
+
+
+def test_tasks_and_plans_with_a_day(store: Store, sara: Person) -> None:
+    assert add(store, sara, "Fenster putzen", kind="task", due="2027-01-15").say == (
+        "Notiert bei deinen Aufgaben: Fenster putzen, fällig am Freitag, 15. Januar."
+    )
+    assert add(store, sara, "Müll raus", kind="task", due="2027-01-13").ok
+    # The same task for another day is another one, without a day it is the one that stands there.
+    assert add(store, sara, "Müll raus", kind="task", due="2027-01-20").outcome == "added"
+    assert add(store, sara, "Müll raus", kind="task").outcome == "known"
+    assert add(store, sara, "Kartons kaufen", name="Umzug", kind="plan").say == (
+        "Notiert im Plan «Umzug»: Kartons kaufen."
+    )
+    for wrong in ("2027-01-11", "irgendwann"):
+        assert add(store, sara, "Zu spät", kind="task", due=wrong).outcome == "invalid"
+    assert entry_book(store).entries(sara.id)[0].due_on == date(2027, 1, 15)
+    assert store.reminders() == []  # A day is no reminder.
+
+
+def test_reading_out_is_short_and_only_what_is_open(store: Store, sara: Person) -> None:
+    add(store, sara, "Milch", "Brot, dunkel", name="Einkauf")
+    add(store, sara, "Fenster putzen", kind="task")
+    ask(store, sara, "finish_entry", "Die Milch ist erledigt", what="Milch")
+    assert ask(store, sara, "show_entries").say == (
+        "Liste «Einkauf»: Brot, dunkel. Deine Aufgaben: Fenster putzen."
+    )
+    assert ask(store, sara, "show_entries", list="Einkaufsliste").say == "Liste «Einkauf»: Brot, dunkel."
+    assert ask(store, sara, "show_entries", kind="plan").say == "Da steht bei dir nichts Offenes."
+    assert ask(store, sara, "show_entries", language="en", kind="task").say == "Your tasks: Fenster putzen."
+    assert "finde ich bei dir nicht" in ask(store, sara, "show_entries", list="Baumarkt").say
+    add(store, sara, *(f"Ding {n}" for n in range(12)), name="Viel")
+    assert ask(store, sara, "show_entries").say.endswith("Und 4 weitere. Alle stehen in der App.")
+
+
+def test_nobody_else_learns_that_there_is_an_entry(store: Store, sara: Person, tom: Person) -> None:
+    add(store, sara, "Überraschung für Tom", name="Geschenke")
+    before = entry_book(store).entries(sara.id)
+    calls: dict[str, dict[str, Any]] = {
+        "show_entries": {"list": "Geschenke"},
+        "finish_entry": {"what": "Überraschung für Tom"},
+        "change_entry": {"what": "Überraschung für Tom", "text": "Nichts"},
+        "remove_entry": {"what": "Überraschung für Tom"},
+    }
+    said = "Überraschung für Tom"
+    for tool, arguments in calls.items():
+        result = ask(store, tom, tool, said, **arguments)
+        # The same answer as for a list or entry that nobody has.
+        empty = {**arguments, **({"list": "Geschenk"} if tool == "show_entries" else {})}
+        assert "Überraschung" not in result.say
+        assert result.say == ask(store, tom, tool, said, **empty).say.replace("«Geschenk»", "«Geschenke»")
+        assert ask(store, None, tool, said, **arguments).say == GUEST_UNKNOWN
+        unsure = ToolContext(store, None, unsure=True, utterance=said)
+        assert asyncio.run(builtin_tools().call(tool, arguments, unsure)).say == VOICE_UNSURE
+    assert ask(store, None, "add_entry", entries=["Milch"], kind="task").say == GUEST_UNKNOWN
+    assert entry_book(store).entries(sara.id) == before
+    assert entry_book(store).entries(tom.id) == []
+    assert entry_book(store).entry(tom.id, before[0].id) is None
+
+
+@pytest.mark.parametrize("tool", ["finish_entry", "remove_entry", "change_entry"])
+def test_an_unclear_target_is_asked_about_and_never_guessed(store: Store, sara: Person, tool: str) -> None:
+    add(store, sara, "Milch", "Milch für Oma", "Brot", name="Einkauf")
+    add(store, sara, "Milch", name="Party")
+    more = {"text": "Käse"} if tool == "change_entry" else {}
+    before = entry_book(store).entries(sara.id)
+    for said, arguments, asks in (
+        ("Hak das ab", {"what": "Brot"}, "Welchen Eintrag meinst du?"),  # Chosen by the model alone.
+        ("Weg damit", {"what": ""}, "Welchen Eintrag meinst du?"),
+        (
+            "Die Milch ist erledigt",
+            {"what": "Milch"},
+            "Da passen mehrere: Milch (Liste «Einkauf») und Milch (Liste «Party»)",
+        ),
+        ("Die Milch ist erledigt", {"what": "Milch für Oma"}, "Welchen Eintrag meinst du?"),
+        ("Der Käse ist erledigt", {"what": "Käse"}, "Dazu finde ich bei dir keinen Eintrag."),
+    ):
+        result = ask(store, sara, tool, said, **arguments, **more)
+        assert not result.ok and result.say.startswith(asks), result.say
+    assert entry_book(store).entries(sara.id) == before
+    # The whole name counts more than a part of it, whatever part the model gives.
+    assert ask(store, sara, tool, "Die Milch für Oma bitte", what="Milch", **more).ok
+    after = entry_book(store).entries(sara.id)
+    assert [e for e in after if e in before] == [before[0], before[2], before[3]]
+
+
+def test_finish_reopen_change_and_remove(store: Store, sara: Person) -> None:
+    add(store, sara, "Milch", "Brot", name="Einkauf")
+    assert ask(store, sara, "finish_entry", "Milch ist erledigt", what="Milch").say == "Erledigt: Milch."
+    assert texts(store, sara, done=False) == ["Brot"]
+    assert ask(store, sara, "finish_entry", "Milch ist erledigt", what="Milch").outcome == "missing"
+    again = ask(store, sara, "finish_entry", "Die Milch doch nicht", what="Milch", open_again=True)
+    assert again.say == "Wieder offen: Milch."
+    changed = ask(store, sara, "change_entry", "Mach aus Brot zwei Brote", what="Brot", text="zwei Brote")
+    assert changed.say == "Eintrag geändert: Brot heisst jetzt Zwei Brote."
+    moved = ask(
+        store, sara, "change_entry", language="en", said="Milch by Friday", what="Milch", due="2027-01-15"
+    )
+    assert moved.say == "Entry changed: Milch, due on Friday, January 15."
+    assert ask(store, sara, "change_entry", "Ändere die Milch", what="Milch").outcome == "empty"
+    assert ask(store, sara, "remove_entry", "Milch weg", what="Milch").say == "Eintrag entfernt: Milch."
+    assert texts(store, sara) == ["Zwei Brote"]
+
+
+@pytest.mark.parametrize("tool", ["change_entry", "remove_entry"])
+@pytest.mark.parametrize("consent", ["question", "refused", "unclear", "failed", "change"])
+def test_what_cannot_be_undone_needs_a_clear_wish(
+    store: Store, sara: Person, tool: str, consent: Consent
+) -> None:
+    add(store, sara, "Milch", name="Einkauf")
+    asked = []
+
+    async def look(action: str) -> Consent:
+        asked.append(action)
+        return consent
+
+    context = ToolContext(store, sara, origin="voice", utterance="Steht Milch drauf?", consent=look)
+    arguments = {"what": "Milch", "list": "Einkauf", "text": "Käse"}
+    assert not asyncio.run(builtin_tools().call(tool, arguments, context)).ok
+    assert texts(store, sara) == ["Milch"]
+    act = "in «Käse» ändern" if tool == "change_entry" else "entfernen"
+    assert asked == [f"den Eintrag «Milch» (Liste «Einkauf») {act}"]
+
+
+@pytest.mark.parametrize("tool", ["add_entry", "finish_entry"])
+def test_a_no_in_between_takes_the_request_back(store: Store, sara: Person, tool: str) -> None:
+    """The one check for everything a person can take back (decision 176), also for lists."""
+    add(store, sara, "Milch", name="Einkauf")
+    state = ConversationState(store, recognizer=None)
+    looked = []
+
+    async def second_thoughts(action: str, words: str) -> Consent:
+        looked.append((action, words))
+        return "refused"
+
+    context = ToolContext(
+        store, sara, state, origin="voice", utterance="Milch bitte", second_thoughts=second_thoughts
+    )
+    said = state.routines.cut_off("Nein, doch nicht")
+    assert said is not None
+    said.speaker = sara.id
+    arguments = {"entries": ["Eier"], "kind": "list", "list": "Einkauf", "what": "Milch"}
+    result = asyncio.run(builtin_tools().call(tool, arguments, context))
+    assert not result.ok and looked and looked[0][1] == "Nein, doch nicht"
+    assert texts(store, sara, done=False) == ["Milch"]
+
+
+def test_an_entry_that_changed_meanwhile_stays_as_it_is(store: Store, sara: Person) -> None:
+    add(store, sara, "Milch", name="Einkauf")
+    book = entry_book(store)
+    seen = book.entries(sara.id)[0]
+
+    async def on_another_screen(_action: str) -> Consent:
+        book.change(sara, seen, text="Hafermilch", origin="", pairing="")
+        return "given"
+
+    context = ToolContext(store, sara, origin="voice", utterance="Milch weg", consent=on_another_screen)
+    assert asyncio.run(builtin_tools().call("remove_entry", {"what": "Milch"}, context)).outcome == "changed"
+    assert texts(store, sara) == ["Hafermilch"]
+
+
+def test_a_routine_does_not_touch_a_list(store: Store, sara: Person) -> None:
+    add(store, sara, "Milch", name="Einkauf")
+    registry = builtin_tools()
+    for tool, arguments in (
+        ("add_entry", {"entries": ["Brot"], "kind": "task"}),
+        ("show_entries", {}),
+        ("remove_entry", {"what": "Milch"}),
+    ):
+        assert registry.preview(tool, arguments).problem == NOT_IN_A_ROUTINE
+        context = ToolContext(store, sara, origin="routine:1")
+        assert asyncio.run(registry.call(tool, arguments, context)).say == NOT_IN_A_ROUTINE
+    assert texts(store, sara) == ["Milch"]
+
+
+def test_limits(store: Store, sara: Person, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert add(store, sara, "x" * 301, kind="task").outcome == "invalid"
+    assert add(store, sara, "x", name="n" * 61).outcome == "invalid"
+    assert add(store, sara, " ", kind="task").outcome == "empty"
+    monkeypatch.setattr(lists, "MAX_ENTRIES", 2)
+    # All of a sentence or nothing of it.
+    assert add(store, sara, "A", "B", "C", kind="task").outcome == "full"
+    assert texts(store, sara) == []
+    assert add(store, sara, "A", "B", kind="task").ok

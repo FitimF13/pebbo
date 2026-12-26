@@ -39,6 +39,7 @@ from pebbo.voice.sentences import Sentence
 
 if TYPE_CHECKING:
     from pebbo.calendars.storage import CalendarView
+    from pebbo.lists import EntryView
     from pebbo.routines.storage import Routine
     from pebbo.routines.talk import Said
     from pebbo.store import Memory, PendingReminders
@@ -192,6 +193,8 @@ class ToolContext:
     calendar: CalendarView | None = field(default=None, repr=False, kw_only=True)
     # The same for selecting a reminder.
     reminders: PendingReminders | None = field(default=None, repr=False, kw_only=True)
+    # And for selecting an entry of the person's lists.
+    entries: EntryView | None = field(default=None, repr=False, kw_only=True)
     # The sentence the tool was chosen for, and its turn (pebbo.voice.session.SpokenTurn) in a spoken
     # conversation. Like ``talk`` they are kept from the start of the turn: deciding takes a moment, and
     # by then someone else may have spoken or the conversation may be over. Tools never read the last

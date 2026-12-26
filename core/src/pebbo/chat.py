@@ -31,6 +31,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 
 from pebbo.calendars.storage import calendar_book
 from pebbo.config import VoiceConfig
+from pebbo.lists import entry_book
 from pebbo.local_http import fetch
 from pebbo.providers.foreign import Foreign
 from pebbo.providers.service import providers_for
@@ -63,6 +64,8 @@ HISTORY_MESSAGES = 10
 MAX_ANSWER_TOKENS = 200
 # Outcomes of tools that read out what the person asked for: appointments, the day, routines.
 ANSWERING_OUTCOMES = frozenset({"listed", "briefed", "tested", "empty"})
+# Tools that ask which entry is meant instead of guessing. The question replaces the model's answer.
+_SELECTING = ("delete_event", "cancel_reminder", "finish_entry", "change_entry", "remove_entry")
 # What the reply adds when something the model may have promised did not happen.
 NOTHING_DONE = "Ob ich dafür etwas tun soll, konnte ich gerade nicht prüfen. Getan habe ich nichts."
 NOT_POSSIBLE = "Das kann ich noch nicht, getan habe ich dafür nichts."
@@ -150,7 +153,7 @@ def _answers(name: str, result: ToolResult) -> bool:
     """Whether a tool's sentence is the answer itself, so the model's own answer is dropped."""
     if not result.say:
         return False
-    if name in ("delete_event", "cancel_reminder"):
+    if name in _SELECTING:
         return not result.ok
     if name == "forget":
         return result.outcome == "asked"
@@ -264,6 +267,7 @@ class TextChat:
         # A previous message or a context source may keep this request waiting.
         calendar = calendar_book(self._store).view(person)
         reminders = self._store.pending_reminders(person)
+        entries = entry_book(self._store).view(person)
         async with session.lock:
             state = session.state
             # An earlier message of this phone may have held the lock for a while.
@@ -317,6 +321,7 @@ class TextChat:
                 after_foreign=session.foreign.just_answered(messages),
                 calendar=calendar,
                 reminders=reminders,
+                entries=entries,
             )
 
             # Deciding and answering run at the same time, as in the voice conversation.
