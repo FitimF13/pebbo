@@ -225,7 +225,7 @@ def lived_in(database: Path, services: Services) -> SimpleNamespace:
             tool="unlock_door",
             source="synthetic",
             arguments={"code": "1234"},
-            targets=[{"name": "Haustür", "domain": "lock", "area": ""}],
+            targets=[{"name": "Haustür", "domain": "lock", "area": "", "kind": ""}],
             policy="owner",
             reason="",
             origin="chat",
