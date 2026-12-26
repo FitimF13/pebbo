@@ -33,6 +33,7 @@ class IcsEvent:
     all_day: bool
     rrule: str | None = None
     exdates: tuple[datetime, ...] = field(default_factory=tuple)
+    nominal_days: int = 0
 
 
 def _unfold(text: str) -> list[str]:
@@ -82,23 +83,24 @@ def parse_value(value: str, parameters: dict[str, str], fallback: tzinfo) -> tup
     utc = value.endswith("Z")
     moment = datetime.strptime(value.rstrip("Z")[:15], "%Y%m%dT%H%M%S")
     if utc:
-        return moment.replace(tzinfo=UTC).astimezone(fallback), False
+        # Keep a named zone so the stored series advances in UTC as well.
+        return moment.replace(tzinfo=ZoneInfo("UTC")), False
     return moment.replace(tzinfo=_zone(parameters.get("TZID"), fallback)), False
 
 
-def parse_duration(value: str) -> timedelta | None:
+def parse_duration(value: str) -> tuple[int, timedelta] | None:
+    """RFC 5545: count weeks and days on the calendar, then smaller units on the clock."""
     match = _DURATION.match(value.strip())
     if not match:
         return None
     parts = {key: int(number) for key, number in match.groupdict().items() if key != "sign" and number}
+    days = 7 * parts.get("weeks", 0) + parts.get("days", 0)
     delta = timedelta(
-        weeks=parts.get("weeks", 0),
-        days=parts.get("days", 0),
         hours=parts.get("hours", 0),
         minutes=parts.get("minutes", 0),
         seconds=parts.get("seconds", 0),
     )
-    return -delta if match.group("sign") == "-" else delta
+    return (-days, -delta) if match.group("sign") == "-" else (days, delta)
 
 
 def parse_ics(text: str, zone: tzinfo) -> list[IcsEvent]:
@@ -126,7 +128,8 @@ def parse_ics(text: str, zone: tzinfo) -> list[IcsEvent]:
                 try:
                     original = parse_value(value, parameters, zone)[0].astimezone(UTC)
                 except ValueError:
-                    pass  # An unreadable exception must not hide an ordinary appointment.
+                    if event is not None:
+                        events.append(event)
                 else:
                     overrides.setdefault(uid, {})[original] = event
             elif event is not None:
@@ -157,10 +160,13 @@ def _event(
     try:
         start, all_day = parse_value(props["DTSTART"][1], props["DTSTART"][0], zone)
         end: datetime | None = None
+        days = 0
         if "DTEND" in props:
             end = parse_value(props["DTEND"][1], props["DTEND"][0], zone)[0]
         elif "DURATION" in props and (duration := parse_duration(props["DURATION"][1])) is not None:
-            end = start + duration if all_day else (start.astimezone(UTC) + duration).astimezone(start.tzinfo)
+            days, elapsed = duration
+            after_days = start + timedelta(days=days) if days else start
+            end = (after_days.astimezone(UTC) + elapsed).astimezone(start.tzinfo)
         elif all_day:
             end = start + timedelta(days=1)
         skipped: list[datetime] = []
@@ -173,7 +179,7 @@ def _event(
     title = unescape(props.get("SUMMARY", ({}, ""))[1]) or "Termin"
     uid = props.get("UID", ({}, ""))[1].strip() or f"{start.isoformat()}-{title}"
     rrule = props.get("RRULE", ({}, ""))[1].strip() or None
-    return IcsEvent(uid, title, start, end, all_day, rrule, tuple(skipped))
+    return IcsEvent(uid, title, start, end, all_day, rrule, tuple(skipped), days)
 
 
 def _rule(rrule: str) -> dict[str, str]:

@@ -167,6 +167,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
         db.executescript(schema)
     routines.add_missing_columns(db)
     models_router.add_missing_columns(db)
+    calendars.add_missing_columns(db)
     approvals.add_missing_columns(db)
 
 

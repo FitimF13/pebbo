@@ -153,7 +153,7 @@ Pebbo learns voices gradually in everyday use. Only the owner adds people.
 - **Read-only first:** appointments feed briefings, reminders and conflict hints. Creating appointments in external calendars comes later and needs approval each time.
 - **Separated:** the office Pebbo uses the work calendar, the home Pebbo the private ones. Credentials stay encrypted on the home box.
 
-Current state: Pebbo's own calendar lives in its database, with appointments per person or for the household, added by voice or in the control centre. Any calendar that offers an ICS address (iCloud, Google and Microsoft 365 all do) can be subscribed read-only; an outside host needs the owner's permission. Pebbo refuses redirects and discards replies to withdrawn subscriptions. The agenda accounts for clock changes and single moved or cancelled meetings in a series. Today's appointments are part of the recognised person's context. See [routines, calendar and the morning briefing](routines.md#calendar).
+Current state: Pebbo's own calendar lives in its database, with appointments per person or for the household, added by voice or in the control centre. Any calendar that offers an ICS address (iCloud, Google and Microsoft 365 all do) can be subscribed read-only; an outside host needs the owner's permission. Pebbo refuses redirects and discards replies to withdrawn subscriptions. Series follow their original time zone across clock changes. The agenda accounts for single moved or cancelled meetings. Today's appointments are part of the recognised person's context. See [routines, calendar and the morning briefing](routines.md#calendar).
 
 ## Home and office
 

@@ -11,7 +11,7 @@ from clients import local_client
 
 from pebbo import clock
 from pebbo.app import create_app
-from pebbo.calendars.ics import IcsEvent
+from pebbo.calendars.ics import IcsEvent, parse_ics
 from pebbo.calendars.storage import calendar_book
 from pebbo.calendars.sync import sync_source
 from pebbo.store import Person, Store
@@ -215,6 +215,64 @@ def test_repeated_hour_is_distinct_in_duplicates_lists_and_briefing(
             shared = call(reopened, other, tool).say
             assert "Ausflug" in shared and "Testkurs" not in shared
             assert call(reopened, None, tool).outcome == "denied"
+
+
+@pytest.mark.parametrize(
+    ("day", "dates", "hours"),
+    [
+        ("2027-03-27", ("20270327", "20270328", "20270329"), [9, 10, 12]),
+        ("2027-10-30", ("20271030", "20271031", "20271101"), [10, 9, 12]),
+    ],
+)
+@pytest.mark.parametrize("basis", ["utc", "named", "floating"])
+def test_subscribed_series_keep_their_time_basis_after_a_clock_change(
+    monkeypatch: pytest.MonkeyPatch, day: str, dates: tuple[str, str, str], hours: list[int], basis: str
+) -> None:
+    freeze(monkeypatch, ZURICH, day)
+    field = ";TZID=Europe/London" if basis == "named" else ""
+    suffix = "Z" if basis == "utc" else ""
+    feed = f"""BEGIN:VEVENT
+UID:meeting
+DTSTART{field}:{dates[0]}T080000{suffix}
+RRULE:FREQ=DAILY;COUNT=3
+END:VEVENT
+BEGIN:VEVENT
+UID:meeting
+RECURRENCE-ID{field}:{dates[2]}T080000{suffix}
+DTSTART:{dates[2]}T120000
+END:VEVENT"""
+    with closing(Store(":memory:")) as store:
+        book = calendar_book(store)
+        source = book.add_source(None, "Club", "http://127.0.0.1/feed", "127.0.0.1", external=False)
+        sync_source(store, source, lambda _: feed)
+        agenda = book.occurrences(clock.now(), clock.now() + timedelta(days=3))
+        expected = {"utc": hours, "named": [9, 9, 12], "floating": [8, 8, 12]}
+        assert [o.start.hour for o in agenda] == expected[basis]
+
+
+@pytest.mark.parametrize(("day", "elapsed_end"), [("2027-03-27", 19), ("2027-10-30", 17)])
+@pytest.mark.parametrize("duration", ["P1D", "PT24H"])
+def test_nominal_days_keep_the_same_local_end_hour(
+    monkeypatch: pytest.MonkeyPatch, day: str, elapsed_end: int, duration: str
+) -> None:
+    freeze(monkeypatch, ZURICH, day)
+    feed = f"""BEGIN:VEVENT
+DTSTART:{clock.now():%Y%m%d}T180000
+DURATION:{duration}
+RRULE:FREQ=DAILY;COUNT=2
+END:VEVENT"""
+    with closing(Store(":memory:")) as store:
+        book = calendar_book(store)
+        source = book.add_source(None, "Club", "http://127.0.0.1/feed", "127.0.0.1", external=False)
+        sync_source(store, source, lambda _: feed)
+        agenda = book.occurrences(clock.now(), clock.now() + timedelta(days=3))
+        assert [o.end.hour for o in agenda if o.end] == [18 if duration == "P1D" else elapsed_end, 18]
+
+
+def test_an_unreadable_recurrence_id_keeps_the_valid_appointment() -> None:
+    feed = "BEGIN:VEVENT\nUID:meeting\nRECURRENCE-ID:broken\nDTSTART:20270330T100000\nEND:VEVENT"
+    [event] = parse_ics(feed, clock.timezone())
+    assert event.start.hour == 10
 
 
 @pytest.mark.parametrize("finish", ["DTEND:20271031T011500Z", "DURATION:PT30M"])

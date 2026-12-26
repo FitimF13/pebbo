@@ -48,10 +48,17 @@ CREATE TABLE IF NOT EXISTS calendar_events (
     time_zone TEXT,
     rrule TEXT,
     exdates TEXT NOT NULL DEFAULT '[]',
+    nominal_days INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS calendar_events_start ON calendar_events (starts_at);
 """
+
+
+def add_missing_columns(db: sqlite3.Connection) -> None:
+    """Older subscriptions acquire nominal durations on the next successful sync."""
+    if not any(row[1] == "nominal_days" for row in db.execute("PRAGMA table_info(calendar_events)")):
+        db.execute("ALTER TABLE calendar_events ADD COLUMN nominal_days INTEGER NOT NULL DEFAULT 0")
 
 
 @dataclass(frozen=True)
@@ -67,6 +74,7 @@ class CalendarEvent:
     time_zone: str | None
     rrule: str | None
     exdates: tuple[float, ...]
+    nominal_days: int
     created_at: float
 
     @property
@@ -135,6 +143,8 @@ class CalendarBook:
 
     def __init__(self, store: Store) -> None:
         self._db, self._lock = store.extension(SCHEMA)
+        with self._lock, self._db:
+            add_missing_columns(self._db)
         # Not the store itself: ``_books`` must not keep a closed store alive.
         self._vault = store.vault
         self._store = weakref.ref(store)
@@ -292,6 +302,7 @@ class CalendarBook:
                 getattr(event.start.tzinfo, "key", None),
                 event.rrule,
                 json.dumps([moment.timestamp() for moment in event.exdates]),
+                event.nominal_days,
                 time.time(),
             )
             for event in events
@@ -302,7 +313,8 @@ class CalendarBook:
             self._db.execute("DELETE FROM calendar_events WHERE source_id = ?", (source.id,))
             self._db.executemany(
                 "INSERT INTO calendar_events (person_id, source_id, uid, title, starts_at, ends_at, all_day, "
-                "time_zone, rrule, exdates, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "time_zone, rrule, exdates, nominal_days, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
             self._db.execute(
@@ -418,13 +430,15 @@ def _occurrences(
     event_zone = _zone(event.time_zone)
     first = datetime.fromtimestamp(event.starts_at, event_zone)
     skipped = tuple(datetime.fromtimestamp(stamp, event_zone) for stamp in event.exdates)
-    duration = timedelta(seconds=finish - event.starts_at) if finish is not None else timedelta()
+    days = timedelta(days=event.nominal_days)
     if event.all_day and finish is not None:
-        duration = datetime.fromtimestamp(finish, event_zone).date() - first.date()
-    # Ask the recurrence engine for starts, including those before the window that
-    # could still overlap it. Only whole days advance on the local clock.
-    basis = event_zone if event.all_day else UTC
-    earliest = start.astimezone(basis) - duration
+        days = datetime.fromtimestamp(finish, event_zone).date() - first.date()
+    after_days = (first + days).timestamp() if days else event.starts_at
+    elapsed = timedelta(seconds=finish - after_days) if finish is not None else timedelta()
+    # Reverse the two parts of the duration to include starts before the window.
+    earliest = start.astimezone(UTC) - elapsed
+    if days:
+        earliest = earliest.astimezone(event_zone) - days
     found = []
     for moment in occurrences(
         first,
@@ -434,8 +448,9 @@ def _occurrences(
         exdates=skipped,
         require_complete=require_complete,
     ):
-        until = (moment.astimezone(basis) + duration).astimezone(zone) if finish is not None else None
-        if until is not None and duration > timedelta() and until.timestamp() <= lower:
+        shifted = moment + days if days else moment
+        until = (shifted.astimezone(UTC) + elapsed).astimezone(zone) if finish is not None else None
+        if until is not None and until.timestamp() > moment.timestamp() and until.timestamp() <= lower:
             continue
         found.append(Occurrence(event, moment.astimezone(zone), until))
     return found
@@ -463,6 +478,7 @@ def _event(row: sqlite3.Row) -> CalendarEvent:
         time_zone=row["time_zone"],
         rrule=row["rrule"],
         exdates=tuple(json.loads(row["exdates"] or "[]")),
+        nominal_days=row["nominal_days"],
         created_at=row["created_at"],
     )
 
