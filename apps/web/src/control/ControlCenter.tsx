@@ -192,7 +192,7 @@ function Rail({ section, pebbo, reachable, locked }: { section: Section; pebbo: 
       }}
     >
       <a ref={home} className="rail-pebbo" href={HOME}>
-        <Face face={reachable ? faceOf(pebbo) : 'offline'} level={pebbo.level} speaking={pebbo.state.botSpeaking} />
+        <Face face={reachable ? faceOf(pebbo) : 'offline'} mouthLevel={reachable ? pebbo.mouthLevel : undefined} />
         <span>
           <span className="rail-back">
             <Icon name="back" />
