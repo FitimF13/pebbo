@@ -481,7 +481,7 @@ def test_the_running_core_never_waits_for_its_key_file(
     with closing(Store(tmp_path / "pebbo.sqlite3")) as store:
         refused = refuse(vault.KEY_FILE, FOR_GOOD)
         with pytest.raises(vault.VaultError, match="could not be saved"):
-            store.add_mcp_server("Test", "http://127.0.0.1:9001/mcp", "synthetic-only")
+            store.add_mcp_server("Test", "https://127.0.0.1:9001/mcp", "synthetic-only")
         assert refused and not clock.waits and not store.mcp_servers()
     assert not list((tmp_path / "keys").iterdir())
 
@@ -713,7 +713,7 @@ def test_the_control_centre_says_that_a_credential_was_not_stored(
         undeletable(monkeypatch, ".keyring-")
         body: Mapping[str, str] = {
             "name": "Test",
-            "url": "http://127.0.0.1:9/mcp",
+            "url": "https://127.0.0.1:9/mcp",
             "token": "synthetic-only",
         }
         answer = client.post("/api/control/integrations", json=body)

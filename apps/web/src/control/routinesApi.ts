@@ -21,6 +21,8 @@ export interface Routine {
   needs_owner: boolean;
   needs_review?: boolean;
   review_unavailable?: boolean;
+  /** The integrations it needs that are blocked, by name. */
+  blocked?: string[];
   /** Only what is read here. Days count from Monday as 0, and none means every day. */
   trigger: { type: string; at?: string; weekdays?: number[]; offset_minutes?: number };
   conditions: { type: string; days?: number[] }[];

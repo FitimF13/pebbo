@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from clients import local_client
+from clients import change_entry, change_shown, local_client
 from test_assist_address import (
     ALL,
     ASSIST,
@@ -92,9 +92,9 @@ def lived_in(database: Path, home: StandIn, elsewhere: StandIn) -> dict[str, Mcp
         for name in ("Altes Haus", "Zurück", "Weg"):
             set_home(store, servers[name], False)
             assert not is_home(store, servers[name])
-        store.update_mcp_server(servers["Gewandert"].id, url=home.url(ASSIST))
-        store.update_mcp_server(servers["Zurück"].id, url=home.url(BACK))
-        store.update_mcp_server(servers["Umgezogen"].id, url=home.url("/other"))
+        change_entry(store, servers["Gewandert"].id, url=home.url(ASSIST))
+        change_entry(store, servers["Zurück"].id, url=home.url(BACK))
+        change_entry(store, servers["Umgezogen"].id, url=home.url("/other"))
     return servers
 
 
@@ -217,14 +217,14 @@ def test_a_withdrawn_word_survives_restore_release_and_restart_without_a_contact
     for name, written in (("Gewandert", ALL), ("Zurück", "/API/MCP")):
         for more in ({}, {"token": TOKEN}, {"token": ""}, {"token": TOKEN, "home_assistant": False}):
             change = {"url": home.url(written), **more}
-            back = client.patch(f"{ROUTE}/{servers[name].id}", json=change, headers=mark)
+            back = change_shown(client, f"{ROUTE}/{servers[name].id}", change, headers=mark)
             assert back.status_code == 400 and back.json()["detail"] == EVERY_ENTITY, change
             assert TOKEN not in back.text
     assert sql(copy, "SELECT * FROM mcp_servers ORDER BY id") == as_restored and words(copy) == kept
     assert home.take() == []
     # An ordinary address that comes back is asked, and the old word for it is gone.
     change = {"url": home.url("/mcp"), "token": TOKEN}
-    usual = client.patch(f"{ROUTE}/{servers['Umgezogen'].id}", json=change, headers=mark).json()
+    usual = change_shown(client, f"{ROUTE}/{servers['Umgezogen'].id}", change, headers=mark).json()
     assert usual["status"]["state"] == "connected" and not usual["home_assistant"]
     store.close()
     assert home.take() == home.listed("/mcp")

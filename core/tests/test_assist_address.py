@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from clients import local_client
+from clients import change_entry, change_shown, local_client, remove_shown
 from fastapi.testclient import TestClient
-from mcp_server import mcp_url
+from mcp_server import https_url
 from starlette.types import ASGIApp, Receive, Scope, Send
 from test_mcp import TOKEN, fake_home_assistant
 
@@ -113,7 +113,7 @@ def serve(token: str) -> Iterator[StandIn]:
     stand_in = StandIn("")
     inner = fake_home_assistant().streamable_http_app(stateless_http=True, json_response=True)
     # On a port the system chose, with the socket kept: no other test process gets the same one.
-    with mcp_url(Counted(inner, stand_in, token)) as url:
+    with https_url(Counted(inner, stand_in, token)) as url:
         stand_in.base = url.removesuffix("/mcp")
         # Measured instead of written down, so the count stays exact when the MCP client changes.
         store = Store(":memory:")
@@ -252,7 +252,7 @@ def test_custom_paths_and_generic_servers_work_as_before(store: Store, home: Sta
     # Naming it is refused before the word is stored, and the server is not asked again.
     path = f"{ROUTE}/{generic['id']}"
     before = stored(store, generic["id"])
-    assert refused(client.patch(path, json={"home_assistant": True}))
+    assert refused(change_shown(client, path, {"home_assistant": True}))
     assert stored(store, generic["id"]) == before and before[1] == ""
     [_, listed] = client.get(ROUTE).json()
     assert listed["status"] == generic["status"] and not listed["home_assistant"]
@@ -261,9 +261,9 @@ def test_custom_paths_and_generic_servers_work_as_before(store: Store, home: Sta
     # With the address for Assist the same word is accepted. Nobody said that this entry is
     # Home Assistant, so its token goes on to another path only when it is given again.
     change = {"url": home.url(ASSIST), "home_assistant": True}
-    assert refused(client.patch(path, json=change), TOKEN_STAYS)
+    assert refused(change_shown(client, path, change), TOKEN_STAYS)
     assert stored(store, generic["id"]) == before and home.take() == []
-    named = client.patch(path, json={**change, "token": TOKEN}).json()
+    named = change_shown(client, path, {**change, "token": TOKEN}).json()
     assert named["home_assistant"] and named["status"]["state"] == "connected"
     assert home.take() == home.listed(ASSIST)
 
@@ -278,26 +278,26 @@ def test_a_named_home_assistant_cannot_move_to_every_entity(store: Store, home: 
 
     for spelling in (ALL, "/api/mcp/", "//api/mcp"):
         change = {"url": home.url(spelling), "home_assistant": True, "token": OTHER_TOKEN}
-        assert refused(client.patch(path, json=change))
+        assert refused(change_shown(client, path, change))
     assert stored(store, created["id"]) == before
     [listed] = client.get(ROUTE).json()
     assert listed["home_assistant"] and listed["status"] == created["status"]
     assert home.take() == []
 
     # A new address alone does not turn the home's Home Assistant into a server for every entity.
-    assert refused(client.patch(path, json={"url": home.url(ALL)}))
-    assert refused(client.patch(path, json={"url": home.url(ALL), "token": TOKEN}))
+    assert refused(change_shown(client, path, {"url": home.url(ALL)}))
+    assert refused(change_shown(client, path, {"url": home.url(ALL), "token": TOKEN}))
     assert stored(store, created["id"]) == before and home.take() == []
 
     # The owner can set it up as a server of its own: without the word and with its token given
     # again. Each of its calls then waits, and the word does not come back for this address.
     plain = {"url": home.url(ALL), "home_assistant": False}
-    assert refused(client.patch(path, json=plain), TOKEN_STAYS)
+    assert refused(change_shown(client, path, plain), TOKEN_STAYS)
     assert stored(store, created["id"]) == before and home.take() == []
-    moved = client.patch(path, json={**plain, "token": TOKEN}).json()
+    moved = change_shown(client, path, {**plain, "token": TOKEN}).json()
     assert not moved["home_assistant"] and moved["status"]["state"] == "connected"
     assert home.take() == home.listed(ALL)
-    assert refused(client.patch(path, json={"home_assistant": True}))
+    assert refused(change_shown(client, path, {"home_assistant": True}))
     assert home.take() == []
 
 
@@ -316,7 +316,7 @@ def test_the_word_does_not_come_back_with_the_address_it_was_said_for(store: Sto
 
     def moved(url: str, **more: Any) -> dict[str, Any]:
         """The entry after a change of its address, with the token typed again."""
-        answer = client.patch(path, json={"url": url, "token": TOKEN, **more})
+        answer = change_shown(client, path, {"url": url, "token": TOKEN, **more})
         assert answer.status_code == 200 and TOKEN not in answer.text
         entry: dict[str, Any] = answer.json()
         asked = url.removeprefix(home.base)
@@ -331,9 +331,9 @@ def test_the_word_does_not_come_back_with_the_address_it_was_said_for(store: Sto
     # So it is not there again when the first address comes back. Every action waits.
     assert not moved(first)["home_assistant"]
     assert stored(store, created["id"]) == (named, "")
-    assert not client.patch(path, json={"name": "Haus"}).json()["home_assistant"]
+    assert not change_shown(client, path, {"name": "Haus"}).json()["home_assistant"]
     # Only the owner says it again.
-    again = client.patch(path, json={"home_assistant": True, "name": "Home Assistant"}).json()
+    again = change_shown(client, path, {"home_assistant": True, "name": "Home Assistant"}).json()
     assert again["home_assistant"]
     assert stored(store, created["id"]) == (named, word)
     home.take()
@@ -368,7 +368,7 @@ def test_the_word_does_not_come_back_after_a_restart_either(tmp_path: Path, home
                 assert client.post(ROUTE, json=body).status_code == 201
             [entry] = wait_for_status(client)
             if change is not None:
-                answer = client.patch(f"{ROUTE}/{entry['id']}", json=change)
+                answer = change_shown(client, f"{ROUTE}/{entry['id']}", change)
                 assert answer.status_code == 200 and TOKEN not in answer.text
                 entry = answer.json()
             assert entry["status"]["state"] == "connected"
@@ -416,7 +416,7 @@ def test_a_corrected_address_does_not_go_back_to_every_entity(tmp_path: Path, ho
             {"url": home.url(ALL), "token": TOKEN, "home_assistant": True},
             {"url": home.url(ALL), "token": TOKEN, "home_assistant": False},
         ):
-            assert refused(client.patch(path, json=change)), change
+            assert refused(change_shown(client, path, change)), change
             assert stored(store, server_id) == before, change
         assert client.get(ROUTE).json() == shown
         assert home.take() == []
@@ -425,13 +425,13 @@ def test_a_corrected_address_does_not_go_back_to_every_entity(tmp_path: Path, ho
         wait_for_status(client)
         # The correction Pebbo asks for. The entry is not named there, and what stays of the
         # word for the earlier address can only refuse.
-        corrected = client.patch(path, json={"url": home.url(ASSIST)}).json()
+        corrected = change_shown(client, path, {"url": home.url(ASSIST)}).json()
         assert corrected["status"]["state"] == "connected" and not corrected["home_assistant"]
         assert stored(store, server_id)[1] == held_anchor(earlier)
         assert home.take() == home.listed(ASSIST)
         back(client)
         # Another address without the word, and from there: the same.
-        usual = client.patch(path, json={"url": home.url(CUSTOM), "token": TOKEN}).json()
+        usual = change_shown(client, path, {"url": home.url(CUSTOM), "token": TOKEN}).json()
         assert usual["status"]["state"] == "connected" and not usual["home_assistant"]
         assert stored(store, server_id)[1] == held_anchor(earlier)
         assert home.take() == home.listed(CUSTOM)
@@ -445,7 +445,7 @@ def test_a_corrected_address_does_not_go_back_to_every_entity(tmp_path: Path, ho
         assert entry["status"]["state"] == "connected" and not entry["home_assistant"]
         assert home.take() == home.listed(CUSTOM)
         back(client)
-        named = client.patch(path, json={"url": home.url(ASSIST), "token": TOKEN, "home_assistant": True})
+        named = change_shown(client, path, {"url": home.url(ASSIST), "token": TOKEN, "home_assistant": True})
         assert named.json()["home_assistant"] and named.json()["status"]["state"] == "connected"
         assert home.take() == home.listed(ASSIST)
         # Named, it cannot go there either unless the owner says in the same request that it
@@ -454,7 +454,7 @@ def test_a_corrected_address_does_not_go_back_to_every_entity(tmp_path: Path, ho
             {"url": home.url(ALL), "token": TOKEN},
             {"url": home.url(ALL), "token": TOKEN, "home_assistant": True},
         ):
-            assert refused(client.patch(path, json=change)), change
+            assert refused(change_shown(client, path, change)), change
         assert home.take() == []
     store.close()
 
@@ -465,14 +465,14 @@ def test_a_word_left_for_every_entity_by_an_earlier_version_refuses_the_way_back
     # As an earlier version left it: corrected, and the word for the earlier address still there.
     earlier = store.add_mcp_server("Home Assistant", home.url(ALL), TOKEN)
     set_home(store, earlier, True)
-    store.update_mcp_server(earlier.id, url=home.url(ASSIST))
+    change_entry(store, earlier.id, url=home.url(ASSIST))
     before = stored(store, earlier.id)
     assert before[1] == home_anchor(earlier)
     client = local_client(create_app(store=store))
     path = f"{ROUTE}/{earlier.id}"
 
     for change in ({"url": home.url(ALL), "token": TOKEN}, {"url": home.url("/api/mcp/"), "token": ""}):
-        assert refused(client.patch(path, json=change)), change
+        assert refused(change_shown(client, path, change)), change
     assert stored(store, earlier.id) == before and home.take() == []
     [entry] = client.get(ROUTE).json()
     assert not entry["home_assistant"]
@@ -523,33 +523,33 @@ def test_an_entry_saved_earlier_stays_for_correction_without_any_contact(
             {"url": home.url("//api/mcp"), "token": OTHER_TOKEN},
             {"url": elsewhere.url(ALL), "token": OTHER_TOKEN},
         ):
-            assert refused(client.patch(path, json=change)), change
+            assert refused(change_shown(client, path, change)), change
         # Its token stays with its address: only the path for Assist on the same server keeps it.
         for target in (
             elsewhere.url(ASSIST),
             home.url(CUSTOM),
             home.url(f"{ASSIST}?set=all"),
             home.url(ASSIST).replace("127.0.0.1", "localhost"),
-            home.url(ASSIST).replace("http://", "https://"),
+            home.url(ASSIST).replace("https://", "http://"),
         ):
-            assert refused(client.patch(path, json={"url": target}), TOKEN_STAYS), target
+            assert refused(change_shown(client, path, {"url": target}), TOKEN_STAYS), target
         assert stored(store, server_id) == before
 
         # Switching it off and other choices of the owner stay possible, and it stays off.
-        off = client.patch(path, json={"enabled": False, "permission": "owner"}).json()
+        off = change_shown(client, path, {"enabled": False, "permission": "owner"}).json()
         assert (off["enabled"], off["permission"], off["status"]["state"]) == (False, "owner", "disabled")
-        assert refused(client.patch(path, json={"enabled": True}))
+        assert refused(change_shown(client, path, {"enabled": True}))
         assert not client.get(ROUTE).json()[0]["enabled"]
         assert home.take() == []
 
         # The corrected address is one the owner has not named yet.
-        corrected = client.patch(path, json={"url": home.url(ASSIST)}).json()
+        corrected = change_shown(client, path, {"url": home.url(ASSIST)}).json()
         assert not corrected["home_assistant"] and corrected["has_token"]
         assert home.take() == []  # It is still switched off.
-        on = client.patch(path, json={"enabled": True}).json()
+        on = change_shown(client, path, {"enabled": True}).json()
         assert on["status"]["state"] == "connected" and not on["home_assistant"]
         assert home.take() == home.listed(ASSIST)
-        named = client.patch(path, json={"home_assistant": True}).json()
+        named = change_shown(client, path, {"home_assistant": True}).json()
         assert named["home_assistant"] and named["status"]["live_context"]
         assert home.take_bearers() == [TOKEN] * (2 * home.listing)
     server, _word = stored(store, server_id)
@@ -575,9 +575,9 @@ def test_an_entry_saved_earlier_and_switched_off_is_not_switched_on(tmp_path: Pa
     with local_client(create_app(store=store)) as client:
         [entry] = wait_for_status(client)
         assert entry["status"]["state"] == "disabled" and entry["home_assistant"]
-        # An old page knows no switch for the home's Home Assistant and sends only this.
-        assert refused(client.patch(f"{ROUTE}/{server_id}", json={"enabled": True}))
-        assert refused(client.patch(f"{ROUTE}/{server_id}", json={"enabled": True, "token": TOKEN}))
+        # Only the switch, or the switch with the token.
+        assert refused(change_shown(client, f"{ROUTE}/{server_id}", {"enabled": True}))
+        assert refused(change_shown(client, f"{ROUTE}/{server_id}", {"enabled": True, "token": TOKEN}))
         assert client.post(f"{ROUTE}/{server_id}/refresh").json()["status"]["state"] == "disabled"
     assert stored(store, server_id) == before
     assert home.take() == []
@@ -598,7 +598,7 @@ def test_withdrawing_the_word_does_not_turn_it_into_a_server_for_every_entity(
         wait_for_status(client)
         # The owner takes the word back. Nobody set this entry up as a server of its own, so
         # Pebbo does not start to ask it for every entity.
-        plain = client.patch(path, json={"home_assistant": False})
+        plain = change_shown(client, path, {"home_assistant": False})
         assert plain.status_code == 200 and TOKEN not in plain.text
         assert not plain.json()["home_assistant"] and plain.json()["enabled"]
         assert plain.json()["status"]["state"] == "error"
@@ -607,7 +607,7 @@ def test_withdrawing_the_word_does_not_turn_it_into_a_server_for_every_entity(
         again = client.post(f"{path}/refresh").json()
         assert again["status"]["message"] == EVERY_ENTITY and again["status"]["tools"] == []
         # Saying it twice changes nothing, and nothing that would use the entry is accepted.
-        assert client.patch(path, json={"home_assistant": False}).status_code == 200
+        assert change_shown(client, path, {"home_assistant": False}).status_code == 200
         for change in (
             {"home_assistant": True},
             {"enabled": True},
@@ -616,7 +616,7 @@ def test_withdrawing_the_word_does_not_turn_it_into_a_server_for_every_entity(
             {"url": home.url("//api/mcp"), "token": TOKEN},
             {"home_assistant": False, "enabled": True},
         ):
-            assert refused(client.patch(path, json=change)), change
+            assert refused(change_shown(client, path, change)), change
         assert stored(store, server_id) == (server, held_anchor(server))
         assert home.take() == []
     store.close()
@@ -626,19 +626,19 @@ def test_withdrawing_the_word_does_not_turn_it_into_a_server_for_every_entity(
     with local_client(create_app(store=store)) as client:
         [entry] = wait_for_status(client)
         assert entry["status"]["message"] == EVERY_ENTITY and not entry["home_assistant"]
-        renamed = client.patch(path, json={"name": "Haus", "permission": "owner"}).json()
+        renamed = change_shown(client, path, {"name": "Haus", "permission": "owner"}).json()
         assert (renamed["name"], renamed["permission"]) == ("Haus", "owner")
         assert renamed["status"]["message"] == EVERY_ENTITY
-        off = client.patch(path, json={"enabled": False}).json()
+        off = change_shown(client, path, {"enabled": False}).json()
         assert off["status"]["state"] == "disabled"
-        assert refused(client.patch(path, json={"enabled": True}))
+        assert refused(change_shown(client, path, {"enabled": True}))
         assert home.take() == []
 
         # The address for Assist on the same server keeps the token. The owner names it again.
-        corrected = client.patch(path, json={"url": home.url(ASSIST), "enabled": True}).json()
+        corrected = change_shown(client, path, {"url": home.url(ASSIST), "enabled": True}).json()
         assert corrected["status"]["state"] == "connected" and not corrected["home_assistant"]
         assert home.take() == home.listed(ASSIST)
-        named = client.patch(path, json={"home_assistant": True}).json()
+        named = change_shown(client, path, {"home_assistant": True}).json()
         assert named["home_assistant"] and home.take() == home.listed(ASSIST)
     store.close()
 
@@ -651,8 +651,10 @@ def test_a_refused_entry_can_be_removed_and_leaves_no_word(tmp_path: Path, home:
         with local_client(create_app(store=store)) as client:
             wait_for_status(client)
             if withdrawn:
-                assert client.patch(f"{ROUTE}/{server_id}", json={"home_assistant": False}).status_code == 200
-            assert client.delete(f"{ROUTE}/{server_id}").status_code == 204
+                assert (
+                    change_shown(client, f"{ROUTE}/{server_id}", {"home_assistant": False}).status_code == 200
+                )
+            assert remove_shown(client, f"{ROUTE}/{server_id}").status_code == 204
             assert client.get(ROUTE).json() == []
         assert stored(store, server_id) == (None, "")
         store.close()
@@ -673,39 +675,41 @@ def test_a_stored_token_does_not_follow_an_entry_to_another_address(
     home.take_bearers()
     port = home.base.rsplit(":", 1)[1]
 
-    # An old page, and the address field of a new one, send nothing but the address.
+    # The address field sends nothing but the address.
     for target in (
         elsewhere.url("/mcp"),  # another port
-        f"http://localhost:{port}/mcp",  # another host name
-        f"http://127.0.0.2:{port}/mcp",  # another host
-        f"https://127.0.0.1:{port}/mcp",  # another scheme
-        f"http://someone@127.0.0.1:{port}/mcp",  # a user name
+        f"https://localhost:{port}/mcp",  # another host name
+        f"https://127.0.0.2:{port}/mcp",  # another host
+        f"http://127.0.0.1:{port}/mcp",  # another scheme
+        f"https://someone@127.0.0.1:{port}/mcp",  # a user name
         home.url("/other"),  # another path on the same server
         home.url("/mcp/"),
         home.url("/mcp?set=all"),
     ):
-        assert refused(client.patch(path, json={"url": target}), TOKEN_STAYS), target
-        assert refused(client.patch(path, json={"url": target, "enabled": True, "name": "Neu"}), TOKEN_STAYS)
+        assert refused(change_shown(client, path, {"url": target}), TOKEN_STAYS), target
+        assert refused(
+            change_shown(client, path, {"url": target, "enabled": True, "name": "Neu"}), TOKEN_STAYS
+        )
     assert stored(store, created["id"]) == before
     assert client.get(ROUTE).json()[0]["status"] == created["status"]
     assert home.take_bearers() == [] and elsewhere.take_bearers() == []
     # The address it has is no other address.
-    assert client.patch(path, json={"url": home.url("/mcp")}).status_code == 200
+    assert change_shown(client, path, {"url": home.url("/mcp")}).status_code == 200
     assert home.take_bearers() == [TOKEN] * home.listing
 
     # With a token of its own the other server is asked, and only with that one.
-    moved = client.patch(path, json={"url": elsewhere.url("/mcp"), "token": OTHER_TOKEN}).json()
+    moved = change_shown(client, path, {"url": elsewhere.url("/mcp"), "token": OTHER_TOKEN}).json()
     assert moved["status"]["state"] == "connected" and moved["has_token"]
     assert elsewhere.take_bearers() == [OTHER_TOKEN] * elsewhere.listing
     assert home.take_bearers() == []
 
     # Removing the token is the other way to say that it must not go along.
-    bare = client.patch(path, json={"url": home.url("/mcp"), "token": ""}).json()
+    bare = change_shown(client, path, {"url": home.url("/mcp"), "token": ""}).json()
     assert not bare["has_token"] and bare["status"]["message"] == TOKEN_REFUSED
     sent = home.take_bearers()
     assert sent and set(sent) == {None}
     # Without a stored token there is nothing to pass on.
-    assert client.patch(path, json={"url": home.url("/other")}).status_code == 200
+    assert change_shown(client, path, {"url": home.url("/other")}).status_code == 200
     assert set(home.take_bearers()) == {None} and elsewhere.take_bearers() == []
 
 
@@ -722,7 +726,7 @@ def test_a_token_that_cannot_be_read_stays_with_its_address_too(
     assert locked is not None and (locked.token, locked.locked) == ("", True)
 
     client = local_client(create_app(store=store))
-    assert refused(client.patch(f"{ROUTE}/{server.id}", json={"url": elsewhere.url("/mcp")}), TOKEN_STAYS)
+    assert refused(change_shown(client, f"{ROUTE}/{server.id}", {"url": elsewhere.url("/mcp")}), TOKEN_STAYS)
     assert stored(store, server.id) == (locked, "")
     assert home.take_bearers() == [] and elsewhere.take_bearers() == []
     store.close()
@@ -747,7 +751,6 @@ def test_nothing_is_listed_previewed_or_done_while_the_address_is_refused(
     assert home.take() == home.listed(ALL)
     waiting = asyncio.run(registry.call(turn_on, lamp, member))
     assert (waiting.say, waiting.outcome) == (ASK_OWNER, "held")
-    asyncio.run(approvals.decide(waiting.data["approval_id"], False, by=None, via="control centre"))
     assert home.take() == []
 
     # The word reaches the database another way, for example with a backup of an earlier version,
@@ -757,11 +760,14 @@ def test_nothing_is_listed_previewed_or_done_while_the_address_is_refused(
     assert asyncio.run(integrations.live_context(server.id)) == ""
     with pytest.raises(Exception, match="Assist"):
         asyncio.run(integrations.call(server.id, "HassTurnOn", lamp))
-    # Not even the owner's yes sends it: without a device list nothing is judged or done.
-    held = asyncio.run(registry.call(turn_on, lamp, member))
-    assert (held.say, held.outcome) == (ASK_OWNER, "held")
-    decided = asyncio.run(approvals.decide(held.data["approval_id"], True, by=None, via="control centre"))
-    assert decided.status == "failed"
+    # The first refusal takes the tools away, so nobody is asked about a new call.
+    shown = integrations.status(server.id)
+    assert (shown.state, shown.message, registry.tools()) == ("error", EVERY_ENTITY, [])
+    again = asyncio.run(registry.call(turn_on, lamp, member))
+    assert (again.ok, again.outcome) == (False, "unknown")
+    # Not even the owner's yes to the one that waits sends it.
+    decided = asyncio.run(approvals.decide(waiting.data["approval_id"], True, by=None, via="control centre"))
+    assert (decided.status, decided.outcome) == ("invalid", "tool")
     assert home.take() == []
 
     status = asyncio.run(integrations.refresh_server(server.id))

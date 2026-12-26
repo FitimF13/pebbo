@@ -5,7 +5,8 @@ and carry no credentials in the address. The address is looked up once, every re
 address at home (``pebbo.netguard.is_home_address``), and the connection goes to exactly the
 addresses that were checked: a name that answers differently a moment later cannot lead the
 request elsewhere, and a host the owner allowed for something else is no target here. The
-runtime network guard checks the connection as well.
+runtime network guard lets this one name be looked up for this request only (decision 201), and
+checks the connection as well.
 
 The streamed answers of a voice conversation follow the same rules, see
 ``pebbo.voice.local_llm``.
@@ -21,7 +22,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
-from pebbo.netguard import is_home_address
+from pebbo.netguard import is_home_address, looking_up
 
 # A socket family and the address to connect to, as ``socket.getaddrinfo`` gives them.
 Address = tuple[socket.AddressFamily, Any]
@@ -73,7 +74,8 @@ def local_addresses(url: str) -> list[Address]:
         port = 443 if parts.scheme == "https" else 80
     try:
         # An IP address resolves to itself, so a public one is refused here as well.
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        with looking_up(host):
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except UnicodeError:  # A host name that cannot be written as one.
         raise ValueError("The address is not a valid http:// or https:// address.") from None
     addresses: list[Address] = []
