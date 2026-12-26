@@ -27,9 +27,9 @@ export const textFor = (texts: Record<string, string>, code: string): string | u
 
 /** What became of a request, with the reason if it became invalid. */
 export function resultOf(approval: AppApproval, t: Messages): string {
-  if (approval.status === 'failed' && approval.outcome === 'restart') return t.approvals.invalid.restart;
   const state = stateOf(approval);
-  return (state === 'invalid' && textFor(t.approvals.invalid, approval.outcome)) || t.approvals.results[state];
+  const explain = state === 'invalid' || (state === 'unknown' && approval.outcome === 'restart');
+  return (explain && textFor(t.approvals.invalid, approval.outcome)) || t.approvals.results[state];
 }
 
 /** Shows characters that are invisible or turn the direction of a text around, so nothing hides behind them. */
