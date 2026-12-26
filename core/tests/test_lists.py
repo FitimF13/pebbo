@@ -314,6 +314,69 @@ def test_the_list_in_the_sentence_decides_between_two_entries(
     assert ("Party", "Milch", False) not in entries_of(store, sara)
 
 
+@pytest.mark.parametrize("tool", CHANGES)
+@pytest.mark.parametrize(("language", "said"), [("de", "Die Milch bitte"), ("en", "The Milch, please")])
+def test_a_list_only_the_model_names_counts_if_it_changes_nothing(
+    store: Store, sara: Person, tool: str, language: str, said: str
+) -> None:
+    """Milk was bought before and is on the same list again. All that fits stands on that list."""
+    add(store, sara, "Milch", name="Einkauf")
+    ask(store, sara, "finish_entry", "Milch ist erledigt", what="Milch")
+    add(store, sara, "Milch", name="Einkauf")
+    more = {"text": "Käse"} if tool == "change_entry" else {}
+    call = {"language": language, "what": "Milch", "list": "Einkaufsliste", **more}
+    before = entries_of(store, sara)
+    result = ask(store, sara, tool, said, **call)
+    if tool == "finish_entry":
+        assert result.ok and texts(store, sara, done=False) == []
+        return
+    # Changing and removing still ask which of the two is meant, not for the list.
+    assert result.say.startswith("Da passen mehrere" if language == "de" else "Several fit"), result.say
+    assert entries_of(store, sara) == before
+
+
+@pytest.mark.parametrize("tool", CHANGES)
+@pytest.mark.parametrize(
+    ("language", "said", "asks"),
+    [("de", "Die Milch bitte", "Welche Liste meinst du?"), ("en", "The Milch, please", "Which list do")],
+)
+def test_a_list_only_the_model_names_does_not_choose_between_two(
+    store: Store, sara: Person, tool: str, language: str, said: str, asks: str
+) -> None:
+    add(store, sara, "Milch", name="Party")
+    ask(store, sara, "finish_entry", "Milch ist erledigt", what="Milch")
+    add(store, sara, "Milch", name="Einkauf")
+    before = entries_of(store, sara)
+    more = {"text": "Käse"} if tool == "change_entry" else {}
+    result = ask(store, sara, tool, said, language=language, what="Milch", list="Einkauf", **more)
+    assert not result.ok and result.say.startswith(asks), result.say
+    assert entries_of(store, sara) == before
+
+
+@pytest.mark.parametrize("tool", CHANGES)
+@pytest.mark.parametrize(
+    ("language", "said", "named"),
+    [
+        ("de", "Die Milch von der Party", True),
+        ("de", "Die Milch vom Grillfest", True),
+        ("de", "Die Milch aus der Planung", True),
+        ("en", "The Milch from the party", True),
+        ("en", "The Milch on my barbecue", True),
+        ("de", "Die Milch von der Liste", False),
+        ("de", "Die Milch von der Einkaufsliste", False),
+        ("en", "The Milch on the list", False),
+        ("de", "Die Milch bitte", False),
+    ],
+)
+def test_the_answer_names_the_only_list_if_the_sentence_may_mean_another(
+    store: Store, sara: Person, tool: str, language: str, said: str, named: bool
+) -> None:
+    add(store, sara, "Milch", name="Einkauf")
+    more = {"text": "Käse"} if tool == "change_entry" else {}
+    result = ask(store, sara, tool, said, language=language, what="Milch", **more)
+    assert result.ok and ("«Einkauf»" in result.say) == named, result.say
+
+
 def test_words_of_an_entry_name_no_list(store: Store, sara: Person) -> None:
     add(store, sara, "Milch für Oma", "Party Deko", "Post", name="Einkauf")
     add(store, sara, "Blumen", name="Oma")

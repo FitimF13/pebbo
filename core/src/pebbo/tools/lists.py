@@ -75,6 +75,10 @@ _NOT_A_NAME = re.compile(
     re.IGNORECASE,
 )
 _CALLED = ("called", "named", "namens")
+# "Von der Party" may mean a list the person does not have. Only the word for a list would say so.
+_SAYS_WHERE = re.compile(
+    r"\b(?:(?:von|aus|auf|off|from|on)\s+(?:der|dem|den|the|my|meine[rmn]?)|vom)\s+(?!list)\w", re.IGNORECASE
+)
 # "Die erledigte Milch" tells two entries apart. "Die Milch ist erledigt, weg damit" does not.
 _SAYS_OPEN = re.compile(
     r"\b(?:offene|unerledigte|nicht (?:erledigte|abgehakte))[nrsm]?\b"
@@ -200,10 +204,14 @@ def _where(context: ToolContext, kind: EntryKind, name: str) -> str:
 
 
 def _placed(context: ToolContext, entry: ListEntry, text: str, *, always: bool = False) -> str:
-    """The text with where it stands, if the person has more than one list. Without brackets: they are
-    not spoken."""
+    """The text with where it stands, if the person has more than one list or may have meant another
+    one. Without brackets: they are not spoken."""
     places = {(e.kind if not e.list_name else "", e.list_name) for e in _bound(context)}
-    if len(places) < 2 and not always:
+    said = _without(context.utterance, [entry.text])
+    elsewhere = _SAYS_WHERE.search(said) and not _named_lists(
+        said, {_key(name) for _, name in places if name}
+    )
+    if len(places) < 2 and not elsewhere and not always:
         return text
     comma = "," if entry.due_on is not None and text == _spoken(context, entry) else ""
     return f"{text}{comma} {_where(context, entry.kind, entry.list_name)}"
@@ -416,8 +424,8 @@ def _on_the_list(
     named = _named_lists(said, {*lists, asked} - {""})
     if asked and not named:
         # Without a sentence there is only the call. Else the model alone chose this list, which is fine
-        # only if it changes nothing: the one entry that fits stands there anyway.
-        if context.utterance and not (len(matching) == 1 and _stands_on(matching[0], asked)):
+        # only if it changes nothing: all that fits stands there anyway.
+        if context.utterance and not (matching and all(_stands_on(e, asked) for e in matching)):
             return _no(context, "list meant", "ambiguous")
         named = {asked: name}
     if not named:
