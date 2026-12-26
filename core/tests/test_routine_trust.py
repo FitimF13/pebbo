@@ -524,6 +524,60 @@ def test_a_clock_that_was_wrong_for_a_moment_does_not_forget_a_run(
     core.store.close()
 
 
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_clock_set_back_over_several_days_repeats_none_of_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restart: bool
+) -> None:
+    core = Corrected(tmp_path / "home.sqlite3", monkeypatch, cooldown_minutes=0)
+    assert [core.around(day(number, 7)) for number in (4, 5, 6)] == [["done"]] * 3
+    for _ in range(2):
+        core.tick(day(3, 6))
+        if restart:
+            core.restart()
+            core.tick(day(3, 6, 1))
+    assert [core.around(day(number, 7)) for number in range(3, 8)] == [["done"], [], [], [], ["done"]]
+    core.store.close()
+
+
+def test_a_used_time_is_kept_much_longer_than_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    core = Corrected(tmp_path / "home.sqlite3", monkeypatch)
+    [routine] = core.scheduler.book.routines()
+    starts = [f"{day(1, 7) + timedelta(days=number):%Y-%m-%d %H:%M}" for number in range(400)]
+    assert all(core.scheduler.book.reserve(routine, start) for start in starts)
+    core.restart()
+    book = core.scheduler.book
+    [routine] = book.routines()
+    assert not any(book.reserve(routine, start) for start in starts)
+    # There is an end to it. What was used longest ago goes first.
+    monkeypatch.setattr("pebbo.routines.storage.KEEP_STARTS", 400)
+    assert book.reserve(routine, "2030-01-01 07:00")
+    assert not any(book.reserve(routine, start) for start in starts[1:])
+    assert book.reserve(routine, starts[0])
+    core.store.close()
+
+
+def test_an_update_keeps_the_start_and_the_run_that_were_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    core = Corrected(tmp_path / "home.sqlite3", monkeypatch, cooldown_minutes=0)
+    assert core.around(day(4, 7)) == ["done"]
+    core.store.close()
+    # As an earlier version left it.
+    db = sqlite3.connect(core.file)
+    db.execute("DROP TABLE IF EXISTS routine_starts")
+    if "counted_at" in {row[1] for row in db.execute("PRAGMA table_info(routine_runs)")}:
+        db.execute("ALTER TABLE routine_runs DROP COLUMN counted_at")
+    db.commit()
+    db.close()
+    core.store = Store(core.file)
+    core.start()
+    core.tick(day(3, 8))
+    assert core.around(day(4, 7)) == [] and core.around(day(5, 7)) == ["done"]
+    core.store.close()
+
+
 def test_a_full_log_does_not_reopen_the_daily_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     trigger = {"type": "arrive", "who": "anyone"}
     core = Corrected(tmp_path / "home.sqlite3", monkeypatch, trigger=trigger, daily_limit=1)

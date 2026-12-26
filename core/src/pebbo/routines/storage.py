@@ -14,6 +14,10 @@ and another time than the one it reserves. The value stays with the routine thro
 restarts, and does not depend on the run log, which keeps only the newest runs. Where nobody knows
 which planned times started a routine, the value says up to when: see ``forget_starts_in``.
 
+The clock of the computer can be wrong for a while, in both directions. So nothing here is moved to
+another time. ``routine_starts`` keeps every planned time that was used, and a run keeps the time the
+clock showed. The rules only ask what of it counts now: see ``RoutineBook.acted``.
+
 A trigger or condition names a person by number, and the number of a removed person is given out
 again. ``routine_people`` therefore holds who a routine names. An entry goes with the person, in the
 same step, and nobody else ever gets it: see ``RoutineBook.lost_people``.
@@ -44,12 +48,19 @@ EXECUTED: tuple[RunResult, ...] = ("done", "partial", "failed")
 KEEP_RUNS = 200
 # Longer than the longest gap between two runs and than any day. A run that acted stays that long.
 COUNTS_SECONDS = 8 * 24 * 3600.0
+# More than ten years of a daily routine.
+KEEP_STARTS = 4000
 # The outcome of words that are still being said. It is only known to the running core: the database holds
 # INTERRUPTED meanwhile, which is true if the core stops before they were said.
 SAYING, INTERRUPTED = "saying", "interrupted"
 
 # A run that really did something, with the values of EXECUTED.
 _ACTED = f"dry_run = 0 AND result IN ({', '.join('?' for _ in EXECUTED)})"
+# A routine with everything ``Routine`` holds.
+_ALL = (
+    "*, (SELECT group_concat(start, char(10)) FROM routine_starts "
+    "WHERE routine_id = routines.id) AS used_starts"
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS routines (
@@ -79,8 +90,6 @@ CREATE TABLE IF NOT EXISTS routines (
     changed_at REAL NOT NULL DEFAULT 0,
     -- The planned time the clock last started it for. '' if none yet. See RoutineBook.reserve.
     -- Perhaps after a note that says up to when its starts are unknown. See forget_starts_in.
-    -- Below it are later times that a clock which was ahead already used. No comma here: SQLite
-    -- cuts at the nearest one when it drops the last column.
     reserved_start TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS routine_runs (
@@ -114,11 +123,6 @@ def _without_note(reserved: str) -> str:
     return reserved.removeprefix(UNKNOWN_UNTIL).partition(" ")[2]
 
 
-def _starts(reserved: str) -> list[str]:
-    """The planned times in a reservation, the last start first."""
-    return _without_note(reserved).splitlines()
-
-
 @dataclass(frozen=True)
 class Routine:
     id: int
@@ -150,17 +154,13 @@ class Routine:
     # The planned time the clock last started it for, as stored: perhaps after a note, see
     # ``forget_starts_in``. Read ``last_start`` and ``starts_unknown_until``.
     reserved_start: str
+    # The planned times that started it. None of them does so again.
+    used_starts: frozenset[str]
 
     @property
     def last_start(self) -> str:
         """The planned time the clock last started it for."""
-        return next(iter(_starts(self.reserved_start)), "")
-
-    @property
-    def used_starts(self) -> frozenset[str]:
-        """The planned times that do not start it again: the last one, and later ones from before the
-        clock of the computer was set back."""
-        return frozenset(_starts(self.reserved_start))
+        return _without_note(self.reserved_start)
 
     @property
     def starts_unknown_until(self) -> float | None:
@@ -297,7 +297,10 @@ class RoutineBook:
                 [(cursor.lastrowid, who) for who in people_referenced(trigger, conditions)],
             )
             # Read back under the same lock. A removed person's routine number can be reused too.
-            row = self._db.execute("SELECT * FROM routines WHERE id = ?", (cursor.lastrowid,)).fetchone()
+            row = self._db.execute(
+                f"SELECT {_ALL} FROM routines WHERE id = ?",  # noqa: S608
+                (cursor.lastrowid,),
+            ).fetchone()
         routine = _routine(row) if row else None
         if routine is None:
             raise RuntimeError("The new routine could not be read back.")
@@ -305,11 +308,11 @@ class RoutineBook:
 
     def routine(self, routine_id: int) -> Routine | None:
         with self._lock:
-            row = self._db.execute("SELECT * FROM routines WHERE id = ?", (routine_id,)).fetchone()
+            row = self._db.execute(f"SELECT {_ALL} FROM routines WHERE id = ?", (routine_id,)).fetchone()  # noqa: S608
         return _routine(row) if row else None
 
     def routines(self, person_id: int | None = None, status: RoutineStatus | None = None) -> list[Routine]:
-        query = "SELECT * FROM routines WHERE 1 = 1"
+        query = f"SELECT {_ALL} FROM routines WHERE 1 = 1"  # noqa: S608
         values: list[object] = []
         if person_id is not None:
             query += " AND person_id = ?"
@@ -513,27 +516,22 @@ class RoutineBook:
         ``False`` if that start was taken before, also by a check that is still running, or if the
         routine is no longer the active version that was checked. Reserving is no change: the
         version stays, and so does everything that was decided about the routine.
-
-        Times later than this one were used by a clock that was ahead. They stay taken until a later
-        time starts the routine. The day comes first in ``start``, so the text says which is later.
         """
         with self._lock, self._db:
-            row = self._db.execute(
-                "SELECT reserved_start FROM routines WHERE id = ? AND version = ? AND status = 'active'",
-                (routine.id, routine.version),
-            ).fetchone()
-            taken = _starts(row["reserved_start"]) if row is not None else []
-            if row is None or start in taken:
+            taken = self._db.execute(
+                "INSERT OR IGNORE INTO routine_starts (routine_id, start) "
+                "SELECT id, ? FROM routines WHERE id = ? AND version = ? AND status = 'active'",
+                (start, routine.id, routine.version),
+            ).rowcount
+            if taken <= 0:
                 return False
-            later = sorted(other for other in taken if other > start)
-            return (
-                self._db.execute(
-                    "UPDATE routines SET reserved_start = ? "
-                    "WHERE id = ? AND version = ? AND status = 'active' AND reserved_start = ?",
-                    ("\n".join([start, *later]), routine.id, routine.version, row["reserved_start"]),
-                ).rowcount
-                > 0
+            self._db.execute("UPDATE routines SET reserved_start = ? WHERE id = ?", (start, routine.id))
+            self._db.execute(
+                "DELETE FROM routine_starts WHERE routine_id = ? AND id NOT IN "
+                "(SELECT id FROM routine_starts WHERE routine_id = ? ORDER BY id DESC LIMIT ?)",
+                (routine.id, routine.id, KEEP_STARTS),
             )
+            return True
 
     def acted(self, routine_id: int, now: float) -> list[float]:
         """When the routine really acted, as its gap and its daily limit count it at ``now``.
@@ -552,8 +550,8 @@ class RoutineBook:
 
 
 def add_missing_columns(db: sqlite3.Connection) -> None:
-    """Bring the tables of a database from before versions, reserved starts, named limits or bound people
-    up to date.
+    """Bring the tables of a database from before versions, reserved starts, named limits, bound people or
+    used starts up to date.
 
     The column for reserved starts and the note that says they are unknown are committed together.
     Python opens no transaction for ``ALTER TABLE`` by itself, so a core stopped in between, or a
@@ -577,8 +575,11 @@ def add_missing_columns(db: sqlite3.Connection) -> None:
                     forget_starts_in(db, time.time())
         if "counted_at" not in [row["name"] for row in db.execute("PRAGMA table_info(routine_runs)")]:
             db.execute("ALTER TABLE routine_runs ADD COLUMN counted_at REAL")
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'routine_people'").fetchone():
+        tables = [row["name"] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        if "routine_people" not in tables:
             _bind_people_in(db)
+        if "routine_starts" not in tables:
+            _keep_starts_in(db)
     except BaseException:
         if own:
             db.rollback()
@@ -607,6 +608,22 @@ def _bind_people_in(db: sqlite3.Connection) -> None:
         )
 
 
+def _keep_starts_in(db: sqlite3.Connection) -> None:
+    """Add the table of used planned times. Until then only the last one was stored."""
+    db.execute(
+        "CREATE TABLE routine_starts ("
+        "id INTEGER PRIMARY KEY, "
+        "routine_id INTEGER NOT NULL REFERENCES routines(id) ON DELETE CASCADE, "
+        "start TEXT NOT NULL, "
+        "UNIQUE (routine_id, start))"
+    )
+    rows = db.execute("SELECT id, reserved_start FROM routines").fetchall()
+    db.executemany(
+        "INSERT INTO routine_starts (routine_id, start) VALUES (?, ?)",
+        [(row[0], start) for row in rows if (start := _without_note(row[1]))],
+    )
+
+
 def forget_starts_in(db: sqlite3.Connection, now: float) -> None:
     """Note for every routine that nobody knows which planned times started it up to now.
 
@@ -614,7 +631,7 @@ def forget_starts_in(db: sqlite3.Connection, now: float) -> None:
     the first copy could not tell what the instance before it had started, and reserved nothing
     for it. An empty value would say that nothing started. The scheduler then leaves out the second
     of two equal times whose first lay before this moment. A start that is known stays behind the
-    note and stays taken. The next reservation replaces both.
+    note and stays taken. The next reservation replaces the note.
     """
     rows = db.execute("SELECT id, reserved_start FROM routines").fetchall()
     db.executemany(
@@ -646,7 +663,7 @@ def _change(db: sqlite3.Connection, shown: Routine, assignments: str, *values: o
     """Change exactly the version ``shown`` and return the routine as it is then."""
     rows = db.execute(
         f"UPDATE routines SET {assignments}, version = ?, changed_at = ? "  # noqa: S608
-        "WHERE id = ? AND version = ? RETURNING *",
+        f"WHERE id = ? AND version = ? RETURNING {_ALL}",
         (*values, _random(), time.time(), shown.id, shown.version),
     ).fetchall()
     return _routine(rows[0]) if rows else None
@@ -692,6 +709,7 @@ def _routine(row: sqlite3.Row) -> Routine:
         uid=row["uid"],
         changed_at=float(row["changed_at"]),
         reserved_start=row["reserved_start"],
+        used_starts=frozenset((row["used_starts"] or "").splitlines()),
     )
 
 
