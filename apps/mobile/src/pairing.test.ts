@@ -1,10 +1,12 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { pairingLink, parsePairingLink } from '@pebbo/contracts';
 import type { Fetch } from './api/client';
-import { appendMessages, markFailed, myMessage, pebboMessage, VISIBLE_MESSAGES, withoutMessage } from './chat';
+import { appendMessages, markFailed, myMessage, pebboMessage, sentAgain, VISIBLE_MESSAGES, withoutMessage } from './chat';
 import { AppError, errorCode } from './errors';
 import { forgetCredentials, isAttemptWith, loadCredentials, pairPhone, rememberName, unpairPhone } from './pairing';
 import type { ValueStore } from './storage';
+
+vi.mock('expo', () => ({ uuid: { v4: () => crypto.randomUUID() } }));
 
 function memoryStore(initial: string | null = null): ValueStore & { value: string | null } {
   const store = {
@@ -139,6 +141,12 @@ describe('chat messages', () => {
       emotion: 'happy',
     });
     expect(pebboMessage({ ...reply, emotion: 'ignore' }).emotion).toBe('neutral');
+  });
+
+  test('a message sent again is the same one', () => {
+    const first = myMessage('Licht an');
+    expect(markFailed([first], first.id, 'timeout').map(sentAgain)).toEqual([first]);
+    expect(myMessage('Licht an').id).not.toBe(first.id);
   });
 
   test('marks failed messages and keeps only the latest on screen', () => {

@@ -9,6 +9,7 @@ from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from loguru import logger
 from starlette.types import ASGIApp
 
 from pebbo import __version__
@@ -69,8 +70,14 @@ def create_app(
         # call is held for approval whoever asks for it.
         approvals = registry.guard = Approvals(store, registry, integrations)
 
+    stopped = False
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        nonlocal stopped
+        stopped = False
+        if registry is not None:
+            registry.stopping = False
         if delivery is not None:
             # Due reminders reach the phone outbox also when no voice pipeline is loaded.
             delivery.router.start()
@@ -92,16 +99,27 @@ def create_app(
             yield
         finally:
             try:
-                await shutdown()
+                await stop_planned()
+                # Here and not above: a relay that no longer answers takes seconds, and until then
+                # neither planned work nor an open page may wait for it.
+                if relay is not None:
+                    await relay.stop()
             finally:
                 if approvals is not None:
                     approvals.stop()
 
-    async def shutdown() -> None:
-        if relay is not None:
-            await relay.stop()
+    async def stop_planned() -> None:
+        """Nothing begins by itself any more. The server calls this before it waits for open pages
+        (pebbo.serving), and only the first call does something."""
+        nonlocal stopped
+        if stopped:
+            return
+        stopped = True
+        if registry is not None:
+            registry.stopping = True
+        logger.info("Pebbo stops. Nothing begins any more.")
         if integrations is not None:
-            await integrations.stop()
+            integrations.stop()
         if routines is not None and calendars is not None:
             await routines.stop()
             await calendars.stop()
@@ -112,6 +130,9 @@ def create_app(
         if delivery is not None:
             await delivery.router.stop()
 
+    async def no_conversations() -> None:
+        pass
+
     app = FastAPI(
         title="Pebbo core",
         version=__version__,
@@ -120,6 +141,8 @@ def create_app(
         openapi_url=None,
         lifespan=lifespan,
     )
+    app.state.stop_planned = stop_planned
+    app.state.end_conversations = no_conversations  # Replaced where there is a voice.
 
     from pebbo.access import LocalAccess
     from pebbo.restored import SamePage
@@ -256,10 +279,13 @@ def _add_voice_routes(app: FastAPI, voice: "VoiceServices") -> None:
     )
 
     from pebbo.voice.pipeline import run_conversation, webrtc_transport
+    from pebbo.voice.webrtc import keep_connections_sound
 
+    keep_connections_sound()
     # No ICE servers: the browser and the core talk directly on the local network, and
     # aiortc would otherwise fall back to a public STUN server.
     handler = SmallWebRTCRequestHandler(ice_servers=[])
+    app.state.end_conversations = handler.close
 
     @app.post("/api/offer")
     async def offer(request: SmallWebRTCRequest, background_tasks: BackgroundTasks) -> dict[str, Any] | None:

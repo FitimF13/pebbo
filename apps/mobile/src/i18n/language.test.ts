@@ -73,6 +73,7 @@ test('both languages have a text for everything, and none was left untranslated'
       "Name",
       "Status",
       "Version",
+      "Relay",
     ]
   `);
 });

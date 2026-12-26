@@ -34,7 +34,7 @@ describe('my own voice', () => {
     expect(pebbo.voice.decided).toEqual(['agree']);
     expect(screen.getByText(/^Zugestimmt: .*, am Handy$/)).toBeDefined();
     // Agreeing alone teaches Pebbo no voice.
-    expect(screen.getByText(/^Pebbo kennt deine Stimme noch nicht\. Sag «Hey Pebbo, ich bin Sara»/)).toBeDefined();
+    expect(screen.getByText(/^Pebbo kennt deine Stimme noch nicht\. Sag «Hey Pebbo, ich bin Sara und du darfst dir meine Stimme merken»/)).toBeDefined();
     expect(offered()).toEqual([texts.pause, texts.withdraw]);
     expect(announced).toContain(texts.saved.agree);
   });

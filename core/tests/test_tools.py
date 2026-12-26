@@ -12,7 +12,7 @@ from pebbo import clock
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import memory_text
-from pebbo.tools.registry import GUEST_UNCONFIRMED, GUEST_UNKNOWN, OWNER_ONLY, Tool, ToolContext, ToolResult
+from pebbo.tools.registry import GUEST_UNKNOWN, OWNER_ONLY, Tool, ToolContext, ToolResult
 from pebbo.tools.reminders import reminder_task
 from pebbo.voice.honesty import HonestSpeech, claims_action
 from pebbo.voice.session import ConversationState, SpokenTurn, Voice
@@ -55,7 +55,7 @@ def test_guests_cannot_store_anything_and_hear_why(store: Store) -> None:
     runner.state.last_utterance = "Ich bin Sara und du darfst dir meine Stimme merken"
     assert runner.call("introduce", name="Sara").outcome == "claimed"
     runner.state.last_utterance = ""
-    assert runner.call("set_reminder", text="Training", due=in_days(1)).say == GUEST_UNCONFIRMED
+    assert runner.call("set_reminder", text="Training", due=in_days(1)).say == GUEST_UNKNOWN
     assert store.all_memories() == [] and store.reminders() == []
 
 
@@ -165,7 +165,7 @@ def test_introductions_from_known_voices_or_of_pebbo_are_ignored(store: Store) -
 
     assert runner.call("introduce", name="Pebbo").outcome == "ignored"
     stranger = runner.call("introduce", name="tom")
-    assert stranger.outcome == "claimed" and "noch nicht" in stranger.say
+    assert stranger.outcome == "claimed" and "Kontrollzentrum" in stranger.say
     runner.owner()
     assert runner.call("introduce", name="Sara").outcome == "ignored"
 
@@ -192,8 +192,12 @@ def test_only_a_self_introduction_claims_the_voice(store: Store) -> None:
     ]
     for introduction in introductions:
         runner.state.last_utterance = introduction
-        runner.state.claims.clear()
-        assert runner.call("introduce", name="Sara").outcome == "claimed", introduction
+        # Her consent stands, but this voice has not said that Pebbo may remember it.
+        asked = runner.call("introduce", name="Sara")
+        assert asked.outcome == "waiting" and "dass du Sara bist" in asked.say, introduction
+    assert store.voice_claims() == []
+    runner.state.last_utterance = "Ich heisse Sara und du darfst dir meine Stimme merken"
+    assert runner.call("introduce", name="Sara").outcome == "claimed"
 
 
 def test_misheard_names_find_the_household_member(store: Store) -> None:

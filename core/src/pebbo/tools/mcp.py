@@ -1119,13 +1119,11 @@ class McpTools:
         self._running = True
         self._background(self.refresh())
 
-    async def stop(self) -> None:
-        """End every attempt, also one that is under way, and begin no other."""
+    def stop(self) -> None:
+        """End every attempt, also one that is under way, and begin no other. Waits for none of them."""
         self._running = False
-        tasks = list(self._tasks)
-        for task in tasks:
+        for task in self._tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
         self._retries.clear()
 
     def _background(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:

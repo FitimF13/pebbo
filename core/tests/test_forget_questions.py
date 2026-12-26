@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from fake_ollama import Call, words
+from number_reuse import give_numbers_again
 from test_routine_chat import TEACH, Home, Phone, home, light, mia, sara, store
 from test_routine_voice import Scene, VoiceRoom, play
 from test_turn_speakers import GUEST
@@ -198,7 +199,8 @@ def _edited(store: Store, person: Person) -> None:
 def _another_one(store: Store, person: Person) -> None:
     entry = next(m for m in store.facts(person.id) if m.text == BOTH)
     assert store.forget_memory(entry, epoch=person.voice_epoch)
-    store.add_memory(person.id, "fact", BOTH)
+    give_numbers_again(store, "memories", entry.id)
+    assert store.add_memory(person.id, "fact", BOTH).id == entry.id
 
 
 @pytest.mark.parametrize("change", [_edited, _another_one])
@@ -214,7 +216,9 @@ def test_an_entry_that_changed_since_the_question_stays(
 
 def test_a_new_pairing_answers_nothing(home: Home, sara: Person, phone: Phone) -> None:
     home.store.remove_phone(phone.id)
-    assert "vergessen:" not in home.phone(sara).says("Ja", forget())
+    give_numbers_again(home.store)
+    new = home.phone(sara)
+    assert new.id == phone.id and "vergessen:" not in new.says("Ja", forget())
     assert known(home.store, sara) == {TEA, BOTH}
 
 

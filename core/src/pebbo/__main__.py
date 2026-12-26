@@ -33,9 +33,9 @@ def _serve() -> int:
 
     netguard.install()
 
-    import uvicorn
     from loguru import logger
 
+    from pebbo import serving
     from pebbo.access import SERVER_OPTIONS
     from pebbo.app import create_app
     from pebbo.config import ServerConfig, VoiceConfig
@@ -110,7 +110,7 @@ def _serve() -> int:
     except Exception as error:  # Pebbo still works, only its first answers are slow.
         logger.warning("Could not warm up: {}", type(error).__name__)
     logger.info("Pebbo is ready on http://{}:{}", server_config.host, server_config.port)
-    uvicorn.run(
+    serving.run(
         create_app(services, server_config.web_dist),
         host=server_config.host,
         port=server_config.port,

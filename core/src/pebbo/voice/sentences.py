@@ -35,8 +35,8 @@ class Sentence:
     unsure: bool = False
     # The sentences of the conversation it belongs to, oldest first.
     log: list[Sentence] = field(default_factory=list, repr=False)
-    # The facts it stored, or named although Pebbo knew them. As they were then: the database gives the
-    # number of a deleted memory away again.
+    # The facts it stored, or named although Pebbo knew them. As they were then: an earlier version gave
+    # the number of a deleted memory away again.
     memories: list[Memory] = field(default_factory=list)
     began: int = field(default_factory=lambda: next(_ticks))
     # When it was clear what is stored because of it, ``None`` until then.

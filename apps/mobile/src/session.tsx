@@ -3,12 +3,15 @@ import type { PersonInfo, Role } from '@pebbo/contracts';
 import type { DataClient } from './api/client';
 import type { ErrorCode } from './errors';
 import { useLatestStrings } from './i18n';
+import type { Away } from './relay/away';
 
 /** The pairing of this phone, for the settings. */
 export interface Pairing {
   address: string;
   role: Role;
   phoneName: string;
+  /** The way over the relay, and whether the person agreed to it. */
+  away: Away;
   /** Ask the core for its version, which also shows that it can be reached. */
   version(): Promise<string>;
   /**
@@ -29,7 +32,8 @@ interface SharedSession {
   active(): boolean;
   /**
    * Which error it was, for `strings.errors`. If the core refuses this phone, the app keeps
-   * the access and asks the person what to do. An answer that arrives after the session has ended changes nothing any more.
+   * the access and asks the person what to do. If it ended the pairing itself, away from home, the
+   * app deletes the access and says so. An answer that arrives after the session has ended changes nothing any more.
    */
   handle(error: unknown): ErrorCode;
   /** Have the screen reader say something from this session. Silent once it has ended. */
@@ -51,8 +55,8 @@ export function useReport(): (error: unknown) => ErrorCode {
   return useCallback(
     (error) => {
       const code = handle(error);
-      // The screen about the refusal says it.
-      if (code !== 'unpaired') announce(strings.current.errors[code]);
+      // The screen about the refusal or the end says it.
+      if (code !== 'unpaired' && code !== 'ended') announce(strings.current.errors[code]);
       return code;
     },
     [handle, announce, strings],

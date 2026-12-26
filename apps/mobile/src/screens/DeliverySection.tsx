@@ -6,7 +6,7 @@ import type { DeliverySettings, DeliveryView, QuietMode } from '@pebbo/contracts
 import { Choice } from '../components/Choice';
 import { NativeButton } from '../components/NativeButton';
 import { AppText, Card, Field, Loading, Muted, Notice, SectionTitle } from '../components/ui';
-import type { ErrorCode } from '../errors';
+import { isLost, type ErrorCode } from '../errors';
 import { useLatestStrings, useLocalisation } from '../i18n';
 import { onReturn, useNewestAnswer } from '../polling';
 import { useReport, useSession } from '../session';
@@ -45,7 +45,7 @@ export function DeliverySection() {
       setError(undefined);
     } catch (cause) {
       const code = say ? report(cause) : handle(cause);
-      if (counts()) setError(!say && (code === 'offline' || code === 'timeout') ? 'lost' : code);
+      if (counts()) setError(!say && isLost(code) ? 'lost' : code);
     }
   }, [client, question, handle, report]);
 

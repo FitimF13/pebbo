@@ -104,7 +104,16 @@ export function PairingScreen({ target, notice, fetch, place: free, nameAt, onPa
       }
       const credentials = await (checking
         ? confirmPairing(unconfirmed, { fetch, store })
-        : pairPhone({ address, code, name: name.trim() || texts.defaultName }, { fetch, store }));
+        : pairPhone(
+            {
+              address,
+              code,
+              name: name.trim() || texts.defaultName,
+              // Whoever changed the address may reach another Pebbo than the one in the QR code.
+              identity: target && isAttemptWith(target, { address, code }) ? target.identity : undefined,
+            },
+            { fetch, store },
+          ));
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       announce(latest.current.pairing.done(credentials.person.name));
       onPaired({ ...place, credentials });

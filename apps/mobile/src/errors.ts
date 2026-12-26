@@ -18,9 +18,21 @@ export type ErrorCode =
   | 'outdated'
   /** Someone changed or deleted the entry since this phone read it. Nothing was done. */
   | 'changed'
+  /** Nobody knows whether Pebbo did what a message asked for, and sending it again could do it twice. */
+  | 'unclear'
   /** The core does not let this person do that. */
   | 'notAllowed'
   | 'failed'
+  /** Neither at home nor over the relay. */
+  | 'relayDown'
+  /** The core, or what the relay says about it, speaks another version of the relay's protocol. */
+  | 'relayVersion'
+  /** Whoever answered over the relay is not the Pebbo this phone was paired with. It was told nothing. */
+  | 'relayUntrusted'
+  /** The core does not take this over the relay. Nothing was sent. */
+  | 'onlyAtHome'
+  /** The Pebbo itself said over the relay that this phone is not paired any more. */
+  | 'ended'
   /** The core did not take the code. It does not say why, so that nobody can find out about codes. */
   | 'code'
   /** No answer to the code. Without it the phone has no access, whatever became of the code. */
@@ -34,7 +46,20 @@ export type ErrorCode =
   | 'addressInvalid'
   | 'addressScheme'
   | 'addressPublic'
-  | 'storage';
+  | 'storage'
+  /** The use of the relay is off, but the phone could not store that. */
+  | 'relayStored';
+
+/** Pebbo gave no answer at all. A screen that shows the state of the connection says it once. */
+export const isLost = (code: ErrorCode) => LOST.includes(code);
+const LOST: ErrorCode[] = ['offline', 'timeout', 'relayDown', 'relayVersion', 'relayUntrusted'];
+
+/**
+ * The request never left the phone, so it certainly had no effect. `unavailable` is not among them: a
+ * core from before decision 200 also says it if only the answer failed after a light was switched.
+ */
+export const neverSent = (code: ErrorCode) => NEVER_SENT.includes(code);
+const NEVER_SENT: ErrorCode[] = ['onlyAtHome', 'relayDown', 'relayVersion', 'relayUntrusted'];
 
 export class AppError extends Error {
   constructor(readonly code: ErrorCode) {

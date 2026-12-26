@@ -43,6 +43,23 @@ export function useFocusOfGone(move: () => void) {
   };
 }
 
+/**
+ * Safari gives a button, a checkbox or a choice no focus when it is clicked, while other browsers do. What
+ * follows a click relies on it: Escape closes the menu from there, and a dialog gives the focus back there.
+ * A button that is "clicked" by Enter in a field of its form has no `detail`, and the focus stays in the field.
+ */
+export function focusClickedControls(): void {
+  const onClick = (event: MouseEvent) => {
+    if (event.detail === 0 || !(event.target instanceof Element)) return;
+    const clicked = event.target.closest('button, input, label');
+    const control = clicked instanceof HTMLLabelElement ? clicked.control : clicked;
+    if (!(control instanceof HTMLElement) || !control.matches('button, [type=checkbox], [type=radio]')) return;
+    if (control !== document.activeElement) control.focus({ preventScroll: true });
+  };
+  // On the way down, so the focus is there before anything handles the click.
+  window.addEventListener('click', onClick, true);
+}
+
 /** Puts the focus on an entry or an area, which are not controls and only take it this way. */
 function focusPlace(place: HTMLElement, nameOf: (item: string) => string): void {
   if (!place.hasAttribute('tabindex')) place.tabIndex = -1;

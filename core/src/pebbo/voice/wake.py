@@ -161,24 +161,25 @@ def _name_length(tokens: list[str], index: int) -> int:
     return 0
 
 
-FAREWELLS = (
+# Hardly ever the name of anything. Without a word that quotes them they are the person's own.
+_PLAIN_FAREWELLS = (
     "tschüss",
+    "tschüssi",
     "tschüs",
     "tschau",
     "ciao",
     "bye",
     "ade",
     "adieu",
-    "gute nacht",
-    "bis später",
-    "bis bald",
-    "bis morgen",
-    "schlaf gut",
     "auf wiedersehen",
     "machs gut",
     "mach s gut",
     "servus",
 )
+_NIGHT_FAREWELLS = ("gute nacht", "schlaf gut")
+# Also a time: "Verschiebe den Termin bis morgen".
+_UNTIL_FAREWELLS = ("bis später", "bis bald", "bis morgen")
+FAREWELLS = (*_PLAIN_FAREWELLS, *_NIGHT_FAREWELLS, *_UNTIL_FAREWELLS)
 # Goodbyes that only show that a sentence is no call. They do not end a conversation.
 _WHEN = (
     r"(?: (?:zum|am|im|in|nächste[nsr]?|next))*"
@@ -208,63 +209,71 @@ _THANKS = re.compile(
     r")\b"
 )
 _FAREWELL = re.compile(rf"\b(?:{'|'.join((*_MORE_FAREWELLS, *map(re.escape, FAREWELLS)))})\b")
-_LEAVES = re.compile(rf"\b(?:{'|'.join(map(re.escape, FAREWELLS))})\b")
-# Counts only if nothing else is said between the commas. These words are often the name of a routine
-# or a part of one, and then a question follows that needs an answer: "Good night should turn off
-# everything", "Every evening at ten, say good night".
+# One goodbye, also said twice: "Bye bye".
+_LEAVES = re.compile(rf"\b({'|'.join(map(re.escape, (*_PLAIN_FAREWELLS, *_NIGHT_FAREWELLS)))})(?: \1)*\b")
+# These two count only if nothing else is said between the commas. The English words are often the name of
+# a routine or a part of one, and then a question follows that needs an answer: "Good night should turn
+# off everything", "Every evening at ten, say good night".
 _ENGLISH_LEAVES = re.compile(r"\bgood ?(?:bye|night)\b")
-# Quotation marks, colons and hyphens end no clause: what they set apart belongs to the words before it
-# ("Sag Anna: «Gute Nacht»", "Gute-Nacht-Routine").
-_CLAUSE_END = re.compile(r"[.,;!?…\n]+|\s[-–—]+\s")
-# What a comma parts from the goodbye that belongs to it: "Sag Anna, gute Nacht", "Neue Routine, gute Nacht".
+_UNTIL_LEAVES = re.compile(rf"\b(?:{'|'.join(_UNTIL_FAREWELLS)})\b")
+# A quotation mark or a colon right before a goodbye makes it a quote or a name: "Durchsage: Gute Nacht".
+_QUOTED = re.compile(
+    r"(?::\s*|[\"«»„“”‚‘]\s?)(?:"
+    + "|".join(re.escape(words).replace(r"\ ", r"[\s'’-]+") for words in FAREWELLS)
+    + r"|good ?(?:bye|night))\b"
+)
+_SENTENCE_END = re.compile(r"[.!?…\n]+")
+# Other quotation marks and hyphens end no clause ("Gute-Nacht-Routine").
+_CLAUSE_END = re.compile(r"[,;]+|\s[-–—]+\s")
+_NAMING = r"(?:nenne?|call|(?:re)?name)(?: (?:sie|es|it)| (?:die|the) (?:routine|szene|scene))?"
+# What a comma parts from the goodbye that belongs to it: "Sag Anna, gute Nacht", "When I say, bye, ...".
 _GOES_ON = re.compile(
     r"(?:(?:bitte|please|und|and|dann|then) )*(?:sage?|wünsche?|say|tell|wish)"
     r"(?: (?:to|the|my|de[mnr]|meine[mnr]?|unsere[mnr]?))* \w+"
-    r"|(?:(?:erstelle?|mach) )?(?:eine )?neue (?:routine|szene)"
-    r"|(?:(?:create|make|add) )?(?:an? )?(?:new )?(?:routine|scene)"
-    r"|(?:when(?:ever)?|if) \w+ says?"
+    r"|(?:.* )?(?:ich sage|sagst|sagt|says?|called|named|namens|heißt|heisst)"
+    rf"|(?:.* )?{_NAMING}"
 )
-# Where a German goodbye is only spoken of.
+# A routine or scene that is only being made has no name yet, so what follows can be its name.
+_NEW_ROUTINE = re.compile(r"\b(?:an?|new|eine|neue) (?:routine|scene|szene)$")
+# Where a goodbye is only spoken of.
 _SAID = frozenset(
     {"sage", "sagst", "sagt", "sagen", "sagte", "gesagt", "wünsche", "wünscht", "wünschen", "gewünscht"}
+    | {"say", "says", "said"}
 )
 _SAYING = _SAID | {"sag", "wünsch", "schreib", "schreibe", "schick", "schicke", "richte", "antworte"}
-_MOST_ADDRESSED = 6  # "Sag mir jeden Abend um zehn Uhr gute Nacht"
-_I = frozenset({"ich", "wir", "mich"})
-_TO_PEBBO = frozenset({"mir", "uns", "dir", "euch"})
-# After these words the sentence says something else, and the goodbye after it is the person's own.
-_NOBODY_ELSE = frozenset(
-    {"bescheid", "was", "etwas", "hallo", "hi", "danke", "ist", "sind", "hat", "dass"}
-    | {"liste", "einkaufsliste"}
+_SAYING |= {"tell", "wish"}
+_MOST_ADDRESSED = 7  # "Sag jeden Abend um zehn Uhr den Kindern gute Nacht"
+_I = frozenset({"ich", "wir", "mich", "i", "we", "let"})
+_TO_PEBBO = frozenset({"mir", "uns", "dir", "euch", "me", "us", "you"})
+# With one of these words the sentence already tells what to say, and the goodbye after it is the
+# person's own. Whom to say it to stands in the dative: "Sag der Oma", but "Sag Anna, sie soll kommen".
+_SAYS_WHAT = frozenset(
+    {"das", "die", "sie", "er", "es", "dass", "was", "etwas", "nichts", "nicht"}
+    | {"bescheid", "hallo", "hi", "danke", "thanks", "ist", "sind", "hat", "is", "are", "s"}
+    | {"to", "she", "he", "they", "it"}
 )
+_ONE = frozenset({"ein", "eine", "einen"})
+_SPLIT_VERB_ENDS = frozenset({"auf", "aus", "an", "ab"})  # "Schreib Milch auf"
 _CONDITIONS = frozenset(
-    {"wenn", "falls", "sobald", "dass", "ob", "nachdem", "bevor", "jeden", "jede", "jedes", "täglich"}
+    {"wenn", "falls", "sobald", "dass", "ob", "nachdem", "bevor", "bis", "jeden", "jede", "jedes", "täglich"}
+    | {"when", "whenever", "if", "once", "after", "until", "till", "every", "each", "soon"}
 )
-_ARTICLES = frozenset(
-    {"der", "die", "das", "den", "dem", "ein", "eine", "einen", "einer", "neue", "sie", "es"}
-    | {"mein", "meine", "meinen", "meiner", "unsere"}
-)
+_ARTICLES = _ONE | {"der", "die", "das", "den", "dem", "einer", "neue", "mein", "meine", "meinen", "meiner"}
 _ROUTINES = frozenset({"routine", "routinen", "szene", "szenen", "automation", "automatisierung"})
-_NAMED_BEFORE = _ROUTINES | frozenset(
-    {"für", "als", "in", "zur", "bei"}
-    | {"heißt", "heisst", "namens", "name", "namen", "nenn", "nenne", "wort", "worten", "satz", "befehl"}
-    | {"starte", "aktiviere", "deaktiviere", "lösche", "ändere", "lerne", "vergiss", "entferne"}
-    | {"spiel", "spiele"}
+# What the goodbye right after it belongs to, as a name or a word.
+_NAMED_BEFORE = re.compile(
+    r"\b(?:für|als|in|zur|bei|mit|for|as|to|with"
+    r"|heißt|heisst|namens|namen?|worte?n?|satz|befehl|called|named|word"
+    rf"|name (?:ist|is)|{_NAMING}"
+    r"|(?:start|aktivier|deaktivier|pausier|lösch|änder|lern|entfern|spiel)e?|vergiss)$"
 )
-_NAMED_AFTER = _ROUTINES | {
-    "geschichte",
-    "lied",
-    "musik",
-    "modus",
-    "heißt",
-    "heisst",
-    "soll",
-    "sollte",
-    "ist",
-}
+_NAMED_AFTER = _ROUTINES | {"geschichte", "lied", "modus", "heißt", "heisst", "soll", "sollte", "ist"}
+_BEFORE_A_NAME = frozenset({"bitte", "einfach", "doch", "lieber", "please", "just"})  # "Nenn sie bitte …"
 _ADDS_NOTHING = frozenset({"bitte", "jetzt", "zusammen", "allerseits"})
 _UNTIL_AN_HOUR = re.compile(r"\b(bis|until|till)(?: um)? \d{1,2}(?:[:.]\d{2})?(?: uhr)?\b(?! grad)")
-_THAT_WAS_ALL = re.compile(r"\b(?:das wars?(?: s)?(?: alles)?|that(?: s| is| was) all|für heute|for today)\b")
+_THAT_WAS_ALL = re.compile(
+    r"\b(?:das wars?(?: s)?(?: alles)?|that(?: s| is| was) all|alles klar|für heute|for today)\b"
+)
 # What else a goodbye may hold. No request can be made of these words alone.
 _AROUND_A_GOODBYE = GREETINGS | frozenset(
     {"ja", "jo", "gut", "na", "dann", "also", "so", "auch", "noch", "dir", "euch", "lieber"}
@@ -322,33 +331,62 @@ def is_farewell(text: str) -> bool:
     A goodbye the sentence only speaks of is none: "Sag Anna gute Nacht" is a request, and "Create a
     good night routine" needs an answer to the question that follows it.
     """
-    before = ""
-    for clause in _CLAUSE_END.split(text.lower()):
-        said = " ".join(_WORD.findall(clause))
-        if _GOES_ON.fullmatch(before) or _is_said_when(before, said):
-            said = f"{before} {said}"  # "Sag Anna, gute Nacht", "Wenn ich ins Bett gehe, sag gute Nacht"
-        if _ENGLISH_LEAVES.search(said) and _says_nothing_else(said.split()):
-            return True
+    clauses: list[tuple[str, bool]] = []  # Whether the clause stands between two parts of its sentence.
+    for sentence in _SENTENCE_END.split(_without_quotes(text.lower())):
+        parts = [part for part in map(words_of, _CLAUSE_END.split(sentence)) if part]
+        quiet = [_says_nothing_else(part.split()) for part in parts]
+        clauses += (
+            (part, not all(quiet[:index]) and not all(quiet[index + 1 :])) for index, part in enumerate(parts)
+        )
+    before = previous = ""
+    for said, between in clauses:
+        silent = _says_nothing_else(said.split())
+        new = _NEW_ROUTINE.search(before) is not None
+        goes_on = any(map(_GOES_ON.fullmatch, (before, previous))) or _belongs_to(before, said)
+        if not goes_on:
+            last = said.rpartition(" und ")[2]  # "Mach das Licht aus und bis morgen"
+            if _UNTIL_LEAVES.search(last) and _says_nothing_else(last.split()):
+                return True
+            if _ENGLISH_LEAVES.search(said) and silent and not (between or new):
+                return True
+        whole = f"{before} {said}" if goes_on else said
         start = 0
-        for match in _LEAVES.finditer(said):
-            if not _only_spoken_of(said[start : match.start()].split(), said[match.end() :].split()):
+        for match in _LEAVES.finditer(whole):
+            plain = match[1] in _PLAIN_FAREWELLS
+            name = new and between if plain else new or (between and silent)
+            words = whole[start : match.start()].split(), whole[match.end() :].split()
+            if not name and not _only_spoken_of(*words, plain=plain):
                 return True
             start = match.end()
-        before = said
+        before, previous = whole, said
     return False
 
 
-def _is_said_when(before: str, said: str) -> bool:
-    """Whether the words before a comma tell when Pebbo is to say what follows it."""
-    verb = next((word for word in said.split() if word not in {"dann"} | _ADDS_NOTHING), "")
-    return verb in _SAYING and not _CONDITIONS.isdisjoint(before.split())
+def _without_quotes(lowered: str) -> str:
+    """Put a word for every goodbye that is quoted. A text that is nothing but a quote stays as it is."""
+
+    def quote(match: re.Match[str]) -> str:
+        alone = _says_nothing_else(words_of(lowered[: match.start()]).split())
+        return match[0] if alone else " quote "
+
+    return _QUOTED.sub(quote, lowered)
 
 
-def _only_spoken_of(before: list[str], after: list[str]) -> bool:
+def _belongs_to(before: str, said: str) -> bool:
+    """Whether the words before a comma tell when Pebbo is to say what follows, or who says it."""
+    goodbye = _LEAVES.match(said)
+    if goodbye and not _SAID.isdisjoint(said[goodbye.end() :].split()[:1]):
+        return not _says_nothing_else(before.split())  # "Eine Routine, die abschließt, gute Nacht sagt"
+    verb = next((word for word in said.split() if word not in {"dann", "then", "please"} | _ADDS_NOTHING), "")
+    return verb in ("sagt", "says") or (verb in _SAYING and not _CONDITIONS.isdisjoint(before.split()))
+
+
+def _only_spoken_of(before: list[str], after: list[str], *, plain: bool) -> bool:
     """Whether a goodbye between these words is a name, a quote or a message for someone else.
 
     One's own goodbye stands at the start or the end of what someone says, or on its own. There it is
-    taken for one in doubt, as in "Ich sag dann mal tschüss" or "Sag tschüss".
+    taken for one in doubt, as in "Ich sag dann mal tschüss" or "Sag tschüss". ``plain`` tells that it
+    is a word such as "tschüss", which no routine is named after unless the sentence says so.
     """
     name = next((index for index, word in enumerate(after) if is_name(word)), len(after))
     after = [word for word in after[:name] if word not in _ADDS_NOTHING]
@@ -360,22 +398,32 @@ def _only_spoken_of(before: list[str], after: list[str]) -> bool:
         return False  # "Schreib Milch auf und tschüss"
     if not _says_nothing_else(before) and not _says_nothing_else(after):
         return True  # "Erstelle eine Gute-Nacht-Routine", "Sag gute Nacht im Kinderzimmer"
-    while before and before[-1] in _ARTICLES:
+    if plain and _NEW_ROUTINE.search(" ".join(before)):
+        return True  # "Erstelle eine Routine Tschüss", but "Lösch die Routine tschüss"
+    while before and before[-1] in _BEFORE_A_NAME:
         before = before[:-1]
-    if (before and before[-1] in _NAMED_BEFORE) or not _NAMED_AFTER.isdisjoint(after[:1]):
+    # "Vergiss das tschüss" is about something else, "Lösche die Gute Nacht" is not.
+    while before and before[-1] in (_ONE if plain else _ARTICLES):
+        before = before[:-1]
+    if _NAMED_BEFORE.search(" ".join(before)) or not _NAMED_AFTER.isdisjoint(after[:1]):
+        return True
+    if not plain and before and before[-1] in _ROUTINES:
         return True
     said_at = next((i for i in reversed(range(len(before))) if before[i] in _SAYING), None)
     if said_at is None:
         return False
     to = before[said_at + 1 :]
-    if len(to) > _MOST_ADDRESSED or not _NOBODY_ELSE.isdisjoint(to) or any(map(is_name, to)):
+    if len(to) > _MOST_ADDRESSED or any(map(is_name, to)) or not _SPLIT_VERB_ENDS.isdisjoint(to[-1:]):
+        return False
+    # "Schick Anna eine Nachricht tschüss", but "Wünsch Anna eine schöne gute Nacht"
+    if not (_SAYS_WHAT | _ONE if plain else _SAYS_WHAT).isdisjoint(to):
         return False
     if reported:
         return True
     if said_at and before[said_at - 1] in _I:
         return False
     if to:
-        return _I.isdisjoint(to) and _TO_PEBBO.isdisjoint(to)
+        return _I.isdisjoint(to) and to[0] not in _TO_PEBBO  # "Sag Anna von mir gute Nacht"
     return said_at > 0 and _I.isdisjoint(before)
 
 

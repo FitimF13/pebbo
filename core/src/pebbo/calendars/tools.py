@@ -81,7 +81,19 @@ async def add_event(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         if similarity(item.title, title) >= 0.75:
             when = f" um {spoken_time(existing)}" if not all_day and clock.is_repeated_time(existing) else ""
             return ToolResult(f"Den Termin{when} habe ich schon.", outcome="known")
-    book.add_event(owner, title, start, end, all_day=all_day)
+    try:
+        book.add_event(
+            owner,
+            title,
+            start,
+            end,
+            all_day=all_day,
+            asker=person,
+            origin=context.origin,
+            pairing=context.pairing,
+        )
+    except LookupError:
+        return ToolResult(ok=False, outcome="revoked")
     when = spoken_day(start.date(), reference) + ("" if all_day else f" um {spoken_time(start)}")
     whose = " für alle" if household else ""
     return ToolResult(

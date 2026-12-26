@@ -43,6 +43,7 @@ Both were audited for outbound calls on 2026-12-23 and run without a route to th
 | React Navigation 7 (`@react-navigation/native`, `@react-navigation/bottom-tabs`) | The platforms' own tab bar and headers in the app | MIT | [react-navigation](https://github.com/react-navigation/react-navigation) |
 | react-native-screens, react-native-safe-area-context | Native screens and safe areas | MIT | [software-mansion](https://github.com/software-mansion/react-native-screens), [th3rdwave](https://github.com/th3rdwave/react-native-safe-area-context) |
 | react-native-svg | Pebbo's face and icons in the app | MIT | [software-mansion/react-native-svg](https://github.com/software-mansion/react-native-svg) |
+| `@noble/curves` 2.5.1, `@noble/hashes` 2.5.1, `@noble/ciphers` 2.5.0 | P-256, SHA-256 with HKDF, and AES-GCM for the app's way over the [relay](relay.md) (decision 171) | MIT | [paulmillr/noble-curves](https://github.com/paulmillr/noble-curves), [noble-hashes](https://github.com/paulmillr/noble-hashes), [noble-ciphers](https://github.com/paulmillr/noble-ciphers) |
 | uqr | Drawing the pairing QR code in the control centre, locally | MIT | [unjs/uqr](https://github.com/unjs/uqr) |
 
 Development only: the phone app's tests run on react-native-web (MIT) in jsdom (MIT) with Testing Library (MIT). None of them is part of the app.
@@ -53,6 +54,11 @@ Audit of the packages added for the native controls and languages (2026-12-23, b
 - `expo-localization` 58.0.5 (published 2026-10-19, brings `rtl-detect`, BSD-3-Clause): reads the phone's settings, no network code found.
 - `react-native-web` 0.21.4 (published 2026-10-08, tests only): the version Expo SDK 58 recommends.
 - expo-symbols was not used, because it brings a package of Google fonts and the native tab bar draws SF Symbols itself.
+
+Audit of the packages for the relay (2026-12-26, by reading and searching the installed sources):
+
+- `@noble/curves` 2.5.1 and `@noble/hashes` 2.5.1 (published 2026-12-18), `@noble/ciphers` 2.5.0 (published 2026-12-08): no install scripts, no network code, no telemetry, no `eval`, and no dependency but `@noble/hashes`. The versions are exact. The Hermes compiler of React Native 0.88 takes them as they are. They look for `crypto.getRandomValues` only if nobody gives them random bytes, and Pebbo always does. Their authors aim at constant time, but JavaScript cannot guarantee it.
+- Ready-made HPKE libraries were looked at and not used, see decision 171.
 
 The app has no in-app QR scanner: expo-camera scans codes on Android with Google ML Kit, which may contact Google's servers and send usage metrics. The phone's own camera app opens the pairing link instead (see [phone app](phone.md#what-the-app-contacts)).
 

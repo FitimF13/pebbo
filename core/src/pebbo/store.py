@@ -23,7 +23,7 @@ from typing import Any, Literal
 import numpy as np
 from loguru import logger
 
-from pebbo import mcp_names, restored, voice_consent
+from pebbo import mcp_names, restored, row_ids, voice_consent
 from pebbo.public_hosts import HomeNames, PublicHosts
 from pebbo.vault import BODY_TOKENS_TABLE, Vault, default_key_dir
 from pebbo.voice_consent import (
@@ -142,8 +142,8 @@ class Person:
     # Whether Pebbo may recognise this voice and learn from it right now (``voice_status`` "on").
     voice_enabled: bool
     voice_samples: int
-    # Grows when this number's stored voice is deleted or paused or the person is removed. The database
-    # gives the numbers of removed people away again, so a conversation compares both.
+    # Grows when this number's stored voice is deleted or paused or the person is removed. An earlier
+    # version gave the numbers of removed people away again, so a conversation compares both.
     voice_epoch: int = 0
     voice_status: VoiceStatus = "off"
     voice_consent: VoiceConsent | None = None
@@ -391,6 +391,7 @@ class Store:
             self._db.execute("PRAGMA foreign_keys = ON")
             # What a changed or removed row held is overwritten in its place instead of only released.
             self._db.execute("PRAGMA secure_delete = ON")
+            new = self._db.execute("SELECT 1 FROM sqlite_master").fetchone() is None
             self._db.executescript(SCHEMA)
             self._db.executescript(voice_consent.SCHEMA)
             voice_consent.add_missing_columns(self._db)
@@ -405,6 +406,8 @@ class Store:
                     logger.warning("The database file could not be rewritten: {}", type(error).__name__)
             mcp_names.add_missing_columns(self._db)
             self._db.executescript(PHONE_SCHEMA)
+            self._db.executescript(row_ids.SCHEMA)
+            row_ids.start(self._db, new=new)
             with self._db:
                 voice_consent.switch_off_without_consent(self._db)
             for row in self._db.execute("SELECT id, person_id FROM phone_pairings"):
@@ -430,8 +433,8 @@ class Store:
             if role == "owner" and self._db.execute("SELECT 1 FROM people WHERE role = 'owner'").fetchone():
                 raise ValueError("This Pebbo already has an owner.")
             cursor = self._db.execute(
-                "INSERT INTO people (name, role, voice_enabled, created_at) VALUES (?, ?, 0, ?)",
-                (name, role, time.time()),
+                "INSERT INTO people (id, name, role, voice_enabled, created_at) VALUES (?, ?, ?, 0, ?)",
+                (row_ids.next_number(self._db, "people"), name, role, time.time()),
             )
             self._people_revision += 1
         person = self.person(int(cursor.lastrowid or 0))
@@ -932,6 +935,8 @@ class Store:
         source: str = "said",
         *,
         epoch: int | None = None,
+        origin: str = "",
+        pairing: str = "",
         replaces: Memory | None = None,
         duplicates: Sequence[Memory] = (),
     ) -> Memory:
@@ -940,7 +945,8 @@ class Store:
         ``replaces`` is the entry of the same person that goes for it, and ``duplicates`` are other
         entries that go with that one, such as the same text stored twice. All of it happens or
         nothing, and each entry must still be stored as it was read. With ``epoch``, raises
-        ``LookupError`` if this number's voice was deleted since.
+        ``LookupError`` if this number's voice was deleted since, and with ``origin`` if the pairing
+        of the phone it was asked through ended.
         """
         text = " ".join(text.split())
         if not text:
@@ -948,12 +954,15 @@ class Store:
         now = time.time()
         with self._lock, self._db:
             self.check_voice_epoch_locked(person_id, epoch)
+            if person_id is not None and origin.startswith("phone:"):
+                self.check_pairing_locked(person_id, origin, pairing)
             for old in ([replaces] if replaces is not None else []) + list(duplicates):
                 if old.person_id != person_id or not self._delete_same(old):
                     raise MemoryChanged
             cursor = self._db.execute(
-                "INSERT INTO memories (person_id, kind, text, source, created_at) VALUES (?, ?, ?, ?, ?)",
-                (person_id, kind, text, source, now),
+                "INSERT INTO memories (id, person_id, kind, text, source, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (row_ids.next_number(self._db, "memories"), person_id, kind, text, source, now),
             )
             number = int(cursor.lastrowid or 0)
             generation = self._memory_generations.get(number, 0) + 1
@@ -1091,9 +1100,9 @@ class Store:
             raise ValueError("A reminder needs text.")
         now = time.time()
         cursor = self._db.execute(
-            "INSERT INTO reminders (person_id, text, due_at, status, created_at) "
-            "VALUES (?, ?, ?, 'pending', ?)",
-            (person_id, text, due_at, now),
+            "INSERT INTO reminders (id, person_id, text, due_at, status, created_at) "
+            "VALUES (?, ?, ?, ?, 'pending', ?)",
+            (row_ids.next_number(self._db, "reminders"), person_id, text, due_at, now),
         )
         return Reminder(int(cursor.lastrowid or 0), person_id, text, due_at, "pending", now)
 
@@ -1271,9 +1280,9 @@ class Store:
                 ).fetchone()
             else:
                 device = self._db.execute(
-                    "INSERT INTO devices (device_id, client_id, name, board, status, created_at) "
-                    "VALUES (?, ?, 'Pebbo', ?, 'paired', ?) RETURNING *",
-                    (row["device_id"], *names, time.time()),
+                    "INSERT INTO devices (id, device_id, client_id, name, board, status, created_at) "
+                    "VALUES (?, ?, ?, 'Pebbo', ?, 'paired', ?) RETURNING *",
+                    (row_ids.next_number(self._db, "devices"), row["device_id"], *names, time.time()),
                 ).fetchone()
         return self._device(device)
 
@@ -1406,9 +1415,11 @@ class Store:
         """Add a server. Raises ``VaultError`` if its token cannot be stored safely."""
         with self.vault.writing() as seal:
             cursor = self._db.execute(
-                "INSERT INTO mcp_servers (name, url, token, permission, enabled, allow_public, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO mcp_servers "
+                "(id, name, url, token, permission, enabled, allow_public, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
+                    row_ids.next_number(self._db, "mcp_servers"),
                     name.strip(),
                     url.strip(),
                     seal(token),
@@ -1643,9 +1654,16 @@ class Store:
                 return None
             self._db.execute("DELETE FROM phone_pairings WHERE id = ?", (row["id"],))
             cursor = self._db.execute(
-                "INSERT INTO phones (person_id, name, token_hash, created_at, notified_until) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (row["person_id"], name.strip() or "Handy", token_hash, now, now),
+                "INSERT INTO phones (id, person_id, name, token_hash, created_at, notified_until) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    row_ids.next_number(self._db, "phones"),
+                    row["person_id"],
+                    name.strip() or "Handy",
+                    token_hash,
+                    now,
+                    now,
+                ),
             )
             phone = self._db.execute("SELECT * FROM phones WHERE id = ?", (cursor.lastrowid,)).fetchone()
             self._end_pairing(row, "used")

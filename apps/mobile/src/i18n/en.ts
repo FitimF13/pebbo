@@ -24,8 +24,16 @@ export const en: Strings = {
     unavailable: 'Pebbo cannot think right now. Check on the computer whether its language model is running.',
     outdated: 'Your Pebbo is older than this app and does not know this yet. Update Pebbo on the computer it runs on.',
     changed: 'This has been changed or deleted in the meantime. Nothing happened. Have a look at how it is now.',
+    unclear:
+      'It is unclear whether Pebbo did this, so it does not do it again. Have a look, for example at your reminders, the memory, the list or the device at home. If it is missing, write it again.',
     notAllowed: 'You may not do this. Nothing happened.',
     failed: 'That did not work.',
+    relayDown: 'Your Pebbo cannot be reached right now, neither directly nor through the relay.',
+    relayVersion: 'Your Pebbo and this app do not understand each other away from home. Update both.',
+    relayUntrusted:
+      'Away from home someone answered who is not your Pebbo. The phone told them nothing. If this stays, pair it again at home with the QR code.',
+    onlyAtHome: 'This works only on the same Wi-Fi as Pebbo. Nothing happened.',
+    ended: 'Your Pebbo has ended the pairing with this phone.',
     code: 'This code is wrong or no longer valid. Create a new one in the control centre.',
     pairingLost:
       'This phone is not paired, because Pebbo did not answer. Check that you are on the same Wi-Fi and try again. If the code is no longer valid then, create a new one in the control centre.',
@@ -39,11 +47,15 @@ export const en: Strings = {
     addressScheme: 'The address must start with http:// or https://.',
     addressPublic: 'This address is not on your home network. The app only connects to a Pebbo in your home.',
     storage: 'The phone could not store its access securely.',
+    relayStored:
+      'Use from elsewhere is off, but the phone could not store that. After a restart of the app or a change of Pebbo the relay can be on again. Switch it off once more then.',
   },
   notices: {
     link: 'This QR code cannot pair the phone. Create a new one in the control centre.',
     linkPublic:
       'The address in this QR code is not on your home network. In the control centre, choose the address on your home Wi-Fi and scan the code again, or enter the address here.',
+    ended:
+      'Your Pebbo has ended the pairing with this phone, for example because it was removed in the control centre. The phone has deleted its access.',
     unpairedHereOnly:
       'The phone has deleted its access, but Pebbo did not confirm it. Also remove it in the control centre under “Geräte” (devices) if it is still there.',
     storage: 'The stored access could not be read. Restart the app. If that does not help, pair the phone again.',
@@ -83,7 +95,7 @@ export const en: Strings = {
     check: 'Check again',
     busy: 'Pairing …',
     done: (person) => `Paired. Hi ${person}!`,
-    privacy: 'Pebbo runs in your home. The phone only talks to your Pebbo, never to anyone else’s server.',
+    privacy: 'Pebbo runs in your home, and the phone only talks to it. There is no way from elsewhere until you allow one later in the settings.',
   },
   refused: {
     text: 'This Pebbo does not know the phone (any more). You may be on another Wi-Fi.',
@@ -111,6 +123,7 @@ export const en: Strings = {
     unpairText: 'This phone then shows nothing of it any more until you pair it again. Your other Pebbos stay paired.',
     ended: {
       unpaired: (name) => `“${name}” is unpaired.`,
+      ended: (name) => `“${name}” has ended the pairing with this phone. The phone has deleted its access to it.`,
       unpairedHereOnly: (name) =>
         `The phone has deleted its access to “${name}”, but Pebbo did not confirm it. Also remove it there in the control centre under “Geräte” (devices) if it is still listed.`,
     },
@@ -161,6 +174,7 @@ export const en: Strings = {
     placeholder: 'Message to Pebbo',
     send: 'Send',
     resend: 'Send again',
+    rewrite: 'Write it again',
     me: 'You',
     done: 'Done',
   },
@@ -318,7 +332,29 @@ export const en: Strings = {
     language: 'Language',
     languageAuto: 'Automatic',
     languageHint: 'The language of the app. Pebbo itself answers in German for now.',
-    more: 'People, voices, devices and everything else are set up in the control centre on the computer that runs Pebbo. For now, the app only works on the same Wi-Fi as Pebbo.',
+    more: 'People, voices, devices and everything else are set up in the control centre on the computer that runs Pebbo.',
+    relay: {
+      title: 'Away from home',
+      hint: 'Right now the app works only on the same Wi-Fi as Pebbo. With a relay it also reaches your Pebbo from elsewhere. A relay is a server that passes on encrypted messages and cannot read them.',
+      needsCode: 'To recognise your Pebbo safely from elsewhere, the phone has to be paired with the QR code. Unpair it, create a new code in the control centre and scan it. Before that, the owner has to create the identity there under “Geräte” (devices).',
+      on: 'Allow from elsewhere',
+      asking: 'Asking Pebbo …',
+      none: 'Your Pebbo offers no relay. The owner switches it on in the control centre under “Geräte” (devices).',
+      agreeTitle: 'Use this relay?',
+      agreeText: (address) =>
+        `${address}\n\nWhoever runs it sees when and from which internet address your phone is connected and how much it sends, but not what. Away from home everything then goes through it, at home nothing.`,
+      agree: 'Allow',
+      isOn: 'Allowed from elsewhere',
+      address: 'Relay',
+      state: 'Right now',
+      home: 'At home, without the relay',
+      away: 'Away, through the relay',
+      nowhere: 'Not connected',
+      moved: (address) => `Your Pebbo now uses another relay: ${address}. From elsewhere you reach it again only once you allow it.`,
+      agreeMoved: 'Allow the new relay',
+      off: 'Switch off and reset',
+      isOff: 'Use from elsewhere is off. The phone has forgotten the relay.',
+    },
     delivery: {
       title: 'How Pebbo reaches you',
       hint: 'Applies to your reminders. What Pebbo does not say out loud waits in this app.',

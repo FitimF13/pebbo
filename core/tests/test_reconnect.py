@@ -147,7 +147,8 @@ class House:
             try:
                 await scene()
             finally:
-                await self.tools.stop()
+                self.tools.stop()
+                await settle()
 
         asyncio.run(all_of_it())
 
@@ -288,7 +289,8 @@ def test_shutting_down_ends_an_attempt_under_way(house: House) -> None:
         house.service.hangs = True
         await house.clock.passes()
         assert house.attempts == 2
-        await asyncio.wait_for(house.tools.stop(), 1)
+        house.tools.stop()
+        await settle()
         assert not house.tools._tasks
         house.service.hangs = False
         await house.clock.passes()
@@ -423,6 +425,25 @@ def test_the_running_core_connects_again_and_ends_cleanly(monkeypatch: pytest.Mo
         assert len(service.opened) == after
 
 
+def test_no_attempt_begins_once_pebbo_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server only then begins to wait for open pages. Until they are gone, no attempt is made."""
+    clock, service, store = Clock(), Service(), Store(":memory:")
+    monkeypatch.setattr(McpTools.__init__, "__defaults__", (service.session, clock.sleep))
+    server = store.add_mcp_server("Home Assistant", URL, TOKEN)
+    service.down[server.id] = ConnectionRefusedError("off")
+    app = create_app(store=store)
+    with local_client(app) as client:
+        assert client.portal is not None
+        client.portal.call(settle)
+        client.portal.call(clock.passes)
+        assert len(service.opened) == 2 and clock.waiting == 1
+        client.portal.call(app.state.stop_planned)
+        service.down.clear()
+        client.portal.call(clock.passes)
+        client.portal.call(settle)
+        assert len(service.opened) == 2 and clock.waiting == 0
+
+
 def test_each_attempt_checks_the_certificate_before_the_token_goes(real_home: Home) -> None:
     """With the real client: away behind its proxy, then with a certificate for another name."""
     clock = Clock()
@@ -447,7 +468,8 @@ def test_each_attempt_checks_the_certificate_before_the_token_goes(real_home: Ho
         assert clock.waiting == 0 and len(real_home.stand_in.tokens) == seen
         real_home.authority.certify(real_home.tls, "127.0.0.1")
         assert (await tools.refresh_server(server.id)).state == "connected"
-        await tools.stop()
+        tools.stop()
+        await until(lambda: not tools._tasks)
 
     with running(real_home) as url:
         asyncio.run(scene(real_home.store.add_mcp_server("Home Assistant", url, TOKEN)))

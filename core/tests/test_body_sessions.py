@@ -28,6 +28,7 @@ from clients import LOCAL_ADDRESS, LOCAL_URL, local_client
 from consents import agree, known_by_voice
 from fastapi import FastAPI, WebSocket
 from loguru import logger
+from number_reuse import give_numbers_again
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer
 from pipecat.frames.frames import (
     Frame,
@@ -596,6 +597,7 @@ def test_a_new_pairing_with_the_same_number_inherits_nothing(scene: Callable[...
         old = core.pair(1)
         line, _ = await core.talk(old)
         await core.remove(old)
+        give_numbers_again(core.store)
         new = core.pair(2)
         assert new.id == old.id
         assert not gateway.is_online(core.store, new)
@@ -625,6 +627,7 @@ def test_a_body_does_not_wait_for_the_conversation_of_another_one_that_had_its_n
         old = core.pair(1)
         await core.talk(old)
         await core.remove(old)
+        give_numbers_again(core.store)
         new = core.pair(2)
         assert new.id == old.id
         await core.talk(new)
@@ -638,6 +641,7 @@ def test_the_end_of_an_old_connection_does_not_touch_the_next_body(scene: Callab
         old = core.pair(1)
         line, _ = await core.talk(old)
         assert core.store.remove_device(old.id)
+        give_numbers_again(core.store)
         new = core.pair(2)
         assert new.id == old.id
         core.sessions.end_unpaired()
@@ -653,6 +657,7 @@ def test_the_same_body_paired_again_starts_afresh(scene: Callable[..., None]) ->
         old = core.pair()
         line, _ = await core.talk(old)
         await core.remove(old)
+        give_numbers_again(core.store)
         new = core.pair()
         assert (new.id, new.device_id) == (old.id, old.device_id) and new.token_hash != old.token_hash
         stale = core.line(old)

@@ -26,8 +26,16 @@ export const de = {
     unavailable: 'Pebbo kann gerade nicht nachdenken. Prüf am Computer, ob sein Sprachmodell läuft.',
     outdated: 'Dein Pebbo ist älter als diese App und kennt das noch nicht. Aktualisiere Pebbo auf dem Computer, auf dem es läuft.',
     changed: 'Das wurde inzwischen geändert oder gelöscht. Es ist nichts passiert. Schau dir den neuen Stand an.',
+    unclear:
+      'Ob Pebbo das getan hat, ist unklar. Darum macht er es nicht nochmals. Schau nach, zum Beispiel bei deinen Erinnerungen, im Gedächtnis, auf der Liste oder am Gerät zu Hause. Fehlt es, schreib es neu.',
     notAllowed: 'Das darfst du nicht. Es ist nichts passiert.',
     failed: 'Das hat nicht geklappt.',
+    relayDown: 'Dein Pebbo ist gerade nicht erreichbar, weder direkt noch über das Relay.',
+    relayVersion: 'Dein Pebbo und diese App verstehen sich unterwegs nicht. Aktualisiere beide.',
+    relayUntrusted:
+      'Unterwegs hat sich jemand gemeldet, der nicht dein Pebbo ist. Das Handy hat ihm nichts verraten. Bleibt das so, kopple es zu Hause mit dem QR-Code neu.',
+    onlyAtHome: 'Das geht nur im gleichen WLAN wie Pebbo. Es ist nichts passiert.',
+    ended: 'Dein Pebbo hat die Kopplung mit diesem Handy beendet.',
     code: 'Dieser Code stimmt nicht oder gilt nicht mehr. Erstelle im Kontrollzentrum einen neuen.',
     pairingLost:
       'Dieses Handy ist nicht gekoppelt, denn Pebbo hat nicht geantwortet. Prüf, ob du im gleichen WLAN bist, und versuch es nochmals. Gilt der Code dann nicht mehr, erstelle im Kontrollzentrum einen neuen.',
@@ -41,11 +49,15 @@ export const de = {
     addressScheme: 'Die Adresse muss mit http:// oder https:// beginnen.',
     addressPublic: 'Diese Adresse liegt nicht in deinem Heimnetz. Die App verbindet sich nur mit einem Pebbo bei dir zu Hause.',
     storage: 'Das Handy konnte den Zugang nicht sicher speichern.',
+    relayStored:
+      'Von unterwegs ist aus, aber das Handy konnte das nicht speichern. Nach einem Neustart der App oder einem Wechsel des Pebbo kann das Relay wieder an sein. Schalte es dann nochmals aus.',
   } satisfies Record<ErrorCode, string>,
   notices: {
     link: 'Mit diesem QR-Code lässt sich das Handy nicht koppeln. Erstelle im Kontrollzentrum einen neuen.',
     linkPublic:
       'Die Adresse in diesem QR-Code liegt nicht in deinem Heimnetz. Wähle im Kontrollzentrum die Adresse in deinem Heim-WLAN und scanne den Code nochmals, oder gib sie hier ein.',
+    ended:
+      'Dein Pebbo hat die Kopplung mit diesem Handy beendet, zum Beispiel weil es im Kontrollzentrum entfernt wurde. Das Handy hat seinen Zugang gelöscht.',
     unpairedHereOnly:
       'Das Handy hat seinen Zugang gelöscht, aber Pebbo hat das nicht bestätigt. Entferne es auch im Kontrollzentrum unter «Geräte», falls es dort noch steht.',
     storage:
@@ -86,7 +98,7 @@ export const de = {
     check: 'Nochmals prüfen',
     busy: 'Wird gekoppelt …',
     done: (person: string) => `Gekoppelt. Hoi ${person}!`,
-    privacy: 'Pebbo läuft bei dir zu Hause. Das Handy spricht nur mit deinem Pebbo, nie mit einem fremden Server.',
+    privacy: 'Pebbo läuft bei dir zu Hause, und das Handy spricht nur mit ihm. Einen Weg für unterwegs gibt es erst, wenn du ihn später in den Einstellungen erlaubst.',
   },
   /** The Pebbo at the stored address does not know this phone. The access stays. */
   refused: {
@@ -116,6 +128,7 @@ export const de = {
     unpairText: 'Danach zeigt dieses Handy nichts mehr davon, bis du es neu koppelst. Deine anderen Pebbos bleiben gekoppelt.',
     ended: {
       unpaired: (name: string) => `«${name}» ist entkoppelt.`,
+      ended: (name: string) => `«${name}» hat die Kopplung mit diesem Handy beendet. Das Handy hat seinen Zugang dazu gelöscht.`,
       unpairedHereOnly: (name: string) =>
         `Das Handy hat seinen Zugang zu «${name}» gelöscht, aber Pebbo hat das nicht bestätigt. Entferne es auch dort im Kontrollzentrum unter «Geräte», falls es noch dort steht.`,
     },
@@ -171,6 +184,7 @@ export const de = {
     placeholder: 'Nachricht an Pebbo',
     send: 'Senden',
     resend: 'Nochmals senden',
+    rewrite: 'Neu schreiben',
     me: 'Du',
     done: 'Erledigt',
   },
@@ -335,7 +349,29 @@ export const de = {
     language: 'Sprache',
     languageAuto: 'Automatisch',
     languageHint: 'Die Sprache der App. Pebbo selbst antwortet im Moment auf Deutsch.',
-    more: 'Personen, Stimmen, Geräte und alles Weitere stellst du im Kontrollzentrum am Computer ein, auf dem Pebbo läuft. Die App funktioniert im Moment nur im gleichen WLAN wie Pebbo.',
+    more: 'Personen, Stimmen, Geräte und alles Weitere stellst du im Kontrollzentrum am Computer ein, auf dem Pebbo läuft.',
+    relay: {
+      title: 'Von unterwegs',
+      hint: 'Im Moment funktioniert die App nur im gleichen WLAN wie Pebbo. Mit einem Relay erreicht sie dein Pebbo auch von unterwegs. Ein Relay ist ein Server, der verschlüsselte Nachrichten weitergibt und sie nicht lesen kann.',
+      needsCode: 'Damit das Handy dein Pebbo unterwegs sicher erkennt, muss es mit dem QR-Code gekoppelt sein. Entkopple es, erstelle im Kontrollzentrum einen neuen Code und scanne ihn. Vorher muss der Besitzer dort unter «Geräte» die Identität erstellt haben.',
+      on: 'Von unterwegs erlauben',
+      asking: 'Frage Pebbo …',
+      none: 'Dein Pebbo bietet kein Relay an. Der Besitzer schaltet es im Kontrollzentrum unter «Geräte» ein.',
+      agreeTitle: 'Dieses Relay benutzen?',
+      agreeText: (address: string) =>
+        `${address}\n\nWer es betreibt, sieht, wann und von welcher Internetadresse aus dein Handy verbunden ist und wie viel es sendet, aber nicht, was. Unterwegs geht dann alles über das Relay, zu Hause nichts.`,
+      agree: 'Erlauben',
+      isOn: 'Von unterwegs ist erlaubt',
+      address: 'Relay',
+      state: 'Gerade',
+      home: 'Zu Hause, ohne Relay',
+      away: 'Unterwegs, über das Relay',
+      nowhere: 'Nicht verbunden',
+      moved: (address: string) => `Dein Pebbo benutzt jetzt ein anderes Relay: ${address}. Unterwegs erreichst du es erst wieder, wenn du dieses Relay erlaubst.`,
+      agreeMoved: 'Neues Relay erlauben',
+      off: 'Ausschalten und zurücksetzen',
+      isOff: 'Von unterwegs ist ausgeschaltet. Das Handy hat das Relay vergessen.',
+    },
     delivery: {
       title: 'Wie Pebbo dich erreicht',
       hint: 'Gilt für deine Erinnerungen. Was Pebbo nicht laut sagt, wartet in dieser App.',

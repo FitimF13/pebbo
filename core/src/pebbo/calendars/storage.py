@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from datetime import time as wall_time
 from zoneinfo import ZoneInfo
 
-from pebbo import clock
+from pebbo import clock, row_ids
 from pebbo.calendars.ics import IcsEvent, occurrences
 from pebbo.calendars.times import spoken_time
 from pebbo.store import Person, Store
@@ -163,12 +163,22 @@ class CalendarBook:
         rrule: str | None = None,
         exdates: tuple[datetime, ...] = (),
         source_id: int | None = None,
+        asker: Person | None = None,
+        origin: str = "",
+        pairing: str = "",
     ) -> CalendarEvent:
+        """Store an event. With ``asker``, raises ``LookupError`` if the voice or the pairing that
+        asked for it is gone."""
         title = " ".join(title.split())
         if not title:
             raise ValueError("An event needs a title.")
         zone = getattr(start.tzinfo, "key", None)
         with self._lock, self._db:
+            if asker is not None:
+                self._db.execute("BEGIN IMMEDIATE")
+                if (store := self._store()) is None:
+                    raise LookupError("The store is closed.")
+                store.check_asker_locked(asker, origin, pairing)
             cursor = self._db.execute(
                 "INSERT INTO calendar_events (person_id, source_id, uid, title, starts_at, ends_at, all_day, "
                 "time_zone, rrule, exdates, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -331,9 +341,17 @@ class CalendarBook:
         """Add a subscription. Raises ``VaultError`` if its address cannot be stored safely."""
         with self._vault.writing() as seal:
             cursor = self._db.execute(
-                "INSERT INTO calendar_sources (person_id, name, url, host, external, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (person_id, name.strip() or host, seal(url), host, int(external), time.time()),
+                "INSERT INTO calendar_sources (id, person_id, name, url, host, external, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    row_ids.next_number(self._db, "calendar_sources"),
+                    person_id,
+                    name.strip() or host,
+                    seal(url),
+                    host,
+                    int(external),
+                    time.time(),
+                ),
             )
         source = self.source(int(cursor.lastrowid or 0))
         if source is None:

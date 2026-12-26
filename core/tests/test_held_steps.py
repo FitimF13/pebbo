@@ -14,7 +14,7 @@ import logging
 import secrets
 import sqlite3
 import sys
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -27,6 +27,7 @@ from loguru import logger
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
 from mcp_server import https_url
+from number_reuse import give_numbers_again
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from test_mcp import TOKEN, RequireToken
 
@@ -201,6 +202,7 @@ class House:
         core = create_app(store=store)
         self.client = local_client(core)
         self.scheduler: RoutineScheduler = core.state.routines
+        self.stop_planned: Callable[[], Coroutine[Any, Any, None]] = core.state.stop_planned
         self.approvals: Approvals = core.state.approvals
         self.book: RoutineBook = routine_book(store)
         self.token, self.phone = "", 0
@@ -538,6 +540,43 @@ def test_a_request_for_a_deleted_routine_is_no_request_of_the_one_with_its_numbe
 # Another core, older data --------------------------------------------------------------
 
 
+@pytest.mark.parametrize("via", CHANNELS)
+@pytest.mark.parametrize("moment", ["", "listing", "connected"])
+def test_a_yes_opens_nothing_once_pebbo_stops(
+    house: House, moment: str, via: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The web server still answers for a moment after Ctrl+C, and the yes may have come just before."""
+    number = house.held()
+
+    def stop() -> None:
+        house.approvals.registry.stopping = True
+
+    if moment:
+        house.moments.at(moment, stop)
+    else:
+        asyncio.run(house.stop_planned())
+
+    reply = house.decide(number, via)
+
+    assert (reply.json()["status"], reply.json()["outcome"]) == ("failed", "restart")
+    assert house.stand_in.locked == [] and house.log(number)[-1] == ("invalid", "restart")
+    for after in restarted(house, tmp_path, monkeypatch):
+        assert after.decide(number, via).status_code == 409 and after.stand_in.locked == []
+
+
+@pytest.mark.parametrize("via", CHANNELS)
+def test_a_call_on_its_way_when_pebbo_stops_counts_as_done(house: House, via: str) -> None:
+    number = house.held()
+
+    def stop() -> None:
+        house.approvals.registry.stopping = True
+
+    house.moments.at("arrived", stop)
+
+    assert house.decide(number, via).json()["status"] == "done"
+    assert house.stand_in.locked == ["Haustür"]
+
+
 def restarted(house: House, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[House]:
     """The core stops and starts again on the same database."""
     house.store.close()
@@ -678,6 +717,7 @@ def test_a_profile_reusing_the_number_after_dispatch_inherits_no_request_or_audi
 
     def replace_requester() -> None:
         house.store.remove_person(jonas.id)
+        give_numbers_again(house.store)
         assert house.store.add_person("Robin", "adult").id == jonas.id
 
     house.moments.at("arrived", replace_requester)
@@ -741,6 +781,7 @@ def recognition_off(house: House, person: Person) -> None:
 def profile_removed(house: House, person: Person) -> None:
     """The person is removed, and someone new gets their number."""
     assert house.client.delete(f"/api/control/people/{person.id}").is_success
+    give_numbers_again(house.store)
     assert house.store.add_person("Tom", "adult").id == person.id
 
 

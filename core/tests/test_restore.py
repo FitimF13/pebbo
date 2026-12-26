@@ -30,6 +30,7 @@ import pytest
 from bodies import ENDED, earlier_bodies
 from clients import local_client
 from consents import agree, known_by_voice
+from number_reuse import give_numbers_again
 from test_backup import (
     LINKED,
     PEER_TOKEN,
@@ -575,7 +576,8 @@ def introduced(store: Store, name: str, spoken: np.ndarray) -> int:
     state.turns = [SpokenTurn({"role": "user"}, [voice])]
     said = asyncio.run(introduce(ToolContext(store, state.person, state), {"name": name}))
     assert said.outcome == "claimed"
-    return store.voice_claims()[-1].id
+    [only] = store.voice_claims()
+    return only.id
 
 
 def voices_in(content: bytes) -> list[str]:
@@ -727,6 +729,7 @@ def test_voices_start_anew_after_a_restore_until_the_number_belongs_to_someone_e
 
     # The next person gets her number, and nothing of her voice or her consent.
     assert client.delete(f"/api/control/people/{mia.id}").status_code == 204
+    give_numbers_again(store)
     tom = client.post("/api/control/people", json={"name": "Tom", "role": "adult"}).json()
     assert (tom["id"], tom["voice_status"], tom["voice_samples"]) == (mia.id, "off", 0)
     assert [confirm(number, tom["id"]) for number in (old[0].id, old[1].id, claim, waiting)] == [404] * 4
@@ -1226,9 +1229,9 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
         "voice_claims",
     }
     ended |= {"approval_grants", "served_deliveries", "handoff_people", "provider_consents", "voice_consents"}
-    ended |= {"relay"}
+    ended |= {"relay", "sent_messages"}
     changed = {"approvals", "approval_audit", "handoffs", "routines", "open_deliveries", "urgent_reminders"}
-    changed |= {"providers", "approval_ids"}
+    changed |= {"providers", "approval_ids", "used_numbers"}
     shown = {"people", "approval_rules", "approval_homes", "mcp_servers", "calendar_sources"}
     shown |= {"compute_devices"}
     # What people told Pebbo, and what follows from it.
@@ -2056,7 +2059,7 @@ def test_an_interrupted_ordinary_instance_waits_as_well_and_recovers_by_starting
     monkeypatch.setattr("pebbo.voice.ollama_setup.warm_up", lambda *_model: None)
     for module in ("models", "actions", "assistant"):
         monkeypatch.setattr(f"pebbo.voice.{module}.warm_up", lambda *_args: None)
-    monkeypatch.setattr("uvicorn.run", lambda *_app, **_options: started.append("served"))
+    monkeypatch.setattr("pebbo.serving.run", lambda *_app, **_options: started.append("served"))
     assert main(["serve", "--data-dir", str(data_dir)]) == 0 and started == ["router", "models", "served"]
     assert stored(database) == before and restored.standing(database) == "free"
 

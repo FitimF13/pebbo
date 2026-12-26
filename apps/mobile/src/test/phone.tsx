@@ -5,9 +5,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AccessibilityInfo, Alert, Linking, type AlertButton } from 'react-native';
 import { afterEach, expect, vi } from 'vitest';
-import type { AppApproval, AppMemory, AppNotification, AppReminder, AppRoutine, DeliveryView } from '@pebbo/contracts';
+import type { AppApproval, AppMemory, AppNotification, AppReminder, AppRoutine, ChatRequest, DeliveryView, RelayAccess } from '@pebbo/contracts';
 import { App, type Services } from '../App';
 import type { ValueStore } from '../storage';
+import { random } from './relay';
 import { FakeVoice } from './voice';
 
 const native = vi.hoisted(() => ({
@@ -35,6 +36,8 @@ vi.mock('expo-haptics', () => ({
   ImpactFeedbackStyle: { Light: 'light' },
   NotificationFeedbackType: { Success: 'success', Warning: 'warning', Error: 'error' },
 }));
+// The ids of the messages. For the relay's random numbers the tests have their own source.
+vi.mock('expo', () => ({ uuid: { v4: () => crypto.randomUUID() } }));
 vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6 }));
 vi.mock('expo-status-bar', () => ({ StatusBar: () => null }));
 // The native tab bar exists only on phones. The same navigator drawn by React Navigation stands in for it.
@@ -153,6 +156,9 @@ function givenUp(signal: AbortSignal | null | undefined): Promise<never> {
   return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new TypeError('Aborted'))));
 }
 
+/** How the core refuses a phone. */
+const REFUSED = { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } };
+
 /** A synthetic Pebbo. Change its fields to change what it answers. */
 export class FakePebbo {
   reminders: AppReminder[] = [];
@@ -192,6 +198,8 @@ export class FakePebbo {
   /** What each acknowledgement named. */
   acknowledged: number[][] = [];
   offline = false;
+  /** What it tells a phone at home about its relay. `null` while the owner has none switched on. */
+  relay: RelayAccess | null = null;
   /** The token the next pairing gets. */
   token = 'tok';
   /** Every request waits for this, unless the app gives up on it first. */
@@ -206,6 +214,12 @@ export class FakePebbo {
 
   /** The tokens of phones that were unpaired. Like the core, it refuses them from then on. */
   private readonly revoked = new Set<string>();
+  /** Whether it carries out a message once. `false` is a core from before the ids. */
+  chatOnce = true;
+  /** How many messages this phone sent. */
+  chatCount = 3;
+  /** The body of every chat message that arrived. */
+  messages: ChatRequest[] = [];
   chat: (text: string) => object | Promise<object> = (text) => ({ answer: `Echo: ${text}`, emotion: 'happy', actions: [] });
 
   fetch: Services['fetch'] = async (url, init) => {
@@ -214,11 +228,11 @@ export class FakePebbo {
     this.calls.push(`${method} ${path}`);
     const token = new Headers(init?.headers).get('Authorization') ?? '';
     if (token) this.tokens.add(token.replace('Bearer ', ''));
-    const refused = this.revoked.has(token);
+    const refused = this.revoked.has(token) || (!token && path !== '/pair');
     await (this.gate && Promise.race([this.gate, givenUp(init?.signal)]));
     if (this.offline) throw new TypeError('Network request failed');
-    if (this.status) return Response.json({ detail: 'Eine Meldung vom Core.' }, { status: this.status });
-    if (refused) return Response.json({ detail: 'Dieses Handy ist nicht gekoppelt.' }, { status: 401 });
+    if (this.status) return Response.json({ detail: 'Eine Meldung vom Core.' }, this.status === 401 ? REFUSED : { status: this.status });
+    if (refused) return Response.json({ detail: 'Dieses Handy ist nicht gekoppelt.' }, REFUSED);
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, string>) : {};
     if (path.startsWith('/voice')) return this.voice.answer(method, path, body);
     const done = new Response(null, { status: 204 });
@@ -233,7 +247,9 @@ export class FakePebbo {
         this.revoked.add(token);
         return done;
       case 'GET /me':
-        return Response.json({ person: PERSON, phone: { id: 7, name: 'Testhandy' }, version: '9.8.7', instance: this.instance });
+        return Response.json({ person: PERSON, phone: { id: 7, name: 'Testhandy' }, version: '9.8.7', instance: this.instance, ...this.count() });
+      case 'GET /relay':
+        return Response.json(this.relay);
       case 'GET /reminders':
         return Response.json(this.reminders);
       case 'DELETE /reminders':
@@ -284,13 +300,20 @@ export class FakePebbo {
       case 'DELETE /routines':
         return this.changeRoutine(id, new URLSearchParams(path.split('?')[1]).get('version'), () => undefined);
       case 'POST /chat': {
+        const message = JSON.parse(String(init?.body)) as ChatRequest;
+        if (!this.messages.some((known) => known.message_id === message.message_id)) this.chatCount += 1;
+        this.messages.push(message);
         const reply = await this.chat(body.text ?? '');
-        return reply instanceof Response ? reply : Response.json(reply);
+        return reply instanceof Response ? reply : Response.json({ ...reply, ...this.count() });
       }
       default:
         return done;
     }
   };
+
+  private count() {
+    return this.chatOnce ? { chat_count: this.chatCount } : {};
+  }
 
   /** Like the core: only the version that was shown is changed or deleted. */
   private changeRoutine(id: number, version: string | null, change: (found: AppRoutine) => AppRoutine | undefined): Response {
@@ -384,6 +407,12 @@ export interface PhoneOptions {
   pebbo?: FakePebbo;
   /** Further Pebbos on the network, by their address. */
   pebbos?: FakePebbo[];
+  /** What stands behind the phone's WebSocket. */
+  relay?: Pick<Services['relay'], 'open'>;
+  /** Real Pebbos in place of the made-up ones. */
+  fetch?: Services['fetch'];
+  /** Whether the phone starts away from home. */
+  away?: boolean;
 }
 
 export async function startApp({
@@ -394,6 +423,9 @@ export async function startApp({
   selection = memoryStore(),
   pebbo = new FakePebbo(),
   pebbos = [],
+  relay,
+  fetch = (url, init) => (pebbos.find(({ address }) => url.startsWith(`${address}/`)) ?? pebbo).fetch(url, init),
+  away = false,
 }: PhoneOptions = {}) {
   vi.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation((text) => void announced.push(text));
   vi.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
@@ -406,8 +438,21 @@ export async function startApp({
     openLink = listener;
     return { remove: () => (openLink = undefined) };
   }) as never);
+  /** Set `home` to false, and the phone reaches no Pebbo directly. */
+  const network = { home: !away };
   const services = {
-    fetch: ((url, init) => (pebbos.find(({ address }) => url.startsWith(`${address}/`)) ?? pebbo).fetch(url, init)) as Services['fetch'],
+    fetch: (async (url, init) => {
+      if (!network.home) throw new TypeError('Network request failed');
+      return fetch(url, init);
+    }) as Services['fetch'],
+    relay: {
+      open: (url) => {
+        if (!relay) throw new Error('This test has no relay');
+        return relay.open(url);
+      },
+      random,
+      now: () => performance.now(),
+    } satisfies Services['relay'],
     pairings: [credentials, ...others],
     credentials,
     selection,
@@ -415,7 +460,7 @@ export async function startApp({
   };
   const view = render(<App services={services} />);
   await act(async () => undefined);
-  return { pebbo, services, view };
+  return { pebbo, services, view, network };
 }
 
 afterEach(() => {

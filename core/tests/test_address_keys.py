@@ -190,7 +190,7 @@ def test_an_earlier_refusal_or_outage_brings_no_attempt(server: Server, part: st
             await clock.passes()
             await settle()
             assert tools.status(entry.id).message == PART_BLOCKED and clock.waiting == 0
-            await tools.stop()
+            tools.stop()
 
         asyncio.run(scene())
     assert server.requests == []

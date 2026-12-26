@@ -2,15 +2,16 @@
 
 The relay lets a paired phone reach its own Pebbo away from home, without an open port on the home router (decisions 12, 38 and 169). The core and the phone both connect outwards to it, and it passes frames between them that it cannot read.
 
-**It is off until the owner enters a relay and switches it on.** None is deployed, and the app does not use it yet.
+**It is off until the owner enters a relay and switches it on.** In the app, each person agrees to it as well. None is deployed.
 
 | Exists | Follows |
 | --- | --- |
-| Version 1 of the protocol between phone and core, and the way between relay and core | The phone's side in the app ([issue 73](https://github.com/FitimF13/pebbo/issues/73)) |
-| The relay service `pebbo.relay` and a [guide to run it](#running-a-relay) | A deployment on a server |
+| Version 1 of the protocol between phone and core, and the way between relay and core | A deployment on a server |
+| The relay service `pebbo.relay` and a [guide to run it](#running-a-relay) | A check of the app on real phones |
 | Types, limits and bytes in [`packages/contracts/src/relay.ts`](../packages/contracts/src/relay.ts) | |
 | Fixed examples in [`packages/contracts/vectors/relay-v1.json`](../packages/contracts/vectors/relay-v1.json), checked by the core and by the contracts package | |
 | The core's side in `pebbo.remote`: the owner's switch, the connection, the sessions, what may pass and the end of a pairing | |
+| The app's side in `apps/mobile/src/relay`: the person's consent, the choice between home and relay, the sessions (decision 171) | |
 
 ## Switching it on
 
@@ -20,6 +21,7 @@ In the control centre under "Devices", "Pebbo away from home":
 2. **Enter the address** of the relay, such as `wss://relay.example.org`. A port may follow, a path may not. The relay is stored switched off.
 3. **Give the operator the line** that the control centre shows, `route:hash`. It admits this Pebbo and lets nobody sign in.
 4. **Switch it on.** The state says whether the connection stands, and if not, why.
+5. **Allow it on each phone,** at home, in the app's settings. See [away from home](phone.md#away-from-home).
 
 While it is off, the core makes no connection and no attempt, and the network guard does not let the host through. While it is on, the core connects to this one host only: with the usual check of the certificate, with no proxy and no redirect. Another address gets a new route, a new key and new accesses, so none of them works at two relays. Two operators who compare what they see can still tell that they serve the same Pebbo: the [anchor certificate](#what-the-relay-still-sees) is the same at every relay. A change holds only for the relay the control centre showed: if another window changed it meanwhile, nothing happens and the owner looks again. When a relay is switched off, replaced or removed, the core first lets no new phone in, then ends the sessions and its own connection, and then closes the host in the network guard. The key is stored encrypted like every credential. A [restored backup](backup.md) has no relay, because two instances with one key would push each other out.
 
@@ -28,7 +30,7 @@ While it is off, the core makes no connection and no attempt, and the network gu
 ## Who trusts whom
 
 - **The relay is not trusted.** It may read, drop, delay, change, repeat and swap frames and send its own. The worst it can do is to keep a phone and its Pebbo apart.
-- **The phone trusts one instance,** by the SHA-256 of its [identity](phone.md#identity-for-encrypted-connections-prepared) (decision 143). It gets this fingerprint only from the pairing link in the QR code (`identity=`, 64 hex digits), which it reads from the owner's own screen. A fingerprint that came over the network would prove nothing. A phone that was paired by typing the address, or before this existed, has none and cannot use a relay until it is paired again with the QR code.
+- **The phone trusts one instance,** by the SHA-256 of its [identity](phone.md#identity-for-encrypted-connections) (decision 143). It gets this fingerprint only from the pairing link in the QR code (`identity=`, 64 hex digits), which it reads from the owner's own screen. A fingerprint that came over the network would prove nothing. A phone that was paired by typing the address, or before this existed, has none and cannot use a relay until it is paired again with the QR code.
 - **The core trusts a phone's token,** as at home. The token travels only inside the encryption, and only after the phone has checked the instance.
 
 ## The way to the core
@@ -255,10 +257,16 @@ WantedBy=multi-user.target
 
 `refused_offers` and `refused_frames` in the examples are what a client has to refuse. All keys in them are made up. They are written with `uv run python tools/relay_vectors.py ../packages/contracts/vectors/relay-v1.json` in `core/`. The numbers change each time, so this is done only to add a case, never to make a failing test pass. A change of the bytes is a new version.
 
+- `apps/mobile/src/relay/`: the app's side. `hpke.test.ts` checks its seals against the example in RFC 9180, appendix A.3.1, and against the fixed examples. `session.test.ts` goes through every offer and frame that has to be refused. `line.test.ts` puts connections against a relay in memory: a wrong Pebbo, made-up frames, close codes, breaks, repeats and the end of a pairing. `way.test.ts` is about which way a request takes and what the token never reaches.
+- `apps/mobile/src/App.relay.test.tsx`: the whole app with a relay in memory, in both languages: consent, another relay, switching off, home and away, refusals and unpairing.
+- `core/tests/test_relay_app.py` with `apps/mobile/src/App.stage.test.tsx`: **the real app code against two whole cores and a real relay,** all on the loopback address, with made-up people. Pairing, chat, approval, reminders and memories; a due reminder that is acknowledged from there; leaving home and coming back; a broken connection, which does not change where Pebbo thinks the person is; another Pebbo at the same address; a second phone that stays at home; two Pebbos kept apart; a phone the owner removes; the relay switched off and on; unpairing from there; and a Pebbo with the wrong identity. Only the phone's native parts and the language model are stand-ins. It needs Node and the installed app, and is skipped without them.
+
 ## Limits of this part
 
 - The relay was tried only on one computer, not on a server, not behind a proxy and not under load. Connections that open and never send a WebSocket request are not counted by it, so [something in front of it](#running-a-relay) has to bound them. No relay can keep out an attack from very many addresses.
 - Nobody outside the project has reviewed the protocol.
-- It was not tried on a phone, and with no JavaScript library for HPKE yet.
+- It was not tried on a phone. The app's part is tested in Node and compiled with the Hermes compiler, but how long a session takes on a phone was not measured.
 - The relay learns of a removed phone up to a few seconds later than the phone itself, so that the phone still hears why. In this time its token already opens nothing.
+- A [routine](phone.md#routines-on-the-phone) can be paused and resumed away from home, but not deleted: that route has a query, which does not pass. The app says that it works only at home and sends nothing.
+- React Native does not let the app forbid a redirect when it opens the connection. A relay that redirects could so hand the phone's `route` and `access` to another host. They open nothing in Pebbo, and the session still proves who answers.
 - A removed phone that was not connected cannot learn it over the relay, which no longer admits it. It keeps trying until it is at home.
