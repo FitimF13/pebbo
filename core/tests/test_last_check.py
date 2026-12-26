@@ -521,6 +521,22 @@ def test_a_request_to_play_without_an_approval_is_judged_by_them_too(
 
 
 @pytest.mark.parametrize("status", [307, 308])
+@pytest.mark.parametrize("change", [lose_the_asking_phone, let_the_time_run_out])
+def test_the_first_address_already_had_the_action(
+    house: House, status: int, change: Callable[[House], None]
+) -> None:
+    number = house.held()
+    house.watched.redirect, house.watched.redirected = status, "action"
+    house.while_it_runs(number, "action", change)
+    after = house.approve(number)
+    assert house.watched.happens is None and not house.watched.sent
+    assert (after.status, after.outcome) == ("failed", "unknown")
+    assert house.log()[-1] == ("failed", "unknown")
+    with pytest.raises(ApprovalError):
+        house.approve(number)
+
+
+@pytest.mark.parametrize("status", [307, 308])
 @pytest.mark.parametrize("moment", ["initialize", "notifications/initialized", "tools/call"])
 @pytest.mark.parametrize("change", [nothing, lose_the_asking_phone])
 def test_a_redirect_on_the_same_host_is_followed_and_checked(
@@ -681,6 +697,9 @@ def test_an_approved_call_can_still_be_stopped_before_its_content_is_sent(
     assert heads == ([b"/mcp", b"/mcp/"] if status else [b"/mcp"]) * 2
     if change is nothing:
         assert after.status == "done" and house.watched.sent == ["HassTurnOn"]
+    elif status:
+        assert (after.status, after.outcome) == ("failed", "unknown") and house.watched.sent == []
+        assert house.log()[-1] == ("failed", "unknown")
     else:
         assert (after.status, after.outcome) == ("invalid", "pairing") and house.watched.sent == []
         assert house.log()[-1] == ("invalid", "pairing")

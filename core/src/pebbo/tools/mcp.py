@@ -1087,6 +1087,9 @@ class McpTools:
                     return ToolResult(FAILED, ok=False, outcome="unknown" if dispatched else "not_sent")
                 return ToolResult(FAILED, ok=False, outcome="failed")
             if isinstance(result, ToolResult):
+                if dispatched:
+                    # A redirect was stopped, but the first address already had the action.
+                    return ToolResult(FAILED, ok=False, outcome="unknown")
                 return result
             live = self._live.get(server_id)
             if live is not None:
