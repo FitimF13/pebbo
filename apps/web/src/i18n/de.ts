@@ -295,6 +295,7 @@ export const de = {
       interrupted: 'abgebrochen, Wirkung unbekannt',
       refused: 'abgelehnt',
       changed: 'nicht ausgeführt, das Werkzeug hat sich gerade geändert',
+      'no overview': 'nicht ausgeführt, die Geräteliste war nicht lesbar',
       unknown: 'nicht ausgeführt, das Werkzeug gibt es gerade nicht',
       'effect unknown': 'gesendet, Wirkung unbekannt',
       answered: 'beantwortet',

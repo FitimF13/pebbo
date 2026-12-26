@@ -286,6 +286,7 @@ export const en: Messages = {
       interrupted: 'interrupted, effect unknown',
       refused: 'refused',
       changed: 'not carried out, the tool has just changed',
+      'no overview': 'not carried out, the list of devices could not be read',
       unknown: 'not carried out, the tool is not there at the moment',
       'effect unknown': 'sent, effect unknown',
       answered: 'answered',

@@ -246,6 +246,7 @@ class Approvals:
                     context.check_devices = None
                     if self._info(tool) != info:
                         return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+                    # Music goes to one player. If another one is meant now, whoever asked did not mean it.
                     if cached is not None and info.plays_at_home and devices is not None:
                         before = self._verdict(tool, arguments, cached)
                         after = self._verdict(tool, arguments, devices)

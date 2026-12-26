@@ -151,7 +151,9 @@ class ToolContext:
     # The devices the approvals judge the call by. They set them. A tool that reads the devices again
     # before it sends replaces them, and the checks above then judge by the new ones.
     devices: list[dict[str, str]] | None = None
-    # For a device action, finish the guard in the connection that will send it.
+    # Set by the guard while a device action still waits for its reading: the connection that will send
+    # it reads the devices and hands them over, or ``None`` if that failed. A result stops the call.
+    # The function clears this field first, so anything else than ``None`` here means "not read yet".
     check_devices: Callable[[list[dict[str, str]] | None], ToolResult | None] | None = None
     # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
     # carries the call out sets it, never a model or a client. It names the channel in approvals

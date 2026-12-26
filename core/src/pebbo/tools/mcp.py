@@ -1065,8 +1065,10 @@ class McpTools:
         Connecting takes a moment. ``withdrawn`` is asked after that and once more right before the
         call is sent (see :func:`open_session`). If it returns a result, the server gets no call and
         that is the result. With ``judge_by`` the devices are read first in the same session and
-        handed to it, so ``withdrawn`` can judge the call by them, or by ``None`` if that failed. The
-        call then has the whole ``CALL_TIMEOUT`` for itself.
+        handed to it, so ``withdrawn`` can judge the call by them, or by ``None`` if that failed. A
+        result it returns stops the call as well. The call then has the whole ``CALL_TIMEOUT`` for
+        itself. ``sending`` is told when the first part of the call itself goes out: from then on
+        nobody can say that nothing happened.
         """
         stopped: ToolResult | None = None
 

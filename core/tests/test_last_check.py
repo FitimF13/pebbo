@@ -473,6 +473,68 @@ def test_unreadable_inventory_does_not_mean_a_device_changed(
     assert house.watched.sent == []
 
 
+def test_a_step_a_routines_approval_covers_is_not_sent_without_a_readable_inventory(
+    house: House, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The list read earlier is still current. It lets the step begin, but not leave.
+    routine = approved_routine(house)
+    house.watched.messages.clear()
+    monkeypatch.setattr(test_mcp, "LIVE", "unreadable")
+
+    run = asyncio.run(RoutineEngine(house.store, house.registry).run(routine, Firing("time", by_clock=True)))
+
+    assert run is not None
+    assert [(step["ok"], step["outcome"]) for step in run.actions] == [(False, "no overview")]
+    assert house.watched.messages.count("GetLiveContext") == 1
+    assert house.watched.sent == []
+
+
+@pytest.mark.parametrize("became", ["the lock", "a lamp"])
+def test_a_reviewed_step_is_judged_by_the_devices_read_in_the_sending_connection(
+    house: House, monkeypatch: pytest.MonkeyPatch, became: str
+) -> None:
+    def door(domain: str) -> str:
+        return f"{test_mcp.LIVE}- names: Haustür\n  domain: {domain}\n  state: locked\n  areas: Flur\n"
+
+    as_lock, as_lamp = door("lock"), door("light")
+    monkeypatch.setattr(test_mcp, "LIVE", as_lock)
+    book, arguments = routine_book(house.store), {"name": "Haustür"}
+    older = book.add(
+        house.jonas.id,
+        "Abends zu",
+        "Schliess abends die Haustür ab",
+        {"type": "time", "at": "18:00"},
+        [],
+        [{"type": "tool", "tool": TURN_ON, "arguments": arguments, "guarded": True}],
+        needs_owner=True,
+        cooldown_minutes=1,
+        daily_limit=5,
+    )
+
+    async def review() -> Routine | None:
+        def owner() -> Person | None:
+            return house.store.person(house.sara.id)
+
+        shown = await house.approvals.preview_routine(older, owner, older.version)
+        assert shown.preview
+        return await house.approvals.approve_routine(
+            older, owner, preview=shown.preview, version=older.version
+        )
+
+    routine = asyncio.run(review())
+    assert routine is not None and routine.actions[0]["reviewed_step"]
+    if became == "a lamp":
+        house.meanwhile("initialize", lambda _house: monkeypatch.setattr(test_mcp, "LIVE", as_lamp))
+    house.watched.messages.clear()
+
+    run = asyncio.run(RoutineEngine(house.store, house.registry).run(routine, Firing("time", by_clock=True)))
+
+    assert run is not None
+    assert run.actions[0]["outcome"] == ("done" if became == "the lock" else "changed")
+    assert house.watched.sent == (["HassTurnOn"] if became == "the lock" else [])
+    assert house.watched.messages.count("GetLiveContext") == 1
+
+
 def test_a_simple_call_uses_the_valid_inventory(house: House, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(test_mcp, "LIVE", "unreadable")
     assert house.ask().ok
