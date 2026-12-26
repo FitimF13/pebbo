@@ -171,10 +171,10 @@ def test_no_later_step_runs_once_the_routine_ended(store: Store, ends: Ends | No
         happens()
         return ToolResult("Der Backofen ist aus.")
 
-    async def speak(text: str, _allowed: Callable[[], bool]) -> int:
+    async def speak(text: str, _allowed: Callable[[], bool]) -> bool:
         said.append(text)
         happens()
-        return 1
+        return True
 
     registry.register(Tool("slow", "Dauert.", {"type": "object"}, slow))
     first = {"type": "say", "text": "Los"} if during == "words" else {**LIGHT, "tool": "slow"}

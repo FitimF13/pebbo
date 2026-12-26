@@ -8,6 +8,7 @@ from test_routine_chat import Home, home, mia, sara, store
 from test_routine_versions import FOUR, approved_unlock, grants, put, sql, views
 
 from pebbo.store import Person
+from pebbo.tools.registry import Tool, ToolContext, ToolResult
 
 __all__ = ["home", "mia", "sara", "store"]  # The fixtures of the chat tests.
 
@@ -125,20 +126,20 @@ def test_a_new_start_or_step_ends_the_approval(
 
 
 def test_an_edit_during_a_run_ends_it(home: Home, sara: Person) -> None:
-    steps = [{"type": "say", "text": "Eins"}, {"type": "say", "text": "Zwei"}]
+    # A run waits for a tool, but not for words that are being said.
+    steps = [{"type": "tool", "tool": "slow", "arguments": {}}, {"type": "say", "text": "Zwei"}]
     home.book.add(sara.id, "Alt", "", FOUR, [], steps, status="active", cooldown_minutes=0, daily_limit=5)
     [view] = views(home.client)
-    speak = home.scheduler.engine.speak
-    assert speak is not None
 
-    async def slow(text: str, allowed: Any) -> int:
-        if text == "Eins":
-            await asyncio.to_thread(edit, home, view, name="Neu")
-        return await speak(text, allowed)
+    async def slow(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        answer = await asyncio.to_thread(edit, home, view, name="Neu")
+        return ToolResult(str(answer.status_code))
 
-    home.scheduler.engine.speak = slow
+    home.registry.register(Tool("slow", "Dauert.", {"type": "object"}, slow))
     home.at("16:00")
-    assert home.spoken == ["Eins"] and home.book.runs()[0].actions[1]["outcome"] == "stopped"
+    [run] = home.book.runs()
+    assert home.only().name == "Neu" and home.spoken == []
+    assert (run.actions[0]["ok"], run.actions[1]["outcome"]) == (True, "stopped")
 
 
 @pytest.mark.parametrize(
