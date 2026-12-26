@@ -26,7 +26,7 @@ from known_presence import everyone_away
 from loguru import logger
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
-from mcp_server import mcp_url
+from mcp_server import https_url
 from number_reuse import give_numbers_again
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from test_mcp import TOKEN, RequireToken
@@ -130,7 +130,7 @@ class Garbled:
 def running() -> Iterator[StandIn]:
     stand_in = StandIn()
     home = stand_in.server.streamable_http_app(stateless_http=True, json_response=True)
-    with mcp_url(RequireToken(Garbled(home, stand_in))) as url:
+    with https_url(RequireToken(Garbled(home, stand_in))) as url:
         stand_in.url = url
         yield stand_in
 

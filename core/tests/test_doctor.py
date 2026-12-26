@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from loguru import logger
 from mcp.server.mcpserver import MCPServer
-from mcp_server import mcp_url
+from mcp_server import https_url
 from model_cache import fake_model_cache, isolate_models
 from ports import silent_port
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -98,7 +98,7 @@ def home_assistant() -> Iterator[str]:
                 return
         await inner(scope, receive, send)
 
-    with mcp_url(app) as url:
+    with https_url(app) as url:
         yield url
 
 
@@ -368,7 +368,7 @@ def test_home_assistant_connection(ready: Run, data_dir: Path, home_assistant: s
     assert items["integration_2"]["status"] == items["integration_3"]["status"] == "skipped"
 
     add_server(data_dir, "Refused", home_assistant, "wrong")
-    add_server(data_dir, "Gone", f"http://127.0.0.1:{silent_port()}/mcp", TOKEN)
+    add_server(data_dir, "Gone", f"https://127.0.0.1:{silent_port()}/mcp", TOKEN)
     code, items = ready()
     assert code == 1
     assert "refused the access token" in items["integration_4"]["message"]

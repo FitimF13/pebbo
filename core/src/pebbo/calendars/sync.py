@@ -4,7 +4,8 @@ The owner enters the address of a calendar feed in the control centre. Pebbo con
 the host in that address, and only:
 
 - if the host is on the home network (an IP address in a private range, or a name such as
-  ``radicale.local``, ``nas.lan``, ``*.home.arpa`` or a name without a dot), or
+  ``radicale.local``, ``nas.lan``, ``*.home.arpa`` or a name without a dot), whose name the
+  guard then lets be looked up, or
 - if the owner switched on "Externen Host erlauben" for this source. Then that one host is
   added to the runtime network guard (``pebbo.netguard``) and HTTPS is required.
 
@@ -92,6 +93,10 @@ def allowed_hosts(book: CalendarBook) -> set[str]:
     return {s.host for s in book.sources() if s.external and s.allow_external}
 
 
+def home_hosts(book: CalendarBook) -> set[str]:
+    return {s.host for s in book.sources() if not s.external}
+
+
 def sync_source(store: Store, source: CalendarSource, fetch: Fetch = fetch_url) -> int:
     """Read a subscription again. Returns the number of events, raises on failure."""
     book = calendar_book(store)
@@ -138,7 +143,9 @@ class CalendarSync:
 
     def refresh_guard(self) -> None:
         with self._guard_lock:
-            self._store.public_hosts.update("calendars", allowed_hosts(calendar_book(self._store)))
+            book = calendar_book(self._store)
+            self._store.public_hosts.update("calendars", allowed_hosts(book))
+            self._store.home_names.update("calendars", home_hosts(book))
 
     async def sync(self, source_id: int) -> int:
         source = calendar_book(self._store).source(source_id)

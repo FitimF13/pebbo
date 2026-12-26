@@ -146,17 +146,19 @@ def service() -> Iterator[StandIn]:
 # with the number of that entry. The next entry has the same name and stands for something else.
 Late = tuple[str, str, dict[str, Any] | None]
 CONSENT = {"key": "synthetic-key", "seen": "synthetic", "daily_limit": 5, "by_itself": True}
+# The first and the next integration even have the same address (decision 198).
+SHOWN = {"shown": "@/mcp"}
 LISTS: dict[str, tuple[str, dict[str, Any], list[Late]]] = {
     "mcp_servers": (
         "integrations",
         {"name": "Zuhause", "url": "@/mcp", "enabled": False},
         [
-            ("PATCH", "", {"token": "synthetic-token-for-the-first"}),
-            ("PATCH", "", {"url": "@/other", "token": ""}),
-            ("PATCH", "", {"enabled": True, "permission": "everyone", "allow_public": True}),
-            ("PATCH", "", {"home_assistant": True}),
+            ("PATCH", "", {**SHOWN, "token": "synthetic-token-for-the-first"}),
+            ("PATCH", "", {**SHOWN, "url": "@/other", "token": ""}),
+            ("PATCH", "", {**SHOWN, "enabled": True, "permission": "everyone", "allow_public": True}),
+            ("PATCH", "", {**SHOWN, "home_assistant": True}),
             ("POST", "/refresh", None),
-            ("DELETE", "", None),
+            ("DELETE", "", SHOWN),
         ],
     ),
     "calendar_sources": (
@@ -214,7 +216,8 @@ def test_what_an_open_page_still_asks_for_never_reaches_the_next_entry(
         return home.client.get(route).json()
 
     first = add()
-    assert home.client.delete(f"{route}/{first}").status_code == 204
+    remove = at_the_service(SHOWN) if kind == "mcp_servers" else None
+    assert home.client.request("DELETE", f"{route}/{first}", json=remove).status_code == 204
     between(home)
     second = add()
     assert second > first
@@ -225,7 +228,7 @@ def test_what_an_open_page_still_asks_for_never_reaches_the_next_entry(
         assert answer.status_code == 404, (method, rest, answer.text)
     assert shown() == before and service.seen == []
     # The page that knows the new entry can still change it.
-    assert home.client.delete(f"{route}/{second}").status_code == 204
+    assert home.client.request("DELETE", f"{route}/{second}", json=remove).status_code == 204
 
 
 def test_every_list_named_by_its_number_alone_is_counted(home: Instance) -> None:

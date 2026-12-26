@@ -198,6 +198,7 @@ export const en: Strings = {
     confirm: 'Delete this routine?',
     emptyTitle: 'No routines yet',
     empty: 'Teach Pebbo one in the chat, for example “Say good morning to me every weekday at seven”.',
+    blocked: 'Blocked: a step needs a blocked integration. The control centre says what to do.',
     states: { active: 'Active', paused: 'Paused', waiting: 'Waiting for the owner’s approval in the control centre.' },
     needs: {
       approval: 'Runs only once the owner approves it in the control centre.',

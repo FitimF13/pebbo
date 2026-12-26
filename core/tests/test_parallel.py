@@ -10,6 +10,7 @@ from typing import Any, cast
 
 import parallel
 import pytest
+from counting_resolver import BEYOND_THE_TEST_GUARD, CONNECTIONS, WAYS
 from guard_phases import every_refusal
 from runner_process import pytest_in
 
@@ -94,6 +95,33 @@ UNRECORDED = """
 if process == "gw1":
     record = guard_phases.probe.record
     guard_phases.probe.record = lambda refused: record([line for line in refused if line != {line!r}])
+"""
+# A resolver that counts sits below the guards of every process.
+NAMES = f"""
+import sys
+sys.path.insert(0, {str(TESTS)!r})
+import pytest
+from counting_resolver import Resolver, both_guards
+resolver = Resolver()
+resolver.install(pytest.MonkeyPatch())
+{RULES}
+def check_names(phase):
+    process = os.environ.get("PYTEST_XDIST_WORKER", "controller")
+    with Path(f"{{process}}.names").open("a") as log:
+        for line in both_guards(resolver):
+            print(f"{{phase}}: {{line}}", file=log)
+
+def pytest_sessionstart():
+    check_names("start")
+
+@pytest.fixture(autouse=True)
+def names():
+    check_names("setup")
+    yield
+    check_names("teardown")
+
+def pytest_sessionfinish():
+    check_names("finish")
 """
 NO_CALL = """
 @pytest.hookimpl(wrapper=True)
@@ -181,6 +209,30 @@ def missing_refusals(folder: Path, workers: int, conftest: str = "") -> dict[str
 def test_every_worker_has_the_guard(tmp_path: Path, workers: int) -> None:
     missing = missing_refusals(tmp_path, workers)
     assert len(missing) == workers + 1 and not any(missing.values()), missing
+
+
+def test_every_worker_asks_nobody_for_an_unknown_name(tmp_path: Path) -> None:
+    code, output = run(tmp_path, NAMES, MANY.format(body="pass"), "-n", "3")
+    assert code == 0 and "8 passed" in output, output
+
+    ways, covered = len(WAYS), len(WAYS) - len(BEYOND_THE_TEST_GUARD)
+    report = [
+        f"test guard: names {covered} of {covered} refused, 0 asked",
+        f"core guard: names {ways} of {ways} refused, 0 asked",
+        f"core guard: connections {len(CONNECTIONS)} of {len(CONNECTIONS)} refused, 0 exceptions",
+        f"empty and general entries: names {ways} of {ways} refused, 0 asked",
+        "without a guard: 1 asked",
+    ]
+    tests = 0
+    for process in ("controller", "gw0", "gw1", "gw2"):
+        lines = (tmp_path / f"{process}.names").read_text("utf-8").splitlines()
+        phases = [line.partition(": ")[0] for line in lines[:: len(report)]]
+        assert lines == [f"{phase}: {line}" for phase in phases for line in report]
+        own = phases.count("teardown")
+        assert phases == ["start", *["setup", "teardown"] * own, "finish"]
+        assert own >= 2 or process == "controller"
+        tests += own
+    assert tests == 8
 
 
 @pytest.mark.parametrize("phase", ["collection", "exit"])

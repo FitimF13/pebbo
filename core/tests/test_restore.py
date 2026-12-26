@@ -331,7 +331,7 @@ def test_a_backup_becomes_an_instance_only_after_its_review(
         "computer-1": "warning",
         "settings": "ok",
     }
-    assert services.url in message(review, "home-1")
+    assert services.secure_url in message(review, "home-1")
     assert message(review, "person-2") == "Mia, role adult. Voice recognition is off for this person."
     assert release(cli, into)[0] == 0
 
@@ -1500,7 +1500,7 @@ def waiting_copy(database: Path, data_dir: Path, target: Path, into: Path, cli: 
         person = store.add_person("Sam", "owner")
         store.add_reminder(person.id, "During release", 150)
         store.add_reminder(person.id, "After release", 201)
-        store.add_mcp_server("Test", "http://127.0.0.1:9001/mcp", "synthetic-only")
+        store.add_mcp_server("Test", "https://127.0.0.1:9001/mcp", "synthetic-only")
         ModelRouter(store, ComputeDevice(0, "", "", "", 0)).add("Test", "http://127.0.0.1:9002", "m")
     backed_up_and_restored(cli, data_dir, target, into)
     return into
@@ -1812,6 +1812,24 @@ def test_leaving_out_the_home_assistant_forgets_that_it_was_the_home(
     assert release(cli, into, "--without", "integration-1")[0] == 0
     assert sql(into / "pebbo.sqlite3", "SELECT * FROM approval_homes") == []
     assert sql(into / "pebbo.sqlite3", "SELECT * FROM mcp_tool_names") == []
+
+
+def test_an_entry_left_out_hands_no_device_rule_to_the_next_one_with_its_name(
+    held: tuple[Path, SimpleNamespace], cli: Cli
+) -> None:
+    into, _old = held
+    copy = into / "pebbo.sqlite3"
+    columns = "id, device, policy, domain, source, updated_at"
+    rule = f"INSERT INTO approval_rules ({columns}) VALUES (?, ?, ?, ?, ?, 0)"  # noqa: S608
+    sql(copy, rule, 9001, "sirene", "allow", "siren|flur", "mcp:Licht")
+    sql(copy, rule, 9002, "werkbank", "allow", "siren|werkstatt", "mcp:Werkstatt")
+    assert release(cli, into, "--without", "integration-1")[0] == 0
+
+    store = Store(copy)
+    store.add_mcp_server("Licht", "https://new-home.test/api/mcp/assist", "")
+    sources = {rule.device: rule.source for rule in approval_book(store).rules()}
+    assert (sources["sirene"], sources["werkbank"]) == ("", "mcp:Werkstatt")
+    store.close()
 
 
 def test_setup_cannot_change_the_address_under_a_release(

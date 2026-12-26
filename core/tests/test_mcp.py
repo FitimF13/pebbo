@@ -14,11 +14,11 @@ from typing import Any
 
 import pytest
 import uvicorn
-from clients import local_client
+from clients import change_entry, change_shown, local_client, remove_shown
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, ListToolsResult, TextContent, ToolAnnotations
 from mcp.types import Tool as McpTool
-from mcp_server import mcp_url
+from mcp_server import https_url, mcp_url
 from ports import silent_port
 from starlette.types import ASGIApp, Receive, Scope, Send
 from test_approvals import give_phone, set_role
@@ -145,7 +145,7 @@ class RequireToken:
 def server_url() -> Iterator[str]:
     mcp_server = fake_home_assistant()
     app = RequireToken(mcp_server.streamable_http_app(stateless_http=True, json_response=True))
-    with mcp_url(app) as url:
+    with https_url(app) as url:
         yield url
 
 
@@ -530,7 +530,7 @@ def test_public_permission_closes_while_the_next_listing_waits(store: Store) -> 
         first = asyncio.create_task(tools.refresh_server(server.id))
         await started.wait()
         assert host in netguard._allowed_hosts
-        store.update_mcp_server(server.id, allow_public=False)
+        change_entry(store, server.id, allow_public=False)
         second = asyncio.create_task(tools.refresh_server(server.id))
         try:
             await asyncio.sleep(0)
@@ -640,17 +640,27 @@ def test_routine_identity_survives_an_edit_but_a_missing_name_is_unavailable(sto
     routine = older_routine(store)
     assert routine.actions[0].get("binding")
     engine = RoutineEngine(store, registry)
-    store.update_mcp_server(
-        server.id, url="http://127.0.0.1/moved", name="My.Home", token=TOKEN, permission="owner"
-    )
+    change_entry(store, server.id, name="My.Home", token=TOKEN, permission="owner")
     asyncio.run(tools.refresh())
     run = asyncio.run(engine.run(routine, Firing("Clock", by_clock=True)))
     assert run and run.result == "done" and listing.calls == [listing.name]
-    store.update_mcp_server(server.id, name="Workshop")
+    # Another address is another server: the step stays tied to the entry but waits for the owner.
+    change_entry(store, server.id, url="http://127.0.0.1/moved")
     asyncio.run(tools.refresh())
-    run = asyncio.run(engine.run(routine, Firing("Clock", by_clock=True)))
-    assert run and run.actions[0]["outcome"] == "unknown"
+    assert asyncio.run(engine.run(routine, Firing("Clock", by_clock=True))) is None
+    waits = routine_book(store).routine(routine.id)
+    assert waits and waits.waiting_for_owner and waits.actions == routine.actions
     assert listing.calls == [listing.name]
+    owner = next(person for person in store.people() if person.role == "owner")
+    approved = routine_book(store).activate(waits, owner.id)
+    assert approved
+    run = asyncio.run(engine.run(approved, Firing("Clock", by_clock=True)))
+    assert run and run.result == "done" and listing.calls == [listing.name] * 2
+    change_entry(store, server.id, name="Workshop")
+    asyncio.run(tools.refresh())
+    run = asyncio.run(engine.run(approved, Firing("Clock", by_clock=True)))
+    assert run and run.actions[0]["outcome"] == "unknown"
+    assert listing.calls == [listing.name] * 2
 
 
 def previous_tool_rule(path: Path, policy: Policy = "allow") -> tuple[str, int]:
@@ -718,7 +728,7 @@ def test_a_previous_rule_never_relaxes_a_different_or_ambiguous_tool(tmp_path: P
     with closing(Store(path)) as store:
         [server] = store.mcp_servers()
         if change == "address":
-            store.update_mcp_server(server.id, url="http://127.0.0.1/new")
+            change_entry(store, server.id, url="http://127.0.0.1/new")
         else:
             store.add_mcp_server("My.Home", "http://127.0.0.1/other", "")
         registry = ToolRegistry()
@@ -1059,7 +1069,7 @@ def test_guests_and_non_owners_are_refused_by_the_registry(store: Store, server_
     assert len(asyncio.run(registry.context(child))) == 1
     assert len(asyncio.run(registry.context(context(store, "owner")))) == 2
     # Guests never get the device states, even from a server everyone may use.
-    store.update_mcp_server(household.id, permission="everyone")
+    change_entry(store, household.id, permission="everyone")
     asyncio.run(integrations.refresh_server(household.id))
     assert asyncio.run(registry.context(guest)) == []
 
@@ -1101,7 +1111,7 @@ def test_a_dead_or_refusing_server_never_raises(store: Store, server_url: str) -
     # A server that goes away after listing answers with a short sentence.
     good = store.add_mcp_server("Home Assistant", server_url, TOKEN)
     asyncio.run(integrations.refresh_server(good.id))
-    store.update_mcp_server(good.id, url=f"http://127.0.0.1:{silent_port()}/mcp")
+    change_entry(store, good.id, url=f"https://127.0.0.1:{silent_port()}/mcp")
     result = asyncio.run(registry.call("home_assistant_Greeting", {}, context(store, "owner")))
     assert (result.say, result.ok) == (FAILED, False)
 
@@ -1168,7 +1178,7 @@ def test_approvals_judge_calls_by_a_current_device_overview(store: Store, server
     # The owner's word is for this entry at this address. At another address it is not given,
     # and the settings of the server belong to what an approval is bound to.
     down.clear()
-    store.update_mcp_server(server.id, url=server_url.replace("127.0.0.1", "localhost"))
+    change_entry(store, server.id, url=server_url.replace("127.0.0.1", "localhost"))
     moved = store.mcp_server(server.id)
     changed = integrations.describe(turn_on)
     assert moved is not None and not is_home(store, moved)
@@ -1239,13 +1249,13 @@ def test_public_addresses_need_the_owners_permission(store: Store) -> None:
     assert status.state == "error" and status.message == NOT_LOCAL
     assert integrations.public_hosts() == set()
 
-    store.update_mcp_server(server.id, allow_public=True)
+    change_entry(store, server.id, allow_public=True)
     try:
         status = asyncio.run(integrations.refresh_server(server.id))
         assert status.state == "error" and status.message == UNREACHABLE
         assert integrations.public_hosts() == {"8.8.8.8"}
         assert netguard._host_allowed("8.8.8.8")
-        store.update_mcp_server(server.id, enabled=False)
+        change_entry(store, server.id, enabled=False)
         assert asyncio.run(integrations.refresh_server(server.id)).state == "disabled"
         assert integrations.public_hosts() == set()
         assert not netguard._host_allowed("8.8.8.8")
@@ -1273,10 +1283,10 @@ def test_disabling_and_removing_a_server_removes_its_tools(store: Store, server_
     asyncio.run(integrations.refresh_server(server.id))
     assert registry.tools()
 
-    store.update_mcp_server(server.id, enabled=False)
+    change_entry(store, server.id, enabled=False)
     assert asyncio.run(integrations.refresh_server(server.id)).state == "disabled"
     assert registry.tools() == []
-    store.update_mcp_server(server.id, enabled=True)
+    change_entry(store, server.id, enabled=True)
     asyncio.run(integrations.refresh_server(server.id))
     store.remove_mcp_server(server.id)
     integrations.forget(server.id)
@@ -1304,18 +1314,18 @@ def test_control_api_never_returns_the_token(store: Store, server_url: str) -> N
     assert client.post("/api/control/integrations", json={"name": "X", "url": "ftp://x"}).status_code == 422
 
     server_id = body["id"]
-    patched = client.patch(f"/api/control/integrations/{server_id}", json={"permission": "owner"})
+    patched = change_shown(client, f"/api/control/integrations/{server_id}", {"permission": "owner"})
     assert patched.json()["permission"] == "owner" and patched.json()["has_token"]
     listed = client.get("/api/control/integrations")
     assert TOKEN not in listed.text and TOKEN not in created.text and TOKEN not in patched.text
     assert client.post(f"/api/control/integrations/{server_id}/refresh").json()["status"]["state"] == (
         "connected"
     )
-    cleared = client.patch(f"/api/control/integrations/{server_id}", json={"token": ""}).json()
+    cleared = change_shown(client, f"/api/control/integrations/{server_id}", {"token": ""}).json()
     assert not cleared["has_token"] and cleared["status"]["message"] == TOKEN_REFUSED
-    assert client.delete(f"/api/control/integrations/{server_id}").status_code == 204
+    assert remove_shown(client, f"/api/control/integrations/{server_id}").status_code == 204
     assert client.get("/api/control/integrations").json() == []
-    assert client.delete(f"/api/control/integrations/{server_id}").status_code == 404
+    assert remove_shown(client, f"/api/control/integrations/{server_id}").status_code == 404
 
 
 def test_only_the_owners_word_makes_a_server_the_homes_home_assistant(store: Store, server_url: str) -> None:
@@ -1325,21 +1335,21 @@ def test_only_the_owners_word_makes_a_server_the_homes_home_assistant(store: Sto
     plain = client.post(route, json={"name": "Home Assistant", "url": server_url, "token": TOKEN}).json()
     assert plain["status"]["state"] == "connected" and not plain["home_assistant"]
     path = f"{route}/{plain['id']}"
-    assert client.patch(path, json={"home_assistant": True}).json()["home_assistant"]
+    assert change_shown(client, path, {"home_assistant": True}).json()["home_assistant"]
     # Other changes leave the owner's word alone, a new address does not inherit it.
-    assert client.patch(path, json={"permission": "owner"}).json()["home_assistant"]
+    assert change_shown(client, path, {"permission": "owner"}).json()["home_assistant"]
     other = {"url": server_url.replace("/mcp", "/other"), "token": TOKEN}
-    assert not client.patch(path, json=other).json()["home_assistant"]
+    assert not change_shown(client, path, other).json()["home_assistant"]
     back = {"url": server_url, "token": TOKEN, "home_assistant": True}
-    assert client.patch(path, json=back).json()["home_assistant"]
-    assert not client.patch(path, json={"home_assistant": False}).json()["home_assistant"]
+    assert change_shown(client, path, back).json()["home_assistant"]
+    assert not change_shown(client, path, {"home_assistant": False}).json()["home_assistant"]
 
     # A removed entry leaves no word behind for one that gets its number later.
-    client.patch(path, json={"home_assistant": True})
-    assert client.delete(path).status_code == 204
+    change_shown(client, path, {"home_assistant": True})
+    assert remove_shown(client, path).status_code == 204
     again = client.post(route, json={"name": "Haus", "url": server_url, "token": TOKEN}).json()
     assert not again["home_assistant"]
-    assert client.delete(f"{route}/{again['id']}").status_code == 204
+    assert remove_shown(client, f"{route}/{again['id']}").status_code == 204
     named = client.post(
         route, json={"name": "Haus", "url": server_url, "token": TOKEN, "home_assistant": True}
     ).json()
