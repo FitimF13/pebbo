@@ -24,7 +24,7 @@ import numpy as np
 from loguru import logger
 
 from pebbo import mcp_names, restored, voice_consent
-from pebbo.public_hosts import PublicHosts
+from pebbo.public_hosts import HomeNames, PublicHosts
 from pebbo.vault import BODY_TOKENS_TABLE, Vault, default_key_dir
 from pebbo.voice_consent import (
     AGREED_TO,
@@ -384,6 +384,7 @@ class Store:
         # weak keys, because its values hold the key.
         self.services: dict[str, object] = {}
         self.public_hosts = PublicHosts()
+        self.home_names = HomeNames()
         # Before an introduction is transcribed we cannot know which name it will mention.
         self._people_revision = 0
         with self._lock:
@@ -415,6 +416,7 @@ class Store:
         with self._lock:
             self._db.close()
         self.public_hosts.close()
+        self.home_names.close()
 
     # People ---------------------------------------------------------------
 

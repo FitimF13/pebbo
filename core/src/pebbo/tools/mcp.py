@@ -11,7 +11,8 @@ Rules:
 
 - A server must be on the home network (a private or loopback address) unless the owner
   explicitly allowed a public host for it. Only then is the host added to the runtime network
-  guard (``pebbo.netguard``), and removed again when it is no longer needed.
+  guard (``pebbo.netguard``), and removed again when it is no longer needed. The name of any other
+  server may only be looked up, for as long as its entry is switched on.
 - The server the owner named as the home's Home Assistant is used only with the devices exposed
   to Assist. With the address that reaches every entity (:func:`every_entity`) Pebbo does not
   connect to it, lists no tools and lets no host through the network guard for it.
@@ -785,6 +786,13 @@ def public_host(server: McpServer) -> str | None:
     return parts.hostname.lower() if parts.hostname and parts.scheme == "https" else None
 
 
+def home_name(server: McpServer) -> str | None:
+    """The host the network guard lets be looked up for this server. That opens no address."""
+    if not (server.enabled and clear_address(server.url)) or blocked(server) or public_host(server):
+        return None
+    return urlsplit(server.url.strip()).hostname
+
+
 def allowed_host(server: McpServer) -> str | None:
     """The host the owner allowed a public address for, as stored with this server.
 
@@ -804,6 +812,15 @@ def wanted_public_hosts(store: Store) -> set[str]:
         host
         for server in store.mcp_servers()
         if (host := public_host(server)) and not beyond_assist(store, server)
+    }
+
+
+def wanted_home_names(store: Store) -> set[str]:
+    """Every name the network guard lets be looked up for a server at home."""
+    return {
+        name
+        for server in store.mcp_servers()
+        if (name := home_name(server)) and not beyond_assist(store, server)
     }
 
 
@@ -1167,11 +1184,12 @@ class McpTools:
         self._names = {name: known for name, known in self._names.items() if known[0] != server_id}
 
     def refresh_guard(self) -> None:
-        """Let exactly the public hosts the owner allowed through the network guard."""
+        """Let exactly the hosts the owner entered through the network guard, public ones if allowed."""
         with self._guard_lock:
             wanted = wanted_public_hosts(self._store)
             added = wanted - self._public_hosts
             self._store.public_hosts.update("integrations", wanted)
+            self._store.home_names.update("integrations", wanted_home_names(self._store))
             if added:
                 logger.info("Network guard allows the public integration hosts {}", sorted(added))
             self._public_hosts = wanted

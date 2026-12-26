@@ -1,6 +1,8 @@
 # Home stack
 
-The home stack is a Home Assistant with Music Assistant that Pebbo installs and runs itself (decisions 86 and 107), so an owner needs no other guide to get a smart home hub. It runs in containers on the computer of the instance, answers only on that computer's loopback address, and its containers have no route to the internet.
+**In preparation, not available yet.** `pebbo setup --managed-home` refuses to install it, and it was never started with the real images. This page is for people who work on it. As an owner, connect a Home Assistant you already run, see [smart home and music](smart-home.md).
+
+The home stack is to be a Home Assistant with Music Assistant that Pebbo installs and runs itself (decisions 86 and 107), so that an owner needs no other guide to get a smart home hub. It runs in containers on the computer of the instance, answers only on that computer's loopback address, and its containers have no route to the internet.
 
 An owner who already runs Home Assistant or Music Assistant keeps using it: connect it as described in [smart home and music](smart-home.md). Nothing here is needed for that.
 
@@ -246,20 +248,19 @@ A snapshot contains Home Assistant's accounts with their password hashes and the
 
 Requirements: Docker Engine 28.3.3 or newer with Docker Compose 2.20 or newer, on this computer and already running. Pebbo neither installs nor starts Docker.
 
-Until `pebbo setup` offers the home stack, run these in `core/`:
+**Not available (decision 202).** `install`, `start`, `restart` and `restore` do nothing: they say so in English and German and end with exit code 3, before Docker is asked or a file is touched. `plan` says the same. No option or variable changes that. For a stack somebody installed earlier, these work in `core/`:
 
 ```text
-uv run python -m pebbo.homestack plan       # what install would do and download; changes nothing
-uv run python -m pebbo.homestack install    # download missing images, write the files, start, prepare Home Assistant
-uv run python -m pebbo.homestack check      # the findings pebbo doctor will show; --json for a program
+uv run python -m pebbo.homestack check      # findings, read-only; --json for a program
 uv run python -m pebbo.homestack status
 uv run python -m pebbo.homestack stop       # containers, data and images stay
-uv run python -m pebbo.homestack start
-uv run python -m pebbo.homestack restart    # refuses when Home Assistant's configuration has errors
-uv run python -m pebbo.homestack snapshot
+uv run python -m pebbo.homestack snapshot   # only of a stopped stack
 uv run python -m pebbo.homestack snapshots
-uv run python -m pebbo.homestack restore <name>
 ```
+
+A snapshot of a running stack is refused before anything changes, because Pebbo would have to stop the services for it and may not start them again. `stop` cannot be undone with this version of Pebbo either, so stop a stack only if you want it to stay off. Advice of `check` to start, restore or repeat the setup does not apply yet; the finding `home_stack_release` says so.
+
+The rest of this page describes what the home stack does once it is released (`pebbo.homestack.stack.UnreleasedStack`). The tests run it with stand-ins.
 
 `--data-dir` chooses another data directory, `--port` another port for Home Assistant, `--page-port` another one for the local page, `--timezone` and `--language` the region of a new Home Assistant. No command prints a password or a token.
 
@@ -400,7 +401,7 @@ A snapshot is a `tar.gz` of `homeassistant/` and `music-assistant/` without Musi
 
 ## How setup uses it
 
-`pebbo.homestack.HomeStack` has the shape `pebbo setup` and `pebbo doctor` expect of a managed home stack:
+Setup does not use it yet: `managed_home_stack()` returns none. `pebbo.homestack.HomeStack` has the shape `pebbo setup` and `pebbo doctor` expect of a managed home stack. Until the release its `install`, `start`, `restart` and `restore` raise `NotReleased`, and the table says what they do afterwards:
 
 | Member | Meaning |
 | --- | --- |
@@ -446,7 +447,7 @@ Messages never contain a password or a token, and `Connection` hides the token i
 
 ## Trial run with the real images
 
-Not done yet. It needs Docker Engine 28.3.3 or newer, already running, about 1.5 GB of downloads and nothing else on the ports 8123, 8095 and 8124. Use an empty data directory and synthetic names only. No real devices, accounts or music services.
+Not done yet, and not possible with the commands as they are: `install` and `restart` are refused until a change that replaces decision 202 releases them. It needs Docker Engine 28.3.3 or newer, already running, about 1.5 GB of downloads and nothing else on the ports 8123, 8095 and 8124. Use an empty data directory and synthetic names only. No real devices, accounts or music services.
 
 ```text
 cd core

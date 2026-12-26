@@ -2,6 +2,7 @@
 
 import threading
 from collections import Counter
+from collections.abc import Iterable
 
 from pebbo import netguard
 
@@ -11,6 +12,12 @@ class PublicHosts:
         self._lock = threading.Lock()
         self._users: dict[object, set[str]] = {}
         self._counts: Counter[str] = Counter()
+
+    def _allow(self, hosts: Iterable[str]) -> None:
+        netguard.allow(hosts)
+
+    def _revoke(self, hosts: Iterable[str]) -> None:
+        netguard.revoke(hosts)
 
     def update(self, user: object, hosts: set[str]) -> None:
         """Replace just this user's grants. Only the last release clears a host."""
@@ -27,13 +34,27 @@ class PublicHosts:
             for host in last:
                 del self._counts[host]
             if first:
-                netguard.allow(first)
+                self._allow(first)
             if last:
-                netguard.revoke(last)
+                self._revoke(last)
 
     def close(self) -> None:
         with self._lock:
             if self._counts:
-                netguard.revoke(self._counts)
+                self._revoke(self._counts)
             self._users.clear()
             self._counts.clear()
+
+
+class HomeNames(PublicHosts):
+    """The names of services at home, shared the same way. They may be looked up and open nothing."""
+
+    def update(self, user: object, hosts: set[str]) -> None:
+        # Two spellings are one name: it stays as long as one entry needs it.
+        super().update(user, {netguard.plain_name(host) for host in hosts})
+
+    def _allow(self, hosts: Iterable[str]) -> None:
+        netguard.allow_names(hosts)
+
+    def _revoke(self, hosts: Iterable[str]) -> None:
+        netguard.revoke_names(hosts)

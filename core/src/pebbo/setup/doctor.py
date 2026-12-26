@@ -32,7 +32,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pebbo import restored, settings, speech_sources, vault
+from pebbo import netguard, restored, settings, speech_sources, vault
 from pebbo.access import REFUSAL
 from pebbo.config import ServerConfig, VoiceConfig
 from pebbo.languages import DEFAULT
@@ -616,6 +616,8 @@ async def _server(server: McpServer, word: str = "") -> Item:
         )
     if server.allow_public and urlsplit(server.url).scheme == "https":
         return Item(name, "skipped", "Its public address is allowed, so doctor does not contact it.")
+    names = [mcp.home_name(server) or ""]
+    netguard.allow_names(names)  # The servers are checked one after the other.
     try:
         async with asyncio.timeout(mcp.LIST_TIMEOUT), mcp.open_session(server) as client:
             tools = (await client.list_tools()).tools  # The first page is enough.
@@ -657,6 +659,8 @@ async def _server(server: McpServer, word: str = "") -> Item:
             ),
         )
         return Item(name, "error", message, fix)
+    finally:
+        netguard.revoke_names(names)
     if not tools:
         fix = "Expose devices to Assist in Home Assistant, see docs/smart-home.md."
         return Item(name, "warning", f"{where} is connected but offers no tools.", fix)

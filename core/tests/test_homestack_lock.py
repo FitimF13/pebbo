@@ -1,6 +1,6 @@
 """Commands of the home stack that overlap, as independent processes on this computer.
 
-Each command is a process of its own that uses the real ``HomeStack``. Docker is the stand-in in
+Each command is a process of its own that uses the real ``UnreleasedStack``. Docker is the stand-in in
 ``home_engine.py``: programs of their own as well, which can be made to wait at a chosen point and go
 on after the command that started them was killed. No container, image or engine is involved, and all
 folders are synthetic.
@@ -23,9 +23,10 @@ from typing import Any
 import pytest
 from home_command import stack as home_stack
 
-from pebbo.homestack import HomeStack, HomeStackError, helper, layout, lock
+from pebbo.homestack import HomeStackError, helper, layout, lock
 from pebbo.homestack import stack as stack_module
 from pebbo.homestack.container import snapshot
+from pebbo.homestack.stack import UnreleasedStack as HomeStack
 
 BOTH = ("homeassistant", "music-assistant")
 COMMAND = Path(__file__).with_name("home_command.py")

@@ -4,6 +4,10 @@
 ``install`` and ``check``, each for a data directory. Start, stop, restart, snapshot and
 restore are there for the owner and for the core.
 
+The home stack is not released (decision 202). :class:`HomeStack`, the only one that Pebbo uses,
+therefore refuses everything that would download, install or start something, before it touches
+anything. What it will do once it is released is :class:`UnreleasedStack`. Only tests make one.
+
 Whatever changes a stack takes its lock first (:mod:`pebbo.homestack.lock`), so one command after
 the other works on it, also from different processes. ``plan``, ``check``, ``status`` and
 ``snapshots`` only read. They never wait, and say what is at work.
@@ -141,8 +145,31 @@ _UNPREPARED = (
 )
 
 
+# The commands that change a stack and are still there for one that was installed earlier.
+RELEASED = frozenset({"stop", "snapshot"})
+NOT_RELEASED = (
+    "Pebbo's own Home Assistant (home stack) is in preparation and not available. Nothing was downloaded, "
+    "started or changed. Connect a Home Assistant you already have, see docs/smart-home.md.\n"
+    "Pebbos eigenes Home Assistant (Home-Stack) ist in Vorbereitung und nicht verfügbar. Es wurde nichts "
+    "heruntergeladen, gestartet oder geändert. Verbinde ein vorhandenes Home Assistant, siehe "
+    "docs/smart-home.md."
+)
+_STOP_FIRST = (
+    f"{_BOTH} still run. This version of Pebbo does not start them again after a snapshot, so it does not "
+    "stop them for one either. Nothing was changed. If you want the snapshot, stop the stack first: "
+    "uv run python -m pebbo.homestack stop"
+)
+
+
 class HomeStackError(Exception):
     """The home stack cannot be installed or run. The message is safe to show and to share."""
+
+
+class NotReleased(HomeStackError):
+    """The command belongs to a home stack that is not available yet. Nothing was done."""
+
+    def __init__(self) -> None:
+        super().__init__(NOT_RELEASED)
 
 
 @dataclass(frozen=True)
@@ -328,7 +355,7 @@ def _held_ports(found: list[engine.Service]) -> set[int]:
     }
 
 
-class HomeStack:
+class UnreleasedStack:
     """A Home Assistant with Music Assistant that Pebbo installs and runs.
 
     ``url`` is the MCP address the stack answers on, known before it is installed.
@@ -712,12 +739,16 @@ class HomeStack:
 
     # --- parts ---
 
+    def _require_released(self, command: str) -> None:
+        """Asked first by every command that changes a stack. :class:`HomeStack` refuses most."""
+
     @contextmanager
     def _alone(self, data_dir: Path, command: str) -> Iterator[int]:
         """Hold the stack's lock for one command, and refuse if another one keeps it.
 
         Yields what a program needs to hold the lock too. The lock file stays when the command ends.
         """
+        self._require_released(command)
         directory = layout.stack_directory(data_dir)
         if command != "install" and not self._is_there(directory):
             raise HomeStackError(_NOT_INSTALLED)
@@ -1517,3 +1548,34 @@ class HomeStack:
             f"Music Assistant does not answer on {self.music_assistant_url}.",
             self._start_fix(),
         )
+
+
+class HomeStack(UnreleasedStack):
+    """What is available of the home stack: reading, stopping, and a snapshot of a stopped one.
+
+    There is no setting that changes this. Every command that changes a stack begins with
+    :meth:`_alone`, so a new one is refused as well until it is named in ``RELEASED``.
+    """
+
+    def _require_released(self, command: str) -> None:
+        if command not in RELEASED:
+            raise NotReleased
+
+    def plan(self, data_dir: Path) -> list[str]:
+        return [NOT_RELEASED]
+
+    def check(self, data_dir: Path) -> list[Check]:
+        checks = super().check(data_dir)
+        if checks:  # The advice of the others can name commands that are not available.
+            checks.append(Check("home_stack_release", "warning", NOT_RELEASED))
+        return checks
+
+    def _halt(self, docker: engine.Docker, *, replacing: bool) -> list[str]:
+        """Stop nothing for a snapshot, because nothing may be started again afterwards."""
+        self._require_no_tool(docker)
+        if _active(self._services(docker)):
+            raise HomeStackError(_STOP_FIRST)
+        return super()._halt(docker, replacing=replacing)
+
+    def _resume(self, docker: engine.Docker, names: list[str]) -> list[str]:
+        return [f"{_names(names)} {_verb(names, 'was', 'were')} not started again."] if names else []
