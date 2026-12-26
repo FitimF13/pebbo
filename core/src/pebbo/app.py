@@ -10,10 +10,12 @@ from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.types import ASGIApp
 
 from pebbo import __version__
 
 if TYPE_CHECKING:
+    from pebbo.approvals.service import Approvals
     from pebbo.calendars.sync import CalendarSync
     from pebbo.chat import TextChat
     from pebbo.instances.peers import Peers
@@ -115,12 +117,7 @@ def create_app(
         app.add_middleware(SamePage, mark=store.restored_mark)
     app.add_middleware(LocalAccess)  # Added last, so it looks at a request first.
 
-    @app.exception_handler(RequestValidationError)
-    async def invalid(_request: Request, error: RequestValidationError) -> JSONResponse:
-        # Say what is wrong and where, but do not repeat the submitted value: it can be a
-        # code, a token or something a person wrote.
-        details = [{"type": item["type"], "loc": item["loc"], "msg": item["msg"]} for item in error.errors()]
-        return JSONResponse({"detail": details}, status_code=422)
+    _keep_values_out_of_errors(app)
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -179,6 +176,7 @@ def create_app(
         app.include_router(phone_control_router(store, chat))
         app.include_router(relay_control_router(store, relay))
         app.include_router(app_router(store, chat, approvals, relay.book))
+        relay.serve(_phone_api(store, chat, approvals))
         if voice is not None:
             register_handoff_tool(voice.registry, peers)
             if voice.router is not None:
@@ -189,6 +187,25 @@ def create_app(
         _add_voice_routes(app, voice)
     if web_dist:
         app.mount("/", StaticFiles(directory=Path(web_dist), html=True), name="web")
+    return app
+
+
+def _keep_values_out_of_errors(app: FastAPI) -> None:
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_request: Request, error: RequestValidationError) -> JSONResponse:
+        # Say what is wrong and where, but do not repeat the submitted value: it can be a
+        # code, a token or something a person wrote.
+        details = [{"type": item["type"], "loc": item["loc"], "msg": item["msg"]} for item in error.errors()]
+        return JSONResponse({"detail": details}, status_code=422)
+
+
+def _phone_api(store: "Store", chat: "TextChat", approvals: "Approvals") -> ASGIApp:
+    """The phone API alone, for phones away from home (``pebbo.remote.gate``). It has no other routes."""
+    from pebbo.phones import app_router
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+    _keep_values_out_of_errors(app)
+    app.include_router(app_router(store, chat, approvals))
     return app
 
 

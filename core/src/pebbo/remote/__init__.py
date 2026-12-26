@@ -5,6 +5,8 @@ one host and to no other, and listens nowhere.
 
 - :mod:`pebbo.remote.storage`: the relay's address and this instance's place there.
 - :mod:`pebbo.remote.link`: the connection to the relay.
+- :mod:`pebbo.remote.channel`: one phone's connection, until its session or its pairing ends.
+- :mod:`pebbo.remote.gate`: which requests may come this way, and carrying them out.
 - :mod:`pebbo.remote.session`: the protection between a phone and this core.
 - :mod:`pebbo.remote.api`: the switch in the control centre.
 """

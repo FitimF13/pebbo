@@ -318,7 +318,7 @@ Later parts of phase 4 connect here: push notifications feed `NotificationsProvi
 These parts of phase 4 need external accounts or services and are not built yet:
 
 - **Push notifications while the app is closed:** the push gateway for the App Store app, Apple Push Notification service, UnifiedPush or Firebase Cloud Messaging, and the end-to-end encryption of notifications (see [architecture](architecture.md#network-and-outbound-policy)). The gateway's own rules exist as a separate package that is checked against stand-in providers only and is not used by the core or the app (see [push gateway](push-gateway.md)). Until then, due reminders reach the phone only while the app is open.
-- **Away from home:** the relay (decision 38). The app works only on the home network. The [protocol](relay.md) and the relay service exist, the connections of the core and the app to it are open.
+- **Away from home:** the relay (decision 38). The app works only on the home network. The [relay](relay.md) and the core's side exist, the app's side is open.
 - **App Store release** and signed builds, also through Codemagic (decision 29). The texts, the notes for the review and the list of what is missing are in [store listing and release checklist](store.md).
 - **Urgent reminders:** the core has a route to mark a reminder urgent, but the app does not offer it yet.
 

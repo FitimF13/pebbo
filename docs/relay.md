@@ -6,12 +6,11 @@ The relay lets a paired phone reach its own Pebbo away from home, without an ope
 
 | Exists | Follows |
 | --- | --- |
-| Version 1 of the protocol between phone and core, and the way between relay and core | The answer of the core to a waiting phone |
-| The relay service `pebbo.relay` | A guide to run it on a server of your own |
-| Types, limits and bytes in [`packages/contracts/src/relay.ts`](../packages/contracts/src/relay.ts) | Which requests may come over the relay, and the end of a session when a phone is removed |
-| Fixed examples in [`packages/contracts/vectors/relay-v1.json`](../packages/contracts/vectors/relay-v1.json), checked by the core and by the contracts package | The phone's side in the app ([issue 73](https://github.com/FitimF13/pebbo/issues/73)) |
-| The core's side of a session in `pebbo.remote.session` | |
-| The owner's switch, the core's connection to the relay, and what a phone gets at home to find it | |
+| Version 1 of the protocol between phone and core, and the way between relay and core | The phone's side in the app ([issue 73](https://github.com/FitimF13/pebbo/issues/73)) |
+| The relay service `pebbo.relay` | A deployment on a server |
+| Types, limits and bytes in [`packages/contracts/src/relay.ts`](../packages/contracts/src/relay.ts) | |
+| Fixed examples in [`packages/contracts/vectors/relay-v1.json`](../packages/contracts/vectors/relay-v1.json), checked by the core and by the contracts package | |
+| The core's side in `pebbo.remote`: the owner's switch, the connection, the sessions, what may pass and the end of a pairing | |
 
 ## Switching it on
 
@@ -97,9 +96,22 @@ The plaintext is JSON in UTF-8, filled up with spaces to a multiple of 256 bytes
 
 **Any mistake ends the session.** Whoever receives a frame that does not fit closes the connection. Nothing is skipped, asked for again or sent in the clear instead.
 
+### What may pass
+
+A phone may do away from home what it may do at home, with its own token and as its own person. The core decides this, whatever the phone or the relay say:
+
+- **Only the phone API.** The path is `/api/app/` and then parts of letters, digits, `-` and `_`, without a query. Anything that could be read in two ways (`..`, `//`, `%`, a backslash) does not match and gets status 403, as do `/api/app/pair` and `/api/app/relay`: pairing and the way to the relay exist only at home. Behind this check stands an application that has the phone API and no other route, so the control centre is not only refused, it is not there.
+- **The token counts again each time.** It is checked before the session is opened, right before a request is carried out, and once more right before every answer.
+- **The end of a pairing is the end of the session.** If the phone or its person is removed, the phone gets `ended` with `unpaired` at once, also in the middle of a request. The answer to that request is not sent. What the request itself may still do follows its own checks, as at home: the chat, for example, uses no tool any more. Only then does the core take the phone from the relay's list.
+- **It counts as "away".** A request over the relay says that the phone is not at home (see [delivery](delivery.md#the-relays-part)). It is never a sign that someone is near.
+- **At most 4 requests of one phone at the same time,** over all its connections. More wait, and only that phone notices.
+
+An answer that does not fit into a frame becomes status 500, and the session goes on. If the owner switches the relay off or Pebbo stops, the phone gets `ended` with `stopped`.
+
 ### Rules for the phone
 
 - It forgets its pairing only after an `ended` with `unpaired`, or an `answer` with status 401, that opened and repeated the secret. Never after a close code, a timeout or a broken session.
+- If it unpairs itself with `DELETE /api/app/me`, it gets no `answer` but `ended` with `unpaired`. **That is the success.** If the connection breaks before, it asks again: a token that is no longer valid gets the same `ended`.
 - Before the session's time or its messages are used up, it connects anew, with new keys and a new secret. It counts the seconds from the arrival of the offer with a clock nobody can set.
 - If a connection breaks, nobody knows whether an open request was carried out. The phone may ask again for something it only reads. It never repeats anything else by itself.
 
@@ -171,6 +183,7 @@ The log (`pebbo.relay`) says that a core connected or went, and the type of an u
 - `core/tests/test_relay_session.py`: the fixed examples, and sessions between two made-up instances and made-up phones in which the relay changes, repeats, swaps, drops and makes up frames. No network is involved.
 - `core/tests/test_relay_service.py`: the relay served on this computer's loopback address, with two made-up instances, made-up phones and strangers: a whole session through it, who may come, the end of a phone's access, wrong first frames, limits, and that nobody takes a place from another.
 - `core/tests/test_relay_link.py`: a whole core and a relay on the loopback address: the switch, the open host, which phones are named, coming back after an interruption, and the button for the identity.
+- `core/tests/test_relay_channel.py`: made-up phones that use whole cores over a relay on the loopback address: the phone API, what may not pass, presence, the end of a pairing in the middle of a request, the end of a session, a greedy phone next to another one, and two instances at one relay.
 - `packages/contracts/src/relay.test.ts`: the same examples against the bytes of `relay.ts`. They are opened there a second time, step by step as in RFC 9180 with Web Crypto, so the examples do not rest on one library alone.
 
 `refused_offers` and `refused_frames` in the examples are what a client has to refuse. All keys in them are made up. They are written with `uv run python tools/relay_vectors.py ../packages/contracts/vectors/relay-v1.json` in `core/`. The numbers change each time, so this is done only to add a case, never to make a failing test pass. A change of the bytes is a new version.
@@ -180,4 +193,5 @@ The log (`pebbo.relay`) says that a core connected or went, and the type of an u
 - The relay was tried only on one computer, without TLS and not under load. Connections that open and never send a WebSocket request are not counted by it. The firewall or the proxy in front of it has to bound them, and no relay can keep out an attack from very many addresses.
 - Nobody outside the project has reviewed the protocol.
 - It was not tried on a phone, and with no JavaScript library for HPKE yet.
-- Whether a token is valid, which paths are open, and that a session ends when its phone is removed is not part of a session. The connection from the core brings these checks, and nothing may use a session before.
+- The relay learns of a removed phone up to a few seconds later than the phone itself, so that the phone still hears why. In this time its token already opens nothing.
+- A removed phone that was not connected cannot learn it over the relay, which no longer admits it. It keeps trying until it is at home.

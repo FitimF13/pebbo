@@ -1,8 +1,9 @@
 """The core's connection to the relay (docs/relay.md).
 
 While the owner has it switched on, one connection stays open. The core names the phones there that
-may come, and names them anew as soon as one is paired or removed. While it is off there is no
-connection, no attempt and no open host in the network guard.
+may come, and names them anew as soon as one is paired or removed. For every phone that comes, the relay
+sends a ticket, and the core opens one more connection for it (:mod:`pebbo.remote.channel`). While it
+is off there is no connection, no attempt and no open host in the network guard.
 """
 
 from __future__ import annotations
@@ -16,12 +17,16 @@ from collections.abc import AsyncIterator
 from typing import Any, Literal
 
 from loguru import logger
+from starlette.types import ASGIApp
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
-from pebbo import netguard
+from pebbo import identity, netguard
 from pebbo.providers.service import hosts_of_others
-from pebbo.remote.storage import RelayBook, RelaySetting
+from pebbo.remote.channel import PhoneChannel
+from pebbo.remote.gate import Gate
+from pebbo.remote.session import PHONE_FRAME_BYTES, SessionBroken
+from pebbo.remote.storage import MAX_PHONES, RelayBook, RelaySetting
 from pebbo.store import Store
 
 # "refused": the operator has not admitted this instance. "replaced": another core has its place.
@@ -35,6 +40,11 @@ _READY = {"v": 1, "ready": True}
 _TEXT_BYTES = 4096
 _ANSWER_SECONDS = 10.0
 _CLOSE_SECONDS = 5.0
+# A relay lets each phone have two connections, and a third while it ends the first.
+_MOST_CHANNELS = 3 * MAX_PHONES
+# How long sessions may take for their last word, and the relay for passing it on.
+_LAST_WORD_SECONDS = 6.0
+_PASSING_SECONDS = 1.0
 
 # The library writes every frame to its log at the level DEBUG, also the one with the key.
 _silent = logging.getLogger("pebbo.remote.websockets")
@@ -64,7 +74,16 @@ class RelayLink:
         self._phones_changed = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._host = ""
+        self._gate: Gate | None = None
+        # The connections for single phones, each with its session once there is one.
+        self._channels: dict[asyncio.Task[None], PhoneChannel | None] = {}
+        # Requests that are carried out. They may outlive the connection they came over.
+        self._running: set[asyncio.Task[None]] = set()
         store.when_phones_change(self._wake)
+
+    def serve(self, phone_api: ASGIApp) -> None:
+        """Answer phones from this application, which must have the phone API and nothing else."""
+        self._gate = Gate(self._store, phone_api)
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -76,6 +95,9 @@ class RelayLink:
         async with self._changing:
             await self._end()
             self._loop = None
+            for request in self._running:
+                request.cancel()
+            await asyncio.gather(*self._running, return_exceptions=True)
 
     async def apply(self) -> None:
         """Do what is stored now. When this returns, nothing of the earlier setting is connected."""
@@ -96,6 +118,17 @@ class RelayLink:
             self._task = asyncio.create_task(self._stay(setting))
 
     async def _end(self) -> None:
+        # First the phones hear it. After the core's own connection the relay cuts them off.
+        for task, channel in list(self._channels.items()):
+            if channel is not None and channel.opened:
+                channel.stop()
+            else:
+                task.cancel()
+        if self._channels:
+            await asyncio.wait(set(self._channels), timeout=_LAST_WORD_SECONDS)
+        for task in list(self._channels):
+            task.cancel()
+        await asyncio.gather(*self._channels, return_exceptions=True)
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
@@ -112,7 +145,13 @@ class RelayLink:
         loop = self._loop
         if loop is not None:
             with contextlib.suppress(RuntimeError):  # The loop ended meanwhile.
-                loop.call_soon_threadsafe(self._phones_changed.set)
+                loop.call_soon_threadsafe(self._look)
+
+    def _look(self) -> None:
+        for channel in self._channels.values():
+            if channel is not None:
+                channel.look()
+        self._phones_changed.set()
 
     def _now(self, state: State) -> None:
         if state != self.state:
@@ -152,7 +191,7 @@ class RelayLink:
             naming = asyncio.create_task(self._name_phones(relay, setting))
             try:
                 while True:
-                    await relay.recv()
+                    self._come_for(setting, await relay.recv())
             finally:
                 naming.cancel()
                 await asyncio.gather(naming, return_exceptions=True)
@@ -162,6 +201,7 @@ class RelayLink:
         try:
             while True:
                 self._phones_changed.clear()
+                await self._let_go()
                 phones = await asyncio.to_thread(self.book.phones, setting)
                 if phones != named:
                     await relay.send(json.dumps({"phones": phones}))
@@ -173,6 +213,44 @@ class RelayLink:
             # Rather no connection than one that still lets a removed phone through.
             logger.error("The phones could not be named to the relay: {}", type(error).__name__)
             await relay.close()
+
+    async def _let_go(self) -> None:
+        """Wait until phones that were removed heard it. The relay cuts off whom the core stops naming."""
+        ending = {task for task, channel in self._channels.items() if channel is not None and channel.look()}
+        if ending:
+            await asyncio.wait(ending, timeout=_LAST_WORD_SECONDS)
+            await asyncio.sleep(_PASSING_SECONDS)
+
+    # Phones -------------------------------------------------------------------
+
+    def _come_for(self, setting: RelaySetting, message: str | bytes) -> None:
+        """The relay says that a phone waits. Anything else it says means nothing here."""
+        try:
+            said = json.loads(message)
+        except (ValueError, RecursionError):
+            return
+        ticket = said.get("open") if isinstance(said, dict) else None
+        if not isinstance(ticket, str) or self._gate is None or len(self._channels) >= _MOST_CHANNELS:
+            return
+        task = asyncio.create_task(self._channel(setting, ticket, self._gate))
+        self._channels[task] = None
+        task.add_done_callback(lambda done: self._channels.pop(done, None))
+
+    async def _channel(self, setting: RelaySetting, ticket: str, gate: Gate) -> None:
+        this = asyncio.current_task()
+        assert this is not None and self._store.path is not None  # noqa: S101 - for the type checker
+        try:
+            own = await asyncio.to_thread(identity.load, self._store.path)
+            first = {"v": 1, "ticket": ticket}
+            async with self._connected(setting, "/v1/channel", first, PHONE_FRAME_BYTES) as socket:
+                channel = self._channels[this] = PhoneChannel(socket, gate, own, self._running)
+                await channel.run()
+        except identity.IdentityError as error:
+            logger.warning("No phone can come over the relay: {}", type(error).__name__)
+        except (OSError, WebSocketException, NotReady, SessionBroken) as error:
+            logger.debug("A phone's connection over the relay ended: {}", type(error).__name__)
+        except Exception as error:
+            logger.error("A phone's connection over the relay failed: {}", type(error).__name__)
 
     @contextlib.asynccontextmanager
     async def _connected(
