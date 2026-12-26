@@ -1,6 +1,6 @@
 """One lifecycle command of the home stack in a process of its own, for ``test_homestack_lock.py``.
 
-Not a test. It uses the real :class:`HomeStack` through its API, with ``home_engine.py`` as Docker, and
+Not a test. It uses the real :class:`OpenedStack` through its API, with ``home_engine.py`` as Docker, and
 never looks for a real one.
 
     home_command.py ENGINE DATA PROJECT PATIENCE TOOL_TIMEOUT COMMAND [ARGUMENT]
@@ -11,9 +11,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from home_engine import Engine
+from opened_stack import OpenedStack as HomeStack
 
 from pebbo import netguard
-from pebbo.homestack import Check, HomeStack, HomeStackError, Settings
+from pebbo.homestack import Check, HomeStackError, Settings
 from pebbo.homestack import docker as engine
 
 STAND_IN = Path(__file__).with_name("home_engine.py")

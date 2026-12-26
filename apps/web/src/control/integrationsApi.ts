@@ -38,12 +38,13 @@ export interface IntegrationInput {
   home_assistant: boolean;
 }
 
-export type IntegrationPatch = Partial<IntegrationInput> & { enabled?: boolean };
+/** What the owner changes, and the address they saw then: the core refuses it for another server. */
+export type IntegrationPatch = Partial<IntegrationInput> & { enabled?: boolean; shown: string };
 
 export const integrationsApi = {
   list: () => request<Integration[]>('/integrations'),
   add: (input: IntegrationInput) => request<Integration>('/integrations', send('POST', input)),
   update: (id: number, patch: IntegrationPatch) => request<Integration>(`/integrations/${id}`, send('PATCH', patch)),
   refresh: (id: number) => request<Integration>(`/integrations/${id}/refresh`, send('POST')),
-  remove: (id: number) => request<void>(`/integrations/${id}`, send('DELETE')),
+  remove: (id: number, shown: string) => request<void>(`/integrations/${id}`, send('DELETE', { shown })),
 };

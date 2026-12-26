@@ -1,8 +1,9 @@
 """Run the home stack by hand: ``python -m pebbo.homestack <command>``.
 
-The same steps ``pebbo setup`` and ``pebbo doctor`` take, for the time before they use the home
-stack and for looking after it later. Exit code 0 means done, 1 a problem that is explained,
-2 a wrong command line. No command prints a password or a token.
+The home stack is in preparation and not available: install, start, restart and restore do
+nothing. A stack from earlier can be checked, stopped and, once it is stopped, archived. Exit
+code 0 means done, 1 a problem that is explained, 2 a wrong command line, 3 a command that is not
+available yet. No command prints a password or a token.
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ from dataclasses import asdict
 from pathlib import Path
 
 from pebbo.homestack import layout
-from pebbo.homestack.stack import LOGIN_FILE, OFFLINE, HomeStack, HomeStackError
+from pebbo.homestack.stack import LOGIN_FILE, OFFLINE, HomeStack, HomeStackError, NotReleased
+
+NOT_AVAILABLE = 3
 
 
 def _arguments(arguments: Sequence[str] | None) -> argparse.Namespace:
@@ -26,16 +29,16 @@ def _arguments(arguments: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--timezone", default="Europe/Zurich")
     parser.add_argument("--language", default="de", help="Language of the Home Assistant account")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("plan", help="Show what install would do. Changes nothing")
-    commands.add_parser("install", help="Install or complete the stack. Downloads missing images")
+    commands.add_parser("plan", help="Show what install would do (not available)")
+    commands.add_parser("install", help="Not available in this version")
     commands.add_parser("check", help="Check an installed stack").add_argument("--json", action="store_true")
-    commands.add_parser("start", help="Start the installed stack")
+    commands.add_parser("start", help="Not available in this version")
     commands.add_parser("stop", help="Stop the stack. Data stays")
-    commands.add_parser("restart", help="Restart after checking Home Assistant's configuration")
+    commands.add_parser("restart", help="Not available in this version")
     commands.add_parser("status", help="List the containers")
-    commands.add_parser("snapshot", help="Archive the data while the services are stopped")
+    commands.add_parser("snapshot", help="Archive the data of a stopped stack")
     commands.add_parser("snapshots", help="List the snapshots")
-    commands.add_parser("restore", help="Put a snapshot in place").add_argument("name")
+    commands.add_parser("restore", help="Not available in this version").add_argument("name")
     commands.add_parser("render", help="Write the stack's files to a directory").add_argument(
         "directory", type=Path
     )
@@ -96,6 +99,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
     netguard.install()
     try:
         return _run(options)
+    except NotReleased as error:
+        print(error, file=sys.stderr)
+        return NOT_AVAILABLE
     except (HomeStackError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

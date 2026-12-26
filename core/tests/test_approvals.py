@@ -25,6 +25,7 @@ from clients import local_client
 from fastapi.testclient import TestClient
 from known_presence import everyone_away
 from loguru import logger
+from number_reuse import give_numbers_again
 
 from pebbo import clock, phones
 from pebbo.app import create_app
@@ -1950,6 +1951,7 @@ def test_a_request_ends_with_the_pairing_of_the_body_it_came_from(
     body, pairing = pair(1)
     lost = held(world.call(ON, LOCK, person=jonas, pairing=pairing))
     world.store.remove_device(body)
+    give_numbers_again(world.store)
     again, other = pair(2)
     assert again == body, "another body has the number now"
     ended = world.decide(lost, by=sara)
@@ -2220,6 +2222,7 @@ def test_a_removed_phone_hands_on_neither_what_waits_for_approval_nor_a_reminder
 
     # The phone is removed. The next one gets its number in the database, but not its place.
     assert served.control.delete(f"/api/control/phones/{number}").status_code == 204
+    give_numbers_again(world.store)
     new = served.phone(jonas)
     assert [found.id for found in world.store.phones() if found.person_id == jonas.id] == [number]
     ids = {"ids": [reminder.id]}
@@ -2331,6 +2334,7 @@ def test_an_upgrade_clears_only_orphaned_audit_numbers(world: World, sara: Perso
     with lock, db:
         storage.add_missing_columns(db)
         storage.add_missing_columns(db)
+    give_numbers_again(world.store)
     assert world.store.add_person("Mia", "adult").id == jonas.id
     assert [entry.person_id for entry in book.audit()] == [None, sara.id]
 

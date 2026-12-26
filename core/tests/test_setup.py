@@ -10,6 +10,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,7 @@ from pebbo.tools.mcp import is_home, set_home
 
 TOKEN = "synthetic-home-token"  # noqa: S105 (a fake token)
 OTHER_TOKEN = "another-synthetic-token"  # noqa: S105 (a fake token)
-HOME_URL = "http://127.0.0.1:8123"
+HOME_URL = "https://127.0.0.1:8123"
 ASSIST_URL = f"{HOME_URL}/api/mcp/assist"
 
 Run = Callable[..., tuple[int, dict[str, Any]]]
@@ -454,7 +455,7 @@ def test_the_preview_looks_up_no_host_name(
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 8123))]
 
     monkeypatch.setattr(socket, "getaddrinfo", lookup)
-    arguments = ("--home-assistant-url", "http://home.test:8123", "--home-assistant-token-file")
+    arguments = ("--home-assistant-url", "https://home.test:8123", "--home-assistant-token-file")
 
     code, report = setup(*arguments, str(token_file), "--dry-run")
     assert code == 0 and lookups == []
@@ -504,6 +505,18 @@ def test_setup_names_an_entry_the_owner_had_not_named(setup: Run, data_dir: Path
     assert statuses(setup(*arguments)[1])["home_assistant"] == "unchanged"
 
 
+@pytest.mark.parametrize("locked", [False, True], ids=["readable", "without the key"])
+@pytest.mark.parametrize("path", ["/b/api/mcp/assist", "/a/api/mcp/assist?home=b", "/a/api/mcp"])
+def test_setup_takes_no_token_along_to_another_address_on_the_same_host(path: str, locked: bool) -> None:
+    """Behind one proxy, another path can be another server. The key of a token can come back."""
+    store = Store(":memory:")
+    server = store.add_mcp_server("Home Assistant", "https://proxy.test/a/api/mcp/assist", TOKEN)
+    entry = replace(server, token="", locked=True) if locked else server
+    with pytest.raises(home.SetupError, match="needs its own"):
+        home.connect([entry], f"https://proxy.test{path}", None)
+    assert store.mcp_servers() == [server]
+
+
 def test_setup_corrects_an_entry_stored_with_the_address_for_every_entity(setup: Run, data_dir: Path) -> None:
     """An earlier version accepted /api/mcp for the home's Home Assistant in the control centre."""
     setup()
@@ -531,7 +544,7 @@ def test_setup_corrects_an_entry_stored_with_the_address_for_every_entity(setup:
 def test_a_stored_token_never_goes_to_another_host(setup: Run, data_dir: Path, token_file: Path) -> None:
     setup("--home-assistant-url", HOME_URL, "--home-assistant-token-file", str(token_file))
 
-    code, _report = setup("--home-assistant-url", "http://127.0.0.2:8123")
+    code, _report = setup("--home-assistant-url", "https://127.0.0.2:8123")
 
     assert code == 2
     [server] = Store(data_dir / "pebbo.sqlite3").mcp_servers()
@@ -545,8 +558,8 @@ def test_a_stored_token_never_goes_to_another_host(setup: Run, data_dir: Path, t
         (HOME_URL, ""),
         (HOME_URL, "two tokens"),
         ("ftp://127.0.0.1", TOKEN),
-        ("http://8.8.8.8:8123", TOKEN),
-        (f"http://user:{TOKEN}@127.0.0.1:8123", TOKEN),
+        ("https://8.8.8.8:8123", TOKEN),
+        (f"https://user:{TOKEN}@127.0.0.1:8123", TOKEN),
         (f"{HOME_URL}/api/mcp", TOKEN),
     ],
 )
@@ -618,7 +631,7 @@ def test_managed_home_extension_point(data_dir: Path) -> None:
 def test_managed_home_does_not_replace_an_existing_one(data_dir: Path) -> None:
     run_setup(SetupOptions(data_dir), {})
     store = Store(data_dir / "pebbo.sqlite3")
-    store.add_mcp_server("Home Assistant", "http://192.168.1.20:8123/api/mcp/assist", OTHER_TOKEN)
+    store.add_mcp_server("Home Assistant", "https://192.168.1.20:8123/api/mcp/assist", OTHER_TOKEN)
     store.close()
     stack = FakeStack()
 

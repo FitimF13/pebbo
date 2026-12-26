@@ -37,6 +37,7 @@ import pytest
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from loguru import logger
+from mcp_server import authority, trusted
 from test_credentials import (
     Pause,
     background,
@@ -164,11 +165,19 @@ class Services:
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
-        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        # The same services for the integrations, which send their token over HTTPS only.
+        self._secure = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._secure.socket = (
+            authority().server("127.0.0.1").wrap_socket(self._secure.socket, server_side=True)
+        )
+        self.secure_url = f"https://127.0.0.1:{self._secure.server_address[1]}"
+        for server in (self._server, self._secure):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def close(self) -> None:
-        self._server.shutdown()
-        self._server.server_close()
+        for server in (self._server, self._secure):
+            server.shutdown()
+            server.server_close()
 
     def used_by(self, database: Path) -> dict[str, str]:
         """Let an instance use everything it is linked to. Returns which token arrived where."""
@@ -190,7 +199,8 @@ class Services:
 @pytest.fixture
 def services() -> Iterator[Services]:
     running = Services()
-    yield running
+    with trusted():
+        yield running
     running.close()
 
 
@@ -207,8 +217,8 @@ def linked_instance(database: Path, services: Services) -> None:
     store = Store(database)
     alex = store.add_person("Alex", "owner")
     store.add_memory(alex.id, "fact", "Trinkt Kaffee ohne Zucker.")
-    store.add_mcp_server("Licht", f"{services.url}/light/mcp", LIGHT_TOKEN)
-    store.add_mcp_server("Musik", f"{services.url}/music/mcp", MUSIC_TOKEN)
+    store.add_mcp_server("Licht", f"{services.secure_url}/light/mcp", LIGHT_TOKEN)
+    store.add_mcp_server("Musik", f"{services.secure_url}/music/mcp", MUSIC_TOKEN)
     calendar_book(store).add_source(None, "Familie", services.url + FEED_PATH, "127.0.0.1", external=False)
     peers = Peers(store, "Zuhause", services.url)
     peers.accept(peers.invite(), "Büro", services.url, PEER_TOKEN)
@@ -512,7 +522,7 @@ def test_a_running_core_stores_a_credential_completely_before_or_after_the_backu
     copying, made = background(lambda: backup.create(data_dir, target, {}, password_file))
     assert pause.reached.wait(30)
     assert len(store.mcp_servers()) == 2  # Reading goes on.
-    adding, _added = background(lambda: store.add_mcp_server("Neu", "http://127.0.0.1:9", LATER_TOKEN))
+    adding, _added = background(lambda: store.add_mcp_server("Neu", "https://127.0.0.1:9", LATER_TOKEN))
     adding.join(0.5)
     assert adding.is_alive()
     pause.go_on.set()

@@ -182,8 +182,36 @@ const KNOWN = new Map<string, Translation>([
   ['An event needs a title.', { de: 'Der Termin braucht einen Titel.', en: 'The appointment needs a title.' }],
   // Integrations
   same('Diese Integration gibt es nicht.', 'This integration does not exist.'),
+  same(
+    'Die Adresse dieser Integration ist nicht mehr die, die diese Seite zeigt. Es wurde nichts geändert. Lade die Seite neu, prüfe die Adresse und mach die Eingabe noch einmal.',
+    'The address of this integration is no longer the one this page shows. Nothing was changed. Reload the page, check the address and enter it again.',
+  ),
   same('Eine Integration mit diesem Namen gibt es schon.', 'There is already an integration with this name.'),
   same('Der Server hat den Zugangstoken abgelehnt.', 'The server rejected the access token.'),
+  same(
+    'Gesperrt: Pebbo sendet keine Zugangsdaten über http://. Richte auf dem Server HTTPS ein und trage seine https://-Adresse mit einem neuen Zugangstoken ein. Lösche danach den alten auf dem Server.',
+    'Blocked: Pebbo sends no credentials over http://. Set up HTTPS on the server and enter its https:// address with a new access token. Then delete the old one on the server.',
+  ),
+  same(
+    'Gesperrt: Eine öffentliche Adresse erreicht Pebbo nur über https://.',
+    'Blocked: Pebbo reaches a public address over https:// only.',
+  ),
+  same(
+    'Zugangsdaten gehen nie über http://, darum wurde nichts gespeichert. Richte auf dem Server HTTPS ein und verwende seine https://-Adresse mit einem neuen Zugangstoken.',
+    'Credentials never go over http://, so nothing was stored. Set up HTTPS on the server and use its https:// address with a new access token.',
+  ),
+  same(
+    'Das ist der bisherige Zugangstoken. Erstelle auf dem Server einen neuen für die https://-Adresse und lösche dort den alten.',
+    'This is the previous access token. Create a new one on the server for the https:// address and delete the old one there.',
+  ),
+  same(
+    'Das Zertifikat des Servers ist nicht gültig, nicht vertrauenswürdig oder gehört nicht zu dieser Adresse. Pebbo hat die Verbindung abgebrochen, bevor der Zugangstoken gesendet wurde.',
+    'The server’s certificate is not valid, not trusted or not for this address. Pebbo ended the connection before the access token was sent.',
+  ),
+  same(
+    'Der Server leitet auf eine andere Adresse um, und Pebbo folgt dem nicht. Trage die Adresse ein, unter der er direkt antwortet.',
+    'The server redirects to another address, and Pebbo does not follow. Enter the address at which it answers directly.',
+  ),
   same(
     'Diese Adresse liegt nicht im Heimnetz. Erlaube die öffentliche Adresse ausdrücklich, wenn du ihr vertraust.',
     'This address is not on the home network. Allow the public address explicitly if you trust it.',

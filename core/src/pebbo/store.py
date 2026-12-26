@@ -18,13 +18,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from loguru import logger
 
-from pebbo import mcp_names, restored, voice_consent
-from pebbo.public_hosts import PublicHosts
+from pebbo import mcp_names, restored, row_ids, voice_consent
+from pebbo.public_hosts import HomeNames, PublicHosts
 from pebbo.vault import BODY_TOKENS_TABLE, Vault, default_key_dir
 from pebbo.voice_consent import (
     AGREED_TO,
@@ -163,6 +163,10 @@ class Memory:
     def same_entry(self, other: Memory) -> bool:
         """The same entry, possibly edited in the control centre."""
         return (self.id, self.person_id, self.generation) == (other.id, other.person_id, other.generation)
+
+
+class AddressChanged(LookupError):
+    """The integration has another address than the owner saw, or is gone."""
 
 
 class MemoryChanged(LookupError):
@@ -380,12 +384,14 @@ class Store:
         # weak keys, because its values hold the key.
         self.services: dict[str, object] = {}
         self.public_hosts = PublicHosts()
+        self.home_names = HomeNames()
         # Before an introduction is transcribed we cannot know which name it will mention.
         self._people_revision = 0
         with self._lock:
             self._db.execute("PRAGMA foreign_keys = ON")
             # What a changed or removed row held is overwritten in its place instead of only released.
             self._db.execute("PRAGMA secure_delete = ON")
+            new = self._db.execute("SELECT 1 FROM sqlite_master").fetchone() is None
             self._db.executescript(SCHEMA)
             self._db.executescript(voice_consent.SCHEMA)
             voice_consent.add_missing_columns(self._db)
@@ -400,6 +406,8 @@ class Store:
                     logger.warning("The database file could not be rewritten: {}", type(error).__name__)
             mcp_names.add_missing_columns(self._db)
             self._db.executescript(PHONE_SCHEMA)
+            self._db.executescript(row_ids.SCHEMA)
+            row_ids.start(self._db, new=new)
             with self._db:
                 voice_consent.switch_off_without_consent(self._db)
             for row in self._db.execute("SELECT id, person_id FROM phone_pairings"):
@@ -411,6 +419,7 @@ class Store:
         with self._lock:
             self._db.close()
         self.public_hosts.close()
+        self.home_names.close()
 
     # People ---------------------------------------------------------------
 
@@ -424,8 +433,8 @@ class Store:
             if role == "owner" and self._db.execute("SELECT 1 FROM people WHERE role = 'owner'").fetchone():
                 raise ValueError("This Pebbo already has an owner.")
             cursor = self._db.execute(
-                "INSERT INTO people (name, role, voice_enabled, created_at) VALUES (?, ?, 0, ?)",
-                (name, role, time.time()),
+                "INSERT INTO people (id, name, role, voice_enabled, created_at) VALUES (?, ?, ?, 0, ?)",
+                (row_ids.next_number(self._db, "people"), name, role, time.time()),
             )
             self._people_revision += 1
         person = self.person(int(cursor.lastrowid or 0))
@@ -926,6 +935,8 @@ class Store:
         source: str = "said",
         *,
         epoch: int | None = None,
+        origin: str = "",
+        pairing: str = "",
         replaces: Memory | None = None,
         duplicates: Sequence[Memory] = (),
     ) -> Memory:
@@ -934,7 +945,8 @@ class Store:
         ``replaces`` is the entry of the same person that goes for it, and ``duplicates`` are other
         entries that go with that one, such as the same text stored twice. All of it happens or
         nothing, and each entry must still be stored as it was read. With ``epoch``, raises
-        ``LookupError`` if this number's voice was deleted since.
+        ``LookupError`` if this number's voice was deleted since, and with ``origin`` if the pairing
+        of the phone it was asked through ended.
         """
         text = " ".join(text.split())
         if not text:
@@ -942,12 +954,15 @@ class Store:
         now = time.time()
         with self._lock, self._db:
             self.check_voice_epoch_locked(person_id, epoch)
+            if person_id is not None and origin.startswith("phone:"):
+                self.check_pairing_locked(person_id, origin, pairing)
             for old in ([replaces] if replaces is not None else []) + list(duplicates):
                 if old.person_id != person_id or not self._delete_same(old):
                     raise MemoryChanged
             cursor = self._db.execute(
-                "INSERT INTO memories (person_id, kind, text, source, created_at) VALUES (?, ?, ?, ?, ?)",
-                (person_id, kind, text, source, now),
+                "INSERT INTO memories (id, person_id, kind, text, source, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (row_ids.next_number(self._db, "memories"), person_id, kind, text, source, now),
             )
             number = int(cursor.lastrowid or 0)
             generation = self._memory_generations.get(number, 0) + 1
@@ -1085,9 +1100,9 @@ class Store:
             raise ValueError("A reminder needs text.")
         now = time.time()
         cursor = self._db.execute(
-            "INSERT INTO reminders (person_id, text, due_at, status, created_at) "
-            "VALUES (?, ?, ?, 'pending', ?)",
-            (person_id, text, due_at, now),
+            "INSERT INTO reminders (id, person_id, text, due_at, status, created_at) "
+            "VALUES (?, ?, ?, ?, 'pending', ?)",
+            (row_ids.next_number(self._db, "reminders"), person_id, text, due_at, now),
         )
         return Reminder(int(cursor.lastrowid or 0), person_id, text, due_at, "pending", now)
 
@@ -1265,9 +1280,9 @@ class Store:
                 ).fetchone()
             else:
                 device = self._db.execute(
-                    "INSERT INTO devices (device_id, client_id, name, board, status, created_at) "
-                    "VALUES (?, ?, 'Pebbo', ?, 'paired', ?) RETURNING *",
-                    (row["device_id"], *names, time.time()),
+                    "INSERT INTO devices (id, device_id, client_id, name, board, status, created_at) "
+                    "VALUES (?, ?, ?, 'Pebbo', ?, 'paired', ?) RETURNING *",
+                    (row_ids.next_number(self._db, "devices"), row["device_id"], *names, time.time()),
                 ).fetchone()
         return self._device(device)
 
@@ -1400,9 +1415,11 @@ class Store:
         """Add a server. Raises ``VaultError`` if its token cannot be stored safely."""
         with self.vault.writing() as seal:
             cursor = self._db.execute(
-                "INSERT INTO mcp_servers (name, url, token, permission, enabled, allow_public, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO mcp_servers "
+                "(id, name, url, token, permission, enabled, allow_public, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
+                    row_ids.next_number(self._db, "mcp_servers"),
                     name.strip(),
                     url.strip(),
                     seal(token),
@@ -1437,10 +1454,20 @@ class Store:
         permission: IntegrationPermission | None = None,
         enabled: bool | None = None,
         allow_public: bool | None = None,
+        same_server: bool = False,
+        shown: str,
     ) -> None:
         """Change the given fields. A ``token`` of ``None`` keeps the stored one.
 
-        Raises ``VaultError`` if a new token cannot be stored safely. Nothing is changed then.
+        ``shown`` is the address the owner saw when they decided. The entry keeps its number when
+        its address changes, so what was meant for one server must not reach the next one.
+
+        With another address the routines that use the server wait for the owner and the rules for
+        its devices relax nothing any more, in the same write. ``same_server`` says that only the
+        path was corrected, see ``mcp.corrected``. With another name the rules relax nothing either.
+
+        Raises ``AddressChanged`` if the entry has another address by now or is gone, and
+        ``VaultError`` if a new token cannot be stored safely. Nothing is changed then.
         """
         changes: dict[str, object] = {
             "name": name.strip() if name is not None else None,
@@ -1451,19 +1478,36 @@ class Store:
             "allow_public": int(allow_public) if allow_public is not None else None,
         }
         changes = {column: value for column, value in changes.items() if value is not None}
-        if not changes:
-            return
         assignments = ", ".join(f"{column} = ?" for column in changes)
         with self.vault.writing() as seal:
+            row = self._db.execute("SELECT name, url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
+            if row is None or row["url"] != shown:
+                raise AddressChanged("The integration has another address by now.")
+            if not changes:
+                return
             if token is not None:
                 changes["token"] = seal(token)
+            moved = url is not None and shown.rstrip("/") != url.strip().rstrip("/")
+            if moved and not same_server:
+                mcp_names.ask_owner_again(self._db, server_id, time.time())
+                mcp_names.only_tighten(self._db, row["name"])
+            elif changes.get("name", row["name"]) != row["name"]:
+                mcp_names.only_tighten(self._db, row["name"])
             self._db.execute(
                 f"UPDATE mcp_servers SET {assignments} WHERE id = ?",  # noqa: S608 (fixed column names)
                 (*changes.values(), server_id),
             )
 
-    def remove_mcp_server(self, server_id: int) -> bool:
+    def remove_mcp_server(self, server_id: int, *, shown: str | None = None) -> bool:
+        """Remove an entry. With ``shown``, raises ``AddressChanged`` like :meth:`update_mcp_server`."""
         with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            row = self._db.execute("SELECT name, url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
+            if row is None:
+                return False
+            if shown is not None and row["url"] != shown:
+                raise AddressChanged("The integration has another address by now.")
+            mcp_names.only_tighten(self._db, row["name"])
             return self._db.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,)).rowcount > 0
 
     def claim_tool_names(self, server: McpServer, bindings: dict[str, str], offered: set[str]) -> set[str]:
@@ -1487,6 +1531,11 @@ class Store:
             }
             mcp_names.record_listing(self._db, server.id, offered)
             return owned
+
+    def servers_of(self, actions: list[dict[str, Any]]) -> set[int]:
+        """The entries whose tools a routine's steps use."""
+        with self._lock:
+            return mcp_names.servers_of(self._db, actions)
 
     def tool_newer_than(self, name: str, created_at: float) -> bool:
         with self._lock:
@@ -1605,9 +1654,16 @@ class Store:
                 return None
             self._db.execute("DELETE FROM phone_pairings WHERE id = ?", (row["id"],))
             cursor = self._db.execute(
-                "INSERT INTO phones (person_id, name, token_hash, created_at, notified_until) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (row["person_id"], name.strip() or "Handy", token_hash, now, now),
+                "INSERT INTO phones (id, person_id, name, token_hash, created_at, notified_until) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    row_ids.next_number(self._db, "phones"),
+                    row["person_id"],
+                    name.strip() or "Handy",
+                    token_hash,
+                    now,
+                    now,
+                ),
             )
             phone = self._db.execute("SELECT * FROM phones WHERE id = ?", (cursor.lastrowid,)).fetchone()
             self._end_pairing(row, "used")

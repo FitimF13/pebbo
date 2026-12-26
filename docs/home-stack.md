@@ -1,6 +1,8 @@
 # Home stack
 
-The home stack is a Home Assistant with Music Assistant that Pebbo installs and runs itself (decisions 86 and 107), so an owner needs no other guide to get a smart home hub. It runs in containers on the computer of the instance, answers only on that computer's loopback address, and its containers have no route to the internet.
+**In preparation, not available yet.** `pebbo setup --managed-home` refuses to install it, and it was never started with the real images. This page is for people who work on it. As an owner, connect a Home Assistant you already run, see [smart home and music](smart-home.md).
+
+The home stack is to be a Home Assistant with Music Assistant that Pebbo installs and runs itself (decisions 86 and 107), so that an owner needs no other guide to get a smart home hub. It runs in containers on the computer of the instance, answers only on that computer's loopback address, and its containers have no route to the internet.
 
 An owner who already runs Home Assistant or Music Assistant keeps using it: connect it as described in [smart home and music](smart-home.md). Nothing here is needed for that.
 
@@ -246,20 +248,19 @@ A snapshot contains Home Assistant's accounts with their password hashes and the
 
 Requirements: Docker Engine 28.3.3 or newer with Docker Compose 2.20 or newer, on this computer and already running. Pebbo neither installs nor starts Docker.
 
-Until `pebbo setup` offers the home stack, run these in `core/`:
+**Not available (decision 202).** `install`, `start`, `restart` and `restore` do nothing: they say so in English and German and end with exit code 3, before Docker is asked or a file is touched. `plan` says the same. No option or variable changes that. For a stack somebody installed earlier, these work in `core/`:
 
 ```text
-uv run python -m pebbo.homestack plan       # what install would do and download; changes nothing
-uv run python -m pebbo.homestack install    # download missing images, write the files, start, prepare Home Assistant
-uv run python -m pebbo.homestack check      # the findings pebbo doctor will show; --json for a program
+uv run python -m pebbo.homestack check      # findings, read-only; --json for a program
 uv run python -m pebbo.homestack status
 uv run python -m pebbo.homestack stop       # containers, data and images stay
-uv run python -m pebbo.homestack start
-uv run python -m pebbo.homestack restart    # refuses when Home Assistant's configuration has errors
-uv run python -m pebbo.homestack snapshot
+uv run python -m pebbo.homestack snapshot   # only of a stopped stack
 uv run python -m pebbo.homestack snapshots
-uv run python -m pebbo.homestack restore <name>
 ```
+
+A snapshot of a running stack is refused before anything changes, because Pebbo would have to stop the services for it and may not start them again. `stop` cannot be undone with this version of Pebbo either, so stop a stack only if you want it to stay off. `check` names only steps that are available. For a fault that only a start, a restore or a new setup could repair it says so and leaves the data alone.
+
+The rest of this page describes what the home stack does once it is released (`pebbo.homestack.stack.ClosedStack`, where every command that changes a stack is refused). The tests open it and run it with stand-ins.
 
 `--data-dir` chooses another data directory, `--port` another port for Home Assistant, `--page-port` another one for the local page, `--timezone` and `--language` the region of a new Home Assistant. No command prints a password or a token.
 
@@ -308,7 +309,7 @@ Pebbo's token belongs to this account and can be revoked on its own under profil
 
 ## Connecting Pebbo
 
-`pebbo setup` will store the connection that `install` returns. Until then, add it by hand in the control centre, section **Integrationen**: name "Home Assistant", address `http://127.0.0.1:8123/api/mcp/assist`, and the token from `secrets/home-assistant-token`. Switch on **Das ist das Home Assistant dieses Haushalts** there: the home stack does not name itself, and without it every device action waits for the owner's approval, see [approvals](approvals.md#naming-the-homes-home-assistant). The other steps and what Pebbo does with the tools are in [smart home and music](smart-home.md#4-add-it-in-pebbo).
+Pebbo cannot be connected to this Home Assistant yet: it answers over `http://127.0.0.1:8123` only, and Pebbo sends an access token over HTTPS only, also on the same computer (decision 198). `pebbo setup` refuses such a connection before it installs anything, and the control centre stores no token for it. Until the home stack offers HTTPS, connect a Home Assistant of your own, see [smart home and music](smart-home.md#use-https).
 
 `/api/mcp/assist` offers only the devices exposed to Assist. Do not give Pebbo `/api/mcp`, which reaches every entity. For the entry named as the home's Home Assistant Pebbo refuses that address.
 
@@ -400,7 +401,7 @@ A snapshot is a `tar.gz` of `homeassistant/` and `music-assistant/` without Musi
 
 ## How setup uses it
 
-`pebbo.homestack.HomeStack` has the shape `pebbo setup` and `pebbo doctor` expect of a managed home stack:
+Setup does not use it yet: `managed_home_stack()` returns none. `pebbo.homestack.HomeStack` has the shape `pebbo setup` and `pebbo doctor` expect of a managed home stack. Until the release its `install`, `start`, `restart` and `restore` raise `NotReleased`, and the table says what they do afterwards:
 
 | Member | Meaning |
 | --- | --- |
@@ -424,12 +425,12 @@ Messages never contain a password or a token, and `Connection` hides the token i
 - writing the stack's files: a write that fails for any file, and a swap that fails in the middle, leave every file present and complete,
 - the choice of engine: every form of `DOCKER_HOST`, `DOCKER_CONTEXT` and client configuration that is accepted or refused, that every command line carries `--host`, that a command inherits no setting for another engine, and that with a remote engine set not a single Docker command runs,
 - a second local engine, a changed ID at the same address during Compose or a failed query, an ID that is unreadable once, for good or until another daemon answers, after a start, a stop and the snapshot container, old containers left behind, `status` in a folder that never held a stack, with what is left of one, after a first installation that stopped early and with an interrupted restore that Docker does not answer for, a damaged permit, a stack that the previous version stopped and then started, an engine that is too old and not recorded, a stack folder that is gone while Docker has its containers, a restore that left no permit, a first installation that stopped twice, an interrupted write of each marker, an interrupted first installation, conflicting service and helper versions, an attempted nested installation during a restore, and `check` and `stop` with both `compose.yaml` and the Home Assistant folder missing,
-- the lifecycle of `HomeStack`: plan without any Docker command, install, repeat, an engine that is too old, a first run that is not the prepared one, an interrupted install, a lost or revoked token next to tokens with similar names, an unsealed network, a seal that is lost while the stack runs (stopped by `start`, `install` and `restart`, reported by `check`), the same faults together with a service that is not ready, an image that is gone, a configuration with errors, a refused restart, a failed download and files that cannot be written, services that are restarting, paused or in an unknown state, services that cannot be stopped, a Docker that does not answer at the start, after a stop or after a start, a damaged or missing `compose.yaml`, containers of another folder, a snapshot tool that is still at work before `install`, `start`, `restart`, `snapshot` and `restore`, alone and on an open stack, `install` after every single step of a restore that swaps the folders and of one that puts them back, `install` with an unfinished restore, with a damaged `compose.yaml` and before an update, services that do not run again after a snapshot, an image that is gone, a proxy setting handed on by Docker, an update with a failing download, a failing snapshot or files that cannot be written, a restore that may have left half the data, stop, start, restart, snapshot, restore and the command line,
+- the lifecycle of `ClosedStack`, opened by a class of the tests (`opened_stack.py`): plan without any Docker command, install, repeat, an engine that is too old, a first run that is not the prepared one, an interrupted install, a lost or revoked token next to tokens with similar names, an unsealed network, a seal that is lost while the stack runs (stopped by `start`, `install` and `restart`, reported by `check`), the same faults together with a service that is not ready, an image that is gone, a configuration with errors, a refused restart, a failed download and files that cannot be written, services that are restarting, paused or in an unknown state, services that cannot be stopped, a Docker that does not answer at the start, after a stop or after a start, a damaged or missing `compose.yaml`, containers of another folder, a snapshot tool that is still at work before `install`, `start`, `restart`, `snapshot` and `restore`, alone and on an open stack, `install` after every single step of a restore that swaps the folders and of one that puts them back, `install` with an unfinished restore, with a damaged `compose.yaml` and before an update, services that do not run again after a snapshot, an image that is gone, a proxy setting handed on by Docker, an update with a failing download, a failing snapshot or files that cannot be written, a restore that may have left half the data, stop, start, restart, snapshot, restore and the command line,
 - Home Assistant's local API: against a listener on loopback that answers every request with a redirect to a second one, no request arrives at the second, for every call Pebbo makes and for `plan` with a stored token; and proxy variables in the environment are ignored,
 - the gateway (`test_homestack_gateway.py`): the exact policies on every kind of answer, the way to the local page, WebSockets and uploads, and that it refuses redirects to other addresses, service workers, pages it cannot read, addresses instead of paths and requests with an unclear length,
 - what a browser does with that (`test_homestack_browser.py`), only where one is named, see [What was measured](#what-was-measured),
 - access rights of folders, sign-ins and snapshots, on systems with POSIX rights. These tests are skipped on Windows,
-- commands that overlap (`test_homestack_lock.py`), each in a process of its own through `HomeStack`, with programs of their own in place of `docker` and of the snapshot container (`home_engine.py`): that they take turns, that an unrelated installation goes on, that a command which waited too long does nothing, that a killed command's Docker command keeps the others out, that nothing starts while the container of a killed command or of one that gave up still works, also in the middle of swapping the folders, that a container which begins too late changes nothing, that a snapshot which is refused because its name is taken leaves nothing behind that keeps the next command out, also when its command was killed, and that a change of project, a concurrent `render` or a stale diagnosis cannot bypass recovery. The time in names comes from a clock of the stand-in that is a second later for each command, because the stand-ins finish several snapshots within one second of a fast computer's clock. A wait that runs out shows the end of the stand-in's log, the answers of the snapshot containers, the containers, the permits and the folder. Link tests require permission to create the respective kind of link.
+- commands that overlap (`test_homestack_lock.py`), each in a process of its own through the same opened class, with programs of their own in place of `docker` and of the snapshot container (`home_engine.py`): that they take turns, that an unrelated installation goes on, that a command which waited too long does nothing, that a killed command's Docker command keeps the others out, that nothing starts while the container of a killed command or of one that gave up still works, also in the middle of swapping the folders, that a container which begins too late changes nothing, that a snapshot which is refused because its name is taken leaves nothing behind that keeps the next command out, also when its command was killed, and that a change of project, a concurrent `render` or a stale diagnosis cannot bypass recovery. The time in names comes from a clock of the stand-in that is a second later for each command, because the stand-ins finish several snapshots within one second of a fast computer's clock. A wait that runs out shows the end of the stand-in's log, the answers of the snapshot containers, the containers, the permits and the folder. Link tests require permission to create the respective kind of link.
 
 **What they cannot show**
 
@@ -446,7 +447,7 @@ Messages never contain a password or a token, and `Connection` hides the token i
 
 ## Trial run with the real images
 
-Not done yet. It needs Docker Engine 28.3.3 or newer, already running, about 1.5 GB of downloads and nothing else on the ports 8123, 8095 and 8124. Use an empty data directory and synthetic names only. No real devices, accounts or music services.
+Not done yet, and not possible with the commands as they are: `install` and `restart` are refused until a change that replaces decision 202 releases them. It needs Docker Engine 28.3.3 or newer, already running, about 1.5 GB of downloads and nothing else on the ports 8123, 8095 and 8124. Use an empty data directory and synthetic names only. No real devices, accounts or music services.
 
 ```text
 cd core
