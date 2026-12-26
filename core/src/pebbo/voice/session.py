@@ -119,6 +119,9 @@ class SpokenTurn:
     # Whether a known person may have spoken it although nobody was surely recognised. Then it is
     # nobody's, and Pebbo asks to hear it again instead of taking the speaker for a guest.
     doubtful: bool = False
+    # Whether nothing shows that a guest spoke it either: its speech was too short or too unclear to
+    # tell, or some of it was not heard whole.
+    unclear: bool = False
     acts_for: int | None = None
     surely_from: int | None = None
     # Its place in the order of what was said, from the moment it is handled.
@@ -233,6 +236,9 @@ class SpokenTurn:
             return
         self.settled, self.leftovers = True, self.holds_leftovers()
         self.doubtful = self.leftovers or self._may_be_a_known_persons()
+        heard = [voice for voice in (*self.late, *self.voices) if self._may_hold(voice)]
+        guest = any(voice.own_guest for voice in heard)
+        self.unclear = not all(voice.known for voice in heard) or (bool(heard) and not guest)
         if person_id is not None and self.confirms(person_id):
             self.acts_for = person_id
             self.surely_from = person_id if self.spoken_by(person_id) else None

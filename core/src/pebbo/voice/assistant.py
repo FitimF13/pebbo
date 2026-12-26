@@ -62,6 +62,7 @@ from pebbo.voice.announce import (
     Announcements,
     AnnouncementStartFrame,
     AnnouncementStopFrame,
+    PublicSpeechFrame,
     SpeechResumesFrame,
 )
 from pebbo.voice.floor import Floor
@@ -583,6 +584,11 @@ class ActionGate(FrameProcessor):
                 await self.push_frame(SpeechResumesFrame(self._announcements.stops))
         elif direction == FrameDirection.DOWNSTREAM and isinstance(frame, LLMTextFrame):
             self._answer += frame.text
+        if direction == FrameDirection.DOWNSTREAM and isinstance(frame, TTSSpeakFrame):
+            # Not a confirmation, which begins here: Pebbo tells everyone something on its own.
+            for each in (PublicSpeechFrame(), frame, PublicSpeechFrame(ends=True)):
+                await self.push_frame(each)
+            return
         await self.push_frame(frame, direction)
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, LLMFullResponseEndFrame):
             self._answer_ended = True
@@ -1100,7 +1106,10 @@ class PersonalContext(FrameProcessor):
             self._speaker = confirmed(person, spoken)
             # Words from before the last conversation ended are not a guest's in this one either.
             leftovers = spoken is not None and spoken.leftovers
-            doubtful = spoken is not None and spoken.doubtful
+            # A guest's part of the conversation goes on through a short word, like a person's.
+            doubtful = spoken is not None and (
+                spoken.doubtful or (spoken.unclear and not self._state.history_guest)
+            )
             self._unsure = self._speaker is None and (person is not None or doubtful)
             if self._unsure:
                 logger.info("The voice of this turn is not surely the person's, nothing personal is used")
@@ -1317,11 +1326,26 @@ class PersonalContext(FrameProcessor):
         Only a recognised person's conversation is kept. Guests' small talk is not, and neither
         is the conversation of someone who was removed, whoever has their number now.
         """
-        if self._underway:
-            self._gone(context)  # A turn that will be given up has to be known as such by now.
-        self._let_go_of_removed(context)
-        person = self._state.history_person()
-        messages = self._with_speakers(context.get_messages(), person) if person is not None else []
+        person, messages = None, []
+        try:
+            if self._underway:
+                self._gone(context)  # A turn that will be given up has to be known as such by now.
+            self._let_go_of_removed(context)
+            person = self._state.history_person()
+            if person is not None:
+                messages = self._with_speakers(context.get_messages(), person)
+        finally:
+            # Whatever went wrong, the next conversation knows nothing of this one.
+            self._forget_conversation(context)
+        if person is not None and messages and self.on_history_dropped is not None:
+            self.on_history_dropped(person, messages)
+        # What is still being decided goes by the quotes there are now, not by those of the next
+        # conversations.
+        for sentence in self._state.sentences:
+            if sentence.person_id is not None and sentence.quotes is None:
+                sentence.quotes = quotes_of(self._state.store, sentence.person_id)
+
+    def _forget_conversation(self, context: LLMContext) -> None:
         context.set_messages([])
         self._parts.clear()
         self._foreign.forget()
@@ -1332,13 +1356,6 @@ class PersonalContext(FrameProcessor):
         if self._gate is not None:
             self._gate.drop()
         self._state.reset()
-        if person is not None and messages and self.on_history_dropped is not None:
-            self.on_history_dropped(person, messages)
-        # What is still being decided goes by the quotes there are now, not by those of the next
-        # conversations.
-        for sentence in self._state.sentences:
-            if sentence.person_id is not None and sentence.quotes is None:
-                sentence.quotes = quotes_of(self._state.store, sentence.person_id)
 
     def _with_speakers(self, messages: Sequence[Any], person: Person) -> list[dict[str, Any]]:
         spoken = [m for m in messages if isinstance(m, dict) and not _is_context(m)]

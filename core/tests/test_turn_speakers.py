@@ -1343,6 +1343,32 @@ def test_a_voice_recognised_while_pebbo_decides_does_not_make_the_turn_the_perso
     assert scene(play, decisions).switched == []
 
 
+@pytest.mark.parametrize("why", ["too short", "unclear", "words of no known speech"])
+def test_a_first_sentence_that_says_nothing_about_the_voice_is_asked_for_again(
+    decisions: Decisions, why: str
+) -> None:
+    async def play(room: Room) -> None:
+        tea = "Merk dir, dass ich gern Pfefferminztee trinke"
+        if why == "unclear":
+            room.voices.unclear.add(room.sara.id)
+        if why == "words of no known speech":
+            room.state.words_from_unknown_speech()
+        who = GUEST if why == "words of no known speech" else room.sara.id
+        said = await room.ask(who, tea, REMEMBER, seconds=0.3 if why == "too short" else 1.2)
+        assert said == [VOICE_UNSURE]
+        assert "mit einem Gast" not in room.told()
+        nothing_personal(room)
+        stands_alone(room, tea)
+        assert room.facts(room.sara) == [DENTIST] and room.facts(room.alex) == []
+        # A voice that is clearly nobody's Pebbo knows is still told so.
+        assert await room.ask(GUEST, tea, REMEMBER) == [GUEST_UNKNOWN]
+        # The guest's part of the conversation goes on through a short word.
+        await room.ask(GUEST, "Und jetzt?", [], seconds=0.3)
+        assert tea in room.conversation() and "mit einem Gast" in room.told()
+
+    scene(play, decisions)
+
+
 def test_pebbo_beginning_to_speak_does_not_leave_half_a_sentence_to_identify(decisions: Decisions) -> None:
     async def play(room: Room) -> None:
         await sara_and_pebbo_talk(room)

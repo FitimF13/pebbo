@@ -23,7 +23,8 @@ playing, and when the router no longer waits. The stop travels from the output b
 gate, against the direction of speech, so the two can pass each other on the way. What was handed to
 speech synthesis before a stop is therefore never heard after it, however far the stop has come: the
 hold drops all speech from the stop on until the answer gate, which has the stop by then, marks where
-new speech begins (:class:`SpeechResumesFrame`).
+new speech begins (:class:`SpeechResumesFrame`). Only what Pebbo tells everyone on its own passes, because
+nobody would say it again (:class:`PublicSpeechFrame`).
 
 Speech synthesis may quote the text in what it reports when it fails.
 :class:`DiscreetTTSService` takes that out before anything is logged or sent to the PC app.
@@ -107,6 +108,15 @@ class SpeechResumesFrame(ControlFrame):
     does not remove it, or Pebbo would stay silent."""
 
     number: int = 0
+    interruptible: bool = field(default=False, init=False)
+
+
+@dataclass
+class PublicSpeechFrame(ControlFrame):
+    """Goes right before and right after something Pebbo says to everyone on its own, such as what a
+    routine tells. The stop of a private announcement is not about it, and nobody would say it again."""
+
+    ends: bool = False
     interruptible: bool = field(default=False, init=False)
 
 
@@ -446,8 +456,8 @@ class AnnouncementHold(FrameProcessor):
         # How much other speech went on to the output, now and when the probe was sent.
         self._passed = 0
         self._probed = -1
-        # The last stop after which speech resumed.
-        self._resumed = 0
+        # The last stop after which speech resumed, and whether what comes now is for everyone.
+        self._resumed, self._public = 0, False
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -461,6 +471,9 @@ class AnnouncementHold(FrameProcessor):
         if isinstance(frame, SpeechResumesFrame):
             self._resumed = max(self._resumed, frame.number)
             return
+        if isinstance(frame, PublicSpeechFrame):
+            self._public = not frame.ends
+            return
         if isinstance(frame, AnnouncementStartFrame):
             # Collected also if nobody waits for it any more, so that it is never heard.
             self._number, self._collecting, self._frames = frame.number, True, []
@@ -470,6 +483,7 @@ class AnnouncementHold(FrameProcessor):
             return
         if isinstance(frame, (InterruptionFrame, CancelFrame)):
             self._drop()
+            self._public = False
             self._announcements.interrupted()
         elif isinstance(frame, EndFrame):
             self._drop()
@@ -486,7 +500,8 @@ class AnnouncementHold(FrameProcessor):
 
     def _from_before_a_stop(self) -> bool:
         """Whether speech that arrives now was handed to speech synthesis before the last stop."""
-        return self._announcements.resumes and self._resumed < self._announcements.stops
+        resumes = self._announcements.resumes and not self._public
+        return resumes and self._resumed < self._announcements.stops
 
     def _drop(self) -> None:
         self._number, self._collecting, self._frames = None, False, []

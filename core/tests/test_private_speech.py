@@ -308,6 +308,58 @@ def test_what_pebbo_did_is_said_once_whenever_a_reminder_is_stopped(
     play(scene)
 
 
+@pytest.mark.parametrize("handed_over", [MEANWHILE, BETWEEN])
+@pytest.mark.parametrize("acts", [False, True], ids=["alone", "with a confirmation"])
+def test_a_public_announcement_is_heard_while_the_stop_of_a_reminder_is_on_its_way(
+    play: Play, monkeypatch: pytest.MonkeyPatch, acts: bool, handed_over: str
+) -> None:
+    """Nobody would say it again, and the routine it is from takes it for spoken."""
+    news = "Die Waschmaschine ist fertig."
+
+    async def scene(stage: Stage) -> None:
+        assert stage.speak is not None
+        release = await ask_for_light(stage) if acts else None
+        said = list(stage.played)
+        stage.clock.stop()  # From here on only the order of events decides.
+        stop = HeldStop(monkeypatch, type(stage.voice) if handed_over == MEANWHILE else ActionGate)
+        synthesised, resume = asyncio.Event(), asyncio.Event()
+        stage.slow[news] = synthesised
+        write = stage._output.write_audio_frame
+
+        async def play_part(frame: OutputAudioRawFrame) -> bool:
+            if any(frame.audio):
+                await resume.wait()
+            return await write(frame)
+
+        monkeypatch.setattr(stage._output, "write_audio_frame", play_part)
+        reminder = stage.remind(REMINDER)
+        await stage.until(lambda: stage.playing)
+        if release is not None:
+            stage.slow[DONE] = asyncio.Event()
+            stage.slow[DONE].set()
+            release()
+            await stage.until(lambda: DONE in stage.finished_speech)
+        if handed_over == MEANWHILE:
+            await stage.speak(news)
+            await stage.until(lambda: news in stage.started)
+        stage.hush()  # Someone speaks at another Pebbo.
+        assert await reminder == "lost"
+        await asyncio.wait_for(stop.waits.wait(), 8)
+        if handed_over == BETWEEN:
+            await stage.speak(news)
+        synthesised.set()
+        await stage.until(lambda: news in stage.finished_speech)
+        await stage.settle()
+        stop.passes.set()
+        resume.set()
+        await stage.until(lambda: news in stage.played and (not acts or DONE in stage.played))
+        await stage.silence()
+        assert sorted(stage.played) == sorted([*said, news, *([DONE] if acts else [])])
+        assert stage.announced == 1, "the stopped reminder stays stopped"
+
+    play(scene)
+
+
 @pytest.mark.parametrize("handed_over", [BEFORE, BETWEEN, AFTER])
 def test_nothing_is_said_about_an_action_that_was_stopped_over_a_reminder(
     play: Play, monkeypatch: pytest.MonkeyPatch, handed_over: str

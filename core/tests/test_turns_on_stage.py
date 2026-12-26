@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from fake_ollama import Call, fake_ollama
+from loguru import logger
 from test_floor import Play, Scene, ask_for_light, question, teach
 from test_routine_chat import TEACH, YES, light
 from test_turn_speakers import GUEST
@@ -444,6 +445,41 @@ def test_a_body_wakes_pebbo_when_a_short_silence_ended_the_conversation(
     play(scene)
 
 
+def test_pebbo_still_falls_asleep_after_the_end_of_a_conversation_went_wrong(
+    play: Play, strategies: list[wake.PebboWakeStrategy], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lines: list[str] = []
+    end = assistant.PersonalContext._with_speakers
+
+    async def scene(stage: Stage) -> None:
+        own_lines = logger.add(lambda line: lines.append(str(line)), level="TRACE")
+        strategy = strategies[0]
+        strategy._timeout = 5.0
+        strategy._timeout_event.set()
+        await stage.silence()
+
+        def breaks(*_arguments: Any) -> Any:
+            monkeypatch.setattr(assistant.PersonalContext, "_with_speakers", end)
+            raise RuntimeError("Quittenmus")
+
+        monkeypatch.setattr(assistant.PersonalContext, "_with_speakers", breaks)
+        conversation = stage.state.conversation
+        stage.clock.stop()
+        await stage.clock.advance(5.1)
+        assert strategy.asleep and stage.state.conversation == conversation + 1
+        # Nothing of hers is left for whoever speaks next.
+        assert stage.state.person is None and stage.state.turns == []
+        await stage.say(GUEST, "Hey Pebbo, wie wird morgen das Wetter?")
+        await stage.silence()
+        assert not strategy.asleep and "wie geht es dir heute" not in stage.seen[-1]
+        await stage.clock.advance(5.1)
+        assert strategy.asleep, "the next silence ends the next conversation"
+        logger.remove(own_lines)
+        assert "RuntimeError" in str(lines) and "Quittenmus" not in str(lines)
+
+    play(scene)
+
+
 def test_a_goodbye_that_ended_the_conversation_is_no_half_of_a_call(play: Play) -> None:
     async def scene(stage: Stage) -> None:
         release = await light_and_goodbye(stage)
@@ -467,6 +503,8 @@ def test_a_goodbye_that_ended_the_conversation_is_no_half_of_a_call(play: Play) 
         ["Okay", "Danke, Pebbo"],
         ["Good night, Pebbo", "See you tomorrow"],
         ["Okay, thank you Pebbo"],
+        ["Tschüss Pebbo, bis heute Abend"],
+        ["Danke Pebbo", "sehr nett"],
     ],
     ids=" / ".join,
 )

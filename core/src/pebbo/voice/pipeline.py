@@ -295,6 +295,13 @@ async def run_conversation(
         except sqlite3.Error as error:  # The core may be stopping.
             logger.warning("A conversation could not be kept: {}", type(error).__name__)
 
+    def fall_asleep() -> None:
+        """End the conversation, whatever goes wrong: the same task has to end the next one as well."""
+        try:
+            end_conversation()
+        except Exception as error:  # Its message may quote what was said.
+            logger.error("The end of a conversation failed: {}", type(error).__name__)
+
     def own_voice_in_a_stop(text: str) -> bool:
         """Whether a sentence that stopped Pebbo may be, or hold, what Pebbo itself just said."""
         return interruptions.overheard(text) is not None or spoken.recent_words().issuperset(words(text))
@@ -330,7 +337,7 @@ async def run_conversation(
             owes=lambda: floor.owes(),
             changes_nothing=interruptions.changes_nothing,
             on_only_work_left=state.part_early,
-            on_end=end_conversation,
+            on_end=fall_asleep,
         )
         stt.asleep = lambda: wake.asleep
 

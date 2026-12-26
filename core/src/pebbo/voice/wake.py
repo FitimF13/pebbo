@@ -180,14 +180,21 @@ FAREWELLS = (
     "servus",
 )
 # Goodbyes that only show that a sentence is no call. They do not end a conversation.
+_WHEN = (
+    r"(?: (?:zum|am|im|in|nächste[nsr]?|next))*"
+    r"(?: (?:heute|heut|morgen|übermorgen|früh|mittag|nachmittag|abend|nacht|dann|nachher|gleich|bald|später"
+    r"|mal|woche|wochenende|jahr|\w+tag"
+    r"|today|tonight|tomorrow|morning|later|soon|then|time|week|weekend|year|\w+day))+"
+)
 _MORE_FAREWELLS = (
-    r"bis (?:morgen(?: früh| abend)?|dann|nachher|gleich|zum nächsten mal)",
+    r"tschüss\w+",
+    rf"(?:bis|until|till){_WHEN}",
     r"(?:schlaf|träum) (?:schön|süß|süss|was schönes)",
     r"(?:schönen (?:tag|abend)|schöne (?:nacht|träume)|schönes wochenende)",
     r"auf wiederhören",
     r"mach es gut",
     r"good ?(?:bye|night)",
-    r"see (?:you|ya)(?: tomorrow| later| soon| then)?",
+    rf"(?:see|catch|talk to) (?:you|ya)(?:{_WHEN})?",
     r"sleep (?:well|tight)",
     r"sweet dreams",
     r"take care",
@@ -201,30 +208,36 @@ _THANKS = re.compile(
     r")\b"
 )
 _FAREWELL = re.compile(rf"\b(?:{'|'.join((*_MORE_FAREWELLS, *map(re.escape, FAREWELLS)))})\b")
+_UNTIL_AN_HOUR = re.compile(r"\b(bis|until|till)(?: um)? \d{1,2}(?:[:.]\d{2})?(?: uhr)?\b(?! grad)")
 _THAT_WAS_ALL = re.compile(r"\b(?:das wars?(?: s)?(?: alles)?|that(?: s| is| was) all|für heute|for today)\b")
 # What else a goodbye may hold. No request can be made of these words alone.
 _AROUND_A_GOODBYE = GREETINGS | frozenset(
-    [
-        "ja",
-        "jo",
-        "gut",
-        "na",
-        "dann",
-        "also",
-        "so",
-        "und",
-        "auch",
-        "noch",
-        "dir",
-        "euch",
-        "lieber",
-        "then",
-        "so",
-        "and",
-        "too",
-        "my",
-        "dear",
-    ]
+    {"ja", "jo", "gut", "na", "dann", "also", "so", "auch", "noch", "dir", "euch", "lieber"}
+    | {"then", "too", "my", "dear"}
+)
+# How a remark after a goodbye begins: "bis nach dem Essen", "für deine Hilfe", "du bist ein Schatz".
+# A command begins with its verb or its thing ("mach das Licht aus", "Licht aus") and a question with its
+# verb or a question word, so neither begins like this.
+_REMARK = re.compile(
+    r"(?:bis|until|till|für|for|dass|du|you|ich|i|wir|we|(?:das|es) (?:war|ist|hat|reicht)"
+    r"|(?:that|it) (?:was|is|s|helped))\b"
+    r"|(?:(?:sehr|echt|wirklich|total|really|very) )*"
+    r"(?:nett|lieb|super|toll|prima|perfekt|klasse|spitze|schön|hilfreich"
+    r"|great|nice|kind|lovely|perfect|awesome|helpful|well done|good job)"
+    r"(?: gemacht| von dir| of you| job| work)?$"
+    r"|gemacht$"
+)
+_REMARK_MAX_WORDS = 8
+# With one of these a remark asks for something after all: "ich brauche einen Timer", "bis wann ...?".
+_ASKS = re.compile(
+    r"\b(?:wie|(?<!that )(?<!it )was|wann|wo|wer|wen|wem|warum|wieso|welche[rsnm]?|what|how"
+    r"|when|where|who|why|which|kann|kannst|könntest?|soll|sollst|sollte?st|musst|möchte|will|willst|wünsche?|brauchen?|brauch|hätte|frage"
+    r"|can|could|will|would|should|must|need|want|question|bitte|please"
+    r"|mach|mache|machen|schalte?|stelle?|sage?|spiele?|erinnere?|erzähle?|zeige?|lass|lösche?|starte|dreh|drehe"
+    r"|dimme?|öffne|schliesse?|schließe?|merke?|vergiss|wecke?|rufe?|schicke?|schreibe?|lies|suche?|nimm|gib"
+    r"|turn|switch|set|make|play|tell|remind|show|open|close|lock|start|dim|wake|call|send|read|remember"
+    r"|forget|put|give|wecker|timer|alarm|reminder|zu|nicht|kein\w*|falsch\w*|too|not|wrong)\b"
+    r"|\b(?:an|aus|ein|off)$"
 )
 SLEEP_WORDS = frozenset(
     {"stopp", "stop", "halt", "ruhe", "schluss", "aufhören", "schlafen", "still", "pause"}
@@ -247,9 +260,10 @@ def without_thanks(text: str) -> str:
 def only_a_goodbye(text: str) -> bool:
     """Whether a transcript says goodbye or thanks and nothing else, such as "Okay, tschüss Pebbo".
 
-    A greeting right before the name ("Hey Pebbo, danke") is the wake phrase and stays a call.
+    A short remark may stand with it ("Danke Pebbo, sehr nett"), but nothing that may be a request or a
+    question. A greeting right before the name ("Hey Pebbo, danke") is the wake phrase and stays a call.
     """
-    lowered = text.lower()
+    lowered = _UNTIL_AN_HOUR.sub(r"\1 dann", text.lower())
     if any(character.isalnum() for character in _WORD.sub("", lowered)):
         return False  # Digits and letters of other scripts are words as well.
     tokens = _WORD.findall(lowered)
@@ -258,17 +272,39 @@ def only_a_goodbye(text: str) -> bool:
             return False
         if token in _CLEAR_GREETINGS and index + 1 < len(tokens) and _name_length(tokens, index + 1):
             return False
-    said = " ".join(tokens)
-    rest = _FAREWELL.sub(" ", without_thanks(said))
-    if rest == said:
+    parts = _parts(lowered)
+    rests = [_THAT_WAS_ALL.sub(" ", _FAREWELL.sub(" ", without_thanks(part))) for part in parts]
+    if all(_THAT_WAS_ALL.sub(" ", part) == rest for part, rest in zip(parts, rests, strict=True)):
         return False
-    left, index = _THAT_WAS_ALL.sub(" ", rest).split(), 0
-    while index < len(left):
-        length = 1 if left[index] in _AROUND_A_GOODBYE else _name_length(left, index)
-        if not length:
-            return False
-        index += length
-    return True
+    return all(_asks_for_nothing(rest.split()) for rest in rests)
+
+
+def _parts(lowered: str) -> list[str]:
+    """The words of a sentence between its commas, its "und" and Pebbo's name."""
+    parts: list[str] = []
+    for clause in re.split(r"[^\w\s'’]+|\b(?:und|and)\b", lowered):
+        tokens, index = _WORD.findall(clause), 0
+        part: list[str] = []
+        while index < len(tokens):
+            length = _name_length(tokens, index)
+            if length:
+                parts.append(" ".join(part))
+                part = []
+            else:
+                part.append(tokens[index])
+            index += length or 1
+        parts.append(" ".join(part))
+    return [part for part in parts if part]
+
+
+def _asks_for_nothing(rest: list[str]) -> bool:
+    """Whether what a part holds besides a goodbye or thanks is nothing or a short remark."""
+    while rest and rest[0] in _AROUND_A_GOODBYE:
+        rest = rest[1:]
+    said = " ".join(rest)
+    if all(word in _AROUND_A_GOODBYE for word in rest):
+        return True
+    return len(rest) <= _REMARK_MAX_WORDS and bool(_REMARK.match(said)) and not _ASKS.search(said)
 
 
 def is_sleep_command(text: str) -> bool:
