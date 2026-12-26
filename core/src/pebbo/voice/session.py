@@ -294,7 +294,7 @@ class ConversationState:
     history_guest: bool = False
     # The question about a routine Pebbo asked in this conversation. Never shared with another one.
     routines: RoutineTalk = field(default_factory=RoutineTalk)
-    # What Pebbo hears and speaks (``pebbo.languages``). Most of its sentences are German for now.
+    # What Pebbo hears and speaks (``pebbo.languages``).
     language: str = "de"
     # A chat on the paired phone of ``person``. Its token says who writes, a voice only suggests it.
     by_phone: bool = False

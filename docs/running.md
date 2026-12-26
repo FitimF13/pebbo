@@ -54,7 +54,7 @@ Ctrl+C in its window stops Pebbo. From then on no reminder, no routine and no ne
 
 Open <http://127.0.0.1:8100>, click **Pebbo aufwecken** (Wake Pebbo up) and allow the microphone. Then say "Hey Pebbo" and talk. **Abbrechen** stops waking up.
 
-The page and the control centre speak German and English. They start in the language of your browser, and the switch **Deutsch / English** at the top changes it. This guide names the German buttons. The switch changes only what this browser shows, never the [language Pebbo listens and speaks in](#speech-language). Pebbo itself answers in German for now, so captions and what it writes itself, such as the description of a routine, stay German.
+The page and the control centre speak German and English. They start in the language of your browser, and the switch **Deutsch / English** at the top changes it. This guide names the German buttons. The switch changes only what this browser shows, never the [language Pebbo listens and speaks in](#speech-language). Captions and what Pebbo writes itself, such as the description of a routine, are in the language Pebbo speaks.
 
 ## First use: people and voices
 
@@ -215,7 +215,7 @@ Pebbo deletes nothing here. `settings.json.bak` is always the file as it was bef
 | `PEBBO_LLM_MODEL` | `pebbo-ministral` | Ollama model for answers |
 | `PEBBO_LLM_BASE_MODEL` | `ministral-3:8b` | Model that `download-models` derives `pebbo-ministral` from |
 | `PEBBO_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | Local Ollama endpoint, without a user name or password |
-| `PEBBO_LANGUAGE` | `de` | Language of speech recognition and speech synthesis, `de` or `en`. Conversations in English are not finished, see [speech language](#speech-language). |
+| `PEBBO_LANGUAGE` | `de` | Language of speech recognition and speech synthesis, `de` or `en`. Conversations in English were not tested with real models yet, see [speech language](#speech-language). |
 | `PEBBO_WHISPER_MODEL` | `large-v3-turbo` | Whisper model: a name of faster-whisper, a folder on this computer, or a repository as `https://huggingface.co/<owner>/<name>`, see [speech language](#speech-language) |
 | `PEBBO_WHISPER_CPU_MODEL` | `small` | Whisper model used on computers without an NVIDIA GPU, written like `PEBBO_WHISPER_MODEL`, see [compute devices](compute.md) |
 | `PEBBO_WHISPER_DEVICE` | `auto` | `cuda` or `cpu` to choose where speech recognition runs |
@@ -240,11 +240,19 @@ Pebbo deletes nothing here. `settings.json.bak` is always the file as it was bef
 
 ### Speech language
 
-Each core listens and speaks in one language, German unless you choose English. What a browser or a phone displays is a separate choice and does not change it.
+Each core listens, thinks and speaks in one language, German unless you choose English. What a browser or a phone displays is a separate choice and does not change it.
 
-**English is not ready for conversations yet.** The setting chooses the speech models that are downloaded, checked, loaded and used, and the language of a few sentences. Pebbo's prompts, answers, wake-up and closing phrases, tools and most confirmations are still German, so with `en` an English voice reads German answers. Only the sentences about timers and a few about memory are English then, of which the app chat has one ([features](features.md)). These parts and measurements with real English speech follow in issues [43](https://github.com/FitimF13/pebbo/issues/43) and [44](https://github.com/FitimF13/pebbo/issues/44). `pebbo doctor` and the log of `pebbo serve` say so as well. English was tested with stand-ins only, not with the real models.
+**English was not tested with real models yet.** With `en` Pebbo's personality, instructions, questions, confirmations, routines, reminders, briefing, approvals, handoffs and text answers are English, and the same rules protect you in both languages: a no is never a yes, a stop comes before the action, and a guest hears nothing personal. The tests check this with stand-ins for the models. How well the language model, the speech recognition and the voice do in real English conversations is not measured yet; `pebbo doctor` and the log of `pebbo serve` say so as well. That follows in issues [43](https://github.com/FitimF13/pebbo/issues/43) and [44](https://github.com/FitimF13/pebbo/issues/44).
 
-To prepare English, and to go back:
+Some things do not change with the setting:
+
+- Names and everything someone stored stay as they were said or written: memories, reminders, appointments and the texts of routines. A routine that was taught in German is read back in English, but names its device steps in German until you teach it again.
+- Times are spoken and shown with 24 hours in both languages.
+- "Tomorrow morning" without a time means 07:30 for everyone, as "morgen früh" does.
+- The control centre marks texts that Pebbo wrote as German, also when they are English.
+- An outside provider, if you connected one, still gets its instruction in German. It asks for an answer in the language of the question.
+
+To switch to English, and to go back:
 
 ```sh
 uv run pebbo setup --set language=en

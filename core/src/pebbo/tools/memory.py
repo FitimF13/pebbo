@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 from loguru import logger
 
 from pebbo import voice_consent
+from pebbo.languages import Phrase, joined
 from pebbo.routines.talk import (
     ANSWER_NOT_CHECKED,
     NOT_CLEAR,
@@ -54,34 +55,68 @@ ALMOST_SAME = 0.92
 # A stored fact this alike, starting with the same word, is the same topic and gets updated.
 SAME_TOPIC = 0.8
 # Said when the action agent wanted to forget something that nobody asked for.
-NOTHING_FORGOTTEN = "Aus deinem Gedächtnis habe ich nichts gelöscht."
+NOTHING_FORGOTTEN = Phrase(
+    "Aus deinem Gedächtnis habe ich nichts gelöscht.", "I deleted nothing from what I know about you."
+)
 # Added when the person did ask, but it is not sure enough that this fact was meant.
-ONE_AT_A_TIME = "Sag mir bitte in einem eigenen Satz, was ich vergessen soll."
+ONE_AT_A_TIME = Phrase(
+    "Sag mir bitte in einem eigenen Satz, was ich vergessen soll.",
+    "Please tell me in a sentence of its own what I should forget.",
+)
 # Added when an earlier sentence may be meant that was not stored (yet), so the same words do not help.
-ASK_FIRST = "Frag mich, was ich über dich weiss, und sag mir dann mit diesen Worten, was ich vergessen soll."
+ASK_FIRST = Phrase(
+    "Frag mich, was ich über dich weiss, und sag mir dann mit diesen Worten, was ich vergessen soll.",
+    "Ask me what I know about you, and then tell me in those words what I should forget.",
+)
 # Said when the sentence asks to forget a statement that was corrected in this conversation.
-ALREADY_REPLACED = "Das habe ich in diesem Gespräch schon ersetzt."
-FACT_CHANGED = "Der Eintrag hat sich inzwischen geändert."
+ALREADY_REPLACED = Phrase(
+    "Das habe ich in diesem Gespräch schon ersetzt.", "I already replaced that in this conversation."
+)
+FACT_CHANGED = Phrase("Der Eintrag hat sich inzwischen geändert.", "That entry has changed in the meantime.")
+NOTHING_STORED = Phrase("Dazu hatte ich nichts gespeichert.", "I had nothing stored about that.")
+KEPT = Phrase("Okay, das bleibt.", "Okay, that stays.")
 # Said when a stored fact may no longer hold, but it is not clear that it does or which one. It is
 # just as true when the person meant no correction, and beside what else happened in the turn.
-UNCLEAR_OLD_FACT = "Dafür habe ich keinen bisherigen Eintrag geändert."
+UNCLEAR_OLD_FACT = Phrase(
+    "Dafür habe ich keinen bisherigen Eintrag geändert.", "I changed no earlier entry for it."
+)
+_REMEMBERED = Phrase("Hab ich mir gemerkt: {text}.", "I'll remember that: {text}.")
 # Said when a fact took the place of another one: of the one that was named, or of one Pebbo chose.
+CHANGED = Phrase("Alles klar, geändert: {new}.", "Got it, changed: {new}.")
 _CHANGED = {
-    "changed": {"de": "Alles klar, geändert: {new}."},
-    "guessed": {
-        "de": "Alles klar, geändert: {new}. Dafür habe ich «{old}» gelöscht.",
-        "en": "Got it, changed: {new}. I deleted «{old}» for it.",
-    },
+    "changed": CHANGED,
+    "guessed": Phrase(
+        "Alles klar, geändert: {new}. Dafür habe ich «{old}» gelöscht.",
+        "Got it, changed: {new}. I deleted «{old}» for it.",
+    ),
 }
 _WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
 _MEMORY_SUBJECT = re.compile(
-    r"^\s*(?:die person|der nutzer|die nutzerin|der benutzer|die benutzerin|der user|die userin)\s+",
+    r"^\s*(?:die person|der nutzer|die nutzerin|der benutzer|die benutzerin|der user|die userin"
+    r"|the person|the user)\s+",
     re.IGNORECASE,
 )
 # What Pebbo asks to say in full is about its question: "Ja, vergiss den Eintrag."
 _THIS_ENTRY = re.compile(r"\b(?:den|diesen) Eintrag\b", re.IGNORECASE)
+_THIS_ENTRY_EN = re.compile(r"\b(?:the|this|that) entry\b", re.IGNORECASE)
 _NAME = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)?")
-_LAST = {"", "das", "zuletzt", "letzte", "das letzte", "das gerade", "eben"}
+_LAST = {
+    "",
+    "das",
+    "zuletzt",
+    "letzte",
+    "das letzte",
+    "das gerade",
+    "eben",
+    "last",
+    "the last",
+    "the last one",
+    "that",
+    "it",
+}
+
+
+_NO_NAMES = ("pebbo", "gast", "guest")
 
 
 def similarity(first: str, second: str) -> float:
@@ -195,18 +230,18 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     if replaced is not None:
         # Whoever did not name the old fact has to hear which one went, or nobody notices a wrong guess.
         kind = "changed" if old and same_fact(replaced.text, old) else "guessed"
-        say = _CHANGED[kind].get(context.language, _CHANGED[kind]["de"]).format(new=fact, old=replaced.text)
+        say = _CHANGED[kind].fill(new=fact, old=replaced.text)
         return ToolResult(say, outcome="stored", data={"text": fact, "replaced": replaced.text})
     if settled.unclear and (old or not quiet):
         # In passing, it is said only when the call named an old fact: the person may take that one
         # for corrected. Otherwise nobody asked for a change, and a remark would only disturb.
         return ToolResult(
-            f"Hab ich mir gemerkt: {memory.text}. {UNCLEAR_OLD_FACT}",
+            _REMEMBERED.fill(text=memory.text) + " " + UNCLEAR_OLD_FACT,
             outcome="stored",
             data={"text": fact, "unclear": True},
         )
     return ToolResult(
-        "" if quiet else f"Hab ich mir gemerkt: {memory.text}.", outcome="stored", data={"text": fact}
+        "" if quiet else _REMEMBERED.fill(text=memory.text), outcome="stored", data={"text": fact}
     )
 
 
@@ -415,7 +450,9 @@ def _withdraw_quotes(context: ToolContext, person: Person) -> None:
 
 
 def _nothing_forgotten(what: str, *more: str) -> ToolResult:
-    return ToolResult(" ".join([NOTHING_FORGOTTEN, *more]), ok=False, outcome="missing", data={"what": what})
+    return ToolResult(
+        joined(" ", [NOTHING_FORGOTTEN, *more]), ok=False, outcome="missing", data={"what": what}
+    )
 
 
 async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -461,14 +498,14 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         else:
             certain = certain or not bare
         if target not in gone and target not in in_full and _was_replaced(sentence, request, before, target):
-            say = f"{NOTHING_FORGOTTEN} {ASK_FIRST}" if not certain else ALREADY_REPLACED
+            say = NOTHING_FORGOTTEN + " " + ASK_FIRST if not certain else ALREADY_REPLACED
             return ToolResult(say, ok=False, outcome="missing", data={"what": what})
         if target is None or not certain:
             if target is not None and (target in in_full or request.means(target.text)):
                 return _nothing_forgotten(what, ASK_FIRST)
             if not certain or any(bare or content_words(m.text) & subject_words(what) for m in facts):
                 return _nothing_forgotten(what, ONE_AT_A_TIME)
-            return ToolResult("Dazu hatte ich nichts gespeichert.", ok=False, outcome="missing")
+            return ToolResult(NOTHING_STORED, ok=False, outcome="missing")
         if target in gone:
             # The correction in the same decision was this very request. It has said so itself.
             _withdraw_quotes(context, person)
@@ -498,7 +535,8 @@ def _forget_now(context: ToolContext, person: Person, fact: Memory) -> ToolResul
     # A following remember may correct the very fact that was just removed. Only a deletion of
     # the conversation's own changes what a decision takes for known.
     context.note_change(removed=[fact])
-    return ToolResult(f"Okay, vergessen: {fact.text}.", outcome="deleted", data={"text": fact.text})
+    forgotten = Phrase("Okay, vergessen: {text}.", "Okay, forgotten: {text}.")
+    return ToolResult(forgotten.fill(text=fact.text), outcome="deleted", data={"text": fact.text})
 
 
 def _ask_to_forget(context: ToolContext, fact: Memory, why: str = "") -> ToolResult:
@@ -507,8 +545,8 @@ def _ask_to_forget(context: ToolContext, fact: Memory, why: str = "") -> ToolRes
     if talk.ended:
         return ToolResult(ok=False, outcome=CUT_OFF, data={"ended": True})
     talk.ask(question_to_forget(fact, speaker(context).id), context.sentence)
-    ask = f"Soll ich «{fact.text}» vergessen?"
-    return ToolResult(f"{why} {ask}".strip(), ok=False, outcome="asked", data={"fact": fact.id})
+    ask = Phrase("Soll ich «{text}» vergessen?", "Shall I forget «{text}»?").fill(text=fact.text)
+    return ToolResult(why + " " + ask if why else ask, ok=False, outcome="asked", data={"fact": fact.id})
 
 
 def _answers(question: OpenQuestion, request: Request, sentence: str, what: str) -> bool:
@@ -519,7 +557,11 @@ def _answers(question: OpenQuestion, request: Request, sentence: str, what: str)
     """
     if not request.allows_deleting(what):
         return True
-    topic = read_request(_THIS_ENTRY.sub("das", sentence)) if request.names_topic else request
+    topic = (
+        read_request(_THIS_ENTRY_EN.sub("that", _THIS_ENTRY.sub("das", sentence)))
+        if request.names_topic
+        else request
+    )
     if topic.names_topic and not request.covers(question.text):
         return False
     return request.asks and (_agrees(sentence) or (question.direct and says_only_that(sentence)))
@@ -552,8 +594,8 @@ async def _answered(
         return _ask_to_forget(context, fact, NOT_CLEAR)
     if not question.direct and not (context.answers is question and context.only_others_spoke()):
         return _ask_to_forget(context, fact, READ_AGAIN)
-    plan = f"den Eintrag «{fact.text}» für immer vergessen"
-    consent = await agreed(context, plan, others_may_speak=True)
+    plan = Phrase("den Eintrag «{text}» für immer vergessen", "forget the entry «{text}» forever")
+    consent = await agreed(context, plan.fill(text=fact.text), others_may_speak=True)
     if consent == "cut off":
         return ToolResult(ok=False, outcome=CUT_OFF, data={"ended": talk.ended})
     if consent == "not heard":
@@ -563,7 +605,7 @@ async def _answered(
         return ToolResult(ok=False, outcome="unconfirmed")
     if consent == "refused":
         talk.question = None
-        return ToolResult("Okay, das bleibt.", ok=False, outcome="kept")
+        return ToolResult(KEPT, ok=False, outcome="kept")
     if consent == "unsure":
         return _unsure_yes(context)
     if other is not None:
@@ -591,9 +633,11 @@ def _unsure_yes(context: ToolContext) -> ToolResult:
     if question is None or question.kind != "forget":
         return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
     talk.ask(replace(question, asked_at=time.time()), context.sentence)
-    return ToolResult(
-        f"{UNSURE} Sag bitte im ganzen Satz: Ja, vergiss den Eintrag.", ok=False, outcome="unsure"
+    whole = Phrase(
+        "Sag bitte im ganzen Satz: Ja, vergiss den Eintrag.",
+        "Please say the whole sentence: Yes, forget the entry.",
     )
+    return ToolResult(UNSURE + " " + whole, ok=False, outcome="unsure")
 
 
 # What Pebbo says to a voice that introduces itself. It asks for the permission without ever saying the
@@ -635,8 +679,8 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     state = context.state
     store = context.store
     name = clean_name(text_argument(arguments, "name"))
-    # "Gast" is how the action agent sees an unknown voice, not a name.
-    if state is None or context.person is not None or not name or name.lower() in ("pebbo", "gast"):
+    # "Gast" or "guest" is how the action agent sees an unknown voice, not a name.
+    if state is None or context.person is not None or not name or name.lower() in _NO_NAMES:
         return ToolResult(outcome="ignored")
     if not context.same_turn():
         # Someone has spoken since, or the conversation ended. Whose name this is is not sure any more.
@@ -645,7 +689,7 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     said = voice_consent.agreed_name(context.utterance or "")
     heard = said or _introduced_as(context.utterance or "", name)
     # The action agent sometimes takes a guest who talks about Sara for Sara introducing herself.
-    if heard is None or heard.lower() in ("pebbo", "gast"):
+    if heard is None or heard.lower() in _NO_NAMES:
         logger.info("A name was mentioned, but nobody introduced themselves")
         return ToolResult(outcome="ignored")
     if said is None:
@@ -701,27 +745,41 @@ def register_memory_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="remember",
-            description=(
+            description=Phrase(
                 "Merkt sich dauerhaft etwas über die sprechende Person: wenn sie darum bittet, oder wenn sie "
                 "nebenbei etwas Dauerhaftes über sich erzählt (Vorlieben, Abneigungen, Familie, Freunde, "
                 "Haustiere, Arbeit, Hobbys, Gewohnheiten, Geburtstage, Allergien, grössere Pläne). Nicht "
                 "für Smalltalk, Stimmungen des Moments oder schon Bekanntes. Wenn sich etwas Bekanntes "
-                "geändert hat, gib den alten Eintrag wörtlich als replaces an."
+                "geändert hat, gib den alten Eintrag wörtlich als replaces an.",
+                "Permanently remembers something about the person speaking: when they ask for it, or when "
+                "they mention something lasting about themselves in passing (likes, dislikes, family, "
+                "friends, pets, work, hobbies, habits, birthdays, allergies, bigger plans). Not for small "
+                "talk, moods of the moment or what is already known. If something known has changed, give "
+                "the old entry word for word as replaces.",
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "text": {
                         "type": "string",
-                        "description": "Kurz und ohne Subjekt, z. B. 'Mag Kaffee ohne Zucker'",
+                        "description": Phrase(
+                            "Kurz und ohne Subjekt, z. B. 'Mag Kaffee ohne Zucker'",
+                            "Short, in English and without a subject, e.g. 'Likes coffee without sugar'",
+                        ),
                     },
                     "explicit": {
                         "type": "boolean",
-                        "description": "true, wenn die Person ausdrücklich ums Merken gebeten hat",
+                        "description": Phrase(
+                            "true, wenn die Person ausdrücklich ums Merken gebeten hat",
+                            "true if the person explicitly asked to remember it",
+                        ),
                     },
                     "replaces": {
                         "type": "string",
-                        "description": "Wörtlich der bisherige Eintrag, der nicht mehr stimmt, sonst leer",
+                        "description": Phrase(
+                            "Wörtlich der bisherige Eintrag, der nicht mehr stimmt, sonst leer",
+                            "Word for word the earlier entry that is no longer true, otherwise empty",
+                        ),
                     },
                 },
                 "required": ["text", "explicit"],
@@ -733,17 +791,23 @@ def register_memory_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="forget",
-            description=(
+            description=Phrase(
                 "Löscht etwas Gemerktes der sprechenden Person: wenn sie das möchte, oder wenn ein "
                 "bekannter Eintrag nicht mehr stimmt. Pebbo fragt zuerst, ausser die Bitte selbst "
-                "nennt den ganzen Eintrag."
+                "nennt den ganzen Eintrag.",
+                "Deletes something remembered about the person speaking: when they want that, or when a "
+                "known entry is no longer true. Pebbo asks first, unless the request itself names the "
+                "whole entry.",
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "what": {
                         "type": "string",
-                        "description": "Der Eintrag, der gelöscht werden soll, oder 'zuletzt'",
+                        "description": Phrase(
+                            "Der Eintrag, der gelöscht werden soll, oder 'zuletzt'",
+                            "The entry to delete, or 'last'",
+                        ),
                     }
                 },
                 "required": ["what"],
@@ -752,21 +816,28 @@ def register_memory_tools(registry: ToolRegistry) -> None:
             revocable="careful",
             unsure=_unsure_yes,
             requires_turn=True,
-            not_approvable="Das kann ich nicht später freigeben lassen. Bitte lösch den Eintrag in der App.",
-            not_approvable_en="I can't ask for approval later. Please delete the entry in the app.",
+            not_approvable=Phrase(
+                "Das kann ich nicht später freigeben lassen. Bitte lösch den Eintrag in der App.",
+                "I can't ask for approval later. Please delete the entry in the app.",
+            ),
         )
     )
     registry.register(
         Tool(
             name="introduce",
-            description=(
+            description=Phrase(
                 "Wenn eine noch unbekannte Stimme sagt, wie sie heisst, zum Beispiel 'ich bin Sara' oder "
                 "'hier ist Tom', auch wenn sie dazu sagt, dass Pebbo sich ihre Stimme merken darf. Pebbo "
-                "fragt sonst danach und lernt die Stimme nach einer Bestätigung im Kontrollzentrum."
+                "fragt sonst danach und lernt die Stimme nach einer Bestätigung im Kontrollzentrum.",
+                "When a voice that is still unknown says its name, for example 'I am Sara' or 'this is "
+                "Tom', also when it adds that Pebbo may remember its voice. Otherwise Pebbo asks for that, "
+                "and it learns the voice after a confirmation in the control centre.",
             ),
             parameters={
                 "type": "object",
-                "properties": {"name": {"type": "string", "description": "Der Vorname"}},
+                "properties": {
+                    "name": {"type": "string", "description": Phrase("Der Vorname", "The first name")}
+                },
                 "required": ["name"],
             },
             run=introduce,

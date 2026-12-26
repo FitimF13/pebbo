@@ -15,6 +15,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from pebbo.languages import within
 from pebbo.phones import AppSession, RowId
 from pebbo.routines.storage import PairedPerson, Routine, RoutineRun, RunResult, routine_book
 from pebbo.routines.tools import Resume, may_resume, routine_text, saved_routines, shown_version
@@ -76,8 +77,11 @@ def add_app_routes(
     Session = Annotated[AppSession, Depends(session)]
     book = routine_book(store)
 
+    def read_out(routine: Routine, viewer: Person) -> str:
+        return within(routine_text(routine, store, viewer), store.language)
+
     def out(routine: Routine, viewer: Person) -> AppRoutineOut:
-        text = routine_text(routine, store, viewer)
+        text = read_out(routine, viewer)
         person = store.person(routine.person_id)
         return AppRoutineOut(
             id=routine.id,
@@ -96,7 +100,7 @@ def add_app_routes(
         routine = next((r for r in saved_routines(book, viewer) if r.id == routine_id), None)
         if routine is None:
             raise HTTPException(404, GONE)
-        if version != shown_version(routine, routine_text(routine, store, viewer)):
+        if version != shown_version(routine, read_out(routine, viewer)):
             raise HTTPException(409, OUTDATED)
         return routine
 

@@ -61,6 +61,7 @@ from test_turn_speakers import Voices
 from pebbo.approvals.service import Approvals
 from pebbo.config import VoiceConfig
 from pebbo.delivery import Said, delivery_for
+from pebbo.languages import DEFAULT
 from pebbo.models_router import ComputeDevice
 from pebbo.people.speaker import SAMPLE_RATE, SpeakerRecognizer
 from pebbo.providers.service import AT_HOME, Outside
@@ -370,20 +371,29 @@ class Stage:
     """One conversation in the real pipeline."""
 
     def __init__(
-        self, ollama: FakeOllama, *, wake: bool, body: bool = False, beside: Stage | None = None
+        self,
+        ollama: FakeOllama,
+        *,
+        wake: bool,
+        body: bool = False,
+        beside: Stage | None = None,
+        language: str = DEFAULT,
     ) -> None:
-        """``body`` is a conversation at a body, which gets face events instead of the PC app's
-        data messages. ``beside`` is another conversation of the same Pebbo, in the same room."""
+        """``language`` is what the core hears and speaks. ``body`` is a conversation at a body, which
+        gets face events instead of the PC app's data messages. ``beside`` is another conversation of
+        the same Pebbo, in the same room."""
         self.store: Store = beside.store if beside else Store(":memory:")
         self.sara: Person = beside.sara if beside else self._enrol("Sara", "owner")
         self.alex: Person = beside.alex if beside else self._enrol("Alex", "adult")
         self.wake = wake
         self.body = body
+        self.language: str = beside.language if beside else language
+        self.store.language = self.language
         # The face events a body was sent.
         self.events: list[dict[str, str]] = []
         # The right to act that a body's session hands down. The PC app has none. Set it before running.
         self.allowed: Callable[[], bool] | None = None
-        self.answer = "Mach ich!"
+        self.answer = self.will_do = "Will do!" if self.language == "en" else "Mach ich!"
         # Whether Smart Turn finds the next sentence finished.
         self.finished = True
         self.sentence_seconds = 0.12
@@ -534,15 +544,15 @@ class Stage:
         Pebbo has said its own goodbye by then, and still waits for the model's answer of this
         kind. The result lets the model answer.
         """
-        self.answer = "Tschüss!"
+        self.answer = goodbye = "Goodbye!" if self.language == "en" else "Tschüss!"
         thinks = self.hold(kind)
         await self.say(who, text)
         await self.while_thinking(kind)
-        await self.until(lambda: "Tschüss!" in self.played and not self.speaking)
+        await self.until(lambda: goodbye in self.played and not self.speaking)
         await self.handled()
         if self.wake:  # The end of the goodbye has reached the wake strategy as well.
             await self.until(lambda: self.state._parted)
-        self.answer = "Mach ich!"
+        self.answer = self.will_do
         return thinks.set
 
     def remind(self, text: str, allowed: Callable[[], bool] = lambda: True) -> asyncio.Future[Said]:
@@ -552,11 +562,13 @@ class Stage:
 
     async def begin(self) -> None:
         """Sara wakes Pebbo and it answers, so the conversation is under way."""
-        self.answer = "Hallo Sara!"
-        await self.say(self.sara.id, "Hey Pebbo, wie geht es dir heute?")
-        await self.until(lambda: "Hallo Sara!" in self.played)
+        english = self.language == "en"
+        self.answer = hello = "Hello Sara!" if english else "Hallo Sara!"
+        asked = "Hey Pebbo, how are you today?" if english else "Hey Pebbo, wie geht es dir heute?"
+        await self.say(self.sara.id, asked)
+        await self.until(lambda: hello in self.played)
         await self.silence()
-        self.answer = "Mach ich!"
+        self.answer = self.will_do
         self.played.clear()
 
     # What happens ----------------------------------------------------------
@@ -700,7 +712,11 @@ class Stage:
 
         monkeypatch.setattr(pipeline, "ActionGate", answer_gate)
         config = replace(
-            VoiceConfig(), require_wake_phrase=self.wake, conversation_timeout=60.0, tts_pitch=1.0
+            VoiceConfig(),
+            language=self.language,
+            require_wake_phrase=self.wake,
+            conversation_timeout=60.0,
+            tts_pitch=1.0,
         )
         registry = builtin_tools(llm_structurer(lambda: (self._url, "test")))
         self.home.register(registry)

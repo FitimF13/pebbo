@@ -15,6 +15,7 @@ import math
 from collections.abc import Sequence
 from typing import Any
 
+from pebbo.languages import Phrase
 from pebbo.timers import (
     MAX_SECONDS,
     MAX_TIMERS,
@@ -27,9 +28,15 @@ from pebbo.timers import (
 )
 from pebbo.tools.registry import CUT_OFF, Preview, Tool, ToolContext, ToolRegistry, ToolResult, flag
 
-# Said where there is no Pebbo to say the end at. German like everything else there.
-NOT_HERE = "Einen Timer stelle ich nur, wenn du direkt mit einem Pebbo sprichst, nicht hier."
-NOT_IN_A_ROUTINE = "Einen Timer kann ich nur im Gespräch an einem Pebbo stellen, nicht in einer Routine."
+# Said where there is no Pebbo to say the end at.
+NOT_HERE = Phrase(
+    "Einen Timer stelle ich nur, wenn du direkt mit einem Pebbo sprichst, nicht hier.",
+    "I only set a timer when you talk to a Pebbo directly, not here.",
+)
+NOT_IN_A_ROUTINE = Phrase(
+    "Einen Timer kann ich nur im Gespräch an einem Pebbo stellen, nicht in einer Routine.",
+    "I can only set a timer in a conversation at a Pebbo, not in a routine.",
+)
 _UNAVAILABLE = ToolResult(NOT_HERE, ok=False, outcome="unavailable")
 # Where a call comes from that was spoken at a Pebbo (``ToolContext.origin``).
 VOICE = "voice"
@@ -229,9 +236,18 @@ def _not_in_a_routine(_arguments: dict[str, Any]) -> Preview:
 
 
 _LENGTH: dict[str, Any] = {
-    "hours": {"type": "number", "description": "Stunden, sonst weglassen"},
-    "minutes": {"type": "number", "description": "Minuten, sonst weglassen"},
-    "seconds": {"type": "number", "description": "Sekunden, sonst weglassen"},
+    "hours": {
+        "type": "number",
+        "description": Phrase("Stunden, sonst weglassen", "Hours, otherwise leave out"),
+    },
+    "minutes": {
+        "type": "number",
+        "description": Phrase("Minuten, sonst weglassen", "Minutes, otherwise leave out"),
+    },
+    "seconds": {
+        "type": "number",
+        "description": Phrase("Sekunden, sonst weglassen", "Seconds, otherwise leave out"),
+    },
 }
 
 
@@ -239,12 +255,17 @@ def register_timer_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="start_timer",
-            description=(
+            description=Phrase(
                 "Stellt an diesem Pebbo einen kurzen Timer, dessen Ende Pebbo einmal ansagt. Für alle, auch "
                 "für Gäste. Nur wenn jemand einen Timer oder Countdown für eine Dauer möchte, zum Beispiel "
                 "'Stell einen Timer auf 5 Minuten' oder 'Set a timer for 5 minutes'. Die Dauer genau wie "
                 "gesagt: 'anderthalb Minuten' ist minutes 1 und seconds 30. Höchstens 2 Stunden. Nicht "
-                "für eine Uhrzeit und nicht, wenn Pebbo an eine Sache erinnern soll: das ist set_reminder."
+                "für eine Uhrzeit und nicht, wenn Pebbo an eine Sache erinnern soll: das ist set_reminder.",
+                "Sets a short timer at this Pebbo, whose end Pebbo announces once. For everyone, also for "
+                "guests. Only when somebody wants a timer or countdown for a length of time, for example "
+                "'Set a timer for 5 minutes'. The length exactly as said: 'a minute and a half' is minutes "
+                "1 and seconds 30. At most 2 hours. Not for a time of day, and not when Pebbo should "
+                "remind of something: that is set_reminder.",
             ),
             parameters={
                 "type": "object",
@@ -252,9 +273,11 @@ def register_timer_tools(registry: ToolRegistry) -> None:
                     **_LENGTH,
                     "replace": {
                         "type": "boolean",
-                        "description": (
+                        "description": Phrase(
                             "true, wenn die Person den eben gestellten Timer korrigiert oder neu startet, "
-                            "zum Beispiel 'nein, zehn Minuten'. Sonst weglassen."
+                            "zum Beispiel 'nein, zehn Minuten'. Sonst weglassen.",
+                            "true if the person corrects or restarts the timer that was just set, for "
+                            "example 'no, ten minutes'. Otherwise leave out.",
                         ),
                     },
                 },
@@ -267,9 +290,11 @@ def register_timer_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="timer_status",
-            description=(
+            description=Phrase(
                 "Sagt, wie lange die Timer an diesem Pebbo noch laufen, zum Beispiel bei 'Wie lange noch?' "
-                "oder 'How much time is left?'. Pebbo weiss das nur durch dieses Werkzeug."
+                "oder 'How much time is left?'. Pebbo weiss das nur durch dieses Werkzeug.",
+                "Says how long the timers at this Pebbo still run, for example for 'How much time is "
+                "left?'. Pebbo only knows that through this tool.",
             ),
             parameters={"type": "object", "properties": {}},
             run=timer_status,
@@ -280,15 +305,22 @@ def register_timer_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="cancel_timer",
-            description=(
+            description=Phrase(
                 "Bricht einen Timer an diesem Pebbo ab, zum Beispiel bei 'Brich den Timer ab', 'Lösch den "
-                "Timer' oder 'Cancel the timer'. Laufen mehrere, die Dauer des gemeinten Timers angeben."
+                "Timer' oder 'Cancel the timer'. Laufen mehrere, die Dauer des gemeinten Timers angeben.",
+                "Cancels a timer at this Pebbo, for example for 'Cancel the timer' or 'Stop the timer'. If "
+                "several are running, give the length of the one that is meant.",
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     **_LENGTH,
-                    "all": {"type": "boolean", "description": "true, wenn alle Timer gemeint sind"},
+                    "all": {
+                        "type": "boolean",
+                        "description": Phrase(
+                            "true, wenn alle Timer gemeint sind", "true if all timers are meant"
+                        ),
+                    },
                 },
             },
             run=cancel_timer,

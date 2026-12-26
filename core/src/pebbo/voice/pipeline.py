@@ -130,6 +130,8 @@ class VoiceServices:
         )
         self.language = Language(config.language)
         self.store = store
+        # What the core says on its own, without a conversation, is in the same language.
+        store.language = config.language
         self.scheduler = scheduler
         self.recognizer = recognizer
 

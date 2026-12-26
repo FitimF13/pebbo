@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from loguru import logger
 
+from pebbo.languages import DEFAULT, Phrase, in_language, within
 from pebbo.store import Person, Store
 from pebbo.voice.sentences import Sentence
 
@@ -50,22 +51,41 @@ Permission = Literal["everyone", "household", "owner"]
 
 # The same for every voice Pebbo does not recognise, whether it has introduced itself or not. What became
 # of that is for the control centre to say, because it would tell a stranger who has a profile.
-GUEST_UNKNOWN = (
+GUEST_UNKNOWN = Phrase(
     "Dafür muss ich deine Stimme erkennen. Hast du dich schon vorgestellt, steht im Kontrollzentrum, wie es "
-    "weitergeht. Sonst sag mir zuerst, wie du heisst."
+    "weitergeht. Sonst sag mir zuerst, wie du heisst.",
+    "I need to recognise your voice for that. If you have already introduced yourself, the control centre "
+    "shows what happens next. Otherwise tell me your name first.",
 )
-OWNER_ONLY = "Das darf bei mir nur der Besitzer."
-NOT_DONE = "Das hat leider nicht geklappt."
-TOOL_CHANGED = "Das hat sich gerade geändert. Sag es bitte noch einmal."
-VOICE_UNSURE = (
-    "Ich war mir gerade nicht sicher, wer das gesagt hat. Sag es mir bitte noch einmal in einem ganzen Satz."
+OWNER_ONLY = Phrase("Das darf bei mir nur der Besitzer.", "Only the owner may do that here.")
+TOOL_CHANGED = Phrase(
+    "Das hat sich gerade geändert. Sag es bitte noch einmal.", "That has just changed. Please say it again."
 )
-NOT_WANTED = "Getan habe ich nichts, weil ich nicht sicher war, ob du das jetzt möchtest."
-NOT_CHECKED = (
+VOICE_UNSURE = Phrase(
+    "Ich war mir gerade nicht sicher, wer das gesagt hat. Sag es mir bitte noch einmal in einem ganzen Satz.",
+    "I wasn't sure just now who said that. Please tell me again in a whole sentence.",
+)
+NOT_WANTED = Phrase(
+    "Getan habe ich nichts, weil ich nicht sicher war, ob du das jetzt möchtest.",
+    "I did nothing, because I wasn't sure whether you want that now.",
+)
+NOT_CHECKED = Phrase(
     "Getan habe ich nichts, weil ich gerade nicht prüfen konnte, ob du das möchtest. Versuch es bitte noch "
-    "einmal."
+    "einmal.",
+    "I did nothing, because I couldn't check just now whether you want that. Please try again.",
 )
-NOT_HEARD = "Getan habe ich nichts, weil ich dich gerade nicht verstanden habe. Sag es mir bitte noch einmal."
+NOT_HEARD = Phrase(
+    "Getan habe ich nichts, weil ich dich gerade nicht verstanden habe. Sag es mir bitte noch einmal.",
+    "I did nothing, because I didn't understand you just now. Please tell me again.",
+)
+NOT_DONE = Phrase("Das hat leider nicht geklappt.", "Sorry, that didn't work.")
+ONLY_IN_CONTROL_CENTRE = Phrase("Das geht nur im Kontrollzentrum.", "That only works in the control centre.")
+_CANNOT_YET = Phrase("Das kann ich noch nicht: {name}.", "I can't do that yet: {name}.")
+_UNKNOWN = Phrase("unbekannt", "unknown")
+_DETAIL_MISSING = Phrase(
+    "Dafür fehlt mir noch eine Angabe: {missing}.", "I still need a detail for that: {missing}."
+)
+_USE_TOOL = Phrase("das Werkzeug «{what}» benutzen{details}", "use the tool «{what}»{details}")
 # The outcome of a tool that was not started because the person spoke again or left.
 CUT_OFF = "cut off"
 # The outcome of a tool that was not started because whoever asked lost the right to.
@@ -81,7 +101,7 @@ _MOMENTS = count(1)
 # want it. unclear: anything else. failed: the model gave no usable answer, which says nothing about
 # the person.
 Consent = Literal["given", "question", "change", "refused", "unclear", "failed"]
-# Reads the person's last sentence again for an action, described in German. Never raises.
+# Reads the person's last sentence again for an action, described in its language. Never raises.
 ConsentCheck = Callable[[str], Awaitable[Consent]]
 # The same for what the person said after that sentence, which comes second.
 SecondThoughts = Callable[[str, str], Awaitable[Consent]]
@@ -221,7 +241,7 @@ class ToolContext:
     voice: Any = field(init=False, default=None)
     people_revision: int | None = field(init=False, default=None)
     voice_epoch: int | None = field(init=False)
-    # The language of Pebbo's own sentences, as far as there are any besides German.
+    # The language of Pebbo's own sentences: that of the conversation, or of the core without one.
     language: str = field(init=False, default="de")
     # What a correction or "forget the last one" referred to before the model started thinking.
     # Read in the same moment the context is made, with nothing waited for in between.
@@ -251,7 +271,7 @@ class ToolContext:
         if self.lost is None and self.floor is not None:
             self.lost = self.floor.lost
         self.talk = getattr(self.state, "routines", None)
-        self.language = getattr(self.state, "language", "de")
+        self.language = getattr(self.state, "language", self.store.language)
         if self.utterance is None:
             self.utterance = str(getattr(self.state, "last_utterance", "") or "")
         if self.turn is None:
@@ -534,6 +554,10 @@ class ToolResult:
     outcome: str = ""
     data: dict[str, Any] = field(default_factory=dict)
 
+    def within(self, language: str) -> ToolResult:
+        """The same result with its sentence in ``language``. It stays itself if it has only one."""
+        return replace(self, say=within(self.say, language)) if isinstance(self.say, Phrase) else self
+
 
 # Not done yet: someone began to speak in the last moment. Never leaves the registry.
 LISTEN_FIRST = ToolResult(ok=False, outcome="listen first")
@@ -543,9 +567,10 @@ LISTEN_FIRST = ToolResult(ok=False, outcome="listen first")
 class Preview:
     """What a call would do, worked out from the call itself and never from the model's words."""
 
-    # German, ending in an infinitive, for example "Küchenlicht (Küche) einschalten".
+    # A phrase. German ends in an infinitive, for example "Küchenlicht (Küche) einschalten", and
+    # English begins with one: "turn on Küchenlicht (Küche)".
     text: str = ""
-    # Why the call cannot work, as a German sentence, for example because of an unknown device.
+    # Why the call cannot work, as a sentence, for example because of an unknown device.
     problem: str = ""
     # Whether a routine with this call needs the owner, for example because it opens a lock.
     needs_owner: bool = False
@@ -581,8 +606,7 @@ class Tool:
     # approval stores the words of a call and not the selection, so it cannot cover such a tool.
     prepare: Callable[[ToolContext], None] | None = None
     # What Pebbo says instead of asking for an approval, if a rule wants one for such a tool.
-    not_approvable: str = "Das geht nur im Kontrollzentrum."
-    not_approvable_en: str = ""
+    not_approvable: str = ONLY_IN_CONTROL_CENTRE
     # The original sentence is part of the authority to act and cannot be replayed later.
     requires_turn: bool = False
 
@@ -593,12 +617,10 @@ class Tool:
     def can_defer(self) -> bool:
         return self.prepare is None and not self.requires_turn
 
-    def schema(self) -> dict[str, Any]:
+    def schema(self, language: str = DEFAULT) -> dict[str, Any]:
         """The tool in the OpenAI function format that Ollama understands."""
-        return {
-            "type": "function",
-            "function": {"name": self.name, "description": self.description, "parameters": self.parameters},
-        }
+        function = {"name": self.name, "description": self.description, "parameters": self.parameters}
+        return {"type": "function", "function": in_language(function, language)}
 
 
 def passive(arguments: dict[str, Any]) -> bool:
@@ -682,8 +704,8 @@ class ToolRegistry:
     def tools(self) -> list[Tool]:
         return list(self._tools.values())
 
-    def schemas(self) -> list[dict[str, Any]]:
-        return [tool.schema() for tool in self._tools.values()]
+    def schemas(self, language: str = DEFAULT) -> list[dict[str, Any]]:
+        return [tool.schema(language) for tool in self._tools.values()]
 
     def denial(self, tool: Tool, context: ToolContext) -> ToolResult | None:
         """Why the person may not use the tool, or ``None`` if they may."""
@@ -704,11 +726,11 @@ class ToolRegistry:
         """What a call would do and whether it can work, as far as the tool can tell."""
         tool = self._tools.get(name)
         if tool is None:
-            return Preview(problem=f"Das kann ich noch nicht: {name or 'unbekannt'}.")
+            return Preview(problem=_CANNOT_YET.fill(name=name or _UNKNOWN))
         required = tool.parameters.get("required") or []
         missing = [str(key) for key in required if arguments.get(key) in (None, "", [], {})]
         if missing:
-            return Preview(problem=f"Dafür fehlt mir noch eine Angabe: {', '.join(missing)}.")
+            return Preview(problem=_DETAIL_MISSING.fill(missing=", ".join(missing)))
         plan = tool.preview(arguments) if tool.preview is not None else Preview()
         return replace(plan, binding=tool.binding) if tool.binding else plan
 
@@ -724,7 +746,7 @@ class ToolRegistry:
             return None
         if (stopped := context.stopped()) is not None:
             return stopped
-        consent = await context.consent(self._plan(tool, arguments))
+        consent = await context.consent(self._plan(tool, arguments, context))
         if (stopped := context.stopped()) is not None:
             return stopped
         if consent == "given":
@@ -734,13 +756,14 @@ class ToolRegistry:
         # A question gets its answer from the conversation model, so there is nothing to add.
         return ToolResult("" if consent == "question" else NOT_WANTED, ok=False, outcome="unwanted")
 
-    def _plan(self, tool: Tool, arguments: dict[str, Any]) -> str:
-        """The call in German, for the second look."""
+    def _plan(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> str:
+        """The call in the language of the conversation, for the second look."""
         plan = self.preview(tool.name, arguments).text
         if plan:
-            return plan
+            return within(plan, context.language)
         details = "".join(f", {key}: {value}" for key, value in arguments.items())
-        return f"das Werkzeug «{tool.description.split('. ', 1)[0]}» benutzen{details}"
+        what = within(tool.description, context.language).split(". ", 1)[0]
+        return within(_USE_TOOL.fill(what=what, details=details), context.language)
 
     async def _taken_back(
         self, tool: Tool, arguments: dict[str, Any], context: ToolContext
@@ -774,7 +797,7 @@ class ToolRegistry:
         if any(s.text and s.speaker is None for s in said) and not passive(arguments):
             dropped.data["unsure"] = True
         if words != context.settled_words:
-            meant = await context.second_thoughts(self._plan(tool, arguments), words)
+            meant = await context.second_thoughts(self._plan(tool, arguments, context), words)
             doubtful = meant == "failed" and (careful or any(s.stop for s in said))
             if doubtful:
                 dropped.data["unchecked"] = True
@@ -827,7 +850,12 @@ class ToolRegistry:
 
         A tool that needs consent is not started once the person spoke again, said stop or left.
         A call that is already on its way cannot be taken back. While Pebbo stops, none begins.
+
+        What it says is in the language of the context. Every sentence of a tool passes here.
         """
+        return (await self._call(name, arguments, context)).within(context.language)
+
+    async def _call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(ok=False, outcome="unknown")
@@ -870,7 +898,7 @@ def speaker(context: ToolContext) -> Person:
 def flag(arguments: dict[str, Any], key: str) -> bool:
     """A yes or no argument. Models sometimes send "true" as text."""
     value = arguments.get(key)
-    return value is True or (isinstance(value, str) and value.strip().lower() in ("true", "ja", "1"))
+    return value is True or (isinstance(value, str) and value.strip().lower() in ("true", "ja", "yes", "1"))
 
 
 def text_argument(arguments: dict[str, Any], key: str) -> str:

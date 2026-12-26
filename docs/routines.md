@@ -144,7 +144,7 @@ The paired chat tests in `core/tests/test_routine_weekdays.py` compare the read-
 
 Every read-back says on which days the routine runs, whatever starts it: "Jeden Tag, wenn du heimkommst, ..." or "Wenn du heimkommst und es Montag oder Freitag ist, ...". The days come from the trigger or a `weekday` condition. Without either it is "jeden Tag". A clock trigger without days leaves "jeden Tag" out if a condition names them: "Um 14:00, wenn es Freitag ist, ...".
 
-Pebbo reads routines back in German. The control centre also lists the days of each routine in the language of the page ("every day", "on Monday and Friday"). It shows none if a trigger with an offset from sunrise or sunset has days and a condition has some as well, because the offset can move the start to another day.
+Pebbo reads routines back in the language set for the core (decision 192). The control centre also lists the days of each routine in the language of the page ("every day", "on Monday and Friday"). It shows none if a trigger with an offset from sunrise or sunset has days and a condition has some as well, because the offset can move the start to another day.
 
 ### What the format cannot hold yet
 

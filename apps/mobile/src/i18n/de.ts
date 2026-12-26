@@ -374,7 +374,7 @@ export const de = {
     check: 'Verbindung prüfen',
     language: 'Sprache',
     languageAuto: 'Automatisch',
-    languageHint: 'Die Sprache der App. Pebbo selbst antwortet im Moment auf Deutsch.',
+    languageHint: 'Die Sprache der App. In welcher Sprache Pebbo selbst antwortet, ist am Pebbo eingestellt.',
     more: 'Personen, Stimmen, Geräte und alles Weitere stellst du im Kontrollzentrum am Computer ein, auf dem Pebbo läuft.',
     relay: {
       title: 'Von unterwegs',

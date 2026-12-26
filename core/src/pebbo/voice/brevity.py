@@ -25,13 +25,17 @@ SENTENCES = 2
 _MIN_SENTENCE_WORDS = 3
 # Whole sentences only. A sentence with anything else in it is not a pleasantry.
 _PLEASANTRY = re.compile(
-    r"(?:und\s+)?(?:"
+    r"(?:(?:und|and|so)\s+)?(?:"
     r"(?:wie|womit|wobei)\s+kann\s+ich\s+(?:dir|euch)\s+(?:heute\s+|sonst\s+|noch\s+)*(?:weiter)?helfen"
     r"|was\s+kann\s+ich\s+(?:heute\s+|sonst\s+|noch\s+)*für\s+(?:dich|euch)\s+tun"
     r"|kann\s+ich\s+(?:dir|euch)\s+sonst\s+noch\s+(?:bei\s+)?(?:etwas\s+|was\s+|irgendwie\s+)?helfen"
     r"|kann\s+ich\s+sonst\s+noch\s+(?:etwas|was)\s+für\s+(?:dich|euch)\s+tun"
     r"|sonst\s+noch\s+(?:etwas|was)|was\s+gibt(?:['’]s|\s+es)\s+(?:sonst\s+)?neues"
     r"|sag\s+(?:mir\s+)?(?:einfach\s+)?bescheid|ich\s+bin\s+(?:immer\s+)?für\s+(?:dich|euch)\s+da"
+    r"|(?:how|what)\s+(?:else\s+)?can\s+i\s+(?:help(?:\s+you)?(?:\s+with)?|do\s+for\s+you)(?:\s+today)?"
+    r"|(?:is\s+there\s+)?any\s?thing\s+else(?:\s+i\s+can\s+(?:help(?:\s+you)?(?:\s+with)?|do\s+for\s+you))?"
+    r"|(?:just\s+)?let\s+me\s+know(?:\s+if\s+you\s+need\s+(?:any\s?thing(?:\s+else)?|(?:any\s+)?(?:more\s+)?help))?"
+    r"|(?:feel\s+free\s+to|just)\s+ask(?:\s+me)?|i['’]m\s+(?:always\s+)?here\s+(?:for\s+you|to\s+help)|what['’]s\s+new"
     r")\s*[.!?…]*",
     re.IGNORECASE,
 )
@@ -39,7 +43,8 @@ _WORD = re.compile(r"\w+")
 _CLOSING = "\"'»«“”)]*"
 # A full stop after these does not end a sentence: "3. Januar", "z. B.", "Dr. Meier".
 _ABBREVIATION = re.compile(
-    r"(?:.*\d|\W*[a-zäöü]|dr|nr|st|bzw|ca|evtl|inkl|std|min|z\.b|d\.h|u\.a)\.", re.IGNORECASE
+    r"(?:.*\d|\W*[a-zäöü]|dr|nr|st|bzw|ca|evtl|inkl|std|min|z\.b|d\.h|u\.a|mrs?|ms|prof|approx|e\.g|i\.e|[ap]\.m)\.",
+    re.IGNORECASE,
 )
 
 

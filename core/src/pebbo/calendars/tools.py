@@ -9,29 +9,38 @@ from pebbo import clock
 from pebbo.calendars.ics import day_window
 from pebbo.calendars.storage import CalendarBook, CalendarEvent, Occurrence, calendar_book, spoken_occurrence
 from pebbo.calendars.times import appointment_times, spoken_day, spoken_time, spoken_when
+from pebbo.languages import Phrase, capitalised, listed, reason
 from pebbo.store import Person, Store
 from pebbo.tools.memory import similarity
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, speaker, text_argument
 from pebbo.voice.honesty import APPOINTMENT_DELETED
 
-ONLY_IN_CONTROL_CENTRE = "Diesen Termin kannst du nur im Kontrollzentrum löschen."
-_RELATIVE_DAYS = {"heute": 0, "today": 0, "morgen": 1, "tomorrow": 1, "übermorgen": 2, "uebermorgen": 2}
+ONLY_IN_CONTROL_CENTRE = Phrase(
+    "Diesen Termin kannst du nur im Kontrollzentrum löschen.",
+    "You can delete that appointment only in the control centre.",
+)
+_RELATIVE_DAYS = {
+    "heute": 0, "today": 0, "morgen": 1, "tomorrow": 1, "übermorgen": 2, "uebermorgen": 2,
+    "day after tomorrow": 2, "the day after tomorrow": 2,
+}  # fmt: skip
 
 
 def parse_day(value: str, reference: datetime | None = None) -> date:
-    """A day from "heute", "morgen", "übermorgen", a weekday name or ``JJJJ-MM-TT``."""
+    """A day from "heute", "morgen", "übermorgen", a weekday name or ``JJJJ-MM-TT``, also in English."""
     reference = reference or clock.now()
     word = value.strip().lower()
     if word in _RELATIVE_DAYS or not word:
         return reference.date() + timedelta(days=_RELATIVE_DAYS.get(word, 0))
-    for index, name in enumerate(clock.WEEKDAYS):
-        if word.startswith(name.lower()):
+    for index, names in enumerate(zip(clock.WEEKDAYS, clock.WEEKDAYS_EN, strict=True)):
+        if word.startswith(tuple(name.lower() for name in names)):
             ahead = (index - reference.weekday()) % 7
             return reference.date() + timedelta(days=ahead)
     try:
         return date.fromisoformat(word[:10])
     except ValueError as error:
-        raise ValueError("Den Tag habe ich nicht verstanden.") from error
+        raise ValueError(
+            Phrase("Den Tag habe ich nicht verstanden.", "I did not understand which day.")
+        ) from error
 
 
 def day_occurrences(store: Store, person: Person, day: date) -> list[Occurrence]:
@@ -40,16 +49,22 @@ def day_occurrences(store: Store, person: Person, day: date) -> list[Occurrence]
     return calendar_book(store).occurrences(start, end, (person.id, None))
 
 
-def spoken_list(items: list[Occurrence]) -> str:
-    texts = [spoken_occurrence(item) for item in items]
-    return texts[0] if len(texts) == 1 else ", ".join(texts[:-1]) + " und " + texts[-1]
+def spoken_list(items: list[Occurrence]) -> Phrase:
+    return listed([spoken_occurrence(item) for item in items])
 
 
-def appointments_sentence(items: list[Occurrence], day_text: str) -> str:
+def appointments_sentence(items: list[Occurrence], day_text: str) -> Phrase:
+    day = capitalised(day_text)
     if not items:
-        return f"{day_text[:1].upper() + day_text[1:]} hast du keine Termine."
-    count = "einen Termin" if len(items) == 1 else f"{len(items)} Termine"
-    return f"{day_text[:1].upper() + day_text[1:]} hast du {count}: {spoken_list(items)}."
+        return Phrase("{day} hast du keine Termine.", "{day} you have no appointments.").fill(day=day)
+    count = (
+        Phrase("einen Termin", "one appointment")
+        if len(items) == 1
+        else Phrase("{count} Termine", "{count} appointments").fill(count=len(items))
+    )
+    return Phrase("{day} hast du {count}: {items}.", "{day} you have {count}: {items}.").fill(
+        day=day, count=count, items=spoken_list(items)
+    )
 
 
 async def add_event(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -61,12 +76,16 @@ async def add_event(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     try:
         start_text, end_text = arguments.get("start"), arguments.get("end")
         if not isinstance(start_text, str) or (end_text is not None and not isinstance(end_text, str)):
-            raise ValueError("Bitte gib Datum und Uhrzeit als Text an.")
+            raise ValueError(
+                Phrase("Bitte gib Datum und Uhrzeit als Text an.", "Please give the date and time as text.")
+            )
         start, end, all_day = appointment_times(start_text, end_text, reference.tzinfo or clock.timezone())
     except ValueError as error:
-        return ToolResult(f"Den Termin konnte ich nicht eintragen. {error}", ok=False, outcome="invalid")
+        say = Phrase("Den Termin konnte ich nicht eintragen. ", "I could not add that appointment. ")
+        return ToolResult(say + reason(error), ok=False, outcome="invalid")
     if start.date() < reference.date():
-        return ToolResult("Dieser Tag liegt in der Vergangenheit.", ok=False, outcome="invalid")
+        past = Phrase("Dieser Tag liegt in der Vergangenheit.", "That day is in the past.")
+        return ToolResult(past, ok=False, outcome="invalid")
     household = arguments.get("household") is True
     book = calendar_book(context.store)
     owner = None if household else person.id
@@ -79,8 +98,10 @@ async def add_event(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         if clock.different_occurrences(existing, start):
             continue
         if similarity(item.title, title) >= 0.75:
-            when = f" um {spoken_time(existing)}" if not all_day and clock.is_repeated_time(existing) else ""
-            return ToolResult(f"Den Termin{when} habe ich schon.", outcome="known")
+            repeated = not all_day and clock.is_repeated_time(existing)
+            when = Phrase(" um ", " at ") + spoken_time(existing) if repeated else ""
+            say = Phrase("Den Termin{when} habe ich schon.", "I already have that appointment{when}.")
+            return ToolResult(say.fill(when=when), outcome="known")
     try:
         book.add_event(
             owner,
@@ -94,10 +115,14 @@ async def add_event(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         )
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
-    when = spoken_day(start.date(), reference) + ("" if all_day else f" um {spoken_time(start)}")
-    whose = " für alle" if household else ""
+    when = spoken_day(start.date(), reference)
+    if not all_day:
+        when += Phrase(" um ", " at ") + spoken_time(start)
+    whose = Phrase(" für alle", " for everyone") if household else ""
     return ToolResult(
-        f"Eingetragen{whose}: {title}, {when}.",
+        Phrase("Eingetragen{whose}: {title}, {when}.", "Added{whose}: {title}, {when}.").fill(
+            whose=whose, title=title, when=when
+        ),
         outcome="added",
         data={"title": title, "start": start.isoformat()},
     )
@@ -109,7 +134,7 @@ async def list_events(context: ToolContext, arguments: dict[str, Any]) -> ToolRe
     try:
         day = parse_day(text_argument(arguments, "day"), reference)
     except ValueError as error:
-        return ToolResult(str(error), ok=False, outcome="invalid")
+        return ToolResult(reason(error), ok=False, outcome="invalid")
     items = day_occurrences(context.store, person, day)
     return ToolResult(appointments_sentence(items, spoken_day(day, reference)), outcome="listed")
 
@@ -117,11 +142,9 @@ async def list_events(context: ToolContext, arguments: dict[str, Any]) -> ToolRe
 def _cancel_day(value: str, reference: datetime) -> date:
     """Require a whole day name or date. Listing also accepts prefixes and defaults to today."""
     word = value.strip().lower()
-    english = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-    if word in english:
-        word = clock.WEEKDAYS[english.index(word)].lower()
     day = parse_day(word, reference)
-    if word not in _RELATIVE_DAYS and word not in (day.isoformat(), clock.WEEKDAYS[day.weekday()].lower()):
+    names = (clock.WEEKDAYS[day.weekday()].lower(), clock.WEEKDAYS_EN[day.weekday()].lower())
+    if word not in (*_RELATIVE_DAYS, day.isoformat(), *names):
         raise ValueError
     if day < reference.date():
         raise ValueError
@@ -191,7 +214,10 @@ async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolR
                 raise ValueError
     except ValueError:
         return ToolResult(
-            "Bitte nenne den genauen Titel und einen Tag ab heute, bei Bedarf auch die Startzeit.",
+            Phrase(
+                "Bitte nenne den genauen Titel und einen Tag ab heute, bei Bedarf auch die Startzeit.",
+                "Please say the exact title and a day from today on, and the start time if needed.",
+            ),
             ok=False,
             outcome="invalid",
         )
@@ -203,7 +229,10 @@ async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         matches = _matching_events(events, reference, day, at)
     except (ValueError, OverflowError):
         return ToolResult(
-            "Ich kann die Termine nicht sicher prüfen. Bitte wähle den Tag im Kontrollzentrum aus.",
+            Phrase(
+                "Ich kann die Termine nicht sicher prüfen. Bitte wähle den Tag im Kontrollzentrum aus.",
+                "I cannot check the appointments reliably. Please choose the day in the control centre.",
+            ),
             ok=False,
             outcome="incomplete",
         )
@@ -211,30 +240,46 @@ async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         return stopped
     if not matches:
         return ToolResult(
-            "Ich finde keinen passenden Termin. Bitte prüfe Titel und Tag.",
+            Phrase(
+                "Ich finde keinen passenden Termin. Bitte prüfe Titel und Tag.",
+                "I cannot find a matching appointment. Please check the title and the day.",
+            ),
             ok=False,
             outcome="missing",
         )
     if len(matches) > 1:
         return ToolResult(
-            "Mehrere Termine passen. Nenne bitte Tag, Startzeit und ob der Termin für alle ist. "
-            "Bei gleichen Einträgen wähle ihn im Kontrollzentrum aus.",
+            Phrase(
+                "Mehrere Termine passen. Nenne bitte Tag, Startzeit und ob der Termin für alle ist. "
+                "Bei gleichen Einträgen wähle ihn im Kontrollzentrum aus.",
+                "Several appointments match. Please say the day, the start time and whether it is for "
+                "everyone. If two entries are the same, choose it in the control centre.",
+            ),
             ok=False,
             outcome="ambiguous",
         )
     item = matches[0]
     if item.source_id is not None:
         return ToolResult(
-            "Dieser Termin kommt aus einem abonnierten Kalender. Den kann ich nur lesen.",
+            Phrase(
+                "Dieser Termin kommt aus einem abonnierten Kalender. Den kann ich nur lesen.",
+                "That appointment is from a subscribed calendar. I can only read that one.",
+            ),
             ok=False,
             outcome="read-only",
         )
     if item.rrule:
         return ToolResult(
-            "Einzelne Termine einer Serie kann ich nicht löschen.", ok=False, outcome="recurring"
+            Phrase(
+                "Einzelne Termine einer Serie kann ich nicht löschen.",
+                "I cannot delete single appointments of a series.",
+            ),
+            ok=False,
+            outcome="recurring",
         )
     if item.begun(reference):
-        return ToolResult("Dieser Termin hat schon begonnen.", ok=False, outcome="invalid")
+        begun = Phrase("Dieser Termin hat schon begonnen.", "That appointment has already begun.")
+        return ToolResult(begun, ok=False, outcome="invalid")
     try:
         deleted = calendar_book(context.store).cancel_event(
             seen, item, origin=context.origin, pairing=context.pairing
@@ -243,7 +288,10 @@ async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         return ToolResult(ok=False, outcome="revoked")
     if not deleted:
         return ToolResult(
-            "Ich konnte diesen Termin nicht löschen. Bitte prüfe ihn noch einmal.",
+            Phrase(
+                "Ich konnte diesen Termin nicht löschen. Bitte prüfe ihn noch einmal.",
+                "I could not delete that appointment. Please check it again.",
+            ),
             ok=False,
             outcome="changed",
         )
@@ -251,7 +299,7 @@ async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     start = datetime.fromtimestamp(item.starts_at, reference.tzinfo)
     when = spoken_when(start, reference, all_day=item.all_day)
     return ToolResult(
-        f"{APPOINTMENT_DELETED} {item.title}, {when}.", outcome="deleted", data={"title": item.title}
+        APPOINTMENT_DELETED + f" {item.title}, " + when + ".", outcome="deleted", data={"title": item.title}
     )
 
 
@@ -259,27 +307,45 @@ def register_calendar_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="add_event",
-            description=(
+            description=Phrase(
                 "Trägt einen Termin in Pebbos Kalender ein, wenn die Person einen Termin eintragen möchte "
                 "oder einen festen Termin nennt, den Pebbo sich merken soll. Für eine Erinnerung zu einer "
-                "Zeit ist set_reminder da."
+                "Zeit ist set_reminder da.",
+                "Adds an appointment to Pebbo's calendar when the person wants to add one or names a fixed "
+                "appointment Pebbo should remember. For a reminder at a time there is set_reminder.",
             ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "title": {"type": "string", "description": "Worum es geht, z. B. 'Zahnarzt'"},
-                    "start": {
+                    "title": {
                         "type": "string",
-                        "description": (
-                            "Beginn lokal als JJJJ-MM-TTTHH:MM, für ganztägig nur JJJJ-MM-TT. Mit "
-                            "UTC-Versatz wie +01:00 nur, wenn es die Uhrzeit bei der Zeitumstellung "
-                            "zweimal gibt"
+                        "description": Phrase(
+                            "Worum es geht, z. B. 'Zahnarzt'", "What it is about, e.g. 'Dentist'"
                         ),
                     },
-                    "end": {"type": "string", "description": "Ende als JJJJ-MM-TTTHH:MM, sonst weglassen"},
+                    "start": {
+                        "type": "string",
+                        "description": Phrase(
+                            "Beginn lokal als JJJJ-MM-TTTHH:MM, für ganztägig nur JJJJ-MM-TT. Mit "
+                            "UTC-Versatz wie +01:00 nur, wenn es die Uhrzeit bei der Zeitumstellung "
+                            "zweimal gibt",
+                            "Local start as YYYY-MM-DDTHH:MM, for a whole day only YYYY-MM-DD. With a UTC "
+                            "offset such as +01:00 only if the time happens twice when the clocks change",
+                        ),
+                    },
+                    "end": {
+                        "type": "string",
+                        "description": Phrase(
+                            "Ende als JJJJ-MM-TTTHH:MM, sonst weglassen",
+                            "End as YYYY-MM-DDTHH:MM, else leave out",
+                        ),
+                    },
                     "household": {
                         "type": "boolean",
-                        "description": "true, wenn der Termin für den ganzen Haushalt gilt",
+                        "description": Phrase(
+                            "true, wenn der Termin für den ganzen Haushalt gilt",
+                            "true if the appointment is for the whole household",
+                        ),
                     },
                 },
                 "required": ["title", "start"],
@@ -290,16 +356,21 @@ def register_calendar_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="list_events",
-            description=(
+            description=Phrase(
                 "Sagt die Termine der Person an einem Tag, wenn sie nach ihren Terminen fragt, z. B. 'Was "
-                "habe ich morgen?'."
+                "habe ich morgen?'.",
+                "Says the person's appointments on a day when they ask about them, e.g. 'What do I have "
+                "tomorrow?'.",
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "day": {
                         "type": "string",
-                        "description": "'heute', 'morgen', ein Wochentag oder JJJJ-MM-TT",
+                        "description": Phrase(
+                            "'heute', 'morgen', ein Wochentag oder JJJJ-MM-TT",
+                            "'today', 'tomorrow', a day of the week or YYYY-MM-DD",
+                        ),
                     }
                 },
                 "required": ["day"],
@@ -310,17 +381,38 @@ def register_calendar_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="delete_event",
-            description=(
+            description=Phrase(
                 "Löscht einen einzelnen Termin aus Pebbos Kalender. Alle genannten Angaben übernehmen. "
-                "Fehlende Angaben weglassen, nie raten. Bei einer Uhrzeit ohne Tag nach dem Tag fragen."
+                "Fehlende Angaben weglassen, nie raten. Bei einer Uhrzeit ohne Tag nach dem Tag fragen.",
+                "Deletes a single appointment from Pebbo's calendar. Pass on every detail that was given. "
+                "Leave out missing details, never guess. For a time without a day, ask for the day.",
             ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "what": {"type": "string", "description": "Genauer Titel des Termins"},
-                    "day": {"type": "string", "description": "heute, morgen, Wochentag oder JJJJ-MM-TT"},
-                    "time": {"type": "string", "description": "Lokale Startzeit HH:MM, nur mit Tag"},
-                    "household": {"type": "boolean", "description": "true für alle, false für mich"},
+                    "what": {
+                        "type": "string",
+                        "description": Phrase("Genauer Titel des Termins", "Exact title of the appointment"),
+                    },
+                    "day": {
+                        "type": "string",
+                        "description": Phrase(
+                            "heute, morgen, Wochentag oder JJJJ-MM-TT",
+                            "today, tomorrow, a day of the week or YYYY-MM-DD",
+                        ),
+                    },
+                    "time": {
+                        "type": "string",
+                        "description": Phrase(
+                            "Lokale Startzeit HH:MM, nur mit Tag", "Local start time HH:MM, only with a day"
+                        ),
+                    },
+                    "household": {
+                        "type": "boolean",
+                        "description": Phrase(
+                            "true für alle, false für mich", "true for everyone, false for me"
+                        ),
+                    },
                 },
                 "additionalProperties": False,
                 "required": ["what"],

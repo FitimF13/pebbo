@@ -1515,8 +1515,7 @@ async def connected(
         monkeypatch.setattr(pipeline, "TimerStop", stop_word)
         if pause is not None:
             monkeypatch.setattr(timer_stop, "GO_ON_SECONDS", pause)
-        monkeypatch.setenv("PEBBO_LANGUAGE", language)
-        async with Stage(ollama, wake=wake).running(monkeypatch) as stage:
+        async with Stage(ollama, wake=wake, language=language).running(monkeypatch) as stage:
             assert len(made) == 1 and made[0].language == language
             yield stage, made[0], time
         # The client disconnected.
@@ -2208,8 +2207,7 @@ def test_a_core_that_speaks_english_sets_stops_and_ends_a_timer_in_english(play_
         stage.does(START)
         await stage.say(GUEST, "Set a timer for five minutes")
         await stage.silence()
-        # The answer is the conversation model's and German for now. The timer's sentence is not.
-        assert spoken(stage) == "Mach ich! Timer set: 5 minutes."
+        assert spoken(stage) == "Will do! Timer set: 5 minutes."
         await faded()
         await stage.say(GUEST, "Stop the timer, please")
         await local.decided()

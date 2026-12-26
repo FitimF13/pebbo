@@ -21,6 +21,7 @@ from typing import Any
 from pebbo import clock
 from pebbo.calendars.times import spoken_day
 from pebbo.calendars.tools import parse_day
+from pebbo.languages import Phrase, joined
 from pebbo.lists import (
     KINDS,
     MAX_NAME,
@@ -52,13 +53,16 @@ from pebbo.tools.registry import (
     text_argument,
 )
 from pebbo.voice.forgetting import content_words, subject_words
-from pebbo.voice.honesty import ENTRY_REMOVED, ENTRY_REMOVED_EN
+from pebbo.voice.honesty import ENTRY_REMOVED
 
-ONLY_IN_THE_APP = "Diesen Eintrag kannst du nur in der App ändern oder entfernen."
-ONLY_IN_THE_APP_EN = "You can only change or remove this entry in the app."
+ONLY_IN_THE_APP = Phrase(
+    "Diesen Eintrag kannst du nur in der App ändern oder entfernen.",
+    "You can only change or remove this entry in the app.",
+)
 # A routine would say or change private things without its person being there.
-NOT_IN_A_ROUTINE = (
-    "Listen, Aufgaben und Pläne kann ich nur im Gespräch mit dir führen, nicht in einer Routine."
+NOT_IN_A_ROUTINE = Phrase(
+    "Listen, Aufgaben und Pläne kann ich nur im Gespräch mit dir führen, nicht in einer Routine.",
+    "I can only keep lists, tasks and plans while we are talking, not in a routine.",
 )
 # How many entries Pebbo reads out at once.
 _MOST_READ = 10
@@ -141,7 +145,7 @@ _SENTENCES: dict[str, dict[str, str]] = {
         "open": "Open again: {entry}.",
         "changed": "Entry changed: {old} is now {new}.",
         "changed day": "Entry changed: {new}.",
-        "removed": f"{ENTRY_REMOVED_EN} {{entry}}.",
+        "removed": f"{ENTRY_REMOVED.en} {{entry}}.",
         "nothing open": "You have nothing open there.",
         "no list": "I can't find a list of yours called {name}.",
         "more": "And {count} more. They are all in the app.",
@@ -450,8 +454,7 @@ def _selected(
     seen: EntryView | None = context.entries
     if seen is None or seen.person.id != person.id:
         # Run without the registry, so nothing says which entry was meant by these words.
-        text = ONLY_IN_THE_APP_EN if context.language == "en" else ONLY_IN_THE_APP
-        return ToolResult(text, ok=False, outcome="changed")
+        return ToolResult(ONLY_IN_THE_APP, ok=False, outcome="changed")
     what = text_argument(arguments, "what")
     said = context.utterance
     if not content_words(what) or (said and not content_words(what) <= content_words(said)):
@@ -579,25 +582,22 @@ async def remove_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     return ToolResult(_text(context, "removed", entry=_placed(context, entry, entry.text)), outcome="removed")
 
 
-def _plan(template: str) -> Any:
+def _plan(template: Phrase) -> Any:
     """What a call would do, for the second look. A routine cannot use these tools."""
 
     def preview(arguments: dict[str, Any]) -> Preview:
         values = {key: text_argument(arguments, key) for key in ("what", "text", "due", "entries", "list")}
-        change = " und ".join(
-            part
-            for part in (
-                f"in «{values['text']}» ändern" if values["text"] else "",
-                f"auf den Tag {values['due']} setzen" if values["due"] else "",
-            )
-            if part
-        )
-        change = change or "ändern"
-        step = "wieder öffnen" if flag(arguments, "open_again") else "abhaken"
-        where = f" (Liste «{values['list']}»)" if values["list"] else ""
-        return Preview(
-            template.format(**values, change=change, step=step, where=where), problem=NOT_IN_A_ROUTINE
-        )
+        changes = []
+        if values["text"]:
+            changes.append(Phrase("in «{text}» ändern", "to «{text}»").fill(**values))
+        if values["due"]:
+            changes.append(Phrase("auf den Tag {due} setzen", "to the day {due}").fill(**values))
+        change = joined(Phrase(" und ", " and "), changes) if changes else Phrase("ändern", "")
+        again = flag(arguments, "open_again")
+        step = Phrase("wieder öffnen", "open again") if again else Phrase("abhaken", "tick off")
+        where = Phrase(" (Liste «{list}»)", " (list «{list}»)").fill(**values) if values["list"] else ""
+        text = template.fill(**values, change=change, step=step, where=where)
+        return Preview(text.strip(), problem=NOT_IN_A_ROUTINE)
 
     return preview
 
@@ -633,7 +633,7 @@ def register_list_tools(registry: ToolRegistry) -> None:
             },
             run=add_entry,
             revocable="undoable",
-            preview=_plan("«{entries}» notieren{where}"),
+            preview=_plan(Phrase("«{entries}» notieren{where}", "note «{entries}»{where}")),
         )
     )
     registry.register(
@@ -645,7 +645,7 @@ def register_list_tools(registry: ToolRegistry) -> None:
             ),
             parameters={"type": "object", "properties": {"kind": kind, "list": which_list}},
             run=show_entries,
-            preview=_plan("Listen, Aufgaben oder Pläne vorlesen"),
+            preview=_plan(Phrase("Listen, Aufgaben oder Pläne vorlesen", "read out lists, tasks or plans")),
         )
     )
     registry.register(
@@ -668,8 +668,7 @@ def register_list_tools(registry: ToolRegistry) -> None:
             revocable="undoable",
             prepare=_prepare,
             not_approvable=ONLY_IN_THE_APP,
-            not_approvable_en=ONLY_IN_THE_APP_EN,
-            preview=_plan("den Eintrag «{what}»{where} {step}"),
+            preview=_plan(Phrase("den Eintrag «{what}»{where} {step}", "{step} the entry «{what}»{where}")),
         )
     )
     registry.register(
@@ -693,8 +692,9 @@ def register_list_tools(registry: ToolRegistry) -> None:
             consent=True,
             prepare=_prepare,
             not_approvable=ONLY_IN_THE_APP,
-            not_approvable_en=ONLY_IN_THE_APP_EN,
-            preview=_plan("den Eintrag «{what}»{where} {change}"),
+            preview=_plan(
+                Phrase("den Eintrag «{what}»{where} {change}", "change the entry «{what}»{where} {change}")
+            ),
         )
     )
     registry.register(
@@ -713,7 +713,8 @@ def register_list_tools(registry: ToolRegistry) -> None:
             consent=True,
             prepare=_prepare,
             not_approvable=ONLY_IN_THE_APP,
-            not_approvable_en=ONLY_IN_THE_APP_EN,
-            preview=_plan("den Eintrag «{what}»{where} entfernen"),
+            preview=_plan(
+                Phrase("den Eintrag «{what}»{where} entfernen", "remove the entry «{what}»{where}")
+            ),
         )
     )

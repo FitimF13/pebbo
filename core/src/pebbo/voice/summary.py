@@ -15,6 +15,7 @@ from typing import Any
 
 from loguru import logger
 
+from pebbo.languages import DEFAULT, Phrase, within
 from pebbo.store import QUOTED_SUMMARY, Edit, Memory, Person, Store
 from pebbo.voice.brevity import split_sentences
 from pebbo.voice.forgetting import gives_up_quotes, is_everyday_request, is_outdated
@@ -43,6 +44,7 @@ _CORRECTION = re.compile(
 )
 _QUOTE = re.compile(r"«([^»]*)»")
 _WORD = re.compile(r"\w+")
+_SAID = Phrase("{name} sagte: {quotes}", "{name} said: {quotes}")
 _MIN_STATEMENT_WORDS = 3
 _MIN_QUESTION_WORDS = 4
 _MAX_STATEMENTS = 2
@@ -205,7 +207,7 @@ def _fit(turns: list[str]) -> list[str]:
     return [f"… {turns[0]}", *turns[1:]] if cut and turns else turns
 
 
-def summarize(messages: Sequence[dict[str, Any]], name: str) -> str | None:
+def summarize(messages: Sequence[dict[str, Any]], name: str, language: str = DEFAULT) -> str | None:
     """What the person said, quoted, or ``None`` if nothing worth keeping was said.
 
     ``messages`` come from ``ConversationState.with_speakers``: only turns marked as
@@ -217,12 +219,15 @@ def summarize(messages: Sequence[dict[str, Any]], name: str) -> str | None:
     asked = [s for s in statements if s.minor][-(_MAX_STATEMENTS - len(told)) :] if len(told) < 2 else []
     chosen = [s for s in statements if any(s is kept for kept in (*told, *asked))]
     turns = _fit([turn for statement in chosen for turn in statement.turns])
-    return f"{name} sagte: {' '.join(f'«{turn}»' for turn in turns)}" if turns else None
+    if not turns:
+        return None
+    said = _SAID.fill(name=name, quotes=" ".join(f"«{turn}»" for turn in turns))
+    return within(said, language)
 
 
 def keep_summary(store: Store, person: Person, messages: Sequence[dict[str, Any]]) -> None:
     """Keep a short summary of a conversation for the person it belongs to."""
-    text = summarize(messages, person.name)
+    text = summarize(messages, person.name, store.language)
     try:
         # A request in the very last turn may not have been handled before the end.
         for message in messages:

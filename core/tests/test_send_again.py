@@ -568,6 +568,18 @@ def test_what_changes_while_the_answer_is_written_is_not_repeated(
     assert len(home.effects.home.calls) == 1
 
 
+def test_a_repeat_whose_answer_is_gone_hears_that_in_english(home: Stage) -> None:
+    home.chat._language = "en"
+    _, token = home.pair(home.alex)
+    memory = home.store.add_memory(home.alex.id, "fact", "Mag Tee", "told")
+    home.send(token, "What do you know?", LAMP)
+    home.store.delete_memory(memory.id)
+    again = home.send(token, "What do you know?", LAMP, again=0)
+    assert again.status_code == 200
+    assert without_count(again) == {"answer": ALREADY_ANSWERED["en"], "emotion": "neutral", "actions": []}
+    assert len(home.effects.home.calls) == 1
+
+
 def test_the_answers_of_another_phone_stay_when_one_is_unpaired(home: Stage) -> None:
     lost, first = home.pair(home.alex)
     _, second = home.pair(home.alex)

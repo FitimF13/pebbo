@@ -185,8 +185,7 @@ def create_app(
         from pebbo.routines.api import routines_router
 
         if chat is None:
-            language = voice.config.language if voice is not None else "de"
-            chat = TextChat(store, current_model(voice), registry=registry, language=language)
+            chat = TextChat(store, current_model(voice), registry=registry, language=store.language)
         providers = providers_for(store)
         providers.home = integrations
         text_chat = chat

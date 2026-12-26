@@ -55,6 +55,7 @@ from pebbo import clock
 from pebbo.delivery.book import SpeechPermit
 from pebbo.devices.opus import FRAME_MS, OpusDecoder, OpusEncoder
 from pebbo.devices.sessions import BUSY, FAILED, NORMAL, NOT_ALLOWED, NOT_PAIRED, BodySession, sessions_for
+from pebbo.languages import Phrase, within
 from pebbo.store import Device, Store, hash_of_token
 from pebbo.voice.announce import GuardedOutput
 
@@ -77,7 +78,15 @@ _MAX_BOOT_BYTES = 32 * 1024
 _BOOT_SECONDS = 10.0
 _MAX_IDENTITY_CHARACTERS = 64
 _SECRET = re.compile(r"[0-9a-f]{64}")
-_OLD_FIRMWARE = "Die Firmware dieses Körpers ist zu alt zum Koppeln. Spiele die neue Firmware auf."
+# What a body that is not paired shows.
+_OLD_FIRMWARE = Phrase(
+    "Die Firmware dieses Körpers ist zu alt zum Koppeln. Spiele die neue Firmware auf.",
+    "The firmware of this body is too old for pairing. Install the new firmware.",
+)
+_ENTER_CODE = Phrase(
+    "Gib diesen Code im Kontrollzentrum unter Geräte ein.",
+    "Enter this code in the control centre under Devices.",
+)
 # Sound the core has taken but not worked through yet. A body that is further ahead than this
 # is disconnected, so that its sound does not pile up in memory.
 MAX_BACKLOG_SECONDS = 60.0
@@ -205,7 +214,7 @@ def device_router(store: Store, voice: VoiceServices | None = None) -> APIRouter
         elif secret_hash is None and device is not None:
             reply["websocket"] = _address(request)  # Older firmware goes on with the token it has.
         elif secret_hash is None:
-            reply["activation"] = {"code": "", "message": _OLD_FIRMWARE}
+            reply["activation"] = {"code": "", "message": within(_OLD_FIRMWARE, store.language)}
         elif handed := store.hand_over(device_id, client_id, secret_hash):
             given, token = handed
             store.touch_device(given)
@@ -220,7 +229,7 @@ def device_router(store: Store, voice: VoiceServices | None = None) -> APIRouter
                 return JSONResponse({"error": "Too many bodies wait to be paired"}, status_code=503)
             reply["activation"] = {
                 "code": code,
-                "message": "Gib diesen Code im Kontrollzentrum unter Geräte ein.",
+                "message": within(_ENTER_CODE, store.language),
                 "timeout_ms": PAIRING_CODE_SECONDS * 1000,
             }
             kind = "code"

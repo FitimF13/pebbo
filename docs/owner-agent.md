@@ -53,7 +53,7 @@ uv run pebbo setup --set instance_name=Home --set timezone=Europe/Zurich
 
 Every setting is listed in [running Pebbo](running.md#settings). Leave the rest at its default, so it can improve with updates. Repeating setup is safe: it changes only what you name and keeps everything else.
 
-Pebbo listens and speaks in German. `--set language=en` prepares the English speech models, but Pebbo still answers in German, so do not choose it for daily use yet. See [speech language](running.md#speech-language).
+Pebbo listens and speaks in German. `--set language=en` switches it to English. That was not tested with real models yet, so tell the owner before you choose it for daily use. See [speech language](running.md#speech-language).
 
 Only if phones, a Pebbo body or a second instance should connect, and after asking the owner: `--set host=0.0.0.0`. The operating system may ask whether to allow connections. Allow private networks only.
 
