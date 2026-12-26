@@ -423,14 +423,16 @@ def _on_the_list(
         return _no(context, "list meant", "ambiguous")
     [shown] = named.values()
     there = [e for e in _bound(context) if stands_on(e, shown)]
-    if not there and nameless_kind(shown) is None:
+    if there:
+        kind, own = there[0].kind, there[0].list_name
+    elif (nameless := nameless_kind(shown)) is not None:
+        kind, own = nameless, ""
+    else:
         says = [_text(context, "no list", name=f"«{shown}»"), _text(context, "list meant")]
         return ToolResult(" ".join(says), ok=False, outcome="missing")
     found = [e for e in matching if e in there]
     if not found:
-        where = _where(context, there[0].kind, there[0].list_name) if there else ""
-        if not where:
-            return _no(context, "missing", "missing")
+        where = _where(context, kind, own)
         return _no(context, "not there", "missing", where=where[:1].upper() + where[1:])
     return found
 

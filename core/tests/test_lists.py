@@ -481,7 +481,12 @@ def test_what_stands_on_a_list_of_its_own_is_not_meant_by_the_tasks(
     named = {"what": "Milch", **({"list": name} if given else {})}
     for tool, more in (("finish_entry", {}), ("change_entry", {"text": "Brot"}), ("remove_entry", {})):
         result = ask(store, sara, tool, sentence, language=language, **named, **more)
-        assert not result.ok, (tool, result.say)
+        # Not that there is no such entry at all.
+        where = {
+            "task": ("Bei deinen Aufgaben", "With your tasks"),
+            "plan": ("Bei deinen Plänen", "With your plans"),
+        }
+        assert not result.ok and result.say.startswith(where[kind][language == "en"]), (tool, result.say)
         assert entry_book(store).entries(sara.id) == before
     # Reading them out leaves nothing out and says where it stands.
     said = ask(store, sara, "show_entries", language=language, list=name).say
