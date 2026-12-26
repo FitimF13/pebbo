@@ -27,7 +27,7 @@ from typing import Protocol
 
 from loguru import logger
 
-from pebbo import clock, netguard
+from pebbo import clock
 from pebbo.providers import wire
 from pebbo.providers.foreign import usable
 from pebbo.providers.privacy import Judgement, asked_outside, judge, wording
@@ -114,7 +114,6 @@ class Providers:
         # Guards the calls under way and the hosts let through for them. Taken before the store's lock.
         self._lock = threading.Lock()
         self._calls: dict[_Asked, None] = {}
-        self._hosts: set[str] = set()
 
     # Asking ------------------------------------------------------------------
 
@@ -214,8 +213,7 @@ class Providers:
                 consent, number, by_itself, wire.Call(consent.provider, consent.key, question, still_holds)
             )
             self._calls[asked] = None
-            self._hosts.add(consent.provider.host)
-            netguard.allow((consent.provider.host,))
+            self.store.public_hosts.update(asked, {consent.provider.host})
         return asked
 
     async def _ask(self, asked: _Asked, seconds: float) -> Outside:
@@ -261,29 +259,10 @@ class Providers:
         try:
             with self._lock:
                 self._calls.pop(asked, None)
-                if not self._calls:
-                    hosts, self._hosts = self._hosts - self._hosts_of_others(), set()
-                    if hosts:
-                        netguard.revoke(hosts)
+                self.store.public_hosts.update(asked, set())
         finally:
             self.book.finish(asked.number, seconds, outcome, status)
         logger.info("Asked the provider at {}: {} after {:.1f} s", asked.call.provider.host, outcome, seconds)
-
-    def _hosts_of_others(self) -> set[str]:
-        """Hosts the owner allowed for a calendar or an integration, which stay allowed.
-
-        Empty if that cannot be found out. Then the host is closed for them as well, until they are
-        changed or Pebbo starts again.
-        """
-        from pebbo.calendars.storage import calendar_book
-        from pebbo.calendars.sync import allowed_hosts
-        from pebbo.tools.mcp import wanted_public_hosts
-
-        try:
-            return wanted_public_hosts(self.store) | allowed_hosts(calendar_book(self.store))
-        except Exception as error:
-            logger.warning("Could not read who else needs the host: {}", type(error).__name__)
-            return set()
 
     # Changing ----------------------------------------------------------------
 

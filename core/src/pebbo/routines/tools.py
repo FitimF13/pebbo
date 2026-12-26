@@ -31,6 +31,7 @@ from dataclasses import replace
 from typing import Any, Literal
 
 from pebbo import clock
+from pebbo.approvals.service import Approvals, Review
 from pebbo.routines.engine import Firing, RoutineEngine, approved
 from pebbo.routines.model import (
     ACTION_TYPES,
@@ -147,14 +148,19 @@ def saved_routines(book: RoutineBook, person: Person) -> list[Routine]:
 Resume = Literal["allowed", "approval", "owner"]
 
 
-def may_resume(store: Store, routine: Routine, person: Person, *, by_phone: bool) -> Resume:
+def review_state(guard: object, routine: Routine) -> Review | None:
+    """Whether the owner has to look at the devices of an older routine first (decision 196)."""
+    return guard.routine_review(routine) if isinstance(guard, Approvals) else None
+
+
+def may_resume(store: Store, guard: object, routine: Routine, person: Person, *, by_phone: bool) -> Resume:
     """Whether a person can let a paused routine run again, or what that takes.
 
     approval: the owner's approval is missing or lapsed, and only the control centre gives a new one,
     whoever asks here. owner: only the owner, on their own paired phone or in the control centre. They
     may have paused it on purpose.
     """
-    if not approved(store, routine):
+    if review_state(guard, routine) == "required" or not approved(store, routine):
         return "approval"
     return "owner" if routine.needs_owner and not (by_phone and person.role == "owner") else "allowed"
 
@@ -700,7 +706,14 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return ToolResult("Du hast noch keine Routinen.", outcome="empty")
         lines = []
         for routine in routines[:8]:
-            state = {"active": "", "paused": " (pausiert)"}.get(routine.status, " (wartet auf Freigabe)")
+            state = {"active": " (aktiv)", "paused": " (pausiert)"}.get(
+                routine.status, " (wartet auf Freigabe)"
+            )
+            review = review_state(registry.guard, routine)
+            if review == "unavailable":
+                state += " (Geräte noch nicht prüfbar)"
+            elif review == "required":
+                state += " (läuft erst, wenn der Besitzer die Geräte im Kontrollzentrum prüft und freigibt)"
             lines.append(f"«{routine.name}»{state}: {routine_text(routine, context.store, person)}")
         count = len(routines)
         head = "Du hast eine Routine." if count == 1 else f"Du hast {count} Routinen."
@@ -732,7 +745,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return ToolResult(NOT_FOUND, ok=False, outcome="missing")
         if current.version != routine.version:
             return ToolResult(ROUTINE_CHANGED, ok=False, outcome="changed")
-        allowed = may_resume(store, current, speaker(context), by_phone=_by_phone(context))
+        allowed = may_resume(store, registry.guard, current, speaker(context), by_phone=_by_phone(context))
         if resume and allowed == "approval":
             return ToolResult(
                 f"{name} muss zuerst der Besitzer im Kontrollzentrum freigeben.", ok=False, outcome="waiting"

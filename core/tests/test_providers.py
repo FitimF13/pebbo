@@ -17,13 +17,15 @@ from typing import Any
 
 import pytest
 from clients import local_client
-from fake_provider import ADDRESS, HOST, KEY, MODEL, FakeProvider, fake_provider, says, trusting
+from fake_provider import ADDRESS, HOST, KEY, MODEL, OTHER_HOST, FakeProvider, fake_provider, says, trusting
 from fastapi.testclient import TestClient
 from loguru import logger
 
-from pebbo import netguard, vault
+from pebbo import local_http, netguard, vault
 from pebbo.app import create_app
 from pebbo.calendars.storage import calendar_book
+from pebbo.calendars.sync import CalendarSync
+from pebbo.local_http import Address
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.providers import service, wire
 from pebbo.providers.api import NOT_FOR_CHILDREN, NOT_SEEN
@@ -31,6 +33,8 @@ from pebbo.providers.service import NOT_ANSWERED, STAYED, Outside, Providers, us
 from pebbo.providers.storage import provider_address
 from pebbo.restored import HEADER
 from pebbo.store import Person, Store
+from pebbo.tools.mcp import McpTools
+from pebbo.tools.registry import ToolRegistry
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
@@ -388,6 +392,7 @@ def test_a_slow_provider_is_not_waited_for(tmp_path: Path, provider: FakeProvide
     started = time.monotonic()
     try:
         assert home.ask() == FAILED and home.outcomes() == ["timeout"]
+        assert HOST not in netguard._allowed_hosts
         assert time.monotonic() - started < 10
     finally:
         done.set()
@@ -586,16 +591,138 @@ def test_the_guard_lets_the_host_through_only_during_a_question(home: Home, prov
     assert seen == [True] and HOST not in netguard._allowed_hosts
 
 
-def test_a_host_allowed_for_a_calendar_stays_allowed(home: Home) -> None:
+@pytest.mark.parametrize("end", ["answer", "cancel", "withdraw", "same host"])
+def test_each_host_closes_with_its_last_question(home: Home, provider: FakeProvider, end: str) -> None:
+    arrived, release = threading.Event(), threading.Event()
+    first = threading.Event()
+
+    def hold() -> None:
+        arrived.set()
+        release.wait(20)
+
+    async def overlap(other: FakeProvider) -> None:
+        def resolve(host: str, port: int) -> list[Address]:
+            if host == OTHER_HOST:
+                return other.resolve(HOST, port)
+            return provider.resolve(host, port)
+
+        service = Providers(home.store, resolve=resolve, tls=trusting)
+        number = home.turned_on()
+        host = HOST if end == "same host" else OTHER_HOST
+        second = service.book.add("Second", f"https://{host}/v1", MODEL)
+        sara = home.people["Sara"]
+        service.agree(second, sara.id, KEY, 10)
+        service.switch(second.id, True)
+        slow = provider if host == HOST else other
+        slow.before = hold
+        waiting = asyncio.create_task(service.ask(sara, QUESTION))
+        try:
+            assert await asyncio.to_thread(arrived.wait, 10)
+            provider.before = first.set
+            if end in ("cancel", "withdraw"):
+
+                def block() -> None:
+                    first.set()
+                    release.wait(20)
+
+                provider.before = block
+            asking = asyncio.create_task(service.ask(home.alex, QUESTION))
+            assert await asyncio.to_thread(first.wait, 10)
+            if end == "cancel":
+                asking.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asking
+            elif end == "withdraw":
+                service.withdraw(number, home.alex.id)
+                assert await asking == HOME
+            else:
+                assert (await asking).answer
+            assert {HOST, OTHER_HOST} & netguard._allowed_hosts == {host}
+        finally:
+            release.set()
+            assert (await waiting).answer
+        assert not {HOST, OTHER_HOST} & netguard._allowed_hosts
+
+    with fake_provider() as other:
+        asyncio.run(overlap(other))
+
+
+@pytest.mark.parametrize("first", ["calendar", "integration"])
+def test_shared_host_stays_open_until_the_last_user_leaves(
+    home: Home, provider: FakeProvider, first: str
+) -> None:
     book = calendar_book(home.store)
-    source = book.add_source(None, "Verein", f"https://{HOST}/feed.ics", HOST, external=True)
+    source = book.add_source(None, "Club", f"https://{HOST}/feed", HOST, external=True)
     book.allow_external(source.id, True)
-    netguard.allow((HOST,))
-    try:
-        home.turned_on()
-        assert home.ask().answer and HOST in netguard._allowed_hosts
-    finally:
-        netguard.revoke((HOST,))
+    calendar = CalendarSync(home.store)
+    calendar.refresh_guard()
+    server = home.store.add_mcp_server("Remote", f"https://{HOST}/mcp", "", allow_public=True)
+    integrations = McpTools(home.store, ToolRegistry())
+    integrations.refresh_guard()
+    home.providers.home = Devices()
+    home.turned_on()
+    seen: list[bool] = []
+
+    def withdraw(feature: str) -> None:
+        if feature == "calendar":
+            book.allow_external(source.id, False)
+            calendar.refresh_guard()
+        else:
+            home.store.remove_mcp_server(server.id)
+            integrations.forget(server.id)
+        seen.append(HOST in netguard._allowed_hosts)
+
+    withdraw(first)
+    provider.before = lambda: withdraw("integration" if first == "calendar" else "calendar")
+    assert home.ask().answer
+    assert seen == [True, True]
+    assert HOST not in netguard._allowed_hosts
+
+
+def test_a_revocation_between_lookup_and_connect_only_repeats_the_lookup(
+    home: Home, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home.turned_on()
+    connect = local_http._connect
+    with fake_provider() as other:
+
+        def resolve(host: str, port: int) -> list[Address]:
+            assert host == OTHER_HOST
+            addresses = other.resolve(HOST, port)
+            if len(other.looked_up) == 1:
+                assert home.ask().answer
+            return addresses
+
+        def guarded(addresses: list[Address], timeout: float | None) -> socket.socket:
+            if addresses[0][1][1] == other.port and len(other.looked_up) == 1:
+                raise netguard.OutboundConnectionBlocked
+            return connect(addresses, timeout)
+
+        monkeypatch.setattr(local_http, "_connect", guarded)
+        service = Providers(home.store, resolve=resolve, tls=trusting)
+        second = service.book.add("Second", f"https://{OTHER_HOST}/v1", MODEL)
+        sara = home.people["Sara"]
+        service.agree(second, sara.id, KEY, 10)
+        service.switch(second.id, True)
+        assert asyncio.run(service.ask(sara, QUESTION)).answer
+        assert len(other.looked_up) == 2
+        assert len(other.requests) == len(provider.requests) == 1
+        assert not {HOST, OTHER_HOST} & netguard._allowed_hosts
+
+
+@pytest.mark.parametrize("feature", ["calendar", "integration"])
+def test_a_host_allowed_for_another_feature_stays_allowed(home: Home, feature: str) -> None:
+    if feature == "calendar":
+        book = calendar_book(home.store)
+        source = book.add_source(None, "Verein", f"https://{HOST}/feed.ics", HOST, external=True)
+        book.allow_external(source.id, True)
+        CalendarSync(home.store).refresh_guard()
+    else:
+        home.store.add_mcp_server("Club", f"https://{HOST}/mcp", "", allow_public=True)
+        home.providers.home = Devices()
+        McpTools(home.store, ToolRegistry()).refresh_guard()
+    home.turned_on()
+    assert home.ask().answer and HOST in netguard._allowed_hosts
 
 
 def test_the_host_is_closed_also_when_nobody_can_say_who_else_needs_it(

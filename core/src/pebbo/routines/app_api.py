@@ -64,7 +64,11 @@ def _last_run(run: RoutineRun | None) -> LastRunOut | None:
 
 
 def add_app_routes(
-    router: APIRouter, session: Callable[..., Any], store: Store, not_paired: Callable[[], HTTPException]
+    router: APIRouter,
+    session: Callable[..., Any],
+    store: Store,
+    guard: object,
+    not_paired: Callable[[], HTTPException],
 ) -> None:
     Session = Annotated[AppSession, Depends(session)]
     book = routine_book(store)
@@ -79,7 +83,7 @@ def add_app_routes(
             description=text,
             person=RoutinePersonOut(id=routine.person_id, name=person.name if person is not None else ""),
             status="waiting" if routine.status == "draft" else routine.status,
-            resume=may_resume(store, routine, viewer, by_phone=True),
+            resume=may_resume(store, guard, routine, viewer, by_phone=True),
             last_run=_last_run(book.last_run(routine)),
         )
 
@@ -109,7 +113,7 @@ def add_app_routes(
         if routine.status == "draft":
             raise HTTPException(403, NOT_YET)
         if body.status == "active":
-            answer = may_resume(store, routine, current.person, by_phone=True)
+            answer = may_resume(store, guard, routine, current.person, by_phone=True)
             if answer != "allowed":
                 raise HTTPException(403, REFUSED[answer])
         changed = book.set_status(routine, body.status, by(current))

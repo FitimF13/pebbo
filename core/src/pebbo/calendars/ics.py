@@ -1,7 +1,8 @@
 """A small, permissive iCalendar (RFC 5545) reader for subscribed calendars.
 
 It reads what briefings need from ``VEVENT`` entries: ``UID``, ``SUMMARY``, ``DTSTART``,
-``DTEND`` or ``DURATION``, ``RRULE`` and ``EXDATE``. Recurrence supports the common rules:
+``DTEND`` or ``DURATION``, ``RRULE``, ``EXDATE`` and single overrides by ``RECURRENCE-ID``.
+Recurrence supports the common rules:
 ``FREQ`` daily, weekly, monthly and yearly with ``INTERVAL``, ``COUNT``, ``UNTIL`` and, for
 weekly rules, ``BYDAY``. Anything else is ignored rather than rejected, so a calendar with
 unusual entries still shows its ordinary appointments.
@@ -10,7 +11,7 @@ unusual entries still shows its ordinary appointments.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -32,6 +33,7 @@ class IcsEvent:
     all_day: bool
     rrule: str | None = None
     exdates: tuple[datetime, ...] = field(default_factory=tuple)
+    nominal_days: int = 0
 
 
 def _unfold(text: str) -> list[str]:
@@ -81,28 +83,30 @@ def parse_value(value: str, parameters: dict[str, str], fallback: tzinfo) -> tup
     utc = value.endswith("Z")
     moment = datetime.strptime(value.rstrip("Z")[:15], "%Y%m%dT%H%M%S")
     if utc:
-        return moment.replace(tzinfo=UTC).astimezone(fallback), False
+        # Keep a named zone so the stored series advances in UTC as well.
+        return moment.replace(tzinfo=ZoneInfo("UTC")), False
     return moment.replace(tzinfo=_zone(parameters.get("TZID"), fallback)), False
 
 
-def parse_duration(value: str) -> timedelta | None:
+def parse_duration(value: str) -> tuple[int, timedelta] | None:
+    """RFC 5545: count weeks and days on the calendar, then smaller units on the clock."""
     match = _DURATION.match(value.strip())
     if not match:
         return None
     parts = {key: int(number) for key, number in match.groupdict().items() if key != "sign" and number}
+    days = 7 * parts.get("weeks", 0) + parts.get("days", 0)
     delta = timedelta(
-        weeks=parts.get("weeks", 0),
-        days=parts.get("days", 0),
         hours=parts.get("hours", 0),
         minutes=parts.get("minutes", 0),
         seconds=parts.get("seconds", 0),
     )
-    return -delta if match.group("sign") == "-" else delta
+    return (-days, -delta) if match.group("sign") == "-" else (days, delta)
 
 
 def parse_ics(text: str, zone: tzinfo) -> list[IcsEvent]:
     """All events of a calendar. ``zone`` is used for floating times and unknown time zones."""
     events: list[IcsEvent] = []
+    overrides: dict[str, dict[datetime, IcsEvent | None]] = {}
     current: dict[str, tuple[dict[str, str], str]] | None = None
     exdates: list[tuple[dict[str, str], str]] = []
     depth = 0
@@ -116,8 +120,19 @@ def parse_ics(text: str, zone: tzinfo) -> list[IcsEvent]:
         if name == "BEGIN":
             depth += 1  # A nested VALARM, whose properties are not the event's.
         elif name == "END" and value.upper() == "VEVENT":
-            event = _event(current, exdates, zone)
-            if event is not None:
+            cancelled = current.get("STATUS", ({}, ""))[1].strip().upper() == "CANCELLED"
+            event = None if cancelled else _event(current, exdates, zone)
+            uid = current.get("UID", ({}, ""))[1].strip()
+            if uid and "RECURRENCE-ID" in current and (event is not None or cancelled):
+                parameters, value = current["RECURRENCE-ID"]
+                try:
+                    original = parse_value(value, parameters, zone)[0].astimezone(UTC)
+                except ValueError:
+                    if event is not None:
+                        events.append(event)
+                else:
+                    overrides.setdefault(uid, {})[original] = event
+            elif event is not None:
                 events.append(event)
             current = None
         elif name == "END":
@@ -127,6 +142,13 @@ def parse_ics(text: str, zone: tzinfo) -> list[IcsEvent]:
                 exdates.append((parameters, value))
             elif name not in current:
                 current[name] = (parameters, value)
+    # Exceptions can precede their series. Skip the original start even for a cancellation
+    # without DTSTART, and store any replacement as its own appointment.
+    for index, event in enumerate(events):
+        if event.rrule and (changes := overrides.get(event.uid)):
+            events[index] = replace(event, exdates=(*event.exdates, *changes))
+    for changes in overrides.values():
+        events.extend(moved for moved in changes.values() if moved is not None)
     return events
 
 
@@ -135,16 +157,16 @@ def _event(
 ) -> IcsEvent | None:
     if "DTSTART" not in props:
         return None
-    status = props.get("STATUS", ({}, ""))[1].strip().upper()
-    if status == "CANCELLED":
-        return None
     try:
         start, all_day = parse_value(props["DTSTART"][1], props["DTSTART"][0], zone)
         end: datetime | None = None
+        days = 0
         if "DTEND" in props:
             end = parse_value(props["DTEND"][1], props["DTEND"][0], zone)[0]
         elif "DURATION" in props and (duration := parse_duration(props["DURATION"][1])) is not None:
-            end = start + duration
+            days, elapsed = duration
+            after_days = start + timedelta(days=days) if days else start
+            end = (after_days.astimezone(UTC) + elapsed).astimezone(start.tzinfo)
         elif all_day:
             end = start + timedelta(days=1)
         skipped: list[datetime] = []
@@ -157,7 +179,7 @@ def _event(
     title = unescape(props.get("SUMMARY", ({}, ""))[1]) or "Termin"
     uid = props.get("UID", ({}, ""))[1].strip() or f"{start.isoformat()}-{title}"
     rrule = props.get("RRULE", ({}, ""))[1].strip() or None
-    return IcsEvent(uid, title, start, end, all_day, rrule, tuple(skipped))
+    return IcsEvent(uid, title, start, end, all_day, rrule, tuple(skipped), days)
 
 
 def _rule(rrule: str) -> dict[str, str]:

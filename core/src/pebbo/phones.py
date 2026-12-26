@@ -395,7 +395,7 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
     router.include_router(delivery_routes(reach, session, not_paired))
     from pebbo.routines.app_api import add_app_routes as add_routine_routes
 
-    add_routine_routes(router, session, store, not_paired)
+    add_routine_routes(router, session, store, approvals, not_paired)
     if approvals is not None:
         from pebbo.approvals.api import add_app_routes
 
