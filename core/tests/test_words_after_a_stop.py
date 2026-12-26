@@ -87,6 +87,8 @@ class Overlap:
         ("Stop", "switch off the hallway light please", True),
         ("Warte mal", "mach das Flurlicht aus", False),
         ("Moment", "switch off the hallway light please", False),
+        ("Wait", "switch off the hallway light please", False),
+        ("Hold on", "switch off the hallway light please", False),
     ],
 )
 @pytest.mark.parametrize("speaker", ["the same person", "someone else"])

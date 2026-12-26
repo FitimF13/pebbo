@@ -166,7 +166,7 @@ button {
   display: inline-flex;
   align-items: center;
   min-height: 2.35rem;
-  padding: 0 0.9rem;
+  padding: 0 min(0.9rem, 4vw);
   border-radius: 99px;
   font-size: 0.9rem;
   font-weight: 600;
