@@ -170,6 +170,7 @@ FAREWELLS = (
     "goodbye",
     "good bye",
     "good night",
+    "goodnight",
     "ade",
     "adieu",
     "gute nacht",

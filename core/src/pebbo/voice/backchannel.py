@@ -36,7 +36,7 @@ from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnS
 from pebbo.voice.floor import Floor
 from pebbo.voice.speaker_tap import JOIN_SECONDS
 from pebbo.voice.speech_order import names_speech, speech_of
-from pebbo.voice.wake import NAME, SLEEP_WORDS, is_name, is_sleep_command, without_thanks
+from pebbo.voice.wake import SLEEP_WORDS, is_name, is_sleep_command, without_thanks
 
 BACKCHANNELS = frozenset(
     {
@@ -168,11 +168,11 @@ def is_hold_command(text: str) -> bool:
     )
 
 
-def _only_thanks(tokens: list[str]) -> bool:
-    """Whether someone only thanks Pebbo, also by its name: "Thank you so much, Pebbo"."""
+def _besides_thanks(tokens: list[str]) -> list[str]:
+    """What else someone says who thanks Pebbo, also by its name: "Thank you so much, Pebbo"."""
     said = " ".join(tokens)
     rest = without_thanks(said)
-    return rest != said and all(word in BACKCHANNELS or is_name(word) for word in rest.split())
+    return tokens if rest == said else [word for word in rest.split() if not is_name(word)]
 
 
 def classify(text: str, recent_bot_words: set[str] | None = None) -> Utterance:
@@ -188,7 +188,7 @@ def classify(text: str, recent_bot_words: set[str] | None = None) -> Utterance:
     if any(token in STOP_WORDS for token in tokens):
         return Utterance.STOP
     content = [token for token in tokens if token not in BACKCHANNELS]
-    if not content or _only_thanks(tokens):
+    if not content or BACKCHANNELS.issuperset(_besides_thanks(tokens)):
         return Utterance.BACKCHANNEL
     if all(token in LONE_STOP_WORDS for token in content):
         return Utterance.STOP
@@ -534,10 +534,8 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             await self._keep_words()
         elif not self._turn_has_words:
             # "Thank you" and "Danke, Pebbo" are no beginning of a request, unlike a single "später".
-            said = " ".join(words(text))
-            rest = without_thanks(said)
-            harmless = BACKCHANNELS.union(spoken, () if rest == said else (NAME,))
-            if kind is Utterance.BACKCHANNEL and not harmless.issuperset(rest.split()):
+            harmless = BACKCHANNELS.union(spoken)
+            if kind is Utterance.BACKCHANNEL and not harmless.issuperset(_besides_thanks(words(text))):
                 self._word_dropped = True
             await self._drop()
 
