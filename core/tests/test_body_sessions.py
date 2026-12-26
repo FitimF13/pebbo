@@ -25,7 +25,7 @@ import uvicorn
 import websockets
 from bodies import pair_body, token_of
 from clients import LOCAL_ADDRESS, LOCAL_URL, local_client
-from consents import known_by_voice
+from consents import agree, known_by_voice
 from fastapi import FastAPI, WebSocket
 from loguru import logger
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer
@@ -449,7 +449,7 @@ def test_withdrawal_in_the_last_socket_write_stops_before_the_reply(
 ) -> None:
     async def play(core: Core) -> None:
         line, talk = await core.talk(core.pair())
-        person = core.store.add_person("Sara", "owner")
+        person = agree(core.store, core.store.add_person("Sara", "owner"))
         core.store.add_reminder(person.id, "Tee", time.time() - 1)
         book = delivery_for(core.store).book
         book.save_settings(person.id, DeliverySettings(quiet_mode="off"))
@@ -2159,7 +2159,7 @@ def test_a_private_packet_waiting_for_the_socket_checks_the_voice_again(
     async def play() -> None:
         nonlocal line
         home = homes()
-        sara = home.store.add_person("Sara", "owner")
+        sara = agree(home.store, home.store.add_person("Sara", "owner"))
         line = await home.meet(home.pair())
         delivery = delivery_for(home.store)
         ((source, _),) = delivery.router._speakers.items()
@@ -2188,7 +2188,7 @@ def test_a_private_packet_waiting_for_the_socket_checks_the_voice_again(
 def test_a_private_reminder_the_body_took_whole_counts_as_spoken(homes: Callable[..., Home]) -> None:
     async def play() -> None:
         home = homes()
-        sara = home.store.add_person("Sara", "owner")
+        sara = agree(home.store, home.store.add_person("Sara", "owner"))
         line = await home.meet(home.pair())
         delivery = delivery_for(home.store)
         ((source, _),) = delivery.router._speakers.items()

@@ -27,6 +27,7 @@ import aioice.ice
 import numpy as np
 import pytest
 import uvicorn
+from consents import agree
 from fake_ollama import FakeOllama, Kind, fake_ollama, tool_calls, verdict
 from loguru import logger
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer, VADParams
@@ -221,6 +222,7 @@ def test_only_one_ten_millisecond_piece_can_be_on_its_way_to_webrtc(
                     await until(lambda: core.announce is not None, "the connected conversation")
                     delivery = delivery_for(core.store)
                     (source,) = delivery.router._speakers
+                    agree(core.store, core.sara)
                     ticket = delivery.whereabouts.voice_started(source)
                     delivery.whereabouts.voice_recognised(ticket, core.sara.id)
 
@@ -259,6 +261,7 @@ def test_a_private_reminder_the_pc_app_took_whole_counts_as_spoken(
                     await until(lambda: core.announce is not None, "the connected conversation")
                     delivery = delivery_for(core.store)
                     (source,) = delivery.router._speakers
+                    agree(core.store, core.sara)
                     ticket = delivery.whereabouts.voice_started(source)
                     delivery.whereabouts.voice_recognised(ticket, core.sara.id)
                     core.store.add_reminder(core.sara.id, "synthetic", time.time() - 1)
