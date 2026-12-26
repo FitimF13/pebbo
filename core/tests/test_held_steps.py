@@ -672,6 +672,34 @@ def asks(house: House, person: Person, origin: str = "voice", pairing: str = "")
     return int(result.data["approval_id"])
 
 
+@pytest.mark.parametrize("via", CHANNELS)
+def test_a_profile_reusing_the_number_after_dispatch_inherits_no_request_or_audit_identity(
+    house: House, jonas: Person, via: str
+) -> None:
+    number = asks(house, jonas)
+
+    def replace_requester() -> None:
+        house.store.remove_person(jonas.id)
+        assert house.store.add_person("Robin", "adult").id == jonas.id
+
+    house.moments.at("arrived", replace_requester)
+    reply = house.decide(number, via)
+    assert reply.status_code == 404 and SECRET not in reply.text
+    assert house.stand_in.locked == ["Haustür"]
+    assert house.decide(number, via).status_code == 404 and not house.requests()
+    log = house.client.get("/api/control/approvals/audit")
+    entries = [row for row in reversed(log.json()) if row["approval_id"] == number]
+    assert [row["event"] for row in entries] == ["requested", "approved", "executed"]
+    assert SECRET not in log.text and "Robin" not in log.text
+    replacement = house.store.person(jonas.id)
+    assert replacement is not None and replacement.name == "Robin"
+    house.pair(replacement)
+    listed = house.client.get("/api/app/approvals", headers={"Authorization": f"Bearer {house.token}"})
+    assert listed.status_code == 200 and listed.json() == []
+    assert house.decide(number, PHONE).status_code == 404 and house.stand_in.locked == ["Haustür"]
+    assert all(row["person_id"] != replacement.id for row in entries)
+
+
 def starts_with(house: House, trigger: dict[str, Any], conditions: list[dict[str, Any]]) -> None:
     """The routine of the house now starts in another way, approved by the owner like before."""
     old = house.routine()

@@ -619,10 +619,14 @@ def add_log_in(
     db: sqlite3.Connection, entry: tuple[float, str, int | None, str, str, int | None, str, str]
 ) -> None:
     """Add a log entry, as the columns of the table after its number, within the caller's transaction."""
+    # If the request disappeared with a participant after dispatch, the person number
+    # may already name someone else. Check in the insert that records the outcome.
+    at, event, request, tool, targets, person, via, detail = entry
     db.execute(
         "INSERT INTO approval_audit (at, event, approval_id, tool, targets, person_id, via, detail) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        entry,
+        "VALUES (?, ?, ?, ?, ?, "
+        "CASE WHEN ? IS NULL OR EXISTS (SELECT 1 FROM approvals WHERE id = ?) THEN ? END, ?, ?)",
+        (at, event, request, tool, targets, request, request, person, via, detail),
     )
     db.execute(
         "DELETE FROM approval_audit WHERE id NOT IN (SELECT id FROM approval_audit ORDER BY id DESC LIMIT ?)",
