@@ -929,6 +929,8 @@ class Store:
         source: str = "said",
         *,
         epoch: int | None = None,
+        origin: str = "",
+        pairing: str = "",
         replaces: Memory | None = None,
         duplicates: Sequence[Memory] = (),
     ) -> Memory:
@@ -937,7 +939,8 @@ class Store:
         ``replaces`` is the entry of the same person that goes for it, and ``duplicates`` are other
         entries that go with that one, such as the same text stored twice. All of it happens or
         nothing, and each entry must still be stored as it was read. With ``epoch``, raises
-        ``LookupError`` if this number's voice was deleted since.
+        ``LookupError`` if this number's voice was deleted since, and with ``origin`` if the pairing
+        of the phone it was asked through ended.
         """
         text = " ".join(text.split())
         if not text:
@@ -945,6 +948,8 @@ class Store:
         now = time.time()
         with self._lock, self._db:
             self.check_voice_epoch_locked(person_id, epoch)
+            if person_id is not None and origin.startswith("phone:"):
+                self.check_pairing_locked(person_id, origin, pairing)
             for old in ([replaces] if replaces is not None else []) + list(duplicates):
                 if old.person_id != person_id or not self._delete_same(old):
                     raise MemoryChanged

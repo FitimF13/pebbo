@@ -163,12 +163,22 @@ class CalendarBook:
         rrule: str | None = None,
         exdates: tuple[datetime, ...] = (),
         source_id: int | None = None,
+        asker: Person | None = None,
+        origin: str = "",
+        pairing: str = "",
     ) -> CalendarEvent:
+        """Store an event. With ``asker``, raises ``LookupError`` if the voice or the pairing that
+        asked for it is gone."""
         title = " ".join(title.split())
         if not title:
             raise ValueError("An event needs a title.")
         zone = getattr(start.tzinfo, "key", None)
         with self._lock, self._db:
+            if asker is not None:
+                self._db.execute("BEGIN IMMEDIATE")
+                if (store := self._store()) is None:
+                    raise LookupError("The store is closed.")
+                store.check_asker_locked(asker, origin, pairing)
             cursor = self._db.execute(
                 "INSERT INTO calendar_events (person_id, source_id, uid, title, starts_at, ends_at, all_day, "
                 "time_zone, rrule, exdates, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

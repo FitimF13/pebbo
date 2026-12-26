@@ -174,6 +174,8 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
             fact,
             source="learned" if quiet else "said",
             epoch=person.voice_epoch,
+            origin=context.origin,
+            pairing=context.pairing,
             replaces=replaced,
             duplicates=[m for m in removed if m != replaced],
         )

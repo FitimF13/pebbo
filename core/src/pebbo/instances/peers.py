@@ -32,7 +32,7 @@ _INSERT_PEER = (
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS peer_invites (
-    code TEXT PRIMARY KEY,
+    code TEXT PRIMARY KEY, -- Its hash.
     expires_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS peers (
@@ -188,6 +188,8 @@ class Peers:
         self._db, self._lock = store.extension(SCHEMA)
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
+            # A restart ends every open code, as for phones. Earlier versions stored the code itself.
+            self._db.execute("DELETE FROM peer_invites")
             if any(r["name"] == "delivery" for r in self._db.execute("PRAGMA table_info(handoffs)")):
                 # Only a live database from the first v2 build can have this layout. The archive
                 # reader must continue to refuse all persistent triggers, including those four.
@@ -230,7 +232,7 @@ class Peers:
                 if (
                     code
                     and not self._db.execute(
-                        "DELETE FROM peer_invites WHERE code = ? AND expires_at > ?", (code, now)
+                        "DELETE FROM peer_invites WHERE code = ? AND expires_at > ?", (_hash(code), now)
                     ).rowcount
                 ):
                     raise PeerError("Dieser Code ist ungültig oder abgelaufen.")
@@ -255,7 +257,7 @@ class Peers:
         self._write("DELETE FROM peer_invites WHERE expires_at < ?", (now,))
         self._write(
             "INSERT OR REPLACE INTO peer_invites (code, expires_at) VALUES (?, ?)",
-            (code, now + INVITE_SECONDS),
+            (_hash(code), now + INVITE_SECONDS),
         )
         return code
 
@@ -265,7 +267,7 @@ class Peers:
         """The other instance pairs with our code. Returns the token it uses to call us."""
         now = time.time() if now is None else now
         rows = self._query(
-            "SELECT code FROM peer_invites WHERE code = ? AND expires_at > ?", (code.strip(), now)
+            "SELECT code FROM peer_invites WHERE code = ? AND expires_at > ?", (_hash(code.strip()), now)
         )
         if not rows:
             self._failed_attempts += 1
