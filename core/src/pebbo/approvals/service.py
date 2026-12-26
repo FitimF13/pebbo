@@ -826,6 +826,8 @@ class Approvals:
         ``listed`` is the tool as it was when the devices were read. If its source registered it
         again since, the devices may belong to another state of the source.
         """
+        if self.registry.stopping:
+            return "restart"
         if tool is None or tool is not listed:
             return "tool"
         if not tool.can_defer:

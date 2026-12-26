@@ -54,6 +54,7 @@ GUEST_UNKNOWN = (
     "weitergeht. Sonst sag mir zuerst, wie du heisst."
 )
 OWNER_ONLY = "Das darf bei mir nur der Besitzer."
+NOT_DONE = "Das hat leider nicht geklappt."
 TOOL_CHANGED = "Das hat sich gerade geändert. Sag es bitte noch einmal."
 VOICE_UNSURE = (
     "Ich war mir gerade nicht sicher, wer das gesagt hat. Sag es mir bitte noch einmal in einem ganzen Satz."
@@ -799,6 +800,8 @@ class ToolRegistry:
         What is sent must be what was checked, for who the person is now: a source may have
         registered the tool again, with another meaning.
         """
+        if self.stopping:
+            return ToolResult(NOT_DONE, ok=False, outcome="failed")
         if self._tools.get(tool.name) is not tool:
             return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
         if not context.refresh_person():
@@ -844,16 +847,14 @@ class ToolRegistry:
                 if tool.consent and (halted := await context.halted()) is not None:
                     return halted
                 if self.stopping:
-                    return ToolResult("Das hat leider nicht geklappt.", ok=False, outcome="failed")
+                    return ToolResult(NOT_DONE, ok=False, outcome="failed")
                 result = await self._carry_out(tool, arguments, context)
                 if result is not LISTEN_FIRST:
                     return result
             return context.not_heard()
         except Exception as error:
             logger.exception("Tool {} failed", name)
-            return ToolResult(
-                "Das hat leider nicht geklappt.", ok=False, outcome="failed", data={"error": str(error)}
-            )
+            return ToolResult(NOT_DONE, ok=False, outcome="failed", data={"error": str(error)})
 
 
 def speaker(context: ToolContext) -> Person:

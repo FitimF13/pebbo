@@ -102,6 +102,10 @@ def create_app(
         finally:
             try:
                 await stop_planned()
+                # Here and not above: a relay that no longer answers takes seconds, and until then
+                # neither planned work nor an open page may wait for it.
+                if relay is not None:
+                    await relay.stop()
             finally:
                 if approvals is not None:
                     approvals.stop()
@@ -116,8 +120,6 @@ def create_app(
         if registry is not None:
             registry.stopping = True
         logger.info("Pebbo stops. Nothing begins any more.")
-        if relay is not None:
-            await relay.stop()
         for task in connecting:
             task.cancel()
         if routines is not None and calendars is not None:

@@ -4,7 +4,8 @@ import asyncio
 import socket
 import time
 from contextlib import asynccontextmanager
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -19,7 +20,7 @@ from pebbo.access import RELAY_HEADERS, SERVER_OPTIONS, allowed
 from pebbo.app import create_app
 from pebbo.serving import Server
 from pebbo.store import Store
-from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult
+from pebbo.tools.registry import Guard, Tool, ToolContext, ToolRegistry, ToolResult
 from pebbo.voice.session import ConversationState
 
 HOST = "127.0.0.1:8100"
@@ -331,3 +332,43 @@ def test_no_tool_begins_once_pebbo_stops_and_a_running_one_acts_once(monkeypatch
         assert before.ok and before.say == "Erledigt."
         assert not after.ok and "Erledigt" not in after.say
         assert began == ["before"] and done == ["before"] * start
+
+
+def test_a_call_that_still_waits_for_its_checks_is_not_sent_once_pebbo_stops() -> None:
+    registry = ToolRegistry()
+    store = Store(":memory:")
+    began: list[str] = []
+
+    async def check(*_: object) -> None:
+        registry.stopping = True  # Ctrl+C, while the devices are read.
+
+    async def switch(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        began.append("switch")
+        return ToolResult("Erledigt.")
+
+    registry.guard = cast(Guard, SimpleNamespace(check=check))
+    registry.register(Tool("switch", "Schaltet.", {"type": "object"}, switch, permission="everyone"))
+    context = ToolContext(store, None, ConversationState(store, recognizer=None))
+    result = asyncio.run(registry.call("switch", {}, context))
+    assert (result.ok, result.outcome, began) == (False, "failed", [])
+
+
+def test_a_relay_that_does_not_answer_keeps_no_planned_work_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Saying goodbye to the relay can take seconds. By then all that Pebbo planned has ended."""
+    told: list[str] = []
+
+    async def silent_relay(_link: object) -> None:
+        told.append("relay")
+
+    async def planned(_scheduler: object) -> None:
+        told.append("planned")
+
+    monkeypatch.setattr("pebbo.remote.link.RelayLink.stop", silent_relay)
+    monkeypatch.setattr("pebbo.routines.engine.RoutineScheduler.stop", planned)
+    app = create_app(store=Store(":memory:"))
+    with local_client(app) as page:
+        assert page.portal is not None
+        page.portal.call(app.state.stop_planned)
+        # The server only now begins to wait for open pages, for two and three seconds.
+        assert told == ["planned"]
+    assert told == ["planned", "relay"]
