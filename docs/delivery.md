@@ -176,7 +176,7 @@ The earlier form `{until}`, which acknowledged everything due up to a time, is g
 
 ## The relay's part
 
-No relay exists yet, so every request reaches the core's own listener, and such a request never means "away from home". How a request arrived is answered by one function, `ReachOf` in `core/src/pebbo/delivery/reach.py`, which the delivery service takes when it is built (`Delivery(..., reach_of=...)`). The default, `local_reach`, knows the home network only. The relay (decision 38) will pass its own function, which answers "remote" for the requests it authenticated and carried in. Nothing else in the delivery code changes for it. The tests use a local stand-in for the relay.
+How a request arrived is answered by one function, `app_reach` in `core/src/pebbo/delivery/reach.py`. A request over the [relay](relay.md) is marked by the core itself, in a place no request can write to, and means "away from home". Everything else reached the core's own listener, for which `local_reach` knows the home network only. Tests can hand in a function of their own (`Delivery(..., reach_of=...)`).
 
 ## Contract for push
 
@@ -185,7 +185,7 @@ Push notifications are not built yet. The router reports every change of an outb
 ## Limits
 
 - The phone gets due reminders only while the app is open, until push is built. The app shows the outbox and acknowledges what it shows, and has the settings and the away switch, but no way to mark a reminder urgent yet.
-- No relay exists yet, so nothing reports "away from home" except the away switch.
+- The app does not use the relay yet, so in practice only the away switch says "away from home".
 - Urgency cannot be set by voice yet, and Pebbo's spoken confirmation of a new reminder does not say how it will be delivered.
 - A reminder cannot be acknowledged by voice. Every spoken reminder therefore also appears on the phone after the waiting time.
 - Caution costs spoken reminders. The person's own short "ok" or "ja", a cough, or a sentence Pebbo is not sure about silence personal speech for the near window just like a guest does, and so do a television, a radio or Pebbo's own voice from a loudspeaker. Any speech Pebbo notices while a reminder plays stops it, also the person's own and, where the microphone hears the loudspeaker, Pebbo's own voice. In a lively room most reminders arrive on the phone.

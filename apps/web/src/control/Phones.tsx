@@ -266,7 +266,7 @@ function OpenPairing({ pairing, person, secondsLeft, onCancel }: OpenPairingProp
   return (
     <div ref={card} className="card pairing" role="group" aria-labelledby={titleId} aria-describedby={codeId} tabIndex={-1}>
       {address ? (
-        <QrCode value={pairingLink({ address, code: pairing.code })} label={t.phones.qr(person)} />
+        <QrCode value={pairingLink({ address, code: pairing.code, ...(pairing.identity !== null && { identity: pairing.identity }) })} label={t.phones.qr(person)} />
       ) : (
         <p className="group-empty">{t.phones.noAddress}</p>
       )}

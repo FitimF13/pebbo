@@ -790,7 +790,7 @@ def test_a_voice_still_being_identified_gets_nothing_of_the_person_before(decisi
 ROUTINE = [("teach_routine", {"text": "Jeden Morgen Licht"})]
 
 
-@pytest.mark.parametrize(
+FIRST_REQUESTS = pytest.mark.parametrize(
     ("request_", "actions"),
     [
         ("Merk dir, ich trinke gern Pfefferminztee", REMEMBER),
@@ -801,6 +801,9 @@ ROUTINE = [("teach_routine", {"text": "Jeden Morgen Licht"})]
         ("Switch the light on", [("switch_light", {})]),
     ],
 )
+
+
+@FIRST_REQUESTS
 @pytest.mark.parametrize("who", ["sara", "guest", "still speaking"])
 def test_a_first_sentence_whose_voice_is_not_recognised_yet_is_not_called_a_guests(
     decisions: Decisions, request_: str, actions: Actions, who: str
@@ -820,7 +823,7 @@ def test_a_first_sentence_whose_voice_is_not_recognised_yet_is_not_called_a_gues
         else:
             late = room.hold(voice)
             said = await room.ask(voice, request_, actions)
-        assert len(said) == 1 and "nicht sicher" in said[0] and GUEST_UNKNOWN not in said[0]
+        assert said == [VOICE_UNSURE]
         assert "mit einem Gast" not in room.told()
         nothing_personal(room)
         stands_alone(room, request_)
@@ -842,16 +845,33 @@ def test_a_first_sentence_whose_voice_is_not_recognised_yet_is_not_called_a_gues
     scene(play, decisions)
 
 
+@FIRST_REQUESTS
+def test_a_first_sentence_recognised_in_time_as_a_guests_gets_the_answer_for_guests(
+    decisions: Decisions, request_: str, actions: Actions
+) -> None:
+    async def play(room: Room) -> None:
+        assert await room.ask(GUEST, request_, actions) == [GUEST_UNKNOWN]
+        assert "mit einem Gast" in room.told()
+        nothing_personal(room)
+        assert room.facts(room.sara) == [DENTIST] and not room.facts(room.alex) and not room.switched
+
+    scene(play, decisions)
+
+
 @pytest.mark.parametrize("words", ["Ich bin Mia und heute zu Besuch", "I am Mia and visiting today"])
-def test_an_introduction_as_the_first_sentence_still_works(decisions: Decisions, words: str) -> None:
+@pytest.mark.parametrize("in_time", [True, False])
+def test_an_introduction_as_the_first_sentence_still_works(
+    decisions: Decisions, words: str, in_time: bool
+) -> None:
     introduce = [("introduce", {"name": "Mia"})]
 
     async def play(room: Room) -> None:
-        late = room.hold(GUEST)
-        said = await room.ask(GUEST, words, introduce, seconds=3.0)
-        assert len(said) == 1 and said[0].startswith("Sag mir bitte noch einmal")
-        assert room.store.voice_claims() == []
-        await room.finish(late)
+        if not in_time:
+            late = room.hold(GUEST)
+            said = await room.ask(GUEST, words, introduce, seconds=3.0)
+            assert len(said) == 1 and said[0].startswith("Sag mir bitte noch einmal")
+            assert room.store.voice_claims() == []
+            await room.finish(late)
         said = await room.ask(GUEST, words, introduce, seconds=3.0)
         assert len(said) == 1 and "Mia" in said[0]
 
