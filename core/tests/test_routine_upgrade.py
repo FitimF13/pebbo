@@ -20,6 +20,7 @@ from test_routine_chat import Home, home, mia, sara, store
 from test_routine_versions import BEFORE_VERSIONS, while_reading
 
 from pebbo.approvals.policy import DEVICE_INTENTS, ToolInfo, reached, secured
+from pebbo.approvals.service import OTHER_TOOL
 from pebbo.routines.storage import RoutineBook
 from pebbo.store import Person, Store
 from pebbo.tools.mcp import device_preview
@@ -65,6 +66,7 @@ def earlier(database: Path, stand_in: StandIn, monkeypatch: pytest.MonkeyPatch) 
             (teacher.id, json.dumps({"type": "time", "at": "16:00"}), json.dumps([step]), owner.id),
         )
         db.execute("DROP TABLE approval_grants")
+        db.execute("UPDATE mcp_servers SET created_at = 0")  # The routine was taught with this server.
     return tokens
 
 
@@ -260,6 +262,27 @@ def test_old_lock_without_owner_flag_blocks_the_whole_routine(paused: Home, sara
     decide(paused, preview(paused)["preview"], 200)
     paused.at("16:00", 2)
     assert paused.switched == [("Küchenlicht", "off"), ("Haustür", "locked")]
+
+
+@pytest.mark.parametrize("known", ["older", "same", "other"])
+def test_a_review_settles_only_an_unbound_server(paused: Home, sara: Person, known: str) -> None:
+    tool = paused.registry.get(LOCK_UP)
+    assert tool
+    tool = replace(tool, binding="this operation")
+    paused.registry.register(tool)
+    saved = dict(paused.only().actions[0])
+    saved.pop("binding", None)
+    if known != "older":
+        saved["binding"] = tool.binding if known == "same" else "another operation"
+    sql(paused.store, "UPDATE routines SET actions=?", json.dumps([saved]))
+    shown = preview(paused)
+    if known == "other":
+        assert shown["preview"] is None and OTHER_TOOL in shown["steps"][0]["text"]
+        return
+    decide(paused, shown["preview"], 200)
+    assert paused.only().actions[0]["binding"] == tool.binding
+    paused.at("16:00")
+    assert paused.switched == [("Haustür", "locked")]
 
 
 def test_offline_then_online(paused: Home, sara: Person, monkeypatch: pytest.MonkeyPatch) -> None:

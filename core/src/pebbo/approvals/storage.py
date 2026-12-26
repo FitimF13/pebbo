@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from pebbo import mcp_names
 from pebbo.routines.storage import Routine, activate_in
 from pebbo.store import Store
 
@@ -50,6 +51,8 @@ CREATE TABLE IF NOT EXISTS approval_rules (
     -- What the rule was made for. A rule relaxes only that, see pebbo.approvals.policy.
     domain TEXT NOT NULL DEFAULT '',
     definition TEXT NOT NULL DEFAULT '',
+    -- The original fingerprint for an existing routine grant. NULL until checked.
+    previous_definition TEXT,
     source TEXT NOT NULL DEFAULT '',
     updated_at REAL NOT NULL,
     UNIQUE (tool, device)
@@ -165,6 +168,7 @@ class Rule:
     definition: str
     source: str
     updated_at: float
+    previous_definition: str | None = None
 
 
 @dataclass(frozen=True)
@@ -234,6 +238,32 @@ class ApprovalBook:
         store.when_a_voice_ends(self._end_with_voice)
 
     # Rules ----------------------------------------------------------------
+
+    def bind_previous_tools(
+        self, attempted: dict[int, float], active: set[str], definitions: dict[str, tuple[str, str]]
+    ) -> None:
+        """Bind old steps and rules for a tool against the same complete set of server listings."""
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            # A new entry (also one reusing a deleted number) can arrive during the last listing.
+            enabled = self._db.execute("SELECT id, created_at FROM mcp_servers WHERE enabled")
+            if any(attempted.get(number) != created for number, created in enabled):
+                return
+            unique = mcp_names.unique_bindings(self._db, active)
+            mcp_names.bind_older_steps(self._db, unique)
+            for name, (previous, current) in definitions.items():
+                if name not in unique:
+                    continue
+                # Check once. A later replacement under the same short name must never get a
+                # second chance to match an old fingerprint. No owner decision changes here.
+                self._db.execute(
+                    "UPDATE approval_rules SET "
+                    "previous_definition = CASE WHEN definition = ? THEN definition ELSE '' END, "
+                    "definition = CASE WHEN definition = ? THEN ? ELSE definition END "
+                    "WHERE tool = ? AND previous_definition IS NULL "
+                    "AND updated_at >= ? AND definition != ?",
+                    (previous, previous, current, name, unique[name][1], current),
+                )
 
     def rules(self) -> list[Rule]:
         with self._lock:
@@ -593,8 +623,7 @@ class ApprovalBook:
 
 
 def add_missing_columns(db: sqlite3.Connection) -> None:
-    """Bring the table of a database from before a request named its routine's version, or the voices
-    it rests on, up to date.
+    """Upgrade requests that predate routine versions or voice checks, and older tool rules.
 
     Within the caller's transaction. What waits in such a database names no version, so a request
     of a routine in it stays void. Any other ends when the core starts.
@@ -604,6 +633,9 @@ def add_missing_columns(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE approvals ADD COLUMN routine TEXT NOT NULL DEFAULT ''")
     if "voices" not in columns:
         db.execute("ALTER TABLE approvals ADD COLUMN voices TEXT NOT NULL DEFAULT '[]'")
+    rules = [row["name"] for row in db.execute("PRAGMA table_info(approval_rules)")]
+    if rules and "previous_definition" not in rules:
+        db.execute("ALTER TABLE approval_rules ADD COLUMN previous_definition TEXT")
 
 
 def add_log_in(
@@ -670,6 +702,7 @@ def _rule(row: sqlite3.Row) -> Rule:
         row["definition"],
         row["source"],
         row["updated_at"],
+        row["previous_definition"],
     )
 
 

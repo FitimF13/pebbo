@@ -29,6 +29,7 @@ from cryptography.x509.oid import NameOID
 from pebbo.local_http import Address
 
 HOST = "provider.example"
+OTHER_HOST = "second.example"
 ADDRESS = f"https://{HOST}/v1"
 MODEL = "synthetic-large"
 KEY = "synthetic-key-of-alex"
@@ -48,7 +49,9 @@ def certificate() -> tuple[bytes, bytes]:
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(days=1))
         .not_valid_after(now + datetime.timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST)]), critical=False)
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName(HOST), x509.DNSName(OTHER_HOST)]), critical=False
+        )
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .sign(key, hashes.SHA256())
     )

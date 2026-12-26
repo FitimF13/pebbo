@@ -97,6 +97,7 @@ ASK_OWNER_YOURSELF = "Das mache ich erst, wenn du es in der App oder im Kontroll
 ASK_OWNER = "Das mache ich erst, wenn der Besitzer es freigibt."
 STILL_WAITING = "Die Freigabe dafür ist noch offen."
 REFUSED = "Das darf ich nicht."
+OTHER_TOOL = "Dahinter steht nicht mehr das Werkzeug von damals. Leg die Routine neu an."
 GUEST = "Das geht nur mit einer Freigabe, und dafür muss ich dich kennen."
 NO_APPROVER = "Das braucht eine Freigabe, und gerade kann sie niemand geben."
 # The reason in the log for a tool whose selection an approval cannot store (``Tool.prepare``).
@@ -334,8 +335,28 @@ class Approvals:
             # The run belongs to a routine that was changed or replaced since it started. What the
             # owner approved with the one that has this number now is not for this run.
             return None
-        step = self._step(routine, tool, arguments, verdict, context.devices)
-        return approver if step in self.book.granted(routine.id, approver.id) else None
+        granted = self.book.granted(routine.id, approver.id)
+        if self._step(routine, tool, arguments, verdict, context.devices) in granted:
+            return approver
+        # An earlier grant used the same settings but did not yet include the original MCP
+        # name. Only try that fingerprint for the exact operation identified at migration.
+        if (
+            granted
+            and tool.binding
+            and any(
+                action.get("tool") == tool.name
+                and action.get("binding") == tool.binding
+                and action.get("arguments", {}) == arguments
+                for action in routine.actions
+            )
+        ):
+            info = self._info(tool)
+            if info and info.previous_config:
+                previous = replace(info, config=info.previous_config)
+                step = self._step(routine, tool, arguments, verdict, context.devices, previous=previous)
+                if step in granted:
+                    return approver
+        return None
 
     def _approved_routine(self, routine_id: int) -> tuple[Routine | None, Person | None]:
         """An active routine that needs the owner, with the person who approved it if still the owner."""
@@ -353,6 +374,7 @@ class Approvals:
         verdict: Verdict,
         devices: list[dict[str, str]] | None,
         rules: list[Rule] | None = None,
+        previous: ToolInfo | None = None,
     ) -> str:
         """A fingerprint of one step of a routine as the owner approves it."""
         rules = applying(tool.name, verdict.targets, self.book.rules() if rules is None else rules)
@@ -361,11 +383,22 @@ class Approvals:
             "starts": [routine.trigger, routine.conditions],
             "tool": tool.name,
             "source": tool.source,
-            "definition": definition(tool, self._info(tool)),
+            "definition": definition(tool, previous or self._info(tool)),
             "arguments": arguments,
             "targets": verdict.targets,
             "policy": verdict.policy,
-            "rules": [[r.tool, r.device, r.policy, r.domain, r.definition, r.source] for r in rules],
+            # Verify an older grant with the rule fingerprints that were in force at that time.
+            "rules": [
+                [
+                    r.tool,
+                    r.device,
+                    r.policy,
+                    r.domain,
+                    (r.previous_definition or r.definition) if previous else r.definition,
+                    r.source,
+                ]
+                for r in rules
+            ],
         }
         if routine.reviewed:
             bound["rule_ids"] = [r.id for r in rules]
@@ -515,7 +548,12 @@ class Approvals:
                 )
                 if plan.problem:
                     text = f"{text}. {plan.problem}"
-                blocked = verdict.policy == "refuse" or (not device and verdict.policy != "allow")
+                # The owner sees the tool and its devices now, so their yes also settles which
+                # server an older step means. A step already bound to another operation stays blocked.
+                other = action.setdefault("binding", tool.binding) != tool.binding
+                if other:
+                    text = f"{text}. {OTHER_TOOL}"
+                blocked = other or verdict.policy == "refuse" or (not device and verdict.policy != "allow")
                 unchecked: list[str] = []
                 if device:
                     blocked |= not targets or bool(plan.problem)

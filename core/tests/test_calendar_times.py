@@ -11,8 +11,9 @@ from clients import local_client
 
 from pebbo import clock
 from pebbo.app import create_app
-from pebbo.calendars.ics import IcsEvent
+from pebbo.calendars.ics import IcsEvent, parse_ics
 from pebbo.calendars.storage import calendar_book
+from pebbo.calendars.sync import sync_source
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext, ToolResult
@@ -216,6 +217,143 @@ def test_repeated_hour_is_distinct_in_duplicates_lists_and_briefing(
             assert call(reopened, None, tool).outcome == "denied"
 
 
+@pytest.mark.parametrize(
+    ("day", "dates", "hours"),
+    [
+        ("2027-03-27", ("20270327", "20270328", "20270329"), [9, 10, 12]),
+        ("2027-10-30", ("20271030", "20271031", "20271101"), [10, 9, 12]),
+    ],
+)
+@pytest.mark.parametrize("basis", ["utc", "named", "floating"])
+def test_subscribed_series_keep_their_time_basis_after_a_clock_change(
+    monkeypatch: pytest.MonkeyPatch, day: str, dates: tuple[str, str, str], hours: list[int], basis: str
+) -> None:
+    freeze(monkeypatch, ZURICH, day)
+    field = ";TZID=Europe/London" if basis == "named" else ""
+    suffix = "Z" if basis == "utc" else ""
+    feed = f"""BEGIN:VEVENT
+UID:meeting
+DTSTART{field}:{dates[0]}T080000{suffix}
+RRULE:FREQ=DAILY;COUNT=3
+END:VEVENT
+BEGIN:VEVENT
+UID:meeting
+RECURRENCE-ID{field}:{dates[2]}T080000{suffix}
+DTSTART:{dates[2]}T120000
+END:VEVENT"""
+    with closing(Store(":memory:")) as store:
+        book = calendar_book(store)
+        source = book.add_source(None, "Club", "http://127.0.0.1/feed", "127.0.0.1", external=False)
+        sync_source(store, source, lambda _: feed)
+        agenda = book.occurrences(clock.now(), clock.now() + timedelta(days=3))
+        expected = {"utc": hours, "named": [9, 9, 12], "floating": [8, 8, 12]}
+        assert [o.start.hour for o in agenda] == expected[basis]
+
+
+@pytest.mark.parametrize(("day", "elapsed_end"), [("2027-03-27", 19), ("2027-10-30", 17)])
+@pytest.mark.parametrize("duration", ["P1D", "PT24H"])
+def test_nominal_days_keep_the_same_local_end_hour(
+    monkeypatch: pytest.MonkeyPatch, day: str, elapsed_end: int, duration: str
+) -> None:
+    freeze(monkeypatch, ZURICH, day)
+    feed = f"""BEGIN:VEVENT
+DTSTART:{clock.now():%Y%m%d}T180000
+DURATION:{duration}
+RRULE:FREQ=DAILY;COUNT=2
+END:VEVENT"""
+    with closing(Store(":memory:")) as store:
+        book = calendar_book(store)
+        source = book.add_source(None, "Club", "http://127.0.0.1/feed", "127.0.0.1", external=False)
+        sync_source(store, source, lambda _: feed)
+        agenda = book.occurrences(clock.now(), clock.now() + timedelta(days=3))
+        assert [o.end.hour for o in agenda if o.end] == [18 if duration == "P1D" else elapsed_end, 18]
+
+
+def test_an_older_calendar_keeps_its_rows_and_picks_up_day_lengths_on_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    freeze(monkeypatch, ZURICH, "2027-03-27")
+    path = tmp_path / "earlier.sqlite3"
+    start = clock.now().replace(hour=18)
+    with closing(Store(path)) as store:
+        book = calendar_book(store)
+        source = book.add_source(None, "Club", "http://127.0.0.1/feed", "127.0.0.1", external=False)
+        old = book.add_event(None, "Club", start, start + timedelta(hours=1), source_id=source.id)
+        # This was the schema before subscriptions distinguished days from elapsed hours.
+        with store._lock, store._db:
+            store._db.execute("ALTER TABLE calendar_events DROP COLUMN nominal_days")
+    with closing(Store(path)) as store:
+        book = calendar_book(store)
+        assert book.event(old.id) == old
+        feed = "BEGIN:VEVENT\nDTSTART:20270327T180000\nDURATION:P1D\nRRULE:FREQ=DAILY;COUNT=2\nEND:VEVENT"
+        sync_source(store, source, lambda _: feed)
+    with closing(Store(path)) as store:
+        agenda = calendar_book(store).occurrences(clock.now(), clock.now() + timedelta(days=3))
+        assert [event.end.hour for event in agenda if event.end] == [18, 18]
+
+
+def test_an_unreadable_recurrence_id_keeps_the_valid_appointment() -> None:
+    feed = "BEGIN:VEVENT\nUID:meeting\nRECURRENCE-ID:broken\nDTSTART:20270330T100000\nEND:VEVENT"
+    [event] = parse_ics(feed, clock.timezone())
+    assert event.start.hour == 10
+
+
+@pytest.mark.parametrize("finish", ["DTEND:20271031T011500Z", "DURATION:PT30M"])
+def test_subscribed_times_follow_elapsed_minutes_across_the_fold(
+    monkeypatch: pytest.MonkeyPatch, finish: str
+) -> None:
+    freeze(monkeypatch, ZURICH, "2027-10-31")
+    with closing(Store(":memory:")) as store:
+        book = calendar_book(store)
+        source = book.add_source(None, "Club", "http://127.0.0.1/feed", "127.0.0.1", external=False)
+        feed = f"BEGIN:VEVENT\nDTSTART:20271031T004500Z\n{finish}\nEND:VEVENT"
+        sync_source(store, source, lambda _: feed)
+        start = clock.now()
+        [event] = book.occurrences(start, start + timedelta(days=1))
+        assert event.end and event.end.isoformat() == "2027-10-31T02:15:00+01:00"
+        assert not book.occurrences(event.end, start + timedelta(days=1))
+
+
+def test_a_subscribed_whole_day_after_a_short_day_still_ends_at_midnight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    freeze(monkeypatch, ZURICH, "2027-03-29")
+    with closing(Store(":memory:")) as store:
+        book = calendar_book(store)
+        source = book.add_source(None, "Club", "http://127.0.0.1/feed", "127.0.0.1", external=False)
+        feed = "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20270328\nRRULE:FREQ=DAILY;COUNT=2\nEND:VEVENT"
+        sync_source(store, source, lambda _: feed)
+        [event] = book.occurrences(clock.now(), clock.now() + timedelta(days=1))
+        assert event.end and event.end.isoformat() == "2027-03-30T00:00:00+02:00"
+
+
+def test_a_moved_or_cancelled_occurrence_replaces_only_its_original(monkeypatch: pytest.MonkeyPatch) -> None:
+    freeze(monkeypatch, ZURICH, "2027-03-28")
+    feed = """BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:club
+RECURRENCE-ID;TZID=Europe/Zurich:20270329T090000
+DTSTART;TZID=Europe/Zurich:20270329T110000
+END:VEVENT
+BEGIN:VEVENT
+UID:club
+DTSTART;TZID=Europe/Zurich:20270328T090000
+RRULE:FREQ=DAILY;COUNT=4
+END:VEVENT
+BEGIN:VEVENT
+UID:club
+RECURRENCE-ID:20270330T070000Z
+STATUS:CANCELLED
+END:VEVENT
+END:VCALENDAR"""
+    with closing(Store(":memory:")) as store:
+        book = calendar_book(store)
+        source = book.add_source(None, "Club", "http://127.0.0.1/feed", "127.0.0.1", external=False)
+        sync_source(store, source, lambda _: feed)
+        agenda = book.occurrences(clock.now(), clock.now() + timedelta(days=4))
+        assert [(o.start.day, o.start.hour) for o in agenda] == [(28, 9), (29, 11), (31, 9)]
+
+
 def test_subscribed_appointments_tell_a_repeated_hour_apart_too(monkeypatch: pytest.MonkeyPatch) -> None:
     freeze(monkeypatch, ZURICH, "2027-10-31")
     with closing(Store(":memory:")) as store:
@@ -224,8 +362,7 @@ def test_subscribed_appointments_tell_a_repeated_hour_apart_too(monkeypatch: pyt
         source = book.add_source(None, "Schule", "http://127.0.0.1/feed.ics", "127.0.0.1", external=False)
         starts = [datetime.fromisoformat(f"2027-10-31T0{hour}:30Z") for hour in (0, 1, 2)]
         book.replace_source_events(
-            source.id,
-            None,
+            source,
             [IcsEvent(str(start), "Testkurs", start, None, all_day=False) for start in starts],
         )
         events = local_client(create_app(store=store)).get(EVENTS).json()

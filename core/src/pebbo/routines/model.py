@@ -719,6 +719,8 @@ def normalise_action(raw: Any, preview: PreviewTool) -> dict[str, Any]:
         if plan.problem:
             raise RoutineError(plan.problem)
         action: dict[str, Any] = {"type": "tool", "tool": name, "arguments": given}
+        if plan.binding:
+            action["binding"] = plan.binding
         spoken = _infinitive(_text(raw.get("spoken"))[:80])
         # An explicit false distinguishes a checked device from older, unmarked steps.
         action["guarded"] = plan.needs_owner

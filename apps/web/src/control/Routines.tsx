@@ -8,7 +8,7 @@ import { isOpen } from './approvalsApi';
 import { useSettling } from './decisions';
 import { ownerName } from './owner';
 import { daysOf, routinesApi, type Routine, type RoutinePreview, type RoutineRun, type RoutineStep } from './routinesApi';
-import { ActionButton, Badge, CoreText, Entry, FaceNote, Panel, RemoveButton, type Tone } from './ui';
+import { ActionButton, Badge, CoreMessage, CoreText, Entry, FaceNote, Panel, RemoveButton, type Tone } from './ui';
 import { useResource, type Run } from './useResource';
 
 const REFRESH_MS = 4000;
@@ -268,7 +268,7 @@ function Step({ kind, step }: { kind: string; step: RoutineStep }) {
       <Icon name={step.ok ? 'check' : 'close'} />
       <span>
         <span className="visually-hidden">{step.ok ? t.routines.ok : t.routines.notOk}, </span>
-        {kind}: <CoreText>{step.text}</CoreText>
+        {kind}: {step.ok ? <CoreText>{step.text}</CoreText> : <CoreMessage text={step.text} />}
         {outcome && ` (${outcome})`}
       </span>
     </li>
