@@ -36,7 +36,7 @@ from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnS
 from pebbo.voice.floor import Floor
 from pebbo.voice.speaker_tap import JOIN_SECONDS
 from pebbo.voice.speech_order import names_speech, speech_of
-from pebbo.voice.wake import NAME, SLEEP_WORDS, is_sleep_command, without_thanks
+from pebbo.voice.wake import NAME, SLEEP_WORDS, is_name, is_sleep_command, without_thanks
 
 BACKCHANNELS = frozenset(
     {
@@ -168,6 +168,13 @@ def is_hold_command(text: str) -> bool:
     )
 
 
+def _only_thanks(tokens: list[str]) -> bool:
+    """Whether someone only thanks Pebbo, also by its name: "Thank you so much, Pebbo"."""
+    said = " ".join(tokens)
+    rest = without_thanks(said)
+    return rest != said and all(word in BACKCHANNELS or is_name(word) for word in rest.split())
+
+
 def classify(text: str, recent_bot_words: set[str] | None = None) -> Utterance:
     """Classify a transcript that arrived while Pebbo was speaking.
 
@@ -181,7 +188,7 @@ def classify(text: str, recent_bot_words: set[str] | None = None) -> Utterance:
     if any(token in STOP_WORDS for token in tokens):
         return Utterance.STOP
     content = [token for token in tokens if token not in BACKCHANNELS]
-    if not content:
+    if not content or _only_thanks(tokens):
         return Utterance.BACKCHANNEL
     if all(token in LONE_STOP_WORDS for token in content):
         return Utterance.STOP

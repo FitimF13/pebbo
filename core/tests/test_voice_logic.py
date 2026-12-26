@@ -294,7 +294,10 @@ def test_stage_notes_start_over_with_each_answer() -> None:
     assert notes.feed("Hallo!") == "Hallo!"
 
 
-@pytest.mark.parametrize("text", ["Okay, bye bye!", "Tschüss Pebbo", "Gute Nacht", "Bis später!", "Ciao"])
+@pytest.mark.parametrize(
+    "text",
+    ["Okay, bye bye!", "Tschüss Pebbo", "Gute Nacht", "Bis später!", "Ciao", "Goodbye", "Good night, Pebbo"],
+)
 def test_recognises_farewells(text: str) -> None:
     assert is_farewell(text)
 
