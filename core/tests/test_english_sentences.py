@@ -246,7 +246,10 @@ HARMLESS = """Shall I set a timer?|Should I turn off the light?|I can turn on th
 Do you want me to remember that?|If I turn it off, you sit in the dark.|I remember that you like tea.
 You turned off the light yourself.|You've set a reminder.|Did you set a timer?|I didn't turn off the light.
 I have not saved anything.|I can't remember that.|I could set a timer.|The light is on.
-Is the light off now?|What is done is done, as they say.|I don't set timers.
+Is the light off now?|Is your reminder cancelled?
+Is the timer set?|Your reminder is not set yet.
+Your timer hasn't started.|The routine isn't saved yet.|Is that saved?
+What is done is done, as they say.|I don't set timers.
 Your timer still runs for five minutes.|You have a reminder tomorrow at seven.|I'll tell you a story.
 Let me tell you about cats.|I'm open to ideas.|When I turn on the light, moths come."""
 PROMISES = """Will do!|Sure!|Of course!|I'm on it.|On it!|I'll do that.|Okay, will do.|Got it!

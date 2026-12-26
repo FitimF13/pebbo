@@ -295,6 +295,9 @@ _I_DO = rf"{_I}(?:['’]ll|\s+will|['’]m|\s+am|['’]m\s+going\s+to)\s+{_BY_TH
 _I_DO_OR_DID = rf"(?:{_I_DID}|{_I_DO})"
 _THING = r"(?:reminder|timer|alarm|countdown|routine|appointment|event|entry|note)s?\b"
 _ON_OFF = r"(?:on|off|up|down)\b"
+# Between the thing and what became of it: "Your reminder is not set yet" claims nothing.
+_NOT_DENIED = r"(?:(?!\b(?:not|never|\w+n['’]t|no)\b)[^.!?]){0,20}"
+_NOT_ASKED = r"(?![^.!?]*\?)"
 # The same claims in English, in the same order.
 _CLAIMS_EN = [
     # "I've noted that", "I saved it", "I remembered that". Not "I remember that you like tea".
@@ -309,18 +312,21 @@ _CLAIMS_EN = [
     r"(?:noted|saved|stored|remembered|recorded|added|scheduled|(?:all\s+)?done|(?:you['’]re\s+)?all\s+set)\W*"
     r"(?:$|(?<=[,:;–—.!])\s)",
     # "It's saved", "That has been noted"
-    r"\b(?:is|are|was|were|been|it['’]s|that['’]s)\s+(?:now\s+)?(?:noted|saved|remembered)\b",
+    r"\b(?:is|are|was|were|been|it['’]s|that['’]s)\s+(?:now\s+)?(?:noted|saved|remembered)\b" + _NOT_ASKED,
     # "I'll remind you tomorrow at seven", "I'll let you know then"
     rf"{_I_DO}(?:remind(?:ing)?\s+you|let\s+you\s+know)\b",
     # "Your reminder is set", "Timer started", "The alarm has been cancelled"
-    r"\b(?:reminder|timer|alarm|countdown|entry|note)\b[^.!?]{0,20}\b(?:set|created|saved|added|scheduled|confirmed|"
-    r"started|activated|changed|cancelled|canceled|stopped|in\s+place)\b",
+    # A deleted reminder is judged above, with its denials and questions.
+    rf"\b(?:reminder|entry|note)\b{_NOT_DENIED}\b(?:set|created|saved|added|scheduled|confirmed|activated|changed|"
+    rf"in\s+place)\b{_NOT_ASKED}",
+    rf"\b(?:timer|alarm|countdown)\b{_NOT_DENIED}\b(?:set|created|saved|added|started|activated|changed|cancelled|"
+    rf"canceled|stopped)\b{_NOT_ASKED}",
     # "I set a timer", "I'll add an appointment"
     rf"{_I_DO_OR_DID}(?:set|start|creat|add|mak|made|plan|schedul|send)\w*\s+(?:up\s+)?(?:[\w'’-]+\s+){{0,4}}{_THING}",
     # "(After the answer: ...": the prompt's wording, imitated as a note
     r"\bafter\s+(?:the|my)\s+answer\b",
     # "The routine is active", "Your routine has been saved"
-    r"\broutine\b[^.!?]{0,30}\b(?:saved|set\s+up|created|active|activated|deleted|paused|running|in\s+place)\b"
+    rf"\broutine\b{_NOT_DENIED}\b(?:saved|set\s+up|created|active|activated|deleted|paused|running|in\s+place)\b"
     r"(?![^.!?]*\?)",
     # Passing something on: "I'll tell her", "I'll let Tom know", "I'll pass it on"
     rf"{_I_DO}(?:tell|let|ask|inform|message|call)\s+(?:her|him|them|(?-i:[A-Z])\w+)\b",

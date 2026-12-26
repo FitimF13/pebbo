@@ -48,7 +48,7 @@ CONSTANTS = {
     "restored.py": {"OLD_PAGE"},
     "routines/api.py": {"GONE", "OUTDATED", "NOT_CONFIRMED", "OLD_PAGE"},
     "routines/app_api.py": {"GONE", "OUTDATED", "NOT_YET", "REFUSED"},
-    "routines/model.py": {"_EVERY_DAY", "_PARTICIPLES"},
+    "routines/model.py": {"_EVERY_DAY", "_PARTICIPLES", "_FILLER"},
     "routines/tools.py": {"partition", "_would"},
     "tools/mcp.py": {
         "AMBIGUOUS_NAMES", "NOT_LOCAL", "BAD_URL", "UNCLEAR", "NOT_FOUND", "UNREACHABLE", "TOKEN_REFUSED",
