@@ -201,6 +201,10 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 
 **LED ring and wings** show status (listening, thinking, muted in red, error), mood (colour and pulse) and waiting notifications (a soft glow). Brightness dims at night.
 
+## Restoring a backup
+
+Pebbo closes pending approvals and never repeats interrupted calls. The [restore report](backup.md#restore-a-backup) warns that an action may already have taken effect. Check before trying again.
+
 ## Control centre
 
 The full control centre runs in the browser and is served by the core. It manages people and voices, memories, reminders, routines, devices, compute devices, providers and integrations. The phone apps contain only the daily essentials and link to the web control centre for everything else.

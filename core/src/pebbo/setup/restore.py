@@ -269,7 +269,8 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
         Item(
             "decisions",
             "ok",
-            f"Closed without an effect: {requests} request(s) or call(s).",
+            f"Closed {requests} request(s) or call(s). An interrupted action may already have taken effect. "
+            "Check before trying again.",
         ),
         # Never "without an effect": the owner can have approved one after the backup was made.
         Item(
