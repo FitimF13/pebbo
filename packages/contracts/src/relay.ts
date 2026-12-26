@@ -66,7 +66,7 @@ export const RELAY_CLOSED = {
   /** The session is over. The phone may connect again. */
   ended: 4410,
   too_large: 4413,
-  /** Too many connections or frames. */
+  /** Too many connections. */
   busy: 4429,
 } as const;
 

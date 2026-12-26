@@ -549,7 +549,7 @@ export const en: Messages = {
       refused: 'The operator has to enter the line below and restart the relay. Pebbo tries again every minute.',
       replaced: 'Another Pebbo is connected with the same key, perhaps a copy of this one. Run only one of them.',
       outdated: 'The relay and this Pebbo do not fit together. Update both to the same version.',
-      locked: 'Remove the relay and add it again.',
+      locked: 'First restore the “keys” folder from your backup. If it is lost, remove the relay and add it again.',
     },
     enabled: 'Allowed',
     turnedOn: 'The relay is turned on.',

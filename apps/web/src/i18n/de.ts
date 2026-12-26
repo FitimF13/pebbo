@@ -565,7 +565,7 @@ export const de = {
       refused: 'Der Betreiber muss die Zeile unten eintragen und das Relay neu starten. Pebbo versucht es jede Minute wieder.',
       replaced: 'Ein anderer Pebbo ist mit demselben Schlüssel verbunden, vielleicht eine Kopie von diesem. Betreibe nur einen davon.',
       outdated: 'Das Relay und dieser Pebbo passen nicht zusammen. Bring beide auf den gleichen Stand.',
-      locked: 'Entferne das Relay und trage es neu ein.',
+      locked: 'Stell zuerst den Ordner «keys» aus deinem Backup wieder her. Ist er verloren, entferne das Relay und trage es neu ein.',
     },
     enabled: 'Erlaubt',
     turnedOn: 'Das Relay ist eingeschaltet.',

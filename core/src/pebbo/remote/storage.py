@@ -146,7 +146,8 @@ class RelayBook:
                 raise RelayChanged
             if not address:
                 self._db.execute("DELETE FROM relay")
-            elif present is not None and present.address == address and present.key:
+            elif present is not None and present.address == address and (present.key or not enabled):
+                # Switching off needs no key, so it also works while the stored one cannot be read.
                 self._db.execute("UPDATE relay SET enabled = ?", (int(enabled),))
             else:
                 self._db.execute(

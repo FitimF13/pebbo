@@ -530,6 +530,25 @@ def test_an_answer_keeps_its_place_until_the_relay_has_taken_it(home: Household)
     run(test)
 
 
+@pytest.mark.parametrize("broken", [True, False], ids=["a broken frame", "cancelled"])
+def test_an_end_while_the_relay_takes_nothing_does_not_wait_for_it(home: Household, broken: bool) -> None:
+    _, token = home.phone()
+
+    async def test() -> None:
+        async with by_hand(home, token, 10) as (line, phone, _channel, serving, _asked):
+            line.room.clear()
+            line.inbox.put_nowait(phone.request("GET", "/api/app/me"))
+            await until(lambda: line.pieces)
+            if broken:
+                line.inbox.put_nowait(b"x" * 64)
+            else:
+                serving.cancel()
+            await asyncio.wait({serving}, timeout=5)
+            assert serving.done() and line.aborted
+
+    run(test)
+
+
 @pytest.mark.parametrize("size", [10, 200_000])
 def test_a_relay_that_takes_nothing_ends_the_session(
     home: Household, monkeypatch: pytest.MonkeyPatch, size: int

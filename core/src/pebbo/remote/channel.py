@@ -108,6 +108,15 @@ class PhoneChannel:
         Raises:
             ConnectionClosed, SessionBroken, TimeoutError: It ended because of the other side.
         """
+        try:
+            await self._serve()
+        except BaseException:
+            if self._sending.locked():
+                # A proper close would wait behind what the relay does not take.
+                self._socket.transport.abort()
+            raise
+
+    async def _serve(self) -> None:
         async with asyncio.timeout(_FIRST_SECONDS):
             hello = await self._frame()
         if hello[:1] != bytes((VERSION,)):

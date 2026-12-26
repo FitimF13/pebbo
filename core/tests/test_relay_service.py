@@ -18,7 +18,6 @@ import subprocess
 import sys
 import urllib.request
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +38,6 @@ from pebbo.remote.session import CoreSession, Opened
 
 PACKAGE = Path(__file__).parents[1] / "src" / "pebbo" / "relay"
 READY = {"v": 1, "ready": True}
-FAST = RelayLimits(join_timeout=0.4, core_timeout=0.4)
 
 
 def hashed(value: str) -> str:
@@ -274,26 +272,31 @@ def test_a_newer_core_takes_over_and_phones_go_with_their_core() -> None:
     serve(test)
 
 
-def test_a_ticket_works_once_and_only_while_the_phone_waits() -> None:
+def test_a_ticket_works_once() -> None:
     async def test(relay: Running) -> None:
-        async with relay.core(HOME) as core:
-            async with relay.phone(HOME) as phone:
-                ticket = (await said(core))["open"]
-                async with (
-                    relay.join("channel", {"v": 1, "ticket": ticket}) as channel,
-                    relay.join("channel", {"v": 1, "ticket": ticket}) as again,
-                ):
-                    ends = [asyncio.create_task(said(each)) for each in (channel, again)]
-                    results = await asyncio.gather(*ends, return_exceptions=True)
-                    assert results.count(READY) == 1
-                    assert await said(phone) == READY
-            async with relay.phone(HOME) as phone:
-                ticket = (await said(core))["open"]
-                assert await closed(phone) == Closed.UNAVAILABLE  # The core did not come.
-                async with relay.join("channel", {"v": 1, "ticket": ticket}) as late:
-                    assert await closed(late) == Closed.UNAVAILABLE
+        async with relay.core(HOME) as core, relay.phone(HOME) as phone:
+            ticket = (await said(core))["open"]
+            async with (
+                relay.join("channel", {"v": 1, "ticket": ticket}) as channel,
+                relay.join("channel", {"v": 1, "ticket": ticket}) as again,
+            ):
+                ends = [asyncio.create_task(said(each)) for each in (channel, again)]
+                results = await asyncio.gather(*ends, return_exceptions=True)
+                assert results.count(READY) == 1
+                assert await said(phone) == READY
 
-    serve(test, FAST)
+    serve(test)
+
+
+def test_a_ticket_ends_with_the_phone_that_waited() -> None:
+    async def test(relay: Running) -> None:
+        async with relay.core(HOME) as core, relay.phone(HOME) as phone:
+            ticket = (await said(core))["open"]
+            assert await closed(phone) == Closed.UNAVAILABLE  # The core did not come.
+            async with relay.join("channel", {"v": 1, "ticket": ticket}) as late:
+                assert await closed(late) == Closed.UNAVAILABLE
+
+    serve(test, RelayLimits(core_timeout=0.4))
 
 
 @pytest.mark.parametrize("path", ["core", "phone", "channel"])
@@ -386,7 +389,7 @@ def test_a_phone_that_does_not_read_or_sends_too_much_slows_only_itself() -> Non
 
 
 def test_strangers_have_places_of_their_own() -> None:
-    limits = replace(FAST, max_visitors_per_address=2, join_timeout=1.5)
+    limits = RelayLimits(max_visitors_per_address=2, join_timeout=1.5)
 
     async def test(relay: Running) -> None:
         address = f"ws://127.0.0.1:{relay.port}/v1/phone"

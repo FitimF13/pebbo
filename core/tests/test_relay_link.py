@@ -118,6 +118,26 @@ def test_another_address_gets_another_route_and_key(home: Household) -> None:
     assert book.setting() is None
 
 
+def test_a_relay_whose_key_cannot_be_read_can_be_switched_off(
+    home: Household, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    book = RelayBook(home.store)
+    book.save(RELAY, True, shown="")
+    before = book.setting()
+    assert before is not None
+
+    def unusable(*_: object) -> tuple[str, bool]:
+        return "", True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(home.store.vault), "read", unusable)
+        book.save(RELAY, False, shown=RELAY)
+    # With the key back, it is off and still the same place at the relay.
+    after = book.setting()
+    assert after is not None and not after.enabled
+    assert (after.route, after.key) == (before.route, before.key)
+
+
 def test_the_key_is_stored_encrypted_and_never_shown(home: Household) -> None:
     book = RelayBook(home.store)
     book.save(RELAY, True, shown="")
