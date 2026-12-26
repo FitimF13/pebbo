@@ -23,14 +23,25 @@ from loguru import logger
 
 from pebbo import clock
 from pebbo.presence import PresenceEvent, PresenceService, presence_for
+from pebbo.reminders import NotHeardError
 from pebbo.routines.model import Names, describe_action, describe_condition, describe_trigger
 from pebbo.routines.schedule import occurrence
-from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, RunResult, routine_book
+from pebbo.routines.storage import (
+    INTERRUPTED,
+    SAYING,
+    Routine,
+    RoutineBook,
+    RoutineRun,
+    RunResult,
+    result_of,
+    routine_book,
+)
 from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolContext, ToolRegistry
 
-# Says a text in every connected conversation and returns in how many.
-Speak = Callable[[str, Callable[[], bool]], Awaitable[int]]
+# Says a text in every connected conversation and returns whether it was heard in one. NotHeardError if it
+# was said, but nobody can have heard all of it.
+Speak = Callable[[str, Callable[[], bool]], Awaitable[bool]]
 # A draft nobody said yes to is removed after this long. Its question is stale much earlier.
 DRAFT_SECONDS = 60 * 60
 NOT_APPROVED = "der Besitzer die Routine freigegeben hat"
@@ -98,6 +109,8 @@ class _Outcome:
     # The voices that let the routine run: the one that started it, and those of each condition.
     voices: list[dict[int, int]] = field(default_factory=list)
     actions: list[dict[str, Any]] = field(default_factory=list)
+    # Once it was logged. Words may still be being said then.
+    run: RoutineRun | None = None
 
 
 class RoutineEngine:
@@ -117,6 +130,15 @@ class RoutineEngine:
         self.speak = speak
         self.presence = presence or presence_for(store)
         self.sources: list[StateSource] = state_sources(store) if sources is None else list(sources)
+        # What is being said. Nobody waits for it.
+        self._saying: set[asyncio.Task[None]] = set()
+
+    async def stop(self) -> None:
+        """Nothing more is said, and the run log says so."""
+        saying = list(self._saying)
+        for task in saying:
+            task.cancel()
+        await asyncio.gather(*saying, return_exceptions=True)
 
     async def device_state(self, entity: str) -> str | None:
         for source in self.sources:
@@ -285,19 +307,19 @@ class RoutineEngine:
                 # cooldown and the daily limit count this run. The error goes on to the caller.
                 if len(outcome.actions) < len(routine.actions):
                     step = describe_action(routine.actions[len(outcome.actions)], True)
-                    outcome.actions.append({"text": step, "ok": False, "outcome": "interrupted"})
+                    outcome.actions.append({"text": step, "ok": False, "outcome": INTERRUPTED})
                 with contextlib.suppress(sqlite3.Error):
-                    self.book.record_run(
+                    outcome.run = self.book.record_run(
                         routine,
                         firing.text,
                         outcome.conditions,
                         outcome.actions,
-                        _result(outcome.actions),
+                        result_of(outcome.actions),
                         started_at=moment.timestamp(),
                     )
                 raise
-            result = _result(outcome.actions)
-        run = self.book.record_run(
+            result = result_of(outcome.actions)
+        run = outcome.run = self.book.record_run(
             routine,
             firing.text,
             outcome.conditions,
@@ -393,7 +415,8 @@ class RoutineEngine:
             if person is None or (why := ended()):
                 entry.update(ok=False, outcome="no person" if person is None else why)
             elif kind == "say":
-                entry.update(await self._say(action["text"], moment, allowed))
+                entry.update(ok=False, outcome=SAYING)
+                self._begin_to_say(action["text"], moment, allowed, entry, outcome)
             elif kind == "remind":
                 due = moment.timestamp() + int(action.get("in_minutes", 0)) * 60
                 try:
@@ -436,22 +459,51 @@ class RoutineEngine:
                 entry["outcome"] = ended() or "no person"
             outcome.actions.append(entry)
         if routine.report and reports and allowed():
-            await self._say(" ".join(reports), moment, allowed)
+            self._begin_to_say(" ".join(reports), moment, allowed, {}, outcome)
+
+    def _begin_to_say(
+        self,
+        text: str,
+        moment: datetime,
+        allowed: Callable[[], bool],
+        entry: dict[str, Any],
+        outcome: _Outcome,
+    ) -> None:
+        """Begin to say something now. Neither the next action nor the scheduler waits for its end: what
+        became of it is noted in ``entry``, and in the log if the run is there by then."""
+
+        async def say() -> None:
+            said: dict[str, Any] = {"ok": False, "outcome": INTERRUPTED}
+            try:
+                said = await self._say(text, moment, allowed)
+            except Exception as error:
+                # Only the kind of error: its text can contain what the routine says.
+                logger.error("Words of a routine could not be said: {}", type(error).__name__)
+            finally:
+                entry.update(said)
+                if outcome.run is not None:
+                    try:
+                        self.book.fill_in(outcome.run)
+                    except sqlite3.Error as error:
+                        logger.error("A run could not be completed: {}", type(error).__name__)
+
+        task = asyncio.Task(say(), loop=asyncio.get_running_loop(), eager_start=True)
+        if not task.done():
+            self._saying.add(task)
+            task.add_done_callback(self._saying.discard)
 
     async def _say(self, text: str, moment: datetime, allowed: Callable[[], bool]) -> dict[str, Any]:
         if clock.in_quiet_hours(moment):
             return {"ok": True, "outcome": "quiet hours"}
         if self.speak is None:
             return {"ok": False, "outcome": "no Pebbo connected"}
-        heard = await self.speak(text, allowed)
+        try:
+            heard = await self.speak(text, allowed)
+        except NotHeardError:
+            return {"ok": False, "outcome": "not heard"}
         if heard:
             return {"ok": True, "outcome": "spoken"}
         return {"ok": False, "outcome": "no Pebbo connected" if allowed() else "no person"}
-
-
-def _result(actions: list[dict[str, Any]]) -> RunResult:
-    failures = sum(1 for action in actions if not action["ok"])
-    return "done" if failures == 0 else "failed" if failures == len(actions) else "partial"
 
 
 class RoutineScheduler:
@@ -514,6 +566,7 @@ class RoutineScheduler:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
+        await self.engine.stop()
 
     async def tick(self, now: datetime | None = None) -> list[RoutineRun]:
         """Check all triggers once. Returns the runs it caused."""

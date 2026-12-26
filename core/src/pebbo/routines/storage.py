@@ -28,7 +28,7 @@ import threading
 import time
 import weakref
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from pebbo import restored
@@ -42,6 +42,9 @@ RoutineStatus = Literal["draft", "active", "paused"]
 RunResult = Literal["done", "partial", "failed", "skipped", "cooldown", "limit", "test"]
 EXECUTED: tuple[RunResult, ...] = ("done", "partial", "failed")
 KEEP_RUNS = 200
+# The outcome of words that are still being said. It is only known to the running core: the database holds
+# INTERRUPTED meanwhile, which is true if the core stops before they were said.
+SAYING, INTERRUPTED = "saying", "interrupted"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS routines (
@@ -188,6 +191,17 @@ class RoutineRun:
     dry_run: bool
 
 
+def result_of(actions: list[dict[str, Any]]) -> RunResult:
+    """The result of a run that carried out these actions. Words still being said do not count yet."""
+    failures = sum(1 for action in actions if not action["ok"] and action["outcome"] != SAYING)
+    return "done" if failures == 0 else "failed" if failures == len(actions) else "partial"
+
+
+def _if_it_stops(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What became of the actions if the core stops now."""
+    return [{**a, "outcome": INTERRUPTED} if a.get("outcome") == SAYING else a for a in actions]
+
+
 class RoutineBook:
     """Thread-safe access to the routine tables.
 
@@ -198,6 +212,8 @@ class RoutineBook:
     def __init__(self, store: Store) -> None:
         self._store: Store = weakref.proxy(store)
         self._db, self._lock = store.extension(SCHEMA)
+        # The runs whose words are still being said, by their number.
+        self._open: dict[int, RoutineRun] = {}
         with self._lock, self._db:
             add_missing_columns(self._db)
             found = restored.found_in(self._db)
@@ -413,9 +429,11 @@ class RoutineBook:
         """Log a run of this routine, which also counts for its cooldown and its daily limit.
 
         The routine may have been changed or paused since. If it is gone, nothing is logged and the
-        result is ``None``. Another routine that got its number is not touched.
+        result is ``None``. Another routine that got its number is not touched. If words of it are
+        still being said, ``fill_in`` completes the run.
         """
         started_at = time.time() if started_at is None else started_at
+        stored = _if_it_stops(actions)
         with self._lock, self._db:
             cursor = self._db.execute(
                 "INSERT INTO routine_runs (routine_id, started_at, trigger, conditions, actions, result, "
@@ -424,8 +442,8 @@ class RoutineBook:
                     started_at,
                     trigger,
                     json.dumps(conditions, ensure_ascii=False),
-                    json.dumps(actions, ensure_ascii=False),
-                    result,
+                    json.dumps(stored, ensure_ascii=False),
+                    result if stored == actions else result_of(stored),
                     int(dry_run),
                     routine.id,
                     routine.uid,
@@ -440,9 +458,28 @@ class RoutineBook:
                 "WHERE routine_id = ? ORDER BY started_at DESC, id DESC LIMIT ?)",
                 (routine.id, routine.id, KEEP_RUNS),
             )
-        return RoutineRun(
-            int(cursor.lastrowid or 0), routine.id, started_at, trigger, conditions, actions, result, dry_run
-        )
+            number = int(cursor.lastrowid or 0)
+            run = RoutineRun(number, routine.id, started_at, trigger, conditions, actions, result, dry_run)
+            # The number may have been the one of a run that was deleted with its routine.
+            self._open.pop(number, None)
+            if stored != actions:
+                self._open[number] = run
+        return run
+
+    def fill_in(self, run: RoutineRun) -> None:
+        """Store what became of words that were still being said when the run was logged."""
+        with self._lock:
+            if self._open.get(run.id) is not run:
+                return
+            stored = _if_it_stops(run.actions)
+            with self._db:
+                self._db.execute(
+                    "UPDATE routine_runs SET actions = ?, result = ? WHERE id = ?",
+                    (json.dumps(stored, ensure_ascii=False), result_of(stored), run.id),
+                )
+            # Only now: if that failed, the running core still knows better than the database.
+            if stored == run.actions:
+                del self._open[run.id]
 
     def runs(self, routine_id: int | None = None, limit: int = 50) -> list[RoutineRun]:
         """The newest runs first, of one routine or all."""
@@ -454,8 +491,12 @@ class RoutineBook:
         query += " ORDER BY started_at DESC, id DESC LIMIT ?"
         values.append(limit)
         with self._lock:
-            rows = self._db.execute(query, values).fetchall()
-        return [_run(row) for row in rows]
+            runs = [_run(row) for row in self._db.execute(query, values).fetchall()]
+            for index, run in enumerate(runs):
+                if (still := self._open.get(run.id)) is not None:
+                    actions = [dict(action) for action in still.actions]
+                    runs[index] = replace(run, actions=actions, result=result_of(actions))
+        return runs
 
     def reserve(self, routine: Routine, start: str) -> bool:
         """Take the one start of a planned time for this routine, before it does anything.

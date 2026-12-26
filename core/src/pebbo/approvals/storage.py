@@ -242,7 +242,7 @@ class ApprovalBook:
     def bind_previous_tools(
         self, attempted: dict[int, float], active: set[str], definitions: dict[str, tuple[str, str]]
     ) -> None:
-        """Bind old steps and allow rules against the same complete set of server listings."""
+        """Bind old steps and rules for a tool against the same complete set of server listings."""
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
             # A new entry (also one reusing a deleted number) can arrive during the last listing.
@@ -260,7 +260,7 @@ class ApprovalBook:
                     "UPDATE approval_rules SET "
                     "previous_definition = CASE WHEN definition = ? THEN definition ELSE '' END, "
                     "definition = CASE WHEN definition = ? THEN ? ELSE definition END "
-                    "WHERE tool = ? AND policy = 'allow' AND previous_definition IS NULL "
+                    "WHERE tool = ? AND previous_definition IS NULL "
                     "AND updated_at >= ? AND definition != ?",
                     (previous, previous, current, name, unique[name][1], current),
                 )

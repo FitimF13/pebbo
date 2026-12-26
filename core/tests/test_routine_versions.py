@@ -639,11 +639,11 @@ def while_speaking(home: Home, happens: Callable[[], Awaitable[None]]) -> None:
     """Let something happen once while a routine says something."""
     waiting = [happens]
 
-    async def slow(text: str, _allowed: Callable[[], bool]) -> int:
+    async def slow(text: str, _allowed: Callable[[], bool]) -> bool:
         home.spoken.append(text)
         if waiting:
             await waiting.pop()()
-        return 1
+        return True
 
     home.scheduler.engine.speak = slow
 
@@ -1089,11 +1089,11 @@ def test_a_routine_that_fails_does_not_stop_the_others_or_tell_the_log_its_words
     put(home.store, sara, "active", "Geheim", trigger=FOUR)
     put(home.store, sara, "active", "Danach", trigger=FOUR)
 
-    async def speak(text: str, _allowed: Callable[[], bool]) -> int:
+    async def speak(text: str, _allowed: Callable[[], bool]) -> bool:
         if text == "Geheim":
             raise RuntimeError(f"could not say {text}")
         home.spoken.append(text)
-        return 1
+        return True
 
     home.scheduler.engine.speak = speak
     lines: list[str] = []

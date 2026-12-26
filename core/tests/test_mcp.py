@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import sqlite3
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, closing
 from dataclasses import replace
@@ -20,12 +21,12 @@ from mcp.types import Tool as McpTool
 from mcp_server import mcp_url
 from ports import silent_port
 from starlette.types import ASGIApp, Receive, Scope, Send
-from test_approvals import set_role
+from test_approvals import give_phone, set_role
 
 from pebbo import netguard
 from pebbo.app import create_app
 from pebbo.approvals.policy import PLAYER_PROBLEMS, definition
-from pebbo.approvals.service import ASK_OWNER, Approvals
+from pebbo.approvals.service import ASK_OWNER, ASK_YOURSELF, Approvals
 from pebbo.approvals.storage import Policy
 from pebbo.routines.engine import Firing, RoutineEngine
 from pebbo.routines.model import normalise_action
@@ -747,10 +748,45 @@ def test_stricter_rules_hold_before_and_after_the_last_listing(tmp_path: Path, p
         for server in (first, other):
             asyncio.run(tools.refresh_server(server.id))
             [rule] = approvals.book.rules()
-            assert (rule.definition, rule.policy) == (previous, policy)
+            assert (rule.definition == previous, rule.policy) == (server is first, policy)
             result = asyncio.run(registry.call(rule.tool, {}, ToolContext(store, store.people()[0])))
             assert result.outcome == ("held" if policy == "confirm" else "refused")
         assert not listing.calls
+
+
+def test_adults_can_still_confirm_a_tool_themselves_after_the_update(tmp_path: Path) -> None:
+    path = tmp_path / "before.sqlite3"
+    previous_tool_rule(path, "confirm")
+    with closing(Store(path)) as store:
+        registry = ToolRegistry()
+        tools = McpTools(store, registry, Listing().session)
+        approvals = registry.guard = Approvals(store, registry, tools)
+        asyncio.run(tools.refresh())
+        [rule] = approvals.book.rules()
+        adult = store.add_person("Kim", "adult")
+        give_phone(store, adult)  # Without one there is nothing to confirm on.
+        waiting = asyncio.run(registry.call(rule.tool, {}, ToolContext(store, adult)))
+        assert (waiting.say, waiting.outcome) == (ASK_YOURSELF, "held")
+
+
+def test_a_locked_database_only_postpones_the_match(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "before.sqlite3"
+    previous, _ = previous_tool_rule(path)
+    with closing(Store(path)) as store:
+        registry = ToolRegistry()
+        tools = McpTools(store, registry, Listing().session)
+        approvals = registry.guard = Approvals(store, registry, tools)
+        [server] = store.mcp_servers()
+
+        def locked(*_: object) -> None:
+            raise sqlite3.OperationalError("database is locked")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(type(approvals.book), "bind_previous_tools", locked)
+            status = asyncio.run(tools.refresh_server(server.id))
+        assert status.state == "connected" and approvals.book.rules()[0].definition == previous
+        asyncio.run(tools.refresh_server(server.id))
+        assert approvals.book.rules()[0].definition != previous
 
 
 class House(Listing):
@@ -769,8 +805,11 @@ class House(Listing):
         return await super().call_tool(name, arguments)
 
 
+@pytest.mark.parametrize("policy", ["allow", "confirm"])
 @pytest.mark.parametrize("granted", [False, True])
-def test_binding_preserves_exactly_the_previous_routine_approval(tmp_path: Path, granted: bool) -> None:
+def test_binding_preserves_exactly_the_previous_routine_approval(
+    tmp_path: Path, granted: bool, policy: Policy
+) -> None:
     path = tmp_path / "house.sqlite3"
     house = House()
     name, arguments = "house_HassTurnOn", {"name": "Haustür"}
@@ -804,7 +843,7 @@ def test_binding_preserves_exactly_the_previous_routine_approval(tmp_path: Path,
         previous = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(tools, "describe", lambda _: replace(info, config=previous))
-            old_rule = asyncio.run(approvals.set_rule(name, "Haustür", "allow"))
+            old_rule = asyncio.run(approvals.set_rule(name, "Haustür", policy))
             active = (
                 asyncio.run(approvals.approve_routine(routine, lambda: owner))
                 if granted

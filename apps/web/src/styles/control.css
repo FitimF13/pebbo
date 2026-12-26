@@ -825,6 +825,9 @@
 .step[data-ok='false'] .icon {
   color: var(--danger);
 }
+.step:not([data-ok]) .icon {
+  color: inherit;
+}
 
 .code {
   color: var(--accent);

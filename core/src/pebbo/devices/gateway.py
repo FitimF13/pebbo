@@ -487,7 +487,7 @@ async def _talk(session: BodySession, voice: VoiceServices) -> None:
             for handler in wake:
                 await handler()
         elif kind == "abort":
-            # The body stopped playing. What Pebbo was saying to one person was not heard whole.
+            # The body stopped playing. What Pebbo was saying on its own was not heard whole.
             for stopped in aborted:
                 stopped()
             await transport.send_json({"type": "tts", "state": "stop"})

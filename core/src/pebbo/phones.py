@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request
 from loguru import logger
 from pydantic import BaseModel, Field, StringConstraints
 
-from pebbo import __version__
+from pebbo import __version__, identity
 from pebbo.chat import ChatUnavailable, TextChat
 from pebbo.chat import NotPaired as ChatNotPaired
 from pebbo.config import ServerConfig
@@ -37,6 +37,7 @@ from pebbo.store import PairingEnd, Person, Phone, PhonePairing, Role, Store, ha
 
 if TYPE_CHECKING:
     from pebbo.approvals.service import Approvals
+    from pebbo.remote.storage import RelayBook
 
 PAIRING_SECONDS = 10 * 60
 # Wrong codes in a row after which every open pairing ends.
@@ -129,6 +130,8 @@ class NewPairingOut(PairingOut):
     addresses: list[str]
     # False when the core only listens on this computer, so phones cannot reach it.
     reachable: bool
+    # By what the phone recognises this instance away from home. Without one it can only be used at home.
+    identity: str | None
 
 
 class PhoneOut(BaseModel):
@@ -162,6 +165,15 @@ def _pairing(pairing: PhonePairing) -> PairingOut:
     )
 
 
+def _identity(store: Store) -> str | None:
+    if store.path is None:
+        return None
+    try:
+        return identity.load(store.path).fingerprint
+    except identity.IdentityError:
+        return None  # The control centre says what is wrong with it (pebbo.remote.api).
+
+
 def phone_control_router(store: Store, chat: TextChat | None = None) -> APIRouter:
     """Pairing and removing phones, for the control centre on this computer."""
     router = APIRouter(prefix="/api/control/phones")
@@ -193,6 +205,7 @@ def phone_control_router(store: Store, chat: TextChat | None = None) -> APIRoute
             code=code,
             addresses=addresses,
             reachable=reachable,
+            identity=_identity(store),
         )
 
     @router.delete("/pairings/{pairing_id}", status_code=204)
@@ -252,6 +265,14 @@ class MeOut(BaseModel):
     version: str
 
 
+class RelayAccessOut(BaseModel):
+    """How the phone finds this Pebbo away from home (docs/relay.md)."""
+
+    address: str
+    route: str
+    access: str
+
+
 class ChatIn(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
@@ -276,7 +297,12 @@ def _bearer(value: str) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
-def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals | None" = None) -> APIRouter:
+def app_router(
+    store: Store,
+    chat: TextChat | None = None,
+    approvals: "Approvals | None" = None,
+    relay: "RelayBook | None" = None,
+) -> APIRouter:
     """The API of the phone app. Everything except pairing acts for the phone's person only."""
     router = APIRouter(prefix="/api/app")
     reach = delivery_for(store)
@@ -335,6 +361,14 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
         if chat is not None:
             chat.forget(current.phone.id)
         logger.info("Phone {} unpaired itself", current.phone.id)
+
+    @router.get("/relay")
+    def relay_access(current: Session) -> RelayAccessOut | None:
+        """What this phone needs away from home, or null while the owner has no relay switched on."""
+        found = relay.access(current.token_hash) if relay is not None else None
+        return (
+            RelayAccessOut(address=found.address, route=found.route, access=found.access) if found else None
+        )
 
     @router.get("/reminders")
     def reminders(current: Session) -> list[ReminderOut]:

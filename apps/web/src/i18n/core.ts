@@ -244,6 +244,33 @@ const KNOWN = new Map<string, Translation>([
     'Zugangsdaten können gerade nicht sicher gespeichert werden. «pebbo doctor» sagt, was fehlt.',
     'Credentials cannot be stored safely right now. “pebbo doctor” says what is missing.',
   ),
+  // The relay
+  same(
+    'Lege zuerst die Identität an. Ohne sie kann kein Handy prüfen, ob es mit deinem Pebbo spricht.',
+    'Create the identity first. Without it no phone can check that it is talking to your Pebbo.',
+  ),
+  same(
+    'Dieser Pebbo hat schon eine Identität. Hier wird sie nie ersetzt.',
+    'This Pebbo already has an identity. It is never replaced here.',
+  ),
+  same(
+    'Die Identität konnte nicht angelegt werden. Versuche es noch einmal.',
+    'The identity could not be created. Try again.',
+  ),
+  same(
+    'Die Identität ist angelegt, aber nicht alles wurde aufgeräumt. Prüfe sie, bevor du ein Handy koppelst.',
+    'The identity is created, but not everything was tidied up. Check it before you pair a phone.',
+  ),
+  same('Die Adresse muss mit wss:// beginnen.', 'The address must start with wss://.'),
+  same(
+    'Die Adresse besteht nur aus wss:// und dem Namen des Servers, zum Beispiel wss://relay.example.org.',
+    'The address is only wss:// and the name of the server, for example wss://relay.example.org.',
+  ),
+  same('Gib zuerst die Adresse des Relays ein.', 'Enter the address of the relay first.'),
+  same(
+    'Das Relay wurde inzwischen geändert. Sieh es dir noch einmal an.',
+    'The relay was changed in the meantime. Have another look at it.',
+  ),
   // Two instances
   same('Diese Instanz ist nicht verbunden.', 'This instance is not connected.'),
   same('Dieser Code ist ungültig oder abgelaufen.', 'This code is invalid or has expired.'),
