@@ -205,7 +205,7 @@ def test_a_child_agrees_nowhere(store: Store) -> None:
     kim = introduced(store, "Kim", voice(1))
     assert confirm(store, kim.id, noah.id) == "child"
     said = says(conversation(store), "Ich bin Noah und du darfst dir meine Stimme merken", "Noah")
-    assert said.outcome == "refused" and "Kindern" in said.say
+    assert said.outcome == "refused" and "Kind" not in said.say and store.voice_claims() == [kim]
     assert now(store, noah).voice_status == "off" and rows(store, "SELECT * FROM voice_consents") == []
 
 
@@ -528,7 +528,8 @@ def test_whoever_belongs_to_someone_is_not_taken_for_them(
 def test_a_name_with_an_apostrophe_in_it_is_a_name(store: Store) -> None:
     *_others, kim = household(store)
     for sentence in ("Ich bin Kim O’Brien", "I'm Kim O'Brien", "Hoi, ich bin Kim O`Brien"):
-        assert says(conversation(store), sentence, "Kim").outcome == "claimed", sentence
+        agrees = sentence + (MAY if sentence.startswith("I'm") else GIVES)
+        assert says(conversation(store), agrees, "Kim").outcome == "claimed", sentence
     assert {(claim.claimed_name, claim.person_id) for claim in store.voice_claims()} == {
         ("Kim O'Brien", kim.id)
     }
@@ -548,7 +549,7 @@ def test_a_name_with_an_apostrophe_in_it_is_a_name(store: Store) -> None:
         ("Ich bin Lena Meier", "Lena"),
     ],
 )
-def test_a_name_without_the_permission_has_to_be_exactly_that_of_the_profile(
+def test_a_name_without_the_permission_is_asked_for_it_by_the_name_that_was_said(
     store: Store, sentence: str, agent: str
 ) -> None:
     before = household(store)
@@ -560,7 +561,8 @@ def test_a_name_without_the_permission_has_to_be_exactly_that_of_the_profile(
     assert "Stimme merken darf" in unclear.say and store.voice_claims() == []
 
 
-def test_the_exact_name_is_enough_while_the_consent_stands(store: Store) -> None:
+def test_the_exact_name_is_not_enough_while_the_consent_stands(store: Store) -> None:
+    """Pebbo asks for the permission, so it keeps nothing until it has heard it."""
     *_others, lena, sara, _kim = household(store)
     for sentence, person in (
         ("Ich bin Lena.", lena),
@@ -571,11 +573,9 @@ def test_the_exact_name_is_enough_while_the_consent_stands(store: Store) -> None
         ("Ich heisse Sara Keller", sara),
         ("Hello, my name is Lena", lena),
     ):
-        state = conversation(store)
-        assert says(state, sentence, person.name.split()[0]).outcome == "claimed", sentence
-        assert store.voice_claims()[-1].person_id == person.id
-    pause(store, lena)
-    assert says(conversation(store), "Ich bin Lena.", "Lena").outcome == "waiting"
+        said = says(conversation(store), sentence, person.name.split()[0])
+        assert said.outcome == "waiting" and f"dass du {person.name} bist" in said.say, sentence
+    assert store.voice_claims() == []
 
 
 @pytest.mark.parametrize("name", ["Lea", "Lena"])
@@ -643,7 +643,7 @@ def test_a_prohibition_stores_nothing_also_under_the_exact_name(
         ("Ich bin Lena' Frau", "Lena"),
     ],
 )
-def test_only_i_am_with_one_name_is_enough_without_the_permission(
+def test_pebbo_repeats_a_name_only_after_i_am_with_one_name(
     store: Store, sentence: str, agent: str, paused: bool
 ) -> None:
     lena = household(store)[3]
@@ -694,7 +694,7 @@ def test_a_no_beside_the_name_stores_nothing_while_the_consent_stands(
         assert (said.outcome, said.say) == ("ignored", ""), agent
     assert store.voice_claims() == [] and store.people() == before
     # Whoever thinks again can still do it.
-    assert says(state, "Ich bin Lena", "Lena").outcome == "claimed"
+    assert says(state, "Ich bin Lena" + GIVES, "Lena").outcome == "claimed"
 
 
 def test_a_no_to_pebbos_question_keeps_nothing(decisions: Decisions) -> None:
@@ -708,13 +708,14 @@ def test_a_no_to_pebbos_question_keeps_nothing(decisions: Decisions) -> None:
     scene(play, decisions)
 
 
-def test_whoever_was_just_rejected_is_not_asked_again_in_other_words(store: Store) -> None:
+def test_whoever_was_just_rejected_makes_no_new_request_in_other_words(store: Store) -> None:
     household(store)
     state = conversation(store)
-    assert says(state, "Ich bin Lena", "Lena").outcome == "claimed"
-    assert says(state, "Hier ist Lena", "Lena").outcome == "pending"
+    assert says(state, "Ich bin Lena" + GIVES, "Lena").outcome == "claimed"
+    assert says(state, "Mein Name ist Lena" + GIVES, "Lena").outcome == "pending"
     assert store.reject_voice_claim(store.voice_claims()[0].id)
-    assert says(state, "Hier ist Lena", "Lena").outcome == "refused"
+    assert says(state, "Mein Name ist Lena" + GIVES, "Lena").outcome == "refused"
+    assert store.voice_claims() == []
 
 
 @pytest.mark.parametrize("sentence", ["Ist Lena hier?", "Ist Lena hier", "Lena hier?"])
@@ -727,7 +728,7 @@ def test_a_question_about_someone_introduces_nobody(store: Store, sentence: str)
 def test_a_request_says_whether_the_permission_is_in_it(store: Store) -> None:
     client = local_client(create_app(store=store))
     household(store)
-    says(conversation(store), "Ich bin Lena", "Lena")
+    store.add_voice_claim("Lena", voice(1))  # From before every request needed it.
     says(conversation(store), "Ich bin Max und du darfst dir meine Stimme merken", "Max")
     listed = {claim["claimed_name"]: claim["agreed"] for claim in client.get(CLAIMS).json()}
     assert listed == {"Lena": False, "Max": True}
@@ -740,7 +741,7 @@ def test_a_genitive_is_never_a_misheard_name(store: Store) -> None:
         assert agrees_as(store, name)[1] == [], name
     assert agrees_as(store, "Jonas Frei")[1] == agrees_as(store, "Jonas")[1] == ["Jonas Frei"]
     said, _nobody = agrees_as(store, "Sarahs Mann")
-    assert said.outcome == "waiting" and "deinen eigenen Namen" in said.say
+    assert said.outcome == "refused" and "Sarahs Mann" in said.say
 
 
 @pytest.mark.parametrize("answer", ["confirm", "reject", "renamed"])
@@ -811,7 +812,7 @@ def test_a_full_name_agrees_and_a_first_name_only_if_it_fits_one_profile(store: 
 
     store.add_person("Kim Meier", "colleague")
     said, candidates = agrees_as(store, "Kim")
-    assert said.outcome == "waiting" and "vollen Namen" in said.say and store.voice_claims() == []
+    assert said.outcome == "refused" and "vollen Namen" not in said.say and store.voice_claims() == []
     for name in ("Kim Keller", "Kim Meier"):
         assert agrees_as(store, name)[1] == [name]
 

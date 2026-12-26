@@ -1551,12 +1551,13 @@ def test_a_confirmation_that_waits_for_a_pause_ends_with_the_voice(
 def test_a_deleted_voice_can_be_introduced_again_in_the_same_conversation(decisions: Decisions) -> None:
     async def talk(room: Room) -> None:
         introduce = [("introduce", {"name": "Alex"})]
-        await room.ask(9, "Ich bin Alex", introduce, seconds=4.0)
+        agrees = "Ich bin Alex und du darfst dir meine Stimme merken"
+        await room.ask(9, agrees, introduce, seconds=4.0)
         [claim] = room.store.voice_claims()
         assert room.store.reject_voice_claim(claim.id)
         await room.ask(room.alex.id, TENNIS, [])
         room.store.reset_voice(room.alex.id)
-        await room.ask(9, "Ich bin Alex", introduce, seconds=4.0)
+        await room.ask(9, agrees, introduce, seconds=4.0)
         assert [claim.claimed_name for claim in room.store.voice_claims()] == ["Alex"]
 
     scene(talk, decisions)

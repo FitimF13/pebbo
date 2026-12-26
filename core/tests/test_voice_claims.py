@@ -25,7 +25,7 @@ from pebbo.app import create_app
 from pebbo.people.speaker import merged, normalise
 from pebbo.store import EARLIER_CLAIMS, Store, VoiceClaim
 from pebbo.tools import builtin_tools
-from pebbo.tools.registry import GUEST_UNCONFIRMED, GUEST_UNKNOWN, ToolContext, ToolResult
+from pebbo.tools.registry import GUEST_UNKNOWN, ToolContext, ToolResult
 from pebbo.voice.session import ConversationState, SpokenTurn, Voice
 from pebbo.voice_consent import AGREED_TO
 
@@ -622,16 +622,13 @@ def test_after_a_withdrawal_the_same_conversation_can_introduce_again(store: Sto
     state = conversation(store)
     assert introduce(state, "Sara").outcome == "claimed"
     assert introduce(state, "Sara").outcome == "pending", "one request is enough"
-    assert refused_as_guest(state) == GUEST_UNCONFIRMED
     first = newest(store)
 
     end(store, sara, how)
 
-    # Nothing waits for a confirmation any more, so Pebbo does not say so.
-    assert refused_as_guest(state) == GUEST_UNKNOWN
     assert introduce(state, "Sara").outcome == "claimed"
     (second,) = store.voice_claims()
-    assert second.id != first and refused_as_guest(state) == GUEST_UNCONFIRMED
+    assert second.id != first and refused_as_guest(state) == GUEST_UNKNOWN
 
 
 def test_two_people_of_one_name_have_a_request_each(store: Store) -> None:
@@ -645,7 +642,6 @@ def test_two_people_of_one_name_have_a_request_each(store: Store) -> None:
     # The first request is decided. The other Kim's, which is still open, says nothing about it.
     kim = store.add_person("Kim", "adult")
     assert confirm(store, first, kim.id) == "linked"
-    assert refused_as_guest(here) == GUEST_UNKNOWN and refused_as_guest(there) == GUEST_UNCONFIRMED
     assert introduce(here, "Kim", 1).outcome == "claimed"
     assert introduce(there, "Kim", 3).outcome == "pending"
 
@@ -666,7 +662,8 @@ def test_a_rejected_request_does_not_come_back_in_the_same_conversation(store: S
 
     for _ in range(2):
         again = introduce(state, name)
-        assert again.outcome == "refused" and "abgelehnt" in again.say
+        # The control centre says so, not Pebbo.
+        assert again.outcome == "refused" and "abgelehnt" not in again.say
     assert store.voice_claims() == [] and refused_as_guest(state) == GUEST_UNKNOWN
     # The next conversation starts afresh, and so does another one that runs meanwhile.
     assert introduce(conversation(store), name).outcome == "claimed"

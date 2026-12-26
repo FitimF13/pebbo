@@ -120,7 +120,7 @@ Current state: teaching, confirming, pausing, trying and the run log work as des
 Pebbo learns voices gradually in everyday use. Only the owner adds people.
 
 1. The owner invites a person in the app with a name, a role (adult, child, colleague) and permissions. Voice recognition stays off until the person agrees to it, on their own phone or in a conversation (decision 183).
-2. When someone introduces themselves, Pebbo asks for their name and the permission to remember their voice in one sentence. Then the voice is confirmed once in the control centre, so nobody can simply claim to be someone else.
+2. When someone introduces themselves, Pebbo asks for their name and the permission to remember their voice in one sentence. Then the voice is confirmed once in the control centre, so nobody can simply claim to be someone else. A voice Pebbo does not know always hears the same, whether or not there is a profile, a consent or a request for the name. The control centre shows the owner the difference (decision 183).
 3. From then on, Pebbo collects voice samples whenever it is confident who is speaking. Until it is confident enough, it asks briefly ("Sara, bist du das?") before sharing anything personal.
 
 **Guest mode** applies to unknown or uncertain voices: general questions, [timers](#timers), music and jokes work. Personal memories, reminders, calendars and devices that need approval do not.

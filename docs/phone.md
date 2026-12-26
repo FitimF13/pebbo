@@ -145,7 +145,7 @@ After that the section shows the relay and which way the app uses right now. **A
 
 ### Your own voice
 
-**Einstellungen > Deine Stimme** (**Settings > Your voice**) shows what Pebbo may do with your voice and since when you agreed. You read what is stored and agree there, pause recognition, resume it, or take it back, which asks once more and deletes the stored voice. After agreeing, introduce yourself to Pebbo once, so it can learn your voice. This is about your own voice only: nobody can decide for you, and you cannot decide for others. After an update from a version that recorded no consent, the app asks you to agree or to delete the stored voice. A child cannot agree, but can delete a voice that is still stored. See [consent](voices.md#consent-to-voice-recognition).
+**Einstellungen > Deine Stimme** (**Settings > Your voice**) shows what Pebbo may do with your voice and since when you agreed. You read what is stored and agree there, pause recognition, resume it, or take it back, which asks once more and deletes the stored voice. After agreeing, say the sentence the app shows to Pebbo once, so it can learn your voice. This is about your own voice only: nobody can decide for you, and you cannot decide for others. After an update from a version that recorded no consent, the app asks you to agree or to delete the stored voice. A child cannot agree, but can delete a voice that is still stored. See [consent](voices.md#consent-to-voice-recognition).
 
 ### Updating Pebbo and the app
 

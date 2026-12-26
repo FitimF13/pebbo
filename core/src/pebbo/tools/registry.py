@@ -47,12 +47,11 @@ if TYPE_CHECKING:
 # everyone: also guests. household: recognised household members. owner: only the owner.
 Permission = Literal["everyone", "household", "owner"]
 
+# The same for every voice Pebbo does not recognise, whether it has introduced itself or not. What became
+# of that is for the control centre to say, because it would tell a stranger who has a profile.
 GUEST_UNKNOWN = (
-    "Dich kenne ich noch nicht. Sag mir zuerst, wie du heisst, dann merke ich mir Sachen für dich."
-)
-GUEST_UNCONFIRMED = (
-    "Das mache ich gern, sobald deine Stimme im Kontrollzentrum bestätigt ist. "
-    "Danach sag es mir einfach nochmal."
+    "Dafür muss ich deine Stimme erkennen. Hast du dich schon vorgestellt, steht im Kontrollzentrum, wie es "
+    "weitergeht. Sonst sag mir zuerst, wie du heisst."
 )
 OWNER_ONLY = "Das darf bei mir nur der Besitzer."
 TOOL_CHANGED = "Das hat sich gerade geändert. Sag es bitte noch einmal."
@@ -690,8 +689,7 @@ class ToolRegistry:
                 if tool.unsure is not None:
                     return tool.unsure(context)
                 return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
-            claimed = context.state is not None and context.state.awaits_confirmation()
-            return ToolResult(GUEST_UNCONFIRMED if claimed else GUEST_UNKNOWN, ok=False, outcome="denied")
+            return ToolResult(GUEST_UNKNOWN, ok=False, outcome="denied")
         if tool.permission == "owner" and person.role != "owner":
             return ToolResult(OWNER_ONLY, ok=False, outcome="denied")
         return None

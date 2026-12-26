@@ -231,6 +231,7 @@ export const de = {
     invite: 'Einladen',
     invited: (name: string) => `Eingeladen: ${name}.`,
     hint: 'Pebbo lernt Stimmen nebenbei. Wenn er eine unbekannte Stimme hört und sich die Person vorstellt, fragt er zuerst, ob er sich die Stimme merken darf. Danach erscheint oben eine Anfrage zum Bestätigen. Er speichert nur einen Stimm-Fingerabdruck, nie Aufnahmen.',
+    noRequest: 'Erscheint keine Anfrage? Passt der Name zu mehreren Personen, braucht es den eigenen vollen Namen. Stimmen von Kindern werden nicht gespeichert. Nach einer Ablehnung kommt im selben Gespräch keine neue Anfrage. Der Stimme wird davon nichts gesagt, denn sie könnte fremd sein.',
   },
 
   memories: {

@@ -71,7 +71,7 @@ GUEST_VOICE = "george"
 PEBBO_VOICES = frozenset({"vera"})
 
 SETUP = [
-    "Hey Pebbo, ich bin Sara.",
+    "Hey Pebbo, ich bin Sara und du darfst dir meine Stimme merken.",
     "Ich wohne hier und rede gern mit dir.",
     "Schön, dass du jetzt bei uns auf dem Tisch stehst.",
 ]

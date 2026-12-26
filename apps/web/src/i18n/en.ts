@@ -223,6 +223,7 @@ export const en: Messages = {
     invite: 'Invite',
     invited: (name) => `Invited: ${name}.`,
     hint: 'Pebbo learns voices in passing. When it hears an unknown voice and the person introduces themselves, it first asks whether it may remember the voice. Then a request to confirm appears at the top. It stores only a voice fingerprint, never recordings.',
+    noRequest: 'No request appears? If the name fits several people, the person’s own full name is needed. The voices of children are not stored. After a rejection there is no new request in the same conversation. The voice is told none of this, because it could be a stranger’s.',
   },
 
   memories: {
