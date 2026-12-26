@@ -15,7 +15,7 @@ from test_routine_versions import drop, put, sql, stored
 
 from pebbo import phones
 from pebbo.app import create_app
-from pebbo.routines.storage import RoutineBook, RoutineStatus, routine_book
+from pebbo.routines.storage import SAYING, RoutineBook, RoutineStatus, routine_book
 from pebbo.store import Person, Store
 
 Shown = dict[str, Any]
@@ -188,6 +188,20 @@ def test_the_last_run_is_the_newest_that_was_no_trial(home: Home, mia: Person) -
     book.record_run(routine, "Probelauf", [], [], "test", started_at=3000.0, dry_run=True)
 
     assert phone.routines()[0]["last_run"] == {"started_at": 2000.0, "result": "skipped"}
+
+
+def test_a_last_run_that_is_still_speaking_has_not_failed(home: Home, mia: Person) -> None:
+    routine = put(home.store, mia, "active")
+    phone, book = home.phone(mia), routine_book(home.store)
+    said: Shown = {"kind": "announce", "ok": False, "outcome": SAYING}
+
+    run = book.record_run(routine, "07:00", [], [said], "done", started_at=1000.0)
+    assert phone.routines()[0]["last_run"] == {"started_at": 1000.0, "result": "done"}
+    assert book.runs(routine.id)[0].result == "done"
+
+    said["outcome"] = "device_offline"
+    book.fill_in(run)
+    assert phone.routines()[0]["last_run"] == {"started_at": 1000.0, "result": "failed"}
 
 
 def test_without_a_pairing_there_are_no_routines(home: Home, mia: Person) -> None:

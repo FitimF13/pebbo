@@ -432,12 +432,14 @@ class RoutineBook:
         query += " ORDER BY started_at DESC, id DESC LIMIT ?"
         values.append(limit)
         with self._lock:
-            runs = [_run(row) for row in self._db.execute(query, values).fetchall()]
-            for index, run in enumerate(runs):
-                if (still := self._open.get(run.id)) is not None:
-                    actions = [dict(action) for action in still.actions]
-                    runs[index] = replace(run, actions=actions, result=result_of(actions))
-        return runs
+            return [self._as_it_is(_run(row)) for row in self._db.execute(query, values).fetchall()]
+
+    def _as_it_is(self, run: RoutineRun) -> RoutineRun:
+        """The run with the words that are still being said. The database says what a stop would leave."""
+        if (still := self._open.get(run.id)) is None:
+            return run
+        actions = [dict(action) for action in still.actions]
+        return replace(run, actions=actions, result=result_of(actions))
 
     def last_run(self, routine: Routine) -> RoutineRun | None:
         """What became of its last start. A dry run is none."""
@@ -447,7 +449,7 @@ class RoutineBook:
                 "ORDER BY started_at DESC, id DESC LIMIT 1",
                 (routine.id,),
             ).fetchone()
-        return _run(row) if row else None
+            return self._as_it_is(_run(row)) if row else None
 
     def reserve(self, routine: Routine, start: str) -> bool:
         """Take the one start of a planned time for this routine, before it does anything.
