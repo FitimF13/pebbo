@@ -183,10 +183,11 @@ function DeviceReview({ routine, run }: Pick<RoutineProps, 'routine' | 'run'>) {
         <>
           <p>{t.routines.currentSteps}</p>
           <ol className="run-log">
-            {review.steps.map(({ text, tool, targets, blocked, unchecked_selectors }, index) => (
+            {review.steps.map(({ text, tool, targets, blocked, unchecked_selectors, asks_each_time }, index) => (
               <li key={index}>
                 {blocked && <strong>{t.routines.blockedStep} </strong>}
                 <CoreText>{text}</CoreText>
+                {asks_each_time && <p>{t.routines.asksEachTime}</p>}
                 {unchecked_selectors?.length ? <p>{t.routines.uncheckedSelectors(unchecked_selectors.join(', '))}</p> : null}
                 {tool && <p className="entry-meta">{tool}</p>}
                 {targets.map(({ name, area, domain, kind }, i) => (

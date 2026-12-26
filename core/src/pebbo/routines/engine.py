@@ -17,7 +17,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import Any, Protocol, cast
 
 from loguru import logger
 
@@ -28,9 +28,6 @@ from pebbo.routines.schedule import occurrence
 from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, RunResult, routine_book
 from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolContext, ToolRegistry
-
-if TYPE_CHECKING:
-    from pebbo.approvals.service import Review
 
 # Says a text in every connected conversation and returns in how many.
 Speak = Callable[[str, Callable[[], bool]], Awaitable[int]]
@@ -72,14 +69,6 @@ def state_sources(store: Store) -> list[StateSource]:
     """
     with _sources_lock:
         return cast(list[StateSource], store.services.setdefault(_SERVICE, []))
-
-
-def review_state(registry: ToolRegistry, routine: Routine) -> Review | None:
-    from pebbo.approvals.service import Approvals
-
-    if isinstance(registry.guard, Approvals):
-        return registry.guard.routine_review(routine)
-    return None
 
 
 def approved(store: Store, routine: Routine) -> bool:
@@ -300,8 +289,6 @@ class RoutineEngine:
         if calls:
             # Brings the device lists of the integrations up to date.
             await self.registry.context(ToolContext(self.store, self.runner(routine)))
-            if review_state(self.registry, routine) == "required":
-                return CHANGED
         for call in calls:
             plan = self.registry.preview(call["tool"], call.get("arguments", {}))
             # A lamp's name may now belong to a lock, or a lock may have moved into the room. Nobody

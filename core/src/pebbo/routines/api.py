@@ -181,7 +181,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
                     version=body.version,
                 )
             else:
-                if not await approvals.can_resume(routine):
+                if approvals.routine_review(routine) == "required":
                     raise HTTPException(409, OUTDATED)
                 changed = book.activate(routine)
         else:

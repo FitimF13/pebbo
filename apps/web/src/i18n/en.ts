@@ -237,6 +237,7 @@ export const en: Messages = {
     reviewNeeded: 'This routine cannot run until the owner reviews the devices here and approves the steps again.',
     reviewUnavailable: 'Pebbo cannot check the devices yet. Check the connection. Independent steps can still run.',
     blockedStep: 'Cannot be approved.',
+    asksEachTime: 'Pebbo asks every time before running this step.',
     uncheckedSelectors: (fields) => `The device list does not provide enough information to check the selection by “${fields}”.`,
     waitingNotice: 'Routines are waiting for your approval.',
     review: 'Review devices',

@@ -31,7 +31,8 @@ from dataclasses import replace
 from typing import Any, Literal
 
 from pebbo import clock
-from pebbo.routines.engine import Firing, RoutineEngine, approved, review_state
+from pebbo.approvals.service import Approvals, Review
+from pebbo.routines.engine import Firing, RoutineEngine, approved
 from pebbo.routines.model import (
     ACTION_TYPES,
     CONDITION_TYPES,
@@ -674,6 +675,9 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             f"{dropped}{text} Soll ich {label(routine, store, person)} wirklich löschen?", outcome="asked"
         )
 
+    def review_state(routine: Routine) -> Review | None:
+        return registry.guard.routine_review(routine) if isinstance(registry.guard, Approvals) else None
+
     async def list_all(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
         routines = saved_routines(routine_book(context.store), person)
@@ -684,7 +688,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             state = {"active": " (aktiv)", "paused": " (pausiert)"}.get(
                 routine.status, " (wartet auf Freigabe)"
             )
-            review = review_state(registry, routine)
+            review = review_state(routine)
             if review == "unavailable":
                 state += " (Geräte noch nicht prüfbar)"
             elif review == "required":
@@ -720,7 +724,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return ToolResult(NOT_FOUND, ok=False, outcome="missing")
         if current.version != routine.version:
             return ToolResult(ROUTINE_CHANGED, ok=False, outcome="changed")
-        if resume and (review_state(registry, current) == "required" or not approved(store, current)):
+        if resume and (review_state(current) == "required" or not approved(store, current)):
             # Only the control centre approves again, whoever asks here.
             return ToolResult(
                 f"{name} muss zuerst der Besitzer im Kontrollzentrum freigeben.", ok=False, outcome="waiting"

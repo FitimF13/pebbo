@@ -91,9 +91,11 @@ test.each(['de', 'en'] as const)('requires a new look at each device before appr
   expect(screen.getByText('Garage öffnen')).toBeDefined();
   expect(screen.getByText(/floor/).textContent).toMatch(language === 'de' ? /prüfen/ : /check/);
   expect(screen.queryByRole('button', { name: approve })).toBeNull();
-  core.answers[review] = { preview: 'first', steps: [step] };
+  const cover = { text: 'Tor schliessen', tool: 'haus_HassCloseCover', targets: [], asks_each_time: true };
+  core.answers[review] = { preview: 'first', steps: [step, cover] };
   press(common.actionOn(t.review, old.name));
   await screen.findByText(step.text);
+  expect(screen.getByText(language === 'de' ? /fragt jedes Mal/ : /asks every time/)).toBeDefined();
   for (const value of ['Flur', 'lock', step.tool]) expect(document.body.textContent).toContain(value);
   await core.received('POST', '/routines/3/preview', { version: 'old' });
   core.answers[review] = { preview: 'second', steps: [{ ...step, targets: [{ ...step.targets[0], area: 'Garage' }] }] };

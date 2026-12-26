@@ -6,6 +6,7 @@ import asyncio
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,11 @@ from test_restore import HEADER, Cli, cli, home_network, into, restored_from
 from test_routine_chat import Home, home, mia, sara, store
 from test_routine_versions import BEFORE_VERSIONS, while_reading
 
-from pebbo.approvals.policy import ToolInfo
+from pebbo.approvals.policy import DEVICE_INTENTS, ToolInfo, reached, secured
 from pebbo.routines.storage import RoutineBook
 from pebbo.store import Person, Store
+from pebbo.tools.mcp import device_preview
+from pebbo.tools.registry import ToolContext, ToolResult
 
 __all__ = [
     "clean_process",
@@ -321,6 +324,136 @@ def test_protected_target_with_unverifiable_selector_is_blocked(
     assert review["steps"][0]["blocked"] and review["steps"][0]["unchecked_selectors"] == [extra]
     decide(paused, "invented", 409)
     assert not paused.approvals.book.granted(1, sara.id)
+
+
+def test_all_device_actions_have_a_known_readback_and_protection() -> None:
+    # Intent, read back by Pebbo, can reach a device guarding the home.
+    actions = [
+        ("HassTurnOn", True, True),
+        ("HassTurnOff", True, True),
+        ("HassToggle", False, True),
+        ("HassSetPosition", True, True),
+        ("HassOpenCover", False, True),
+        ("HassCloseCover", False, True),
+        ("HassStopMoving", False, True),
+        ("HassLightSet", True, False),
+        ("HassMediaPause", False, False),
+        ("HassMediaUnpause", False, False),
+        ("HassMediaNext", False, False),
+        ("HassMediaPrevious", False, False),
+        ("HassSetVolume", False, False),
+        ("HassSetVolumeRelative", False, False),
+        ("HassMediaPlayerMute", False, False),
+        ("HassMediaPlayerUnmute", False, False),
+        ("HassMediaSearchAndPlay", False, False),
+        ("HassClimateSetTemperature", False, False),
+        ("HassFanSetSpeed", False, False),
+        ("HassVacuumStart", False, False),
+        ("HassVacuumReturnToBase", False, False),
+        ("HassLawnMowerStartMowing", False, False),
+        ("HassLawnMowerDock", False, False),
+        ("HassHumidifierSetpoint", False, False),
+        ("HassHumidifierMode", False, False),
+    ]
+    assert {name.lower() for name, _, _ in actions} == DEVICE_INTENTS.keys()
+    domains = {"lock", "alarm_control_panel", "cover", "valve"}
+    for kinds in DEVICE_INTENTS.values():
+        if kinds:
+            domains.update(kinds)
+    devices = [{"names": domain, "domain": domain} for domain in sorted(domains)]
+    for name, readable, protected in actions:
+        intent = name.lower()
+        plan = device_preview(intent, {}, devices)
+        assert bool(plan.text) == readable, name
+        assert plan.needs_owner == (readable and protected), name
+        assert any(secured(t) for t in reached(intent, {}, devices)) == protected, name
+
+
+def extra_step(home: Home, intent: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    original = home.registry.get(LOCK_UP)
+    assert original
+    tool = f"zuhause_{intent}"
+    home.devices.devices["Garage"] = {"domain": "cover", "device_class": "garage", "areas": "Hof"}
+    home.devices.devices["Heizung"] = {"domain": "climate", "areas": "Flur"}
+
+    async def run(context: ToolContext, values: dict[str, Any]) -> ToolResult:
+        home.switched.append((intent, "done"))
+        return ToolResult()
+
+    home.registry.register(
+        replace(
+            original,
+            name=tool,
+            run=run,
+            preview=lambda args: device_preview(intent.lower(), args, home.devices.cached_overview(tool)),
+        )
+    )
+    return {"type": "tool", "tool": tool, "arguments": arguments}
+
+
+@pytest.mark.parametrize(
+    ("intent", "arguments"),
+    [
+        ("HassLightSet", {"floor": "oben", "brightness": 50}),
+        ("HassClimateSetTemperature", {"temperature": 19}),
+    ],
+)
+def test_unselected_harmless_step_does_not_block_a_lock(
+    paused: Home, sara: Person, intent: str, arguments: dict[str, Any]
+) -> None:
+    actions = [paused.only().actions[0], extra_step(paused, intent, arguments)]
+    sql(paused.store, "UPDATE routines SET actions=?", json.dumps(actions))
+    review = preview(paused)
+    assert review["preview"] and not review["steps"][1]["blocked"]
+    decide(paused, review["preview"], 200)
+    paused.at("16:00")
+    assert paused.switched == [("Haustür", "locked"), (intent, "done")]
+    assert len(paused.approvals.book.granted(1, sara.id)) == 1
+
+
+@pytest.mark.parametrize("intent", ["HassToggle", "HassOpenCover", "HassCloseCover", "HassStopMoving"])
+@pytest.mark.parametrize("with_lock", [False, True])
+def test_unread_garage_step_is_held_each_time(
+    paused: Home, sara: Person, intent: str, with_lock: bool
+) -> None:
+    garage = extra_step(paused, intent, {"name": "Garage"})
+    lamp = {"type": "tool", "tool": LOCK_UP, "arguments": {"name": "Küchenlicht"}}
+    actions = [paused.only().actions[0] if with_lock else lamp, garage]
+    sql(paused.store, "UPDATE routines SET actions=?, status='active', needs_owner=0", json.dumps(actions))
+    if with_lock:
+        review = preview(paused)
+        assert review["preview"] and review["steps"][1]["asks_each_time"]
+        assert review["steps"][1]["targets"][0]["name"] == "Garage"
+        decide(paused, review["preview"], 200)
+    assert not view(paused)["needs_review"]
+    assert len(paused.approvals.book.granted(1, sara.id)) == int(with_lock)
+    for day in (1, 2):
+        paused.at("16:00", day)
+        assert [step["outcome"] for step in paused.book.runs()[0].actions] == ["done", "held"]
+        requests = paused.client.get("/api/control/approvals").json()
+        [request] = [entry for entry in requests if entry["status"] == "pending"]
+        assert request["tool"] == garage["tool"]
+        reply = paused.client.post(f"/api/control/approvals/{request['id']}", json={"approve": day == 1})
+        assert reply.is_success
+    other = ("Haustür", "locked") if with_lock else ("Küchenlicht", "on")
+    assert paused.switched == [other, (intent, "done"), other]
+
+
+def test_resume_does_not_wait_for_an_integration(
+    paused: Home, sara: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lamp = {"type": "tool", "tool": LOCK_UP, "arguments": {"name": "Küchenlicht"}}
+    sql(paused.store, "UPDATE routines SET actions=?, needs_owner=0", json.dumps([lamp]))
+    calls: list[str] = []
+
+    async def stalled(source: str, *, fresh: bool = False) -> None:
+        calls.append(source)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.Event().wait(), 0.01)
+
+    monkeypatch.setattr(paused.devices, "overview", stalled)
+    assert paused.approve().status_code == 200
+    assert paused.only().status == "active" and not calls
 
 
 def test_mixed_preview_includes_timer_reminder_and_extra_options(paused: Home, sara: Person) -> None:

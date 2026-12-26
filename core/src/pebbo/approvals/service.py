@@ -419,17 +419,18 @@ class Approvals:
             if devices is None:
                 result = "unavailable"
                 continue
-            targets = reached(info.intent, action.get("arguments", {}), devices)
-            if any(secured(target) for target in targets):
+            arguments = action.get("arguments", {})
+            targets = reached(info.intent, arguments, devices)
+            # Only steps whose read-back needs the owner can be renewed. The registry
+            # holds other protected calls individually each time the routine runs.
+            if (
+                any(secured(target) for target in targets)
+                and self.registry.preview(tool.name, arguments).needs_owner
+            ):
                 return "required"
             if not targets:
                 result = "unavailable"
         return result
-
-    async def can_resume(self, routine: Routine) -> bool:
-        """Resuming without an owner decision never marks a protected step."""
-        readings = await self._routine_tools(routine) if routine.unmarked else None
-        return self.routine_review(routine, readings) != "required"
 
     async def preview_routine(
         self, shown: Routine, approver: Callable[[], Person | None], version: str
@@ -508,6 +509,8 @@ class Approvals:
             devices = overviews[tool.source]
             info = self._info(tool)
             verdict = classify(tool, info, arguments, devices, rules)
+            held = verdict.policy in ("confirm", "owner") and bool(verdict.targets)
+            can_cover = held and _only_by_clock(routine) and bool(plan.text) and not plan.problem
             if reviewing:
                 targets = verdict.targets
                 device = by_device(info)
@@ -520,15 +523,13 @@ class Approvals:
                     text = f"{text}. {plan.problem}"
                 blocked = verdict.policy == "refuse" or (not device and verdict.policy != "allow")
                 unchecked: list[str] = []
-                if device and info is not None:
-                    protected = any(secured(t) for t in targets)
-                    if protected:
-                        unchecked = unchecked_selectors(info.intent, arguments)
+                if device:
+                    blocked |= not targets or bool(plan.problem)
+                if device and info is not None and plan.needs_owner and any(secured(t) for t in targets):
+                    unchecked = unchecked_selectors(info.intent, arguments)
                     blocked |= (
-                        not targets
-                        or bool(plan.problem)
+                        not plan.text
                         or bool(unchecked)
-                        or (protected and not (plan.text and plan.needs_owner))
                         or not any(arguments.get(key) for key in ("name", "area", "domain"))
                         or (bool(arguments.get("name")) and len(targets) != 1)
                         or any(not target["name"] or not target["domain"] for target in targets)
@@ -540,6 +541,7 @@ class Approvals:
                         "tool": tool.name,
                         "targets": targets,
                         "blocked": blocked,
+                        "asks_each_time": not blocked and held and not (plan.needs_owner and can_cover),
                         "unchecked_selectors": unchecked,
                     }
                 )
@@ -547,10 +549,7 @@ class Approvals:
                     continue
                 action.update(spoken=plan.text, guarded=plan.needs_owner)
                 action["reviewed_step"] = self._step(routine, tool, arguments, verdict, devices, rules)
-            spelled_out = bool(plan.text) and not plan.problem and action.get("spoken") == plan.text
-            held = verdict.policy in ("confirm", "owner") and bool(verdict.targets)
-            held = held and _only_by_clock(routine)
-            if action.get("guarded") is True and spelled_out and held:
+            if can_cover and action.get("guarded") is True and action.get("spoken") == plan.text:
                 steps.add(
                     action.get("reviewed_step")
                     or self._step(routine, tool, arguments, verdict, devices, rules)
