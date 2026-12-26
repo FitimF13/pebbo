@@ -6,7 +6,8 @@
 2. asyncio on Windows: closing a transport while a datagram is still on its way never finishes. aioice waits
    for that without a limit, so the conversation stays in the core.
 3. asyncio on Windows: a read that fails never gives its buffer back, and asyncio takes 256 KiB for each.
-   Since the port goes on reading (1), a page that is gone costs a buffer for every packet to it.
+   Since the port goes on reading (1), a page that is gone costs a buffer for every packet to it. A small
+   buffer makes the loss small and does not end it.
 4. Pipecat 1.16: a connection that does not come about is closed after a minute, and the closing cancels
    itself. Its UDP port and a task stay until Pebbo ends.
 
@@ -27,7 +28,8 @@ from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 PORT_SECONDS = 0.5
 CONNECTION_SECONDS = 5.0
 
-# The longest datagram a port takes whole, far above what a browser sends in one (about 1200 bytes).
+# The longest datagram a port takes whole. It assumes that those of a conversation fit into an Ethernet frame
+# (1500 bytes). Windows cuts a longer one, and the port goes on reading.
 DATAGRAM_BYTES = 4096
 
 # "Nobody there", as Windows names it for a datagram: connection reset, port unreachable.

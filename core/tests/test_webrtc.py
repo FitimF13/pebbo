@@ -130,7 +130,7 @@ def test_packets_to_a_page_that_is_gone_keep_no_memory() -> None:
 
 @only_windows
 def test_a_port_goes_on_reading_after_a_packet_that_is_too_long() -> None:
-    """Windows cuts such a packet, which no browser sends. The next ones arrive whole."""
+    """Windows cuts such a packet. The next ones arrive whole."""
 
     async def play() -> int:
         receiver, protocol = await port()
