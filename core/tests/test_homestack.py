@@ -27,9 +27,10 @@ from urllib.parse import parse_qs
 
 import pytest
 from folders import move_folder
+from opened_stack import OpenedStack as HomeStack
 
 from pebbo import netguard, restored
-from pebbo.homestack import HomeStack, HomeStackError, Settings, helper, images, layout, lock
+from pebbo.homestack import HomeStackError, Settings, helper, images, layout, lock
 from pebbo.homestack import __main__ as cli
 from pebbo.homestack import docker as engine
 from pebbo.homestack import stack as stack_module

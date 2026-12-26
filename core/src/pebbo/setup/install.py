@@ -344,8 +344,9 @@ def _home_steps(options: SetupOptions, stack: HomeStack | None, report: Report) 
 def _managed_steps(options: SetupOptions, stack: HomeStack | None, report: Report) -> list[_Step]:
     if stack is None:
         raise SetupError(
-            "This version cannot install Home Assistant yet. Connect an existing one with "
-            "--home-assistant-url."
+            "This version cannot install Home Assistant yet: Pebbo's own is in preparation. Connect an "
+            "existing one with --home-assistant-url. / Pebbos eigenes Home Assistant ist in Vorbereitung. "
+            "Verbinde ein vorhandenes mit --home-assistant-url."
         )
     database = options.data_dir / DATABASE
     url = home.assist_url(stack.url)

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from pebbo import vault
+from pebbo import netguard, vault
 from pebbo.settings import local_url
 from pebbo.setup.report import Item
 from pebbo.store import AddressChanged, McpServer, Store, mcp_server
@@ -176,7 +176,8 @@ def check_local(url: str) -> None:
 
     candidate = McpServer(0, NAME, url, "", "household", True, False, 0.0)
     try:
-        asyncio.run(check_address(candidate))
+        with netguard.looking_up(urlsplit(url).hostname or ""):
+            asyncio.run(check_address(candidate))
     except HostNotAllowed as error:
         if str(error) == NOT_FOUND:
             raise SetupError(

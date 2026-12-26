@@ -75,7 +75,7 @@ For a different language model, pull it and set both names before downloading, f
 
 ## 5. Connect the smart home (optional)
 
-An existing Home Assistant can be connected. Installing one together with Pebbo (`--managed-home`) is not available yet.
+An existing Home Assistant can be connected. Pebbo cannot install one: `--managed-home` is not available yet, and the [home stack](home-stack.md) is not meant for use. Without a Home Assistant, skip this step; everything else works.
 
 1. Guide the owner through steps 1 to 3 of [smart home and music](smart-home.md): enable the MCP server, give Home Assistant [HTTPS](smart-home.md#use-https), choose the devices and create a token. Pebbo sends a token over HTTPS only, so setup refuses an `http://` address. Never work around that.
 2. Ask the owner to save the token in a text file outside the repository, without showing it to you.
