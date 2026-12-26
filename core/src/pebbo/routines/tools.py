@@ -111,7 +111,8 @@ _FILLERS = {
 
 def routine_text(routine: Routine, store: Store, person: Person | None) -> str:
     """A routine read back in German, addressed to ``person``."""
-    text = describe(routine.trigger, routine.conditions, routine.actions, routine.report, store, person)
+    lost = routine_book(store).lost_people(routine)
+    text = describe(routine.trigger, routine.conditions, routine.actions, routine.report, store, person, lost)
     return " ".join(filter(None, [text, describe_limits(_agreed_limits(routine))]))
 
 

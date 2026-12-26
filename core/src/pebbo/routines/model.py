@@ -813,6 +813,30 @@ def describe_limits(agreed: dict[str, int]) -> str:
     return " ".join(parts)
 
 
+def on_days(
+    trigger: dict[str, Any], conditions: Sequence[dict[str, Any]], days: Collection[int]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The same routine on other days of the week. They stay in the condition if one names them."""
+    chosen = [] if len(set(days)) == 7 else sorted(set(days))
+    named = [condition for condition in conditions if condition["type"] == "weekday"]
+    others = [condition for condition in conditions if condition["type"] != "weekday"]
+    by_clock = trigger["type"] in CLOCK_TRIGGERS
+    if by_clock:
+        trigger = {**trigger, "weekdays": [] if named else chosen}
+    if chosen and (named or not by_clock):
+        others.append({"type": "weekday", "days": chosen})
+    return trigger, others
+
+
+def with_text(actions: Sequence[dict[str, Any]], step: int, text: str) -> list[dict[str, Any]]:
+    """The same steps with other words in one that says something or reminds of something."""
+    if not 0 <= step < len(actions) or actions[step]["type"] not in ("say", "remind"):
+        raise RoutineError("Diesen Schritt kannst du hier nicht ändern. Bring mir die Routine dafür neu bei.")
+    if not text.strip():
+        raise RoutineError("Der Text darf nicht leer sein.")
+    return [{**action, "text": text.strip()} if i == step else action for i, action in enumerate(actions)]
+
+
 def people_referenced(trigger: dict[str, Any], conditions: Sequence[dict[str, Any]]) -> set[int]:
     """The people a routine watches."""
     return {part["who"] for part in [trigger, *conditions] if isinstance(part.get("who"), int)}
@@ -837,11 +861,17 @@ def _join(parts: Sequence[str]) -> str:
 
 
 class Names:
-    def __init__(self, store: Store, person: Person | None) -> None:
-        self._store, self._person = store, person
+    def __init__(self, store: Store, person: Person | None, lost: Collection[int] = ()) -> None:
+        """``lost`` are the numbers that meant someone who was removed (``RoutineBook.lost_people``)."""
+        self._store, self._person, self._lost = store, person, lost
+
+    def lost(self, who: Any) -> bool:
+        return who in self._lost
 
     def subject(self, who: Any) -> tuple[str, bool]:
         """A name, and whether it is the person Pebbo talks to (who is addressed as "du")."""
+        if self.lost(who):
+            return "eine gelöschte Person", False
         if self._person is not None and who == self._person.id:
             return "du", True
         if who == "anyone":
@@ -902,6 +932,8 @@ def describe_condition(condition: dict[str, Any], names: Names) -> str:
         return f"{subject} {'da' if kind == 'person_home' else 'weg'} {verb}"
     if kind == "nobody_home":
         return "niemand mehr da ist"
+    if kind == "nobody_else_home":  # Only what the first person who comes needs, see ``RoutineEngine.run``.
+        return "sonst niemand da ist"
     if kind == "someone_home":
         return "jemand da ist"
     return f"{condition['entity']} «{condition['state']}» ist"
@@ -935,12 +967,13 @@ def describe(
     report: bool,
     store: Store,
     person: Person | None,
+    lost: Collection[int] = (),
 ) -> str:
     """The routine as one or two German sentences, addressed to ``person``.
 
     They always say the days: those of the trigger or of a condition, otherwise "jeden Tag".
     """
-    names = Names(store, person)
+    names = Names(store, person, lost)
     every_day = all(c["type"] != "weekday" for c in conditions)
     when, clause = describe_trigger(trigger, names, every_day=every_day)
     checks = [describe_condition(c, names) for c in conditions]

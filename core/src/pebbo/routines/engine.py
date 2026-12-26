@@ -166,15 +166,40 @@ class RoutineEngine:
         if kind == "person_home":
             return self.presence.is_near(int(condition["who"]))
         if kind == "person_away":
-            return not self.presence.is_near(int(condition["who"]))
+            return self.presence.status(int(condition["who"])) == "away"
         if kind == "nobody_home":
-            return not self.presence.near_people()
+            people = [person.id for person in self.store.people()]
+            away = all(self.presence.status(person_id) == "away" for person_id in people)
+            return away and not self.presence.near_people()
+        if kind == "nobody_else_home":
+            near = self.presence.near_people()
+            others = [person.id for person in self.store.people() if person.id not in near]
+            return len(near) <= 1 and all(self.presence.status(other) == "away" for other in others)
         if kind == "someone_home":
             return bool(self.presence.near_people())
         if kind == "device_state":
             state = await self.device_state(condition["entity"])
             return state is not None and state.lower() == str(condition["state"]).lower()
         return False
+
+    def _not_known(self, condition: dict[str, Any], names: Names) -> str:
+        """Whose unknown presence keeps a condition from being met, for the run log, or "".
+
+        Unknown is neither at home nor away: after a start, or without a voice Pebbo can recognise.
+        """
+        if names.lost(condition.get("who")):
+            return ""
+        # How many people may be near without deciding the condition by that.
+        near = {"someone_home": 0, "nobody_home": 0, "nobody_else_home": 1}
+        if condition["type"] in ("person_home", "person_away"):
+            people = [int(condition["who"])]
+        elif len(self.presence.near_people()) <= near.get(condition["type"], -1):
+            people = [person.id for person in self.store.people()]
+        else:
+            return ""
+        unknown = [names.subject(who) for who in people if self.presence.status(who) == "unknown"]
+        whether = [f"ob {name} da {'bist' if addressed else 'ist'}" for name, addressed in unknown]
+        return f" ({', '.join(whether)}, weiss ich gerade nicht)" if whether else ""
 
     def _heard(self, condition: dict[str, Any]) -> dict[int, int] | None:
         """The voices that each fulfil a condition about people at home on their own, with their
@@ -215,10 +240,11 @@ class RoutineEngine:
         if current is None or current.status != "active":
             return None
         routine = current
-        if routine.last_run_at is not None and stamp - routine.last_run_at < routine.cooldown_minutes * 60:
+        acted = self.book.acted(routine.id, stamp)
+        if acted and stamp - max(acted) < routine.cooldown_minutes * 60:
             return self.book.record_run(routine, firing.text, [], [], "cooldown", started_at=stamp)
         midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
-        if self.book.executed_since(routine.id, midnight.timestamp()) >= routine.daily_limit:
+        if sum(at >= midnight.timestamp() for at in acted) >= routine.daily_limit:
             return self.book.record_run(routine, firing.text, [], [], "limit", started_at=stamp)
         return await self.run(routine, firing, moment)
 
@@ -237,15 +263,24 @@ class RoutineEngine:
         logged, and neither is it for the routine that has its number now.
         """
         moment = moment or clock.now()
-        names = Names(self.store, self.store.person(routine.person_id))
         outcome = _Outcome(voices=list(firing.voices))
         met = True
-        for condition in routine.conditions:
+        conditions = routine.conditions
+        # Whoever left was the last one only if nobody else may still be there. Whoever came was the
+        # first one only if nobody else may have been there.
+        if alone := {"last": "nobody_home", "first": "nobody_else_home"}.get(str(routine.trigger.get("who"))):
+            conditions = [*conditions, {"type": alone}]
+        for condition in conditions:
             heard = self._heard(condition)
             if heard is not None:
                 outcome.voices.append(heard)
             ok = await self.check(condition, moment)
-            outcome.conditions.append({"text": describe_condition(condition, names), "ok": ok})
+            # Read after the check: the number may just have become someone else's.
+            lost = self.book.lost_people(routine)
+            names = Names(self.store, self.store.person(routine.person_id), lost)
+            ok = ok and condition.get("who") not in lost
+            text = describe_condition(condition, names) + ("" if ok else self._not_known(condition, names))
+            outcome.conditions.append({"text": text, "ok": ok})
             met = met and ok
         # A draft has no permission yet, so its dry run shows what it would do with one.
         saved = not dry_run or routine.status != "draft"
@@ -367,21 +402,29 @@ class RoutineEngine:
         """Carry out the actions for ``person``, whose permissions they use, as ``teacher`` taught them.
 
         Each may take a while. If one of the two was removed meanwhile, nothing more is done, said
-        or planned: the words are theirs, and their number may already be someone else's.
+        or planned: the words are theirs, and their number may already be someone else's. The same
+        holds once the routine was paused, changed, deleted or replaced.
         """
 
+        def ended() -> str:
+            """Why nothing more may be done, as the outcome of a step, or "". Waits for nothing."""
+            if not self._still_here(person, teacher):
+                return "no person"
+            current = self._unchanged(routine)
+            return "" if current is not None and current.status == "active" else "stopped"
+
         def allowed() -> bool:
-            return self._still_here(person, teacher)
+            return not ended()
 
         reports: list[str] = []
         for action in routine.actions:
             entry: dict[str, Any] = {"text": describe_action(action, True)}
             kind = action["type"]
-            if person is None or not allowed():
-                entry.update(ok=False, outcome="no person")
+            if person is None or (why := ended()):
+                entry.update(ok=False, outcome="no person" if person is None else why)
             elif kind == "say":
                 entry.update(ok=False, outcome=SAYING)
-                self._begin_to_say(action["text"], moment, allowed, entry, outcome)
+                self._begin_to_say(action["text"], moment, ended, entry, outcome)
             elif kind == "remind":
                 due = moment.timestamp() + int(action.get("in_minutes", 0)) * 60
                 try:
@@ -413,21 +456,24 @@ class RoutineEngine:
                     voices=outcome.voices,
                 )
                 result = await self.registry.call(action["tool"], dict(action.get("arguments", {})), context)
-                ended = "no person" if result.outcome == "revoked" else result.outcome
-                entry.update(ok=result.ok, outcome=ended or ("done" if result.ok else "failed"))
+                how = "no person" if result.outcome == "revoked" else result.outcome
+                entry.update(ok=result.ok, outcome=how or ("done" if result.ok else "failed"))
                 if result.say:
                     entry["say"] = result.say
                     if result.ok:
                         reports.append(result.say)
+            if entry["outcome"] == "no person":
+                # The step ended while it waited, perhaps only because its routine did.
+                entry["outcome"] = ended() or "no person"
             outcome.actions.append(entry)
         if routine.report and reports and allowed():
-            self._begin_to_say(" ".join(reports), moment, allowed, {}, outcome)
+            self._begin_to_say(" ".join(reports), moment, ended, {}, outcome)
 
     def _begin_to_say(
         self,
         text: str,
         moment: datetime,
-        allowed: Callable[[], bool],
+        ended: Callable[[], str],
         entry: dict[str, Any],
         outcome: _Outcome,
     ) -> None:
@@ -437,7 +483,7 @@ class RoutineEngine:
         async def say() -> None:
             said: dict[str, Any] = {"ok": False, "outcome": INTERRUPTED}
             try:
-                said = await self._say(text, moment, allowed)
+                said = await self._say(text, moment, ended)
             except Exception as error:
                 # Only the kind of error: its text can contain what the routine says.
                 logger.error("Words of a routine could not be said: {}", type(error).__name__)
@@ -454,18 +500,18 @@ class RoutineEngine:
             self._saying.add(task)
             task.add_done_callback(self._saying.discard)
 
-    async def _say(self, text: str, moment: datetime, allowed: Callable[[], bool]) -> dict[str, Any]:
+    async def _say(self, text: str, moment: datetime, ended: Callable[[], str]) -> dict[str, Any]:
         if clock.in_quiet_hours(moment):
             return {"ok": True, "outcome": "quiet hours"}
         if self.speak is None:
             return {"ok": False, "outcome": "no Pebbo connected"}
         try:
-            heard = await self.speak(text, allowed)
+            heard = await self.speak(text, lambda: not ended())
         except NotHeardError:
             return {"ok": False, "outcome": "not heard"}
         if heard:
             return {"ok": True, "outcome": "spoken"}
-        return {"ok": False, "outcome": "no Pebbo connected" if allowed() else "no person"}
+        return {"ok": False, "outcome": ended() or "no Pebbo connected"}
 
 
 class RoutineScheduler:
@@ -538,7 +584,7 @@ class RoutineScheduler:
             events = list(self._events)
             self._events.clear()
         self.book.expire_drafts(time.time() - DRAFT_SECONDS)
-        self.book.follow_clock()
+        self.book.follow_clock(now.timestamp())
         active = self.book.routines(status="active")
         runs: list[RoutineRun | None] = []
         for event, versions in events:
@@ -599,7 +645,7 @@ class RoutineScheduler:
             return None
         if who == "first" and near != {event.person_id}:
             return None
-        if isinstance(who, int) and who != event.person_id:
+        if isinstance(who, int) and (who != event.person_id or who in self.book.lost_people(routine)):
             return None
         person = self.engine.store.person(event.person_id)
         name = person.name if person else "Jemand"
