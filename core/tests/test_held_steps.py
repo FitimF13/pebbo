@@ -556,7 +556,7 @@ def test_a_request_does_not_outlive_the_core_that_made_it(
     old = house.held()
 
     for after in restarted(house, tmp_path, monkeypatch):
-        assert (after.request(old)["status"], after.request(old)["outcome"]) == ("invalid", "restart")
+        assert (after.request(old)["status"], after.request(old)["outcome"]) == ("failed", "restart")
         assert after.decide(old, via).status_code == 409 and after.stand_in.locked == []
 
         # The routine is still active. Its next run asks, and that request can be approved.
@@ -581,7 +581,7 @@ def test_a_request_from_before_versions_were_stored_approves_nothing(
         db, lock = after.store.extension("")
         with lock:
             assert [row["routine"] for row in db.execute("SELECT routine FROM approvals")] == [""]
-        assert after.request(old)["status"] == "invalid"
+        assert after.request(old)["status"] == "failed"
         assert after.decide(old, CONTROL).status_code == 409 and after.stand_in.locked == []
 
 
@@ -833,7 +833,7 @@ def test_a_voice_request_does_not_outlive_the_core_either(
     for after in restarted(house, tmp_path, monkeypatch):
         voice_reset(after, jonas)
         ended = after.request(number)
-        assert (ended["status"], ended["outcome"]) == ("invalid", "restart")
+        assert (ended["status"], ended["outcome"]) == ("failed", "restart")
         assert after.log(number) == [("requested", "guarded device"), ("invalid", "restart")]
         assert after.decide(number, PHONE).status_code == 409 and after.stand_in.locked == []
 
@@ -943,7 +943,7 @@ def test_a_request_of_several_voices_does_not_outlive_the_core(
     voice_reset(house, lena)
 
     for after in restarted(house, tmp_path, monkeypatch):
-        assert (after.request(number)["status"], after.request(number)["outcome"]) == ("invalid", "restart")
+        assert (after.request(number)["status"], after.request(number)["outcome"]) == ("failed", "restart")
         voice_reset(after, jonas)
         assert after.log(number) == [("requested", "guarded device"), ("invalid", "restart")]
         assert after.decide(number, PHONE).status_code == 409 and after.stand_in.locked == []

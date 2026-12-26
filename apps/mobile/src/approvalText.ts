@@ -102,6 +102,7 @@ export function originOf({ origin }: AppApproval, texts: Texts): string | undefi
 /** Where the request stands, or how it ended. */
 export function stateOf({ status, outcome, origin, dispatch }: AppApproval, texts: Texts): string {
   if (status === 'failed') {
+    if (outcome === 'restart') return texts.invalid.restart;
     if (dispatch === 'not_sent') return texts.states.notSent;
     return dispatch === 'rejected' ? texts.states.rejected : texts.states.failed;
   }

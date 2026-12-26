@@ -194,7 +194,7 @@ The number of a request or a rule is a random whole number below 2^53. It says n
 
 The types for the app and the control centre are in [`packages/contracts/src/approvals.ts`](../packages/contracts/src/approvals.ts). `reason` and `outcome` are codes. A client must expect codes it does not know, and an empty `outcome`: only a request that ran or became invalid has one. For an invalid request it is the word from [the log](#the-log). An answer that does not arrive says nothing about whether the decision counted, so a client asks for the list and does not send the decision again.
 
-Both routes include `dispatch`. It is `null` while waiting or running, `completed` on success, `not_sent` if the action was stopped before dispatch, `rejected` on a tool error and `unknown` if the result cannot be established. An invalid request marked `restart` has `dispatch: "unknown"`. For a failed call, a missing or unrecognised value also means unknown. Earlier clients can still read `status` and `outcome`.
+Both routes include `dispatch`. It is `null` while waiting or running, `completed` on success, `not_sent` if the action was stopped before dispatch, `rejected` on a tool error and `unknown` if the result cannot be established. A request voided on restart stays `invalid` in the log. Both routes report `status: "failed"`, `outcome: "restart"` and `dispatch: "unknown"` because older clients promise that an invalid request never ran. For a failed call, a missing or unrecognised value also means unknown. Earlier clients can still read `status` and `outcome`.
 
 Whether a server is the home's Home Assistant is the field `home_assistant` of `/api/control/integrations`.
 

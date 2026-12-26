@@ -11,7 +11,7 @@ import { button, mockCore, press, refuse, unreachable } from '../test/core';
 import { joined, listen } from '../test/speech';
 import { pebboWith } from '../test/voice';
 import { wakesPebbo } from '../test/wake';
-import { exact, isRounded, visible } from './approvalState';
+import { exact, isRounded, resultOf, visible } from './approvalState';
 import { ControlCenter } from './ControlCenter';
 import { SETTLE_MS } from './decisions';
 import type { Section } from '../route';
@@ -180,6 +180,9 @@ test.each(['de', 'en'] as const)('says in %s why a request became invalid, in th
 });
 
 test('a restored request might already have run', () => {
+  const restored = { ...closed(door, 'failed', 'restart'), dispatch: 'unknown' as const };
+  expect(resultOf(restored, MESSAGES.de)).toBe(texts.invalid.restart);
+  expect(resultOf(restored, MESSAGES.en)).toBe(MESSAGES.en.approvals.invalid.restart);
   expect(texts.invalid.restart).toMatch(/unklar/);
   expect(MESSAGES.en.approvals.invalid.restart).toMatch(/unknown/);
 });

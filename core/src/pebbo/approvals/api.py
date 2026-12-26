@@ -9,6 +9,7 @@ the core stored when the request was made.
 
 # No "from __future__ import annotations": FastAPI must see the local dependency type.
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Annotated, Any, Literal, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -49,9 +50,6 @@ def _dispatch(approval: Approval) -> Dispatch | None:
         return None
     if approval.status == "done":
         return "completed"
-    if approval.status == "invalid" and approval.outcome == "restart":
-        # A backup can predate a decision that already took effect.
-        return "unknown"
     if approval.status != "failed" or approval.outcome == "not_sent":
         return "not_sent"
     return "rejected" if approval.outcome == "rejected" else "unknown"
@@ -160,6 +158,11 @@ def _error(error: ApprovalError) -> HTTPException:
 
 
 def _out(store: Store, approvals: Approvals, approval: Approval, viewer: Person | None) -> ApprovalOut:
+    # The stored request is void, but a backup can predate its execution. Older clients
+    # promise nothing ran for every invalid request, even when dispatch is unknown.
+    if approval.status == "invalid" and approval.outcome == "restart":
+        approval = replace(approval, status="failed")
+
     def ref(person_id: int) -> PersonRef:
         person = store.person(person_id)
         return PersonRef(id=person_id, name=person.name if person else "")

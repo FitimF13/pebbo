@@ -487,6 +487,7 @@ def test_open_decisions_end_and_nothing_interrupted_runs_again(
     client = local_client(create_app(store=store))
     mark = {HEADER: client.get("/api/control/routines").headers[HEADER]}
     history = client.get("/api/control/approvals").json()
+    assert {entry["status"] for entry in history} == {"failed"}
     assert {entry["id"]: entry["dispatch"] for entry in history} == {
         old.pending: "unknown",
         old.running: "unknown",

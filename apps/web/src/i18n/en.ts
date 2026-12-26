@@ -320,7 +320,7 @@ export const en: Messages = {
       denied: 'Turned down. Nothing was carried out.',
       revoked: 'The request was withdrawn. Nothing was carried out.',
       expired: 'The time ran out before anyone decided. Nothing was carried out.',
-      invalid: 'The approval no longer holds, and nothing was carried out. Something has changed since the request, such as a device, a rule or a permission, or the core was restarted. Whoever still wants it has to ask again.',
+      invalid: 'The approval no longer holds, and nothing was carried out. Something has changed since the request, such as a device, a rule or a permission. Whoever still wants it has to ask again.',
       other: 'This page does not know the state of the request. Reload it.',
     },
     invalid: {

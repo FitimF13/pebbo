@@ -67,8 +67,9 @@ test('the question before a decision names what is set on a device', () => {
 });
 
 describe('what became of it', () => {
-  test('a restart may have restored a request that already ran', () => {
-    const ended = request({ status: 'invalid', outcome: 'restart', dispatch: 'unknown' });
+  test.each(['failed', 'invalid'] as const)('a restart may have restored a request that already ran (%s)', (status) => {
+    const ended = request({ status, outcome: 'restart', dispatch: 'unknown' });
+    expect(stateOf(ended, de.approvals)).toBe(de.approvals.invalid.restart);
     expect(stateOf(ended, de.approvals)).toMatch(/unklar/);
     expect(stateOf(ended, en.approvals)).toMatch(/unknown/);
   });

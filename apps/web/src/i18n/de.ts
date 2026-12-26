@@ -333,7 +333,7 @@ export const de = {
       denied: 'Abgelehnt. Es wurde nichts ausgeführt.',
       revoked: 'Die Anfrage wurde zurückgezogen. Es wurde nichts ausgeführt.',
       expired: 'Die Zeit ist abgelaufen, bevor jemand entschieden hat. Es wurde nichts ausgeführt.',
-      invalid: 'Die Freigabe gilt nicht mehr, und es wurde nichts ausgeführt. Seit der Anfrage hat sich etwas geändert, zum Beispiel ein Gerät, eine Regel oder ein Recht, oder der Kern wurde neu gestartet. Wer es noch möchte, muss neu fragen.',
+      invalid: 'Die Freigabe gilt nicht mehr, und es wurde nichts ausgeführt. Seit der Anfrage hat sich etwas geändert, zum Beispiel ein Gerät, eine Regel oder ein Recht. Wer es noch möchte, muss neu fragen.',
       other: 'Diese Seite kennt den Stand der Anfrage nicht. Lade sie neu.',
     },
     /** Why a request became invalid, by the code of the core. For any other code, `results` has a general sentence. */

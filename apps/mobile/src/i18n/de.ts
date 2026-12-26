@@ -207,7 +207,7 @@ export const de = {
       expired: 'Abgelaufen, bevor jemand entschieden hat. Es ist nichts passiert.',
       other: 'Nicht mehr offen.',
     },
-    /** Why a request became invalid. In all of these nothing ran. */
+    /** Why the request ended. After a restart an older backup may hide a completed action. */
     invalid: {
       restart: 'Pebbo wurde neu gestartet. Die Anfrage gilt nicht mehr. Ob die Aktion schon ausgeführt wurde, ist unklar. Prüfe das bitte, bevor du erneut fragst.',
       'no overview': 'Pebbo konnte die Geräte gerade nicht lesen. Es ist nichts passiert. Versuch es später erneut.',

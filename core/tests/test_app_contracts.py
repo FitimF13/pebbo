@@ -240,7 +240,8 @@ def test_a_restart_ends_what_waited_and_says_so(store: Store) -> None:
 
     [entry] = listed(App(store), phone)
 
-    assert (entry["id"], entry["status"], entry["outcome"]) == (number, "invalid", "restart")
+    # An older phone only knows the status. It promises nothing ran for every invalid request.
+    assert (entry["id"], entry["status"], entry["outcome"]) == (number, "failed", "restart")
     assert entry["dispatch"] == "unknown"
 
 
