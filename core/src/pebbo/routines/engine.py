@@ -39,9 +39,9 @@ from pebbo.routines.storage import (
 from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolContext, ToolRegistry
 
-# Says a text in every connected conversation and returns whether it was heard in one, as a number.
-# NotHeardError if it was said, but nobody can have heard all of it.
-Speak = Callable[[str, Callable[[], bool]], Awaitable[int]]
+# Says a text in every connected conversation and returns whether it was heard in one. NotHeardError if it
+# was said, but nobody can have heard all of it.
+Speak = Callable[[str, Callable[[], bool]], Awaitable[bool]]
 # A draft nobody said yes to is removed after this long. Its question is stale much earlier.
 DRAFT_SECONDS = 60 * 60
 NOT_APPROVED = "der Besitzer die Routine freigegeben hat"

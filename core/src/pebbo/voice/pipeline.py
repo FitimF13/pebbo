@@ -209,7 +209,7 @@ async def run_conversation(
         on_wake_handler: Receives a function that wakes Pebbo, for clients with their own
             wake word.
         on_abort_handler: Receives a function to call when the client stopped playing on
-            its own, so that nothing private counts as played.
+            its own, so that nothing it was saying on its own counts as played.
         allowed: Whether the client may still have something done, asked up to the moment a tool
             runs. Without it, as for the PC app, the end of the conversation is all that counts.
         heard_out: Whether a sentence that was finished while ``allowed`` said yes still shows who
@@ -435,7 +435,7 @@ async def run_conversation(
     unsubscribe = delivery_for(services.store).whereabouts.subscribe(announcements.hush)
     leave = overheard.join(spoken)
     if on_abort_handler is not None:
-        on_abort_handler(announcements.hush)
+        on_abort_handler(lambda: announcements.hush(public=True))
 
     finished = False
 

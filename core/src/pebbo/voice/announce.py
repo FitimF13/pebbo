@@ -26,8 +26,9 @@ hold drops all speech from the stop on until the answer gate, which has the stop
 new speech begins (:class:`SpeechResumesFrame`).
 
 What Pebbo tells everyone on its own, such as what a routine says, takes the same way in its turn
-(:meth:`Announcements.tell`). Its text is no secret, and speech does not stop it. The stop of a private
-announcement can remove it on its way. Then it is said again, unless its audio was let go already.
+(:meth:`Announcements.tell`). Its text is no secret, and speech elsewhere does not stop it. The stop of
+a private announcement can remove it on its way. Then it is said again, unless its audio was let go
+already.
 
 Speech synthesis may quote the text in what it reports when it fails.
 :class:`DiscreetTTSService` takes that out before anything is logged or sent to the PC app.
@@ -340,10 +341,11 @@ class Announcements:
             except Exception as error:
                 logger.warning("The audio output could not be stopped: {}", type(error).__name__)
 
-    def hush(self) -> None:
+    def hush(self, *, public: bool = False) -> None:
         """Stop what is being played: someone began to speak, or the body stopped playing.
 
-        Announcements that were not let go yet are asked again at the output anyway.
+        Speech stops only what is private. Once the body has stopped, nobody hears what is ``public``
+        either. Announcements that were not let go yet are asked again at the output anyway.
         """
         loop = self._loop
         if loop is None:
@@ -354,9 +356,13 @@ class Announcements:
             here = False
         if not here:
             if not loop.is_closed():
-                loop.call_soon_threadsafe(self.hush)
+                loop.call_soon_threadsafe(lambda: self.hush(public=public))
             return
-        playing = [n for n, a in self._waiting.items() if a.stage == "playing" and a.limit is None]
+        playing = [
+            number
+            for number, announcement in self._waiting.items()
+            if announcement.stage == "playing" and (public or announcement.limit is None)
+        ]
         for number in playing:
             # Some of it was heard, so it is not said again.
             self.resolve(number, "lost")
@@ -535,6 +541,9 @@ class AnnouncementHold(FrameProcessor):
             return
         if isinstance(frame, SpeechResumesFrame):
             self._resumed = max(self._resumed, frame.number)
+            if self._collecting:
+                # It comes behind the end of what was handed over before. The stop took that end away.
+                self._drop()
             return
         if isinstance(frame, AnnouncementStartFrame):
             # Collected also if nobody waits for it any more, so that it is never heard.

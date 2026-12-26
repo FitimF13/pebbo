@@ -372,16 +372,18 @@ class RoutineBook:
 
     def fill_in(self, run: RoutineRun) -> None:
         """Store what became of words that were still being said when the run was logged."""
-        with self._lock, self._db:
+        with self._lock:
             if self._open.get(run.id) is not run:
                 return
             stored = _if_it_stops(run.actions)
+            with self._db:
+                self._db.execute(
+                    "UPDATE routine_runs SET actions = ?, result = ? WHERE id = ?",
+                    (json.dumps(stored, ensure_ascii=False), result_of(stored), run.id),
+                )
+            # Only now: if that failed, the running core still knows better than the database.
             if stored == run.actions:
                 del self._open[run.id]
-            self._db.execute(
-                "UPDATE routine_runs SET actions = ?, result = ? WHERE id = ?",
-                (json.dumps(stored, ensure_ascii=False), result_of(stored), run.id),
-            )
 
     def runs(self, routine_id: int | None = None, limit: int = 50) -> list[RoutineRun]:
         """The newest runs first, of one routine or all."""

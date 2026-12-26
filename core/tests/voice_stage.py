@@ -68,7 +68,7 @@ from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
 from pebbo.store import Person, Role, Store
 from pebbo.tools import builtin_tools
-from pebbo.voice import assistant, backchannel, elsewhere, floor, pipeline, timer_stop, turn_end
+from pebbo.voice import announce, assistant, backchannel, elsewhere, floor, pipeline, timer_stop, turn_end
 from pebbo.voice import wake as wake_module
 from pebbo.voice.announce import Announcements, AnnouncementStartFrame, DiscreetTTSService
 from pebbo.voice.backchannel import SpokenTextMemory
@@ -92,6 +92,8 @@ class Clock:
     def __init__(self) -> None:
         self._stopped: float | None = None
         self._changed = asyncio.Event()
+        # The limits that were set on the stopped clock, with the time at which they run out.
+        self._limits: list[tuple[float, asyncio.Timeout]] = []
 
     def now(self) -> float:
         return time.monotonic() if self._stopped is None else self._stopped
@@ -108,7 +110,20 @@ class Clock:
         self._stopped += seconds
         self._changed.set()
         self._changed = asyncio.Event()
+        for due, limit in self._limits:
+            # A limit that was lifted meanwhile does not run out, and one that is over cannot.
+            if due <= self._stopped and limit.when() is not None:
+                with contextlib.suppress(RuntimeError):
+                    limit.reschedule(asyncio.get_running_loop().time())
+        self._limits = [each for each in self._limits if each[0] > self._stopped]
         await asyncio.sleep(0.03)
+
+    def timeout(self, seconds: float) -> asyncio.Timeout:
+        if self._stopped is None:
+            return asyncio.timeout(seconds)
+        limit = asyncio.timeout(1e6)
+        self._limits.append((self._stopped + seconds, limit))
+        return limit
 
     async def sleep(self, seconds: float) -> None:
         due = self.now() + seconds
@@ -133,11 +148,11 @@ class Clock:
 
     def rules(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Put this clock where the pipeline measures and waits for the end of a turn, where it
-        waits whether a stop word for a timer goes on, and where a goodbye or a long silence ends the
-        conversation."""
+        waits whether a stop word for a timer goes on, where a goodbye or a long silence ends the
+        conversation, and where a public announcement waits for its beginning."""
 
         class Waits:
-            sleep, wait_for = self.sleep, self.wait_for
+            sleep, wait_for, timeout = self.sleep, self.wait_for, self.timeout
 
             def __getattr__(self, name: str) -> Any:
                 return getattr(asyncio, name)
@@ -160,6 +175,7 @@ class Clock:
             user_turn_controller,
             timer_stop,
             wake_phrase_user_turn_start_strategy,
+            announce,
         )
         for module in waiting:
             monkeypatch.setattr(module, "asyncio", Waits())
@@ -384,6 +400,8 @@ class Stage:
         self.announce: Announcer | None = None
         # Says something to everyone, as a routine does.
         self.speak: Callable[[str], Coroutine[Any, Any, bool]] | None = None
+        # The client stopped playing on its own, for example because its wake word fired.
+        self.abort: Callable[[], None] = lambda: None
         # How many private announcements were let go to the loudspeaker.
         self.announced = 0
         self.played: list[str] = []
@@ -687,6 +705,9 @@ class Stage:
         async def nothing_due() -> None:
             return None
 
+        def aborts(stopped: Callable[[], None]) -> None:
+            self.abort = stopped
+
         def connect(
             speak: Callable[[str], Coroutine[Any, Any, bool]], _source: object, announce: Announcer
         ) -> None:
@@ -716,6 +737,7 @@ class Stage:
                 cast(Any, self._transport),
                 cast(Any, services),
                 on_event if self.body else None,
+                on_abort_handler=aborts,
                 allowed=self.allowed,
             )
 

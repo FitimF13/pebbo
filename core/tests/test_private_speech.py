@@ -24,6 +24,7 @@ from pebbo.tools.mcp import DONE, FAILED
 from pebbo.voice import announce, assistant, backchannel
 from pebbo.voice.announce import (
     AnnouncementEndFrame,
+    AnnouncementHold,
     AnnouncementStartFrame,
     AnnouncementStopFrame,
 )
@@ -456,25 +457,102 @@ def test_only_what_the_output_took_whole_was_spoken(
     play(scene)
 
 
-@pytest.mark.parametrize("begun", [True, False])
+def held_output(stage: Stage, monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """The output stops at the first sound, which sets the first event, until the second is set."""
+    write, begun, resume = stage._output.write_audio_frame, asyncio.Event(), asyncio.Event()
+
+    async def waits(frame: OutputAudioRawFrame) -> bool:
+        if any(frame.audio):
+            begun.set()
+            await resume.wait()
+        return await write(frame)
+
+    monkeypatch.setattr(stage._output, "write_audio_frame", waits)
+    return begun, resume
+
+
+@pytest.mark.parametrize("begins", [True, False])
 def test_what_everyone_is_told_begins_within_a_minute_or_never(
-    play: Play, monkeypatch: pytest.MonkeyPatch, begun: bool
+    play: Play, monkeypatch: pytest.MonkeyPatch, begins: bool
 ) -> None:
     async def scene(stage: Stage) -> None:
-        monkeypatch.setattr(announce, "TOLD_WITHIN_SECONDS", 1.5)
-        if begun:
-            stage.sentence_seconds = 3.0
-        else:
-            stage.slow[NEWS] = asyncio.Event()
+        begun, resume = held_output(stage, monkeypatch)
+        synthesised = stage.slow[NEWS] = asyncio.Event()
+        stage.clock.stop()
         told = tell(stage)
-        if not begun:
-            assert not await asyncio.wait_for(told, 10)
-            stage.slow[NEWS].set()
-            await stage.until(lambda: NEWS in stage.finished_speech)
-            await stage.silence()
-        else:
-            assert await asyncio.wait_for(told, 10)
-        assert stage.played.count(NEWS) == begun
+        await stage.until(lambda: NEWS in stage.started)
+        await stage.clock.advance(59)
+        if begins:
+            synthesised.set()
+            await asyncio.wait_for(begun.wait(), 10)
+        await stage.clock.advance(2)
+        assert told.done() is not begins
+        synthesised.set()
+        resume.set()
+        assert await asyncio.wait_for(told, 10) is begins
+        await stage.until(lambda: NEWS in stage.finished_speech)
+        await stage.silence()
+        assert stage.played.count(NEWS) == begins
+
+    play(scene)
+
+
+@pytest.mark.parametrize("stops", ["the body", "someone at another Pebbo"])
+def test_what_everyone_is_told_is_not_heard_once_the_body_stopped_playing(
+    play: Play, monkeypatch: pytest.MonkeyPatch, stops: str
+) -> None:
+    """The next one is still said. Speech elsewhere stops only what is private."""
+
+    async def scene(stage: Stage) -> None:
+        begun, resume = held_output(stage, monkeypatch)
+        more = "Der Trockner auch."
+        told = tell(stage), tell(stage, more)
+        await asyncio.wait_for(begun.wait(), 10)
+        (stage.abort if stops == "the body" else stage.hush)()
+        await stage.settle()
+        resume.set()
+        first, second = await asyncio.wait_for(asyncio.gather(*told), 15)
+        assert (first, second) == (stops != "the body", True)
+        await stage.silence()
+        assert stage.played[-2:] == [NEWS, more] if first else stage.played[-1:] == [more]
+        assert stage.played.count(NEWS) == first
+
+    play(scene)
+
+
+def test_a_stop_while_the_next_reminder_is_synthesised_swallows_nothing_after_it(
+    play: Play, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its end mark is lost with the rest of its audio."""
+
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        stop = HeldStop(monkeypatch, type(stage.voice))
+        reminder = await reminded(stage)
+        stage.hush()  # Someone speaks at another Pebbo.
+        assert await reminder == "lost"
+        await asyncio.wait_for(stop.waits.wait(), 8)
+        # The stop has passed the output, but not speech synthesis yet.
+        later = "Sara, ich soll dich erinnern: Quittenmus abfüllen."
+        stage.slow[later] = asyncio.Event()
+        collects = asyncio.Event()
+        collect = AnnouncementHold.process_frame
+
+        async def notes(part: AnnouncementHold, frame: Frame, direction: FrameDirection) -> None:
+            await collect(part, frame, direction)
+            if part._collecting and part._frames:
+                collects.set()
+
+        monkeypatch.setattr(AnnouncementHold, "process_frame", notes)
+        next_one = stage.remind(later)
+        await asyncio.wait_for(collects.wait(), 8)
+        stop.passes.set()
+        assert await asyncio.wait_for(next_one, 8) == "withheld"
+        await stage.handled(5)
+        release()
+        await stage.until(lambda: DONE in stage.played)
+        await stage.silence()
+        assert stage.played.count(DONE) == 1 and stage.announced == 1
 
     play(scene)
 

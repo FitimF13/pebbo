@@ -1,9 +1,12 @@
 """Routines: teaching through tools, triggers, conditions, actions, limits and the run log."""
 
 import asyncio
+import contextlib
+import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -43,9 +46,9 @@ class Speaker:
     def __init__(self) -> None:
         self.said: list[str] = []
 
-    async def __call__(self, text: str, _allowed: Callable[[], bool]) -> int:
+    async def __call__(self, text: str, _allowed: Callable[[], bool]) -> bool:
         self.said.append(text)
-        return 1
+        return True
 
 
 class FakeSource:
@@ -771,11 +774,11 @@ def test_no_later_step_runs_for_someone_who_got_the_number(store: Store, leaves:
     active = book.activate(routine, owner.id if leaves == "approver" else None)
     assert active is not None
 
-    async def speak(text: str, _allowed: Callable[[], bool]) -> int:
+    async def speak(text: str, _allowed: Callable[[], bool]) -> bool:
         said.append(text)
         if len(said) == 1 and leaves != "nobody":
             replace_person(store, mia if leaves == "teacher" else owner)
-        return 1
+        return True
 
     run = asyncio.run(
         RoutineEngine(store, builtin_tools(), speak).run(active, Firing("Test"), at(MONDAY, 12))
@@ -867,7 +870,7 @@ def test_words_nobody_heard_name_why(
         said.append(text)
         return True
 
-    async def speak(text: str, allowed: Callable[[], bool]) -> int:
+    async def speak(text: str, allowed: Callable[[], bool]) -> bool:
         # Another thread can change the person after the step began.
         if ends is not None:
             ends(store, mia)
@@ -1051,6 +1054,27 @@ def test_what_became_of_the_words_never_reaches_the_run_of_another_routine(store
         assert (kept.actions, kept.result) == ([], "skipped")
 
     asyncio.run(play())
+
+
+def test_what_became_of_the_words_is_shown_also_if_it_cannot_be_stored(tmp_path: Path) -> None:
+    store = Store(tmp_path / "home.sqlite3")
+    routine = active_routine(store, store.add_person("Mia", "adult"))
+    book = routine_book(store)
+    db, _lock = store.extension("")
+    db.execute("PRAGMA busy_timeout = 0")
+
+    async def play() -> None:
+        announcements, ended = saying(store, True)
+        engine = RoutineEngine(store, ToolRegistry(), announcements.announce)
+        assert await asyncio.wait_for(engine.run(routine, Firing("Test"), at(MONDAY, 12)), 5)
+        with contextlib.closing(sqlite3.connect(tmp_path / "home.sqlite3")) as other:
+            other.execute("BEGIN IMMEDIATE")
+            ended.set()
+            await settled()
+        assert outcomes(book) == ["spoken"] and book.runs()[0].result == "done"
+
+    asyncio.run(play())
+    store.close()
 
 
 @pytest.mark.parametrize("leaves", ["teacher", "approver"])

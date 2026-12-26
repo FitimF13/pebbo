@@ -326,11 +326,11 @@ def test_an_interrupted_run_is_not_repeated_in_the_second_hour(
     said: list[str] = []
     raised = {"cancelled": asyncio.CancelledError, "killed": Killed}
 
-    async def speak(text: str, _allowed: Callable[[], bool]) -> int:
+    async def speak(text: str, _allowed: Callable[[], bool]) -> bool:
         said.append(text)
         if len(said) == 1 and issue == "error":
             raise RuntimeError("synthetic")
-        return 1
+        return True
 
     async def last_step(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
         # The run does not wait for its words, so only a step can still be cut off.
