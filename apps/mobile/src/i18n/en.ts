@@ -198,7 +198,7 @@ export const en: Strings = {
       other: 'No longer open.',
     },
     invalid: {
-      restart: 'Pebbo was restarted, so the request no longer counts. Nothing happened. Ask Pebbo again.',
+      restart: 'Pebbo restarted. This request is no longer valid. The outcome is unknown. Check what happened before asking again.',
       pairing: 'The phone the request came from is no longer paired. Nothing happened.',
       body: 'The Pebbo body the request came from is no longer paired. Nothing happened.',
       approver: 'Whoever approved it may no longer do so, or their phone is no longer paired. Nothing happened.',

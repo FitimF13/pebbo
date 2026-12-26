@@ -179,6 +179,11 @@ test.each(['de', 'en'] as const)('says in %s why a request became invalid, in th
   expect(document.querySelector('.notice')!.textContent).toContain(approvals.invalid.routine);
 });
 
+test('a restored request might already have run', () => {
+  expect(texts.invalid.restart).toMatch(/unklar/);
+  expect(MESSAGES.en.approvals.invalid.restart).toMatch(/unknown/);
+});
+
 test('the end of a routine does not promise that the step asks again', () => {
   // Its approval can cover the step. Resuming renews that only in the control centre, not in the chat.
   expect(texts.invalid.routine).toMatch(/ausgeführt\. Läuft sie später wieder, hängt es von ihrer Freigabe ab, ob der Schritt erneut fragt\.$/);

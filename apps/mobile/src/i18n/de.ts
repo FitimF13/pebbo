@@ -209,7 +209,7 @@ export const de = {
     },
     /** Why a request became invalid. In all of these nothing ran. */
     invalid: {
-      restart: 'Pebbo wurde neu gestartet, darum gilt die Anfrage nicht mehr. Es ist nichts passiert. Frag Pebbo nochmals.',
+      restart: 'Pebbo wurde neu gestartet. Die Anfrage gilt nicht mehr. Ob die Aktion schon ausgeführt wurde, ist unklar. Prüfe das bitte, bevor du erneut fragst.',
       pairing: 'Das Handy, von dem die Anfrage kam, ist nicht mehr gekoppelt. Es ist nichts passiert.',
       body: 'Der Pebbo-Körper, von dem die Anfrage kam, ist nicht mehr gekoppelt. Es ist nichts passiert.',
       approver: 'Wer freigegeben hat, darf das nicht mehr, oder das Handy dieser Person ist nicht mehr gekoppelt. Es ist nichts passiert.',

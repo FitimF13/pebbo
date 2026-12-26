@@ -338,7 +338,7 @@ export const de = {
     },
     /** Why a request became invalid, by the code of the core. For any other code, `results` has a general sentence. */
     invalid: {
-      restart: 'Der Kern wurde neu gestartet, darum gilt die Anfrage nicht mehr. Es wurde nichts ausgeführt. Wer es noch möchte, muss neu fragen.',
+      restart: 'Pebbo wurde neu gestartet. Die Anfrage gilt nicht mehr. Ob die Aktion schon ausgeführt wurde, ist unklar. Prüfe das bitte, bevor du erneut fragst.',
       pairing: 'Das Gerät, über das die Anfrage kam, ist nicht mehr gekoppelt. Es wurde nichts ausgeführt.',
       approver: 'Wer Ja gesagt hat, darf das nicht mehr, oder das Handy dieser Person ist nicht mehr gekoppelt. Es wurde nichts ausgeführt.',
       routine: 'Die Routine wurde seit der Anfrage geändert, pausiert oder gelöscht. Es wurde nichts ausgeführt. Läuft sie später wieder, hängt es von ihrer Freigabe ab, ob der Schritt erneut fragt.',

@@ -486,6 +486,11 @@ def test_open_decisions_end_and_nothing_interrupted_runs_again(
 
     client = local_client(create_app(store=store))
     mark = {HEADER: client.get("/api/control/routines").headers[HEADER]}
+    history = client.get("/api/control/approvals").json()
+    assert {entry["id"]: entry["dispatch"] for entry in history} == {
+        old.pending: "unknown",
+        old.running: "unknown",
+    }
     view = next(view for view in client.get("/api/control/routines").json() if view["name"] == "Aktiv")
     decided = {"status": "active", "version": view["version"]}
     answer = client.post(f"/api/control/routines/{view['id']}/status", json=decided, headers=mark)

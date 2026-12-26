@@ -38,7 +38,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 - Removing a person no longer leaves their approval history linked to whoever gets the same profile number later.
 - A reused or unavailable number now stops a new request or rule change. Earlier approvals and rules stay in force.
 - A lamp moved to a different room while Pebbo connects no longer receives the earlier command. The last device check also applies to routines.
-- After an approval, both screens now say if the call never went out or the tool reported an error. If the answer was lost, check the device before doing anything else.
+- After an approval, both screens now say if the call never went out or the tool reported an error. If the answer was lost, a redirect stopped after sending or a restart ended a request, check the device before doing anything else.
 - Expired requests now lose their private details even if nobody opens the list. Moving the clock back cannot extend a request. Shutting down Pebbo clears its own waiting requests.
 - Pebbo no longer asks someone to approve forgetting a fact later. If your rules require approval, it tells you how to delete the entry yourself.
 - A step of a routine that waits for an approval can be approved only while the routine is still active as it ran. After it was paused, resumed, changed, deleted or replaced, the yes runs nothing. If the routine runs again later, its approval decides whether the step asks again. A request that someone's voice caused also ends when that voice is deleted. See [approvals](approvals.md#a-held-step-of-a-routine).

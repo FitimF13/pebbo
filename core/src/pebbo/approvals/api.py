@@ -49,6 +49,9 @@ def _dispatch(approval: Approval) -> Dispatch | None:
         return None
     if approval.status == "done":
         return "completed"
+    if approval.status == "invalid" and approval.outcome == "restart":
+        # A backup can predate a decision that already took effect.
+        return "unknown"
     if approval.status != "failed" or approval.outcome == "not_sent":
         return "not_sent"
     return "rejected" if approval.outcome == "rejected" else "unknown"

@@ -241,6 +241,7 @@ def test_a_restart_ends_what_waited_and_says_so(store: Store) -> None:
     [entry] = listed(App(store), phone)
 
     assert (entry["id"], entry["status"], entry["outcome"]) == (number, "invalid", "restart")
+    assert entry["dispatch"] == "unknown"
 
 
 def test_what_someone_told_a_tool_of_pebbos_own_is_null_for_the_owner(app: App) -> None:

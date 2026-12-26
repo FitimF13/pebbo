@@ -324,7 +324,7 @@ export const en: Messages = {
       other: 'This page does not know the state of the request. Reload it.',
     },
     invalid: {
-      restart: 'The core was restarted, so the request no longer holds. Nothing was carried out. Whoever still wants it has to ask again.',
+      restart: 'Pebbo restarted. This request is no longer valid. The outcome is unknown. Check what happened before asking again.',
       pairing: 'The device the request came through is no longer paired. Nothing was carried out.',
       approver: 'Whoever said yes may no longer do so, or their phone is no longer paired. Nothing was carried out.',
       routine: 'The routine has been changed, paused or deleted since the request. Nothing was carried out. If it runs again later, its approval decides whether the step asks again.',
