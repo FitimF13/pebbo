@@ -7,7 +7,7 @@ The relay lets a paired phone reach its own Pebbo away from home, without an ope
 | Exists | Follows |
 | --- | --- |
 | Version 1 of the protocol between phone and core, and the way between relay and core | The phone's side in the app ([issue 73](https://github.com/FitimF13/pebbo/issues/73)) |
-| The relay service `pebbo.relay` | A deployment on a server |
+| The relay service `pebbo.relay` and a [guide to run it](#running-a-relay) | A deployment on a server |
 | Types, limits and bytes in [`packages/contracts/src/relay.ts`](../packages/contracts/src/relay.ts) | |
 | Fixed examples in [`packages/contracts/vectors/relay-v1.json`](../packages/contracts/vectors/relay-v1.json), checked by the core and by the contracts package | |
 | The core's side in `pebbo.remote`: the owner's switch, the connection, the sessions, what may pass and the end of a pairing | |
@@ -172,6 +172,71 @@ Without a certificate or a proxy it answers on loopback addresses only. `GET /v1
 
 The log (`pebbo.relay`) says that a core connected or went, and the type of an unexpected error. It contains no route, key, access, ticket, address or frame. There is no access log.
 
+## Running a relay
+
+For whoever has a small server with a public name and wants to run the relay on it. It needs about as much as a small web server, no database and no Pebbo of its own. **This was not done on a real server yet:** the program, its settings, TLS and the limits were tried on one computer, the examples for nginx and systemd were not.
+
+1. **Get the program.** Clone this repository on the server at the same version as the Pebbo that will use it. The relay needs Python 3.12 and three packages with what they need themselves, in the versions of `core/uv.lock`. In `core/`, as a user without other rights:
+
+   ```sh
+   PYTHONPATH=src uv run --no-project --python 3.12 --with starlette==1.10.0 --with uvicorn==0.54.0 --with websockets==17.4 python -m pebbo.relay
+   ```
+
+   The first start loads the packages from the Python package index. After that the relay itself connects to nobody.
+2. **Admit each Pebbo.** Its owner gives you the line from the control centre. Put all lines into `PEBBO_RELAY_INSTANCES`, separated by spaces. The relay reads them when it starts, so restart it after a change. Connected phones are cut off for a moment, and every core comes back by itself.
+3. **Put TLS in front, one of two ways.** Without it the relay answers on this computer only. The certificate must be one that computers and phones trust anyway, for the name in the address. Pebbo accepts no other.
+   - **A web server such as nginx** that already has the certificate. The relay stays on `127.0.0.1`, and `PEBBO_RELAY_PROXY=127.0.0.1` lets it believe the address the web server names. The web server must set `X-Forwarded-For` itself and not pass on what a client sent.
+   - **The relay itself:** `PEBBO_RELAY_CERTIFICATE`, `PEBBO_RELAY_KEY` and `PEBBO_RELAY_HOST=0.0.0.0`. Restart it when the certificate is renewed.
+4. **Bound the connections in front of it.** The relay counts a connection only once it asks for a WebSocket. One that opens and says nothing, or never finishes the TLS handshake, is invisible to it and holds a place in the operating system. So the web server or the firewall has to limit connections per address and the time for the first request. This is not optional on the internet.
+5. **Open one port,** the one of the web server or the relay, and no other.
+6. **Look whether it runs:** `https://<name>/v1/health` answers `{"status":"ok"}`. Whether a Pebbo is connected is shown in its own control centre.
+
+An example for nginx. The two `zone` lines belong into `http`, the rest into the `server` with the certificate:
+
+```nginx
+limit_conn_zone $binary_remote_addr zone=relay:1m;
+limit_req_zone $binary_remote_addr zone=relay_new:1m rate=2r/s;
+
+client_header_timeout 5s;
+location /v1/ {
+    limit_conn relay 40;
+    limit_req zone=relay_new burst=40 nodelay;
+    proxy_pass http://127.0.0.1:8443;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_read_timeout 120s;
+    proxy_buffering off;
+    access_log off;
+}
+```
+
+A household counts as one address, with its core, one more connection of the core for each phone, and the phones that are in the same network. `limit_conn` starts to count when a request was read, so the firewall should also limit how many connections one address may open.
+
+An example for systemd. `relay.env` holds the settings and belongs to root only:
+
+```ini
+[Service]
+User=pebbo-relay
+WorkingDirectory=/opt/pebbo/core
+Environment=PYTHONPATH=src
+EnvironmentFile=/etc/pebbo/relay.env
+ExecStart=/usr/local/bin/uv run --no-project --python 3.12 --with starlette==1.10.0 --with uvicorn==0.54.0 --with websockets==17.4 python -m pebbo.relay
+Restart=always
+NoNewPrivileges=true
+ProtectSystem=strict
+CacheDirectory=pebbo-relay
+Environment=UV_CACHE_DIR=/var/cache/pebbo-relay
+Environment=HOME=/var/cache/pebbo-relay
+
+[Install]
+WantedBy=multi-user.target
+```
+
+**To end it for one Pebbo,** remove its line and restart. **After a break-in on the server** nobody read a message, but someone may know the routes and when which address was connected. Install the server anew. Each owner removes the relay in the control centre and adds it again, which makes a new route, a new key and new accesses. Pairings and identities stay valid.
+
 ## What the relay still sees
 
 - Which route and which phone's access are connected, from which network address, when, and how many frames of which size. The spaces hide small differences only.
@@ -184,13 +249,14 @@ The log (`pebbo.relay`) says that a core connected or went, and the type of an u
 - `core/tests/test_relay_service.py`: the relay served on this computer's loopback address, with two made-up instances, made-up phones and strangers: a whole session through it, who may come, the end of a phone's access, wrong first frames, limits, and that nobody takes a place from another.
 - `core/tests/test_relay_link.py`: a whole core and a relay on the loopback address: the switch, the open host, which phones are named, coming back after an interruption, and the button for the identity.
 - `core/tests/test_relay_channel.py`: made-up phones that use whole cores over a relay on the loopback address: the phone API, what may not pass, presence, the end of a pairing in the middle of a request, the end of a session, a greedy phone next to another one, and two instances at one relay.
+- `core/tests/test_relay_tls.py`: `python -m pebbo.relay` as a program of its own with a made-up certificate: a session over TLS, and that the core refuses a certificate nobody vouches for and one for another address.
 - `packages/contracts/src/relay.test.ts`: the same examples against the bytes of `relay.ts`. They are opened there a second time, step by step as in RFC 9180 with Web Crypto, so the examples do not rest on one library alone.
 
 `refused_offers` and `refused_frames` in the examples are what a client has to refuse. All keys in them are made up. They are written with `uv run python tools/relay_vectors.py ../packages/contracts/vectors/relay-v1.json` in `core/`. The numbers change each time, so this is done only to add a case, never to make a failing test pass. A change of the bytes is a new version.
 
 ## Limits of this part
 
-- The relay was tried only on one computer, without TLS and not under load. Connections that open and never send a WebSocket request are not counted by it. The firewall or the proxy in front of it has to bound them, and no relay can keep out an attack from very many addresses.
+- The relay was tried only on one computer, not on a server, not behind a proxy and not under load. Connections that open and never send a WebSocket request are not counted by it, so [something in front of it](#running-a-relay) has to bound them. No relay can keep out an attack from very many addresses.
 - Nobody outside the project has reviewed the protocol.
 - It was not tried on a phone, and with no JavaScript library for HPKE yet.
 - The relay learns of a removed phone up to a few seconds later than the phone itself, so that the phone still hears why. In this time its token already opens nothing.
