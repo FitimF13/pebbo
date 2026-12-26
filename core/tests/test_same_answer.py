@@ -27,7 +27,7 @@ from voice_stage import Stage
 from pebbo import clock
 from pebbo.store import Person, Store, forget_voices_in
 from pebbo.tools import builtin_tools
-from pebbo.tools.registry import ToolContext, ToolResult
+from pebbo.tools.registry import GUEST_UNKNOWN, ToolContext, ToolResult
 from pebbo.voice.session import ConversationState, SpokenTurn, Voice
 
 NOBODY = "nobody has the name"
@@ -307,10 +307,10 @@ def test_every_channel_carries_the_same_whoever_has_the_name(
         for number, state in enumerate(STATES)
     }
     usual = carried[NOBODY]
-    thanks = [
-        text for text in usual["voice"] if re.search("Kontrollzentrum steht, wie es mit|shows what", text)
-    ]
+    thanks = [text for text in usual["voice"] if re.match("Danke, Mia|Thank you, Mia", text)]
     assert len(thanks) == 2, usual["voice"]
+    refusal = {"de": GUEST_UNKNOWN, "en": GUEST_UNKNOWN.en}[language]
+    assert refusal in " ".join(usual["voice"]), usual["voice"]
     assert usual["face of a body"] if body else usual["captions"] and usual["face"]
     for state, channels in carried.items():
         for channel, content in channels.items():
