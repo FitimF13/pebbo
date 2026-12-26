@@ -372,8 +372,9 @@ def lamp_routine(house: House) -> Routine:
 
 @pytest.mark.parametrize("named", [False, True], ids=["not named", "named as Home Assistant"])
 @pytest.mark.parametrize("taught", [lamp_routine, approved_routine])
+@pytest.mark.parametrize("earlier", ["token", "part after ?"])
 def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
-    house: House, taught: Callable[[House], Routine], named: bool
+    house: House, taught: Callable[[House], Routine], named: bool, earlier: str
 ) -> None:
     """Neither the clock, a hand, an earlier approval nor a restart sends anything there before."""
     store, book = house.store, routine_book(house.store)
@@ -393,7 +394,11 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
     trigger = {"type": "time", "at": "19:00"}
     limits: Any = {"cooldown_minutes": 0, "daily_limit": 9, "status": "active"}
     apart = [book.add(here.jonas.id, "Gruss", "", trigger, [], [step], **limits) for step in (say, other)]
-    change_entry(store, house.server.id, token=TOKEN)
+    if earlier == "token":
+        change_entry(store, house.server.id, token=TOKEN)
+    else:
+        with store._db as db:  # As it was stored earlier: changing it now would move the entry.
+            db.execute("UPDATE mcp_servers SET url = url || '?token=synthetic-key'")
 
     def shown(number: int) -> Any:
         [found] = [one for one in client.get("/api/control/routines").json() if one["id"] == number]

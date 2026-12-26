@@ -25,7 +25,7 @@ from test_approvals import give_phone, set_role
 
 from pebbo import netguard
 from pebbo.app import create_app
-from pebbo.approvals.policy import PLAYER_PROBLEMS, definition
+from pebbo.approvals.policy import PLAYER_PROBLEMS, away, definition
 from pebbo.approvals.service import ASK_OWNER, ASK_YOURSELF, Approvals
 from pebbo.approvals.storage import Policy
 from pebbo.routines.engine import Firing, RoutineEngine
@@ -34,6 +34,7 @@ from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import McpServer, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.mcp import (
+    BY_HAND,
     DONE,
     FAILED,
     LIVE_MAX_CHARS,
@@ -1103,17 +1104,17 @@ def test_a_dead_or_refusing_server_never_raises(store: Store, server_url: str) -
     dead = store.add_mcp_server("Tot", f"http://127.0.0.1:{silent_port()}/mcp", "")
     wrong = store.add_mcp_server("Falsch", server_url, "wrong-token")
 
-    assert asyncio.run(integrations.refresh_server(dead.id)).message == UNREACHABLE
+    assert asyncio.run(integrations.refresh_server(dead.id)).message == f"{UNREACHABLE} {BY_HAND}"
     assert asyncio.run(integrations.refresh_server(wrong.id)).message == TOKEN_REFUSED
     assert registry.tools() == []
     asyncio.run(integrations.refresh())
 
-    # A server that goes away after listing answers with a short sentence.
+    # A server that goes away after listing answers with a short sentence that names it.
     good = store.add_mcp_server("Home Assistant", server_url, TOKEN)
     asyncio.run(integrations.refresh_server(good.id))
     change_entry(store, good.id, url=f"https://127.0.0.1:{silent_port()}/mcp")
     result = asyncio.run(registry.call("home_assistant_Greeting", {}, context(store, "owner")))
-    assert (result.say, result.ok) == (FAILED, False)
+    assert (result.say, result.ok) == (away("Home Assistant", nothing_done=True), False)
 
 
 def test_approvals_judge_calls_by_a_current_device_overview(store: Store, server_url: str) -> None:
@@ -1169,7 +1170,7 @@ def test_approvals_judge_calls_by_a_current_device_overview(store: Store, server
     assert asyncio.run(integrations.overview(source, fresh=True)) is None
     assert asyncio.run(integrations.overview(source)) is None
     waiting = asyncio.run(registry.call(turn_on, {**lamp, "area": "Wohnzimmer"}, member))
-    assert (waiting.say, waiting.outcome) == (ASK_OWNER, "held")
+    assert (waiting.say, waiting.outcome) == (f"{away(server.name)} {ASK_OWNER}", "held")
     last = approvals.visible(None)[0]
     assert (last.reason, last.targets) == ("no overview", [])
     assert owner.person is not None

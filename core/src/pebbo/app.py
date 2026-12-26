@@ -1,6 +1,5 @@
 """HTTP application of the Pebbo core."""
 
-import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -83,7 +82,8 @@ def create_app(
             routines.start()
             calendars.start()
         # Connect to the MCP servers in the background, so a slow one never delays the start.
-        connecting = asyncio.create_task(integrations.refresh()) if integrations is not None else None
+        if integrations is not None:
+            integrations.start()
         if approvals is not None:
             approvals.start()
         try:
@@ -92,16 +92,16 @@ def create_app(
             yield
         finally:
             try:
-                await shutdown(connecting)
+                await shutdown()
             finally:
                 if approvals is not None:
                     approvals.stop()
 
-    async def shutdown(connecting: asyncio.Task[None] | None) -> None:
+    async def shutdown() -> None:
         if relay is not None:
             await relay.stop()
-        if connecting is not None:
-            connecting.cancel()
+        if integrations is not None:
+            await integrations.stop()
         if routines is not None and calendars is not None:
             await routines.stop()
             await calendars.stop()

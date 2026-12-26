@@ -32,6 +32,16 @@ Limits: this way has been tested with stand-ins on one computer, not yet with a 
 
 A server that needs no token can still be added with an `http://` address on the home network. A public address always needs HTTPS.
 
+### A key belongs in the token field, not in the address
+
+Some servers can take a key as a part of the address, after a `?` or a `#`. An address is not kept like a key: it is shown, copied and written to logs, also by other programs. So:
+
+- **New addresses:** Pebbo stores no address with anything after `?` or `#`, neither with `http://` nor with `https://`. What such a part is called is up to the server, so Pebbo cannot tell a key from a harmless setting and makes no exceptions. Enter the address without it and the key as the access token, which Pebbo stores encrypted and sends as `Authorization: Bearer`. A server that takes its key or a setting in the address only cannot be connected.
+- **An entry from an earlier version** stays stored exactly as it is, but it is blocked like [an entry with `http://` and a token](#an-entry-with-http-from-an-earlier-version), over `https://` as well. Pebbo sends nothing to it and does not look up its name, whether at the start, after a restore, with **Neu verbinden**, for a command, a routine or an approval. It stays so until you correct the address.
+- **What you see:** the control centre and its API show `?…` or `#…` instead of that part, and `pebbo doctor`, `pebbo setup` and the review of a restored backup only say that there is one and what to do. You can still rename such an entry, change who may use it, turn it off and remove it.
+
+To put it right, create a new key on the server, choose **Adresse ändern** and enter the `https://` address without that part. Enter the new key in the same form if it asks for a token, otherwise with **Token ändern**. Nothing goes along to the corrected address: not the key from the address, not a stored token, not what you allowed for its devices and tools, and no approval. For the home's Home Assistant choose **Als Home Assistant führen** again, and approve each routine that waits, as described for [an entry with `http://`](#an-entry-with-http-from-an-earlier-version). Then delete the old key on the server: the old part is not encrypted in Pebbo's local database, and it can still be found there and in earlier backups after the change.
+
 ### An entry with http:// from an earlier version
 
 An entry with an `http://` address and a token, or a user name or password in the address, stays stored as it is, but it is blocked: Pebbo sends nothing to it, whether at the start, with **Neu verbinden**, for a command, a routine or an approval, or after a restore. The control centre and `pebbo doctor` say so, and a routine that needs it is shown as **Gesperrt**. To use it again:
@@ -101,7 +111,15 @@ The one exception is the correction Pebbo asks for: an `https://` entry it refus
 
 ### When the connection ends
 
-A refused token, a certificate that is not right and an answer that redirects a request with a token end the connection at once, also when Pebbo only notices during a command. The integration shows the reason, its tools are gone, and Pebbo sends nothing more to it until you change the entry, choose **Neu verbinden** or restart Pebbo. A command that just gets no answer does not end the connection: a single slow answer says little about it, and the next command finds out for itself.
+A refused token, a certificate that is not right and an answer that redirects a request with a token end the connection at once, also when Pebbo only notices during a command. The integration shows the reason, its tools are gone, and Pebbo sends nothing more to it until you change the entry, choose **Neu verbinden** or restart Pebbo. A server that turns down a single request is still connected.
+
+**When the server is just away,** for example because Home Assistant restarts or was off when Pebbo started, the integration shows **Nicht erreichbar**:
+
+- With an `https://` address Pebbo connects again by itself: after 5 seconds, then after twice as long each time, up to every 5 minutes. Each attempt makes the same checks as any other connection. If the server then refuses the token, shows a wrong certificate or redirects, Pebbo stops trying.
+- With an `http://` address, which only a server without credentials can have, Pebbo does not go back by itself. Choose **Neu verbinden**, or give a command: one that is answered ends the outage too.
+- Changing the entry, turning it off, removing it and **Neu verbinden** count at once, also during an attempt.
+- Pebbo says that Home Assistant cannot be reached and does not guess how the devices are. Without a readable device list an action still needs the owner, as [the rules](approvals.md) say.
+- Nothing is caught up afterwards: no command and no step of a routine. A request that waits for an approval still runs only after a yes, and only while it is valid.
 
 ## How Pebbo uses it
 
@@ -138,7 +156,7 @@ A request to search and play (`HassMediaSearchAndPlay`) is sent only if its name
 | Fits several players, for example a name two of them share or a room with two | "Das passt auf mehrere Lautsprecher. Welchen meinst du?" |
 | Names neither a player nor a room, also if the home has only one player | "Auf welchem Lautsprecher soll ich das abspielen?" |
 | Names a player that does not exist, or not in that room | "Dieses Gerät finde ich nicht." |
-| Comes while the device list cannot be read, or Home Assistant offers no device list (`GetLiveContext`) | "Welche Lautsprecher bereit sind, sehe ich gerade nicht. Versuch es bitte später noch einmal." |
+| Comes while the device list cannot be read, or Home Assistant offers no device list (`GetLiveContext`) | "Welche Lautsprecher bereit sind, sehe ich gerade nicht. Versuch es bitte später noch einmal." If Home Assistant did not answer at all: "Home Assistant ist gerade nicht erreichbar. Getan habe ich nichts." |
 
 - An unavailable player still counts in its room: with two players of which one is off the network, Pebbo asks which one is meant.
 - A group is a player with a name of its own in Home Assistant. Ask for it by that name. Pebbo does not check whether each member of the group is available.

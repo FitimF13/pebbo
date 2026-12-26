@@ -197,14 +197,19 @@ MOVED = (
     "The Home Assistant entry was changed or removed while setup ran. Nothing was sent to it. Check its "
     "address in the control centre and run setup again."
 )
+PART_BLOCKED = (
+    "The stored Home Assistant entry is blocked: its address has a part after ? or # that can be a key. "
+    "Nothing was sent or changed. Give its https:// address without that part and a new access token with "
+    "--home-assistant-token-file, then delete the old key in Home Assistant."
+)
 NOT_ENCRYPTED = f"Pebbo sends no credentials over http://. Nothing was stored. {USE_HTTPS}"
 
 
 def check_encrypted(url: str) -> None:
     """Refuse to store an access token for an address without HTTPS."""
-    from pebbo.tools.mcp import in_clear
+    from pebbo.tools.mcp import keeps_back
 
-    if in_clear(url, token=True):
+    if keeps_back(url, token=True):
         raise SetupError(NOT_ENCRYPTED)
 
 
@@ -219,7 +224,7 @@ def connect(
     (``homes`` are the entries named so far, see :func:`saved_homes`). Pebbo then judges its
     device tools by the devices they reach instead of holding each call for an approval.
     """
-    from pebbo.tools.mcp import blocked, corrected, home_anchor, in_clear
+    from pebbo.tools.mcp import blocked, corrected, hidden_part, home_anchor, keeps_back, used_before
 
     entry = existing_entry(servers, url)
     if entry is None:
@@ -235,6 +240,8 @@ def connect(
     moved = entry.url.rstrip("/") != url
     # Another path can be another server too. Only the correction to Assist's keeps the token.
     kept = (entry.token or entry.locked) and not corrected(entry.url, url)
+    if token is None and hidden_part(entry.url):
+        raise SetupError(PART_BLOCKED)
     if moved and token is None and (kept or _origin(entry.url) != _origin(url)):
         raise SetupError("A different Home Assistant address needs its own --home-assistant-token-file.")
     if not moved and token is None and blocked(entry):
@@ -243,11 +250,11 @@ def connect(
             f"{NAME} at {url} is stored but blocked: Pebbo sends no credentials over http://. {USE_HTTPS}",
             None,
         )
-    if in_clear(url, bool(token) or bool(entry.token) or entry.locked):
+    if keeps_back(url, bool(token) or bool(entry.token) or entry.locked):
         raise SetupError(NOT_ENCRYPTED)
-    if token is not None and token == entry.token and blocked(entry):
+    if token is not None and used_before(entry, token):
         raise SetupError(
-            "This is the token of the http:// address. Create a new one in Home Assistant for the "
+            "This is the token of the blocked address. Create a new one in Home Assistant for the "
             "https:// address and delete the old one there."
         )
     if not moved and token in (None, entry.token):
