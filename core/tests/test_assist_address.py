@@ -26,9 +26,9 @@ from pebbo import netguard
 from pebbo.app import create_app
 from pebbo.approvals.service import ASK_OWNER, Approvals
 from pebbo.approvals.storage import approval_book
-from pebbo.integrations_api import TOKEN_STAYS
+from pebbo.integrations_api import PART_NOT_STORED, TOKEN_STAYS
 from pebbo.setup import doctor
-from pebbo.setup.home import MCP_PATH, SetupError, assist_url
+from pebbo.setup.home import MCP_PATH, MOVED, SetupError, _name_home, assist_url
 from pebbo.setup.report import Report
 from pebbo.store import McpServer, Store
 from pebbo.tools.mcp import (
@@ -198,6 +198,11 @@ def test_setup_refuses_every_spelling(path: str) -> None:
 
 def test_setup_keeps_the_assist_address_and_custom_paths() -> None:
     base = "http://127.0.0.1:8123"
+    for host in (base, "https://home.example.net:8123"):
+        assert assist_url(f"{host}/@scope/mcp") == assist_url(f"{host}/@scope/mcp/") == f"{host}/@scope/mcp"
+    for login in ("http://alex@127.0.0.1:8123/mcp", "http://alex:x/y@127.0.0.1:8123/mcp", f"{base}/mcp?a@b"):
+        with pytest.raises(SetupError, match="user name, password"):
+            assist_url(login)
     assert MCP_PATH == ASSIST_PATH
     assert assist_url(base) == assist_url(f"{base}/") == base + ASSIST
     for path in (ASSIST, CUSTOM, "/mcp", "/proxy/api/mcp"):
@@ -207,7 +212,7 @@ def test_setup_keeps_the_assist_address_and_custom_paths() -> None:
 # Creating in the control centre -----------------------------------------------
 
 
-@pytest.mark.parametrize("path", [ALL, "/api/mcp/", "/api/%6Dcp", f"{ALL}?set=all"])
+@pytest.mark.parametrize("path", [ALL, "/api/mcp/", "/api/%6Dcp"])
 @pytest.mark.parametrize("enabled", [True, False])
 def test_a_named_home_assistant_is_refused_before_anything_is_stored(
     store: Store, home: StandIn, path: str, enabled: bool
@@ -528,11 +533,12 @@ def test_an_entry_saved_earlier_stays_for_correction_without_any_contact(
         for target in (
             elsewhere.url(ASSIST),
             home.url(CUSTOM),
-            home.url(f"{ASSIST}?set=all"),
             home.url(ASSIST).replace("127.0.0.1", "localhost"),
             home.url(ASSIST).replace("https://", "http://"),
         ):
             assert refused(change_shown(client, path, {"url": target}), TOKEN_STAYS), target
+        # A part that can be a key is named first.
+        assert refused(change_shown(client, path, {"url": home.url(f"{ALL}?set=all")}), PART_NOT_STORED)
         assert stored(store, server_id) == before
 
         # Switching it off and other choices of the owner stay possible, and it stays off.
@@ -681,10 +687,8 @@ def test_a_stored_token_does_not_follow_an_entry_to_another_address(
         f"https://localhost:{port}/mcp",  # another host name
         f"https://127.0.0.2:{port}/mcp",  # another host
         f"http://127.0.0.1:{port}/mcp",  # another scheme
-        f"https://someone@127.0.0.1:{port}/mcp",  # a user name
         home.url("/other"),  # another path on the same server
         home.url("/mcp/"),
-        home.url("/mcp?set=all"),
     ):
         assert refused(change_shown(client, path, {"url": target}), TOKEN_STAYS), target
         assert refused(
@@ -807,6 +811,51 @@ def test_a_refused_entry_opens_no_public_host(store: Store) -> None:
         assert opened == []
     finally:
         netguard.revoke(["8.8.8.8"])
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("change", [{"name": "Neu"}, {"url": "https://127.0.0.1:9/mcp/other"}])
+def test_a_word_said_while_another_change_is_stored_is_kept(
+    store: Store, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], named: bool
+) -> None:
+    """Setup may name the home, or the owner on another page take it back, in between."""
+    server = store.add_mcp_server("Home Assistant", "https://127.0.0.1:9/mcp", "")
+    set_home(store, server, not named)
+    client, update = local_client(create_app(store=store)), Store.update_mcp_server
+
+    def said_meanwhile(self: Store, *args: Any, **given: Any) -> None:
+        assert set_home(store, server, named)
+        update(self, *args, **given)
+
+    monkeypatch.setattr(Store, "update_mcp_server", said_meanwhile)
+    answer = client.patch(f"{ROUTE}/{server.id}", json={"shown": server.url, **change})
+    # A new address is a server nobody named.
+    assert answer.status_code == 200 and answer.json()["home_assistant"] is (named and "url" not in change)
+    assert (approval_book(store).home(server.id) != "") is (named and "url" not in change)
+
+
+def test_a_word_is_not_stored_for_an_address_the_entry_no_longer_has(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = store.add_mcp_server("Home Assistant", "https://127.0.0.1:9/mcp", "")
+    store.update_mcp_server(server.id, shown=server.url, url="https://127.0.0.1:9/other")
+    assert not set_home(store, server, True) and approval_book(store).home(server.id) == ""
+    # Setup looked at the entry right before it moved.
+    monkeypatch.setattr(store, "mcp_server", lambda _id: server)
+    with pytest.raises(SetupError) as stopped:
+        _name_home(store, server.id, server.url)
+    assert str(stopped.value) == MOVED and approval_book(store).home(server.id) == ""
+
+
+def test_a_key_in_an_address_is_named_before_anything_else(store: Store) -> None:
+    client = local_client(create_app(store=store))
+    server = store.add_mcp_server("Home Assistant", "http://192.168.1.20:8123/mcp", "")
+    body = {"name": "Home Assistant", "url": f"http://192.168.1.20:8123{ALL}?key=synthetic", "token": TOKEN}
+    for extra in ({}, {"home_assistant": True}, {"allow_public": True}):
+        assert refused(client.post(ROUTE, json={**body, **extra}), PART_NOT_STORED)
+        changed = client.patch(f"{ROUTE}/{server.id}", json={"shown": server.url, **body, **extra})
+        assert refused(changed, PART_NOT_STORED)
+    assert store.mcp_servers() == [server]
 
 
 def test_doctor_names_the_correction_without_contacting_the_server(tmp_path: Path, home: StandIn) -> None:

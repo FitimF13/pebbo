@@ -344,12 +344,17 @@ class ApprovalBook:
     def set_home(self, server_id: int, anchor: str) -> None:
         """Remember, or with an empty ``anchor`` forget, that a server is the home's Home Assistant."""
         with self._lock, self._db:
-            self._db.execute("DELETE FROM approval_homes WHERE server_id = ?", (server_id,))
-            if anchor:
-                self._db.execute(
-                    "INSERT INTO approval_homes (server_id, anchor, marked_at) VALUES (?, ?, ?)",
-                    (server_id, anchor, time.time()),
-                )
+            change_home(self._db, server_id, lambda _word: anchor)
+
+    def change_home(self, server_id: int, url: str, change: Callable[[str], str]) -> bool:
+        """Change what the owner named, as :func:`change_home`, while the entry has this address."""
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            row = self._db.execute("SELECT url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
+            if row is None or row["url"] != url:
+                return False
+            change_home(self._db, server_id, change)
+        return True
 
     # Routines ---------------------------------------------------------------
 
@@ -712,6 +717,24 @@ def add_log_in(
         "DELETE FROM approval_audit WHERE id NOT IN (SELECT id FROM approval_audit ORDER BY id DESC LIMIT ?)",
         (KEEP_AUDIT,),
     )
+
+
+def change_home(db: sqlite3.Connection, server_id: int, change: Callable[[str], str]) -> None:
+    """Change what the owner named as the home's Home Assistant, in the caller's transaction.
+
+    ``change`` gets the word stored now, "" if there is none, and returns the one that holds after.
+    """
+    row = db.execute("SELECT anchor FROM approval_homes WHERE server_id = ?", (server_id,)).fetchone()
+    before = str(row["anchor"]) if row else ""
+    word = change(before)
+    if word == before:
+        return
+    db.execute("DELETE FROM approval_homes WHERE server_id = ?", (server_id,))
+    if word:
+        db.execute(
+            "INSERT INTO approval_homes (server_id, anchor, marked_at) VALUES (?, ?, ?)",
+            (server_id, word, time.time()),
+        )
 
 
 def end_open_in(db: sqlite3.Connection, now: float) -> list[Approval]:

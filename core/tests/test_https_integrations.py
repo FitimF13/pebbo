@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import ssl
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -236,3 +237,67 @@ def test_doctor_names_a_certificate_and_a_redirect(home: Home) -> None:
         item = asyncio.run(doctor._server(server))
     assert (item.status, home.stand_in.tokens) == ("error", [])
     assert "does not prove with its certificate" in item.message and "was not sent" in item.message
+
+
+class Keeping(StandIn):
+    """A server that keeps a session, which the MCP client ends with a ``DELETE``."""
+
+    def __init__(self) -> None:
+        super().__init__(fake_home_assistant().streamable_http_app())
+        self.methods: list[str] = []
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            self.methods.append(scope["method"])
+        await super().__call__(scope, receive, send)
+
+
+@pytest.mark.parametrize("status", [0, 401, 403])
+def test_a_server_that_refuses_the_token_does_not_get_it_again(
+    home: Home, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """Not even with the goodbye of the MCP client, which would carry it too."""
+    server_side = home.stand_in = Keeping()
+    list_tools = McpTools._list
+
+    async def refused_now(client: Any, **named: Any) -> Any:
+        server_side.status = status
+        return await list_tools(client, **named)
+
+    monkeypatch.setattr(McpTools, "_list", staticmethod(refused_now))
+    with running(home) as url:
+        server = home.connect(url)
+        expected = ("error", TOKEN_REFUSED) if status else ("connected", "")
+        assert home.state(server)[0] == expected[0] and (not status or home.state(server) == expected)
+        assert ("DELETE" in server_side.methods) == (status == 0)
+
+
+@pytest.mark.parametrize("moment", ["look-up", "certificate"])
+def test_a_token_changed_on_the_way_is_not_sent_any_more(
+    home: Home, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    """Setup is a program of its own and may store another one while Pebbo connects."""
+    changed: list[str] = []
+
+    def change() -> None:
+        if not changed:
+            [entry] = home.store.mcp_servers()
+            changed.append(entry.url)
+            home.store.update_mcp_server(entry.id, shown=entry.url, token="synthetic-new")  # noqa: S106
+
+    look_up = socket.getaddrinfo
+
+    def found(*args: Any, **named: Any) -> Any:
+        change()
+        return look_up(*args, **named)
+
+    if moment == "look-up":
+        monkeypatch.setattr(socket, "getaddrinfo", found)
+    else:
+        home.tls.sni_callback = lambda *_shown: change()
+    with running(home) as url:
+        server = home.connect(url)
+        assert changed == [url] and home.stand_in.tokens == []
+        assert home.integrations.status(server.id).away  # So Pebbo comes back by itself.
+        assert asyncio.run(home.integrations.refresh_server(server.id)).state == "connected"
+        assert set(home.stand_in.tokens) == {"Bearer synthetic-new"}

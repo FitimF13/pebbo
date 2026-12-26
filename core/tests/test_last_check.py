@@ -774,6 +774,10 @@ def test_a_redirect_to_another_host_is_refused(house: House, status: int, redire
 # Between the head and the content of the request -------------------------------------------
 
 
+def is_a_call(request: Any) -> bool:
+    return getattr(request.extensions.get("trace"), "__name__", "") == "before_a_call"
+
+
 def test_a_broken_connection_before_the_action_body_is_not_a_lost_reply(
     house: House, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -785,7 +789,7 @@ def test_a_broken_connection_before_the_action_body_is_not_a_lost_reply(
         nonlocal heads
         await send_head(connection, request)
         found = house.approvals.book.approval(approval)
-        if "trace" in request.extensions and found is not None and found.status == "executing":
+        if is_a_call(request) and found is not None and found.status == "executing":
             heads += 1
             if heads == 2:  # The inventory went through, only the action breaks off.
                 raise ConnectionError("Connection closed before sending the body")
@@ -811,7 +815,7 @@ def test_an_approved_call_can_still_be_stopped_before_its_content_is_sent(
         await send_head(connection, request)
         found = house.approvals.book.approval(approval)
         # Only the requests of a call are watched, at each address it is sent to.
-        if "trace" in request.extensions and found is not None and found.status == "executing":
+        if is_a_call(request) and found is not None and found.status == "executing":
             heads.append(request.url.target)
             if request.url.target == last and heads.count(last) == 2:
                 change(house)
@@ -844,7 +848,7 @@ def test_nothing_of_a_call_reaches_the_next_address_once_it_ended(
     async def note(connection: AsyncHTTP11Connection, request: Any) -> None:
         await send_head(connection, request)
         found = house.approvals.book.approval(approval)
-        if "trace" in request.extensions and found is not None and found.status == "executing":
+        if is_a_call(request) and found is not None and found.status == "executing":
             heads.append(request.url.target)
 
     monkeypatch.setattr(AsyncHTTP11Connection, "_send_request_headers", note)

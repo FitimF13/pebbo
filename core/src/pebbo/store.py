@@ -1456,6 +1456,7 @@ class Store:
         allow_public: bool | None = None,
         same_server: bool = False,
         shown: str,
+        with_it: Callable[[sqlite3.Connection], None] = lambda _db: None,
     ) -> None:
         """Change the given fields. A ``token`` of ``None`` keeps the stored one.
 
@@ -1465,6 +1466,7 @@ class Store:
         With another address the routines that use the server wait for the owner and the rules for
         its devices relax nothing any more, in the same write. ``same_server`` says that only the
         path was corrected, see ``mcp.corrected``. With another name the rules relax nothing either.
+        ``with_it`` changes in the same write what the owner said about the entry elsewhere.
 
         Raises ``AddressChanged`` if the entry has another address by now or is gone, and
         ``VaultError`` if a new token cannot be stored safely. Nothing is changed then.
@@ -1483,6 +1485,7 @@ class Store:
             row = self._db.execute("SELECT name, url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
             if row is None or row["url"] != shown:
                 raise AddressChanged("The integration has another address by now.")
+            with_it(self._db)
             if not changes:
                 return
             if token is not None:

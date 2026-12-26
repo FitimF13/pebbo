@@ -72,10 +72,12 @@ def assist_url(url: str) -> str:
     Whoever runs setup names the address as the home's Home Assistant, so the address that
     reaches every entity is refused here by the same rule as in the control centre.
     """
-    from pebbo.tools.mcp import CLEAR_FORM, clear_address, every_entity
+    from pebbo.tools.mcp import CLEAR_FORM, clear_address, every_entity, hidden_part
 
+    # The path is the owner's own and may hold an @, as in /@scope/mcp. Nothing before it may.
+    path = "" if hidden_part(url) else "".join(url.partition("://")[2].partition("/")[1:])
     try:
-        url = local_url(url)
+        url = local_url(url.removesuffix(path)) + path.rstrip("/")
     except ValueError as error:
         raise SetupError(f"The Home Assistant address {error}.") from None
     if not clear_address(url):
@@ -293,6 +295,5 @@ def _name_home(store: Store, server_id: int, url: str) -> None:
     from pebbo.tools.mcp import set_home
 
     server = store.mcp_server(server_id)
-    if server is None or server.url != url:
+    if server is None or server.url != url or not set_home(store, server, True):
         raise SetupError(MOVED)
-    set_home(store, server, True)

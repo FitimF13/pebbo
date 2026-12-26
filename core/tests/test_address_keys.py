@@ -52,6 +52,8 @@ def holding(url: str, part: str) -> str:
 
 
 def as_shown(url: str, part: str) -> str:
+    if part.endswith("@") and ("?" in part or "#" in part):
+        return f"{url.partition('://')[0]}://…"  # Nobody can tell where the login ends.
     return holding(url, "…@" if part.endswith("@") else f"{part[0]}…")
 
 
@@ -160,6 +162,12 @@ def test_the_rule_is_the_same_for_every_scheme_and_name() -> None:
         for scheme in ("http", "https"):
             assert keeps_back(holding(f"{scheme}://home.example.net/mcp", part), False)
             assert KEY not in mcp.shown_address(holding(f"{scheme}://home.example.net/mcp", part))
+    # A key behind an ``@`` in an address nobody can read, with and without a scheme.
+    for where in ("host", "ho_st", "host:x", "host:8123", "alex:x"):
+        for cut in ("?token=abc", "#abc", "?a=b#c"):
+            for scheme in ("https://", " https://", "HTTP://", ""):
+                broken = f"{scheme}{where}{cut}@{KEY}"
+                assert keeps_back(broken, False) and KEY not in mcp.shown_address(broken), broken
     # The path is the owner's own: nothing tells a key in it from a name.
     for plain in ("", "?", "#", "?#", "/@scope/server", "/alex@home", f"/{KEY}"):
         assert not keeps_back(f"https://home.example.net/mcp{plain}", True)
