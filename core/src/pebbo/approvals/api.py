@@ -9,6 +9,7 @@ the core stored when the request was made.
 
 # No "from __future__ import annotations": FastAPI must see the local dependency type.
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Annotated, Any, Literal, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -16,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from pebbo.approvals.policy import made_for, names
 from pebbo.approvals.service import ApprovalError, Approvals
-from pebbo.approvals.storage import Approval, Policy, Rule, Status
+from pebbo.approvals.storage import Approval, NumberUnavailable, Policy, Rule, Status
 from pebbo.phones import RowId
 from pebbo.store import Person, Phone, Store
 
@@ -40,6 +41,20 @@ class TargetOut(BaseModel):
     kind: str
 
 
+Dispatch = Literal["not_sent", "rejected", "completed", "unknown"]
+
+
+def _dispatch(approval: Approval) -> Dispatch | None:
+    """Only an explicit result can settle a failed call, including on earlier cores."""
+    if approval.status in ("pending", "executing"):
+        return None
+    if approval.status == "done":
+        return "completed"
+    if approval.status != "failed" or approval.outcome == "not_sent":
+        return "not_sent"
+    return "rejected" if approval.outcome == "rejected" else "unknown"
+
+
 class ApprovalOut(BaseModel):
     id: int
     tool: str
@@ -55,6 +70,7 @@ class ApprovalOut(BaseModel):
     requester: PersonRef
     approver: PersonRef
     status: Status
+    dispatch: Dispatch | None
     outcome: str
     created_at: float
     expires_at: float
@@ -142,6 +158,11 @@ def _error(error: ApprovalError) -> HTTPException:
 
 
 def _out(store: Store, approvals: Approvals, approval: Approval, viewer: Person | None) -> ApprovalOut:
+    # The stored request is void, but a backup can predate its execution. Older clients
+    # promise nothing ran for every invalid request, even when dispatch is unknown.
+    if approval.status == "invalid" and approval.outcome == "restart":
+        approval = replace(approval, status="failed")
+
     def ref(person_id: int) -> PersonRef:
         person = store.person(person_id)
         return PersonRef(id=person_id, name=person.name if person else "")
@@ -159,6 +180,7 @@ def _out(store: Store, approvals: Approvals, approval: Approval, viewer: Person 
         requester=ref(approval.requester_id),
         approver=ref(approval.approver_id),
         status=approval.status,
+        dispatch=_dispatch(approval),
         outcome=approval.outcome,
         created_at=approval.created_at,
         expires_at=approval.expires_at,
@@ -231,6 +253,8 @@ def approval_control_router(store: Store, approvals: Approvals) -> APIRouter:
     async def set_rule(body: RuleIn) -> RuleOut:
         try:
             rule = await approvals.set_rule(body.tool, body.device, body.policy)
+        except NumberUnavailable as error:
+            raise HTTPException(503, "Die Regel konnte nicht gespeichert werden.") from error
         except LookupError as error:
             raise HTTPException(404, "Dieses Werkzeug gibt es nicht.") from error
         except ValueError as error:

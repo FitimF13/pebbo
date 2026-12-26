@@ -393,6 +393,13 @@ class Store:
         with self._lock, self._db:
             self._delete_voice(person_id)
             self._db.execute("DELETE FROM people WHERE id = ?", (person_id,))
+            # The audit outlives a request. Its number must not point to the next profile.
+            if self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'approval_audit'"
+            ).fetchone():
+                self._db.execute(
+                    "UPDATE approval_audit SET person_id = NULL WHERE person_id = ?", (person_id,)
+                )
             # The number can go to someone new, who has nothing to do with these.
             self._newest_pairings.pop(person_id, None)
             for ended in [end for end in self._ended_pairings.values() if end.person_id == person_id]:

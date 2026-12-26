@@ -124,6 +124,11 @@ def _new_place(into: Path) -> Path:
 
 def _problem(error: BaseException) -> Item | None:
     """Why nothing was restored, or ``None`` for an error that nobody expected."""
+    from pebbo.approvals.storage import NumberUnavailable
+
+    if isinstance(error, NumberUnavailable):
+        message = f"No fresh rule number could be drawn. The backup itself can be read. {_NOTHING}"
+        return Item("rules", "failed", message, "Run the command again.")
     if isinstance(error, archive.ArchiveError | vault.VaultError):
         return Item("backup", "failed", f"{error} {_NOTHING}")
     if isinstance(error, FileExistsError):
@@ -212,6 +217,8 @@ def _prepared(contents: archive.Contents, now: float) -> tuple[bytes, list[Item]
     """The database as it may come back, and what was taken out of it. Works in memory only."""
     if _release_of(contents.pebbo) > _release_of(__version__):
         raise archive.Unsupported
+    from pebbo.approvals.storage import NumberUnavailable
+
     try:
         with closing(archive.open_database(contents.database)) as db:
             db.row_factory = sqlite3.Row
@@ -226,6 +233,8 @@ def _prepared(contents: archive.Contents, now: float) -> tuple[bytes, list[Item]
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise archive.Damaged
             return db.serialize(), ended
+    except NumberUnavailable:
+        raise  # A ValueError as well, but it says nothing about the backup.
     except (sqlite3.Error, ValueError, KeyError, TypeError):
         raise archive.Damaged from None
 

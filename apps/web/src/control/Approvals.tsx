@@ -15,6 +15,7 @@ const TONES: Record<ShownState, Tone> = {
   executing: 'notice',
   done: 'good',
   failed: 'bad',
+  notSent: 'bad',
   unknown: 'bad',
   denied: 'plain',
   revoked: 'plain',

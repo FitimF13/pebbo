@@ -263,6 +263,8 @@ class MeOut(BaseModel):
     person: PersonInfo
     phone: PhoneInfo
     version: str
+    # What the owner called this Pebbo, so a phone with several can tell them apart.
+    instance: str
 
 
 class RelayAccessOut(BaseModel):
@@ -353,6 +355,7 @@ def app_router(
             person=_person_info(current.person),
             phone=PhoneInfo(id=current.phone.id, name=current.phone.name),
             version=__version__,
+            instance=ServerConfig().instance_name,
         )
 
     @router.delete("/me", status_code=204)
@@ -424,6 +427,9 @@ def app_router(
             raise not_paired() from error
 
     router.include_router(delivery_routes(reach, session, not_paired))
+    from pebbo.routines.app_api import add_app_routes as add_routine_routes
+
+    add_routine_routes(router, session, store, approvals, not_paired)
     if approvals is not None:
         from pebbo.approvals.api import add_app_routes
 

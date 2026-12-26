@@ -741,7 +741,7 @@ def wanted_public_hosts(store: Store) -> set[str]:
 
 
 # Asked before a tool call leaves in the session that is being opened, see ``McpTools.call``.
-_MAY_SEND: ContextVar[Callable[[], bool] | None] = ContextVar("may_send", default=None)
+_MAY_SEND: ContextVar[Callable[[bool], bool] | None] = ContextVar("may_send", default=None)
 
 
 # The moments of a request right before its head and its content go out.
@@ -773,8 +773,7 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     The client hands a tool call over only once the server has answered its last message, and may
     have to connect again for it. So the last check sits below it: when the connection stands,
     right before the first byte of the call and once more before its content, also after a
-    redirect. If it fails, the address that would carry the call out never gets a whole one. An
-    address that redirected it before had it, but only sent the client on.
+    redirect. Stopping the next send cannot tell us what an earlier address did with the call.
     """
     if server.locked:
         raise TokenLocked  # Never connect without the token the owner stored.
@@ -790,7 +789,8 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     may_send = _MAY_SEND.get()
 
     async def last_check(event: str, _info: dict[str, Any]) -> None:
-        if event.endswith(_BEFORE_SENDING) and may_send is not None and not may_send():
+        body = event.endswith("send_request_body.started")
+        if event.endswith(_BEFORE_SENDING) and may_send is not None and not may_send(body):
             raise PermissionError("The call is no longer authorised.")
 
     async def watch(request: httpx2.Request) -> None:
@@ -936,7 +936,8 @@ class McpTools:
             return status
         try:
             async with asyncio.timeout(LIST_TIMEOUT):
-                tools = await self._list(server)
+                async with self._open(server) as client:
+                    tools = await self._list(client)
             status = self._register(server, tools)
         except Exception as error:
             self._drop(server_id)
@@ -957,16 +958,16 @@ class McpTools:
             raise HostNotAllowed(UNCLEAR)
         return self._session(server)
 
-    async def _list(self, server: McpServer) -> list[McpTool]:
+    @staticmethod
+    async def _list(client: Client, *, needed: set[str] | None = None) -> list[McpTool]:
         tools: list[McpTool] = []
-        async with self._open(server) as client:
-            cursor: str | None = None
-            for _page in range(20):
-                page = await client.list_tools(cursor=cursor)
-                tools += page.tools
-                cursor = page.next_cursor
-                if not cursor:
-                    break
+        cursor: str | None = None
+        for _page in range(20):
+            page = await client.list_tools(cursor=cursor)
+            tools += page.tools
+            cursor = page.next_cursor
+            if not cursor or (needed and needed.issubset(tool.name for tool in tools)):
+                break
         return tools
 
     def _register(self, server: McpServer, tools: list[McpTool]) -> ServerStatus:
@@ -1010,7 +1011,7 @@ class McpTools:
                     name=name,
                     description=f"{server.name}: {description}",
                     parameters=parameters(tool.input_schema),
-                    run=self._runner(server.id, tool.name, name, acts=not only_reads),
+                    run=self._runner(server.id, tool.name, acts=not only_reads),
                     permission=server.permission,
                     source=source,
                     binding=bindings[name],
@@ -1056,20 +1057,28 @@ class McpTools:
         name: str,
         arguments: dict[str, Any],
         withdrawn: Callable[[], ToolResult | None] | None = None,
-        judge_by: Callable[[list[dict[str, str]] | None], None] | None = None,
+        judge_by: Callable[[list[dict[str, str]] | None], ToolResult | None] | None = None,
+        sending: Callable[[], None] | None = None,
     ) -> CallToolResult | ToolResult:
         """Call a tool on a server. Raises if the server is gone or does not answer.
 
         Connecting takes a moment. ``withdrawn`` is asked after that and once more right before the
         call is sent (see :func:`open_session`). If it returns a result, the server gets no call and
         that is the result. With ``judge_by`` the devices are read first in the same session and
-        handed to it, so ``withdrawn`` can judge the call by them, or by ``None`` if that failed.
+        handed to it, so ``withdrawn`` can judge the call by them, or by ``None`` if that failed. A
+        result it returns stops the call as well. The call then has the whole ``CALL_TIMEOUT`` for
+        itself. ``sending`` is told when the first part of the call itself goes out: from then on
+        nobody can say that nothing happened.
         """
         stopped: ToolResult | None = None
 
-        def may_send() -> bool:
+        def may_send(body: bool = False) -> bool:
             nonlocal stopped
             stopped = withdrawn() if withdrawn is not None else None
+            # Headers alone cannot trigger the action. Once its body starts, even a write
+            # failure cannot prove the home did nothing. A device lookup is not the action.
+            if stopped is None and body and not reading and sending is not None:
+                sending()
             return stopped is None
 
         server = self._store.mcp_server(server_id)
@@ -1079,19 +1088,23 @@ class McpTools:
         # The session's own tasks send the call. They see what was set before it was opened.
         opened = _MAY_SEND.set(may_send)
         try:
-            async with asyncio.timeout(CALL_TIMEOUT), self._open(server) as client:
+            async with asyncio.timeout(CALL_TIMEOUT) as limit, self._open(server) as client:
                 if judge_by is not None:
                     reading = True
-                    judge_by(await self._read_devices(server_id, client))
+                    devices = await self._read_devices(server_id, client, name)
                     reading = False
-                if may_send():
+                    # A slow list must not cut off the action, which may then have arrived all the same.
+                    limit.reschedule(asyncio.get_running_loop().time() + CALL_TIMEOUT)
+                    stopped = judge_by(devices)
+                if stopped is None and may_send():
                     result: CallToolResult = await client.call_tool(name, arguments)
                     return result
         except Exception:
             if judge_by is not None and reading and stopped is None:
                 # The devices could not be read, so the call itself was not sent. The last check says why.
-                judge_by(None)
-                may_send()
+                stopped = judge_by(None)
+                if stopped is None:
+                    may_send()
             if stopped is None:
                 raise
         finally:
@@ -1099,20 +1112,31 @@ class McpTools:
         assert stopped is not None  # noqa: S101 - otherwise the call was made or raised
         return stopped
 
-    async def _read_devices(self, server_id: int, client: Client) -> list[dict[str, str]] | None:
+    async def _read_devices(self, server_id: int, client: Client, action: str) -> list[dict[str, str]] | None:
         """The devices as the server lists them now, or ``None`` if it does not."""
         live = self._live.get(server_id)
         if live is None:
+            return None
+        # Even a failed or changed reading supersedes a cached list for the next call.
+        live.fetched_at = -LIVE_SECONDS
+        # The SDK otherwise lists tools while validating the first successful result,
+        # between GetLiveContext and the action. Load both schemas before that last reading.
+        needed = {live.tool, action}
+        tools = await self._list(client, needed=needed)
+        if not needed.issubset(tool.name for tool in tools):
             return None
         result: CallToolResult = await client.call_tool(live.tool, {})
         return None if result.is_error else readable_devices(_text(result))
 
     def _runner(
-        self, server_id: int, name: str, registered: str, *, acts: bool = True
+        self, server_id: int, name: str, *, acts: bool = True
     ) -> Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]:
         async def run(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
-            def judge_by(devices: list[dict[str, str]] | None) -> None:
-                context.devices = devices
+            dispatched = False
+
+            def sending() -> None:
+                nonlocal dispatched
+                dispatched = True
 
             # Only that a call starts. What it is given is the person's, also when the owner asked
             # for details: it can be a code, a name or what someone said.
@@ -1120,20 +1144,34 @@ class McpTools:
             try:
                 # Set by the registry, and by the approvals for a call that was approved.
                 withdrawn = context.still_stands or (context.interrupted if acts else None)
-                # While Pebbo connects, a player can go away or its name can come to mean another one.
-                info = self.describe(registered)
-                again = judge_by if info is not None and info.plays_at_home else None
-                result = await self.call(server_id, name, arguments, withdrawn, again)
+                result = await self.call(
+                    server_id, name, arguments, withdrawn, context.check_devices, sending
+                )
             except Exception as error:
                 # No traceback: it could carry the arguments or the request headers.
                 logger.warning("MCP tool {} on server {} failed: {}", name, server_id, type(error).__name__)
+                if context.origin.startswith("approval:"):
+                    return ToolResult(FAILED, ok=False, outcome="unknown" if dispatched else "not_sent")
+                if context.check_devices is not None and not dispatched:
+                    # Even the connection failed. Apply the same policy as for a missing list.
+                    stopped = context.check_devices(None)
+                    if stopped is not None:
+                        return stopped
                 return ToolResult(FAILED, ok=False, outcome="failed")
             if isinstance(result, ToolResult):
+                if dispatched:
+                    # A redirect was stopped, but the first address already had the action. Outside an
+                    # approval "unknown" means that there is no such tool, so that nothing was done.
+                    approved = context.origin.startswith("approval:")
+                    return ToolResult(FAILED, ok=False, outcome="unknown" if approved else "effect unknown")
                 return result
             live = self._live.get(server_id)
             if live is not None:
                 live.fetched_at = -LIVE_SECONDS  # The devices just changed.
-            return spoken_result(result)
+            answer = spoken_result(result)
+            if not answer.ok and context.origin.startswith("approval:"):
+                answer.outcome = "rejected"
+            return answer
 
         return run
 
@@ -1218,11 +1256,15 @@ class McpTools:
         # tools are judged by them only if the owner said that this is the home's Home Assistant.
         home = is_home(self._store, server)
         previous = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
+        live = self._live.get(server.id) if home and not every_entity(server.url) else None
+        cached = live.overview if live and time.monotonic() - live.fetched_at < LIVE_SECONDS else None
         return ToolInfo(
             intent=known[1],
             config=config,
-            judged=home and server.id in self._live,
+            judged=live is not None,
             home=home,
+            reads_before_send=True,
+            cached=cached,
             previous_config=previous,
         )
 

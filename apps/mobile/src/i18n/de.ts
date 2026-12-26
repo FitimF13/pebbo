@@ -1,5 +1,5 @@
 /** German texts. This file defines which texts exist, en.ts must have the same ones. */
-import type { Expression, Role } from '@pebbo/contracts';
+import type { Expression, Role, RoutineResult } from '@pebbo/contracts';
 import type { ErrorCode } from '../errors';
 
 export const de = {
@@ -21,9 +21,11 @@ export const de = {
   errors: {
     offline: 'Pebbo ist gerade nicht erreichbar. Bist du im gleichen WLAN wie Pebbo?',
     timeout: 'Pebbo hat nicht rechtzeitig geantwortet. Vielleicht hat er es trotzdem erledigt.',
-    unpaired: 'Dieses Handy ist nicht mehr mit Pebbo gekoppelt.',
+    unpaired: 'Dieses Pebbo kennt das Handy nicht.',
     unavailable: 'Pebbo kann gerade nicht nachdenken. Prüf am Computer, ob sein Sprachmodell läuft.',
     outdated: 'Dein Pebbo ist älter als diese App und kennt das noch nicht. Aktualisiere Pebbo auf dem Computer, auf dem es läuft.',
+    changed: 'Das wurde inzwischen geändert oder gelöscht. Es ist nichts passiert. Schau dir den neuen Stand an.',
+    notAllowed: 'Das darfst du nicht. Es ist nichts passiert.',
     failed: 'Das hat nicht geklappt.',
     code: 'Dieser Code stimmt nicht oder gilt nicht mehr. Erstelle im Kontrollzentrum einen neuen.',
     pairingLost:
@@ -43,9 +45,8 @@ export const de = {
     link: 'Mit diesem QR-Code lässt sich das Handy nicht koppeln. Erstelle im Kontrollzentrum einen neuen.',
     linkPublic:
       'Die Adresse in diesem QR-Code liegt nicht in deinem Heimnetz. Wähle im Kontrollzentrum die Adresse in deinem Heim-WLAN und scanne den Code nochmals, oder gib sie hier ein.',
-    removed: 'Dieses Handy ist nicht mehr mit Pebbo gekoppelt. Kopple es neu, um weiter mit Pebbo zu chatten.',
     unpairedHereOnly:
-      'Das Handy hat seinen Zugang gelöscht, aber Pebbo war nicht erreichbar. Entferne es auch im Kontrollzentrum unter «Geräte».',
+      'Das Handy hat seinen Zugang gelöscht, aber Pebbo hat das nicht bestätigt. Entferne es auch im Kontrollzentrum unter «Geräte», falls es dort noch steht.',
     storage:
       'Der gespeicherte Zugang liess sich nicht lesen. Starte die App neu. Hilft das nicht, kopple das Handy neu.',
   },
@@ -85,8 +86,38 @@ export const de = {
     busy: 'Wird gekoppelt …',
     done: (person: string) => `Gekoppelt. Hoi ${person}!`,
     privacy: 'Pebbo läuft bei dir zu Hause. Das Handy spricht nur mit deinem Pebbo, nie mit einem fremden Server.',
-    alreadyTitle: 'Schon gekoppelt',
-    alreadyText: 'Entkopple dieses Handy zuerst in den Einstellungen, um es neu zu koppeln.',
+  },
+  /** The Pebbo at the stored address does not know this phone. The access stays. */
+  refused: {
+    text: 'Dieses Pebbo kennt das Handy nicht (mehr). Vielleicht bist du in einem anderen WLAN.',
+    more: 'Die Kopplung bleibt gespeichert. Zurück im richtigen WLAN genügt «Erneut versuchen». Wurde das Handy im Kontrollzentrum entfernt, entferne die Kopplung auch hier und kopple es neu.',
+    retry: 'Erneut versuchen',
+    remove: 'Kopplung entfernen',
+    removeTitle: (name: string) => `Kopplung mit «${name}» entfernen?`,
+    removeText: 'Das Handy löscht seinen Zugang. Danach brauchst du einen neuen Code von diesem Pebbo.',
+  },
+  /** Several Pebbos on one phone, such as home and office. */
+  pebbos: {
+    shown: 'Angezeigtes Pebbo',
+    now: (name: string) => `Du siehst jetzt «${name}».`,
+    title: 'Mehrere Pebbos',
+    hint: 'Kopple zum Beispiel auch das Pebbo im Büro. Jedes behält seinen eigenen Zugang. Unten auf jeder Seite wechselst du. Die App fragt nur das angezeigte nach Erinnerungen und Freigaben.',
+    add: 'Weiteres Pebbo koppeln',
+    scanned: 'Der QR-Code ist gelesen. Die bestehende Kopplung bleibt.',
+    next: 'Weiter',
+    full: 'Dieses Handy ist schon mit vier Pebbos gekoppelt. Entkopple zuerst eines.',
+    unreadable: 'Der Zugang zu einem Pebbo liess sich nicht lesen. Starte die App neu. Hilft das nicht, kopple es neu.',
+    back: (name: string) => `Zurück zu «${name}»`,
+    sameTitle: 'Gleiche Adresse',
+    same: (name: string) =>
+      `Unter dieser Adresse ist schon «${name}» gekoppelt. Kopple nur weiter, wenn hier ein anderes Pebbo antwortet, zum Beispiel in einem anderen WLAN. Um dasselbe Pebbo neu zu koppeln, entkopple es zuerst.`,
+    unpairTitle: (name: string) => `«${name}» entkoppeln?`,
+    unpairText: 'Danach zeigt dieses Handy nichts mehr davon, bis du es neu koppelst. Deine anderen Pebbos bleiben gekoppelt.',
+    ended: {
+      unpaired: (name: string) => `«${name}» ist entkoppelt.`,
+      unpairedHereOnly: (name: string) =>
+        `Das Handy hat seinen Zugang zu «${name}» gelöscht, aber Pebbo hat das nicht bestätigt. Entferne es auch dort im Kontrollzentrum unter «Geräte», falls es noch dort steht.`,
+    },
   },
   demo: {
     offerTitle: 'Noch kein Pebbo?',
@@ -107,6 +138,10 @@ export const de = {
     reminders: { water: 'Ein Glas Wasser trinken', plants: 'Pflanzen giessen', parcel: 'Paket' },
     approval: { device: 'Haustür (Beispiel)', room: 'Flur', asker: 'Testkind' },
     memories: { tea: 'Mag Pfefferminztee', birds: 'Beobachtet gern Vögel', coffee: 'Trinkt Kaffee ohne Zucker' },
+    routines: {
+      morning: { name: 'Guten Morgen', description: 'Montag bis Freitag um 07:00 sage ich «Guten Morgen».' },
+      plants: { name: 'Pflanzen', description: 'Jeden Samstag um 10:00 erinnere ich dich: Pflanzen giessen.' },
+    },
     answers: {
       example: (answer: string) => `Beispielantwort: ${answer}`,
       today: (tasks: string) => `Heute steht an: ${tasks}.`,
@@ -148,6 +183,35 @@ export const de = {
     removed: 'Erinnerung abgesagt',
     emptyTitle: 'Nichts offen',
     empty: 'Schreib Pebbo zum Beispiel «Erinnere mich morgen um acht ans Paket».',
+  },
+  routines: {
+    areas: 'Erinnerungen oder Routinen',
+    title: 'Routinen',
+    hint: 'Neue Routinen und Änderungen besprichst du mit Pebbo im Chat.',
+    actions: { pause: 'Pausieren', resume: 'Fortsetzen', remove: 'Löschen' },
+    done: { pause: 'Routine pausiert', resume: 'Routine läuft wieder', remove: 'Routine gelöscht' },
+    confirm: 'Diese Routine löschen?',
+    emptyTitle: 'Noch keine Routinen',
+    empty: 'Bring Pebbo im Chat eine bei, zum Beispiel «Sag mir jeden Werktag um sieben guten Morgen».',
+    states: { active: 'Aktiv', paused: 'Pausiert', waiting: 'Wartet auf die Freigabe des Besitzers im Kontrollzentrum.' },
+    needs: {
+      approval: 'Läuft erst, wenn der Besitzer sie im Kontrollzentrum freigibt.',
+      owner: 'Nur der Besitzer kann sie wieder laufen lassen.',
+    },
+    taughtBy: (person: string) => `Beigebracht von ${person}`,
+    never: 'Noch nie gelaufen',
+    lastRun: (when: string, result: string) => `Letzter Lauf: ${when}, ${result}`,
+    results: {
+      done: 'ausgeführt',
+      partial: 'nur teilweise ausgeführt',
+      failed: 'fehlgeschlagen',
+      skipped: 'übersprungen, weil eine Bedingung nicht erfüllt war',
+      cooldown: 'übersprungen, weil sie kurz vorher lief',
+      limit: 'übersprungen, weil sie an dem Tag oft genug lief',
+      test: 'nur geprobt',
+    } as Record<RoutineResult, string>,
+    /** For a result that a newer core sends. */
+    otherResult: 'Ergebnis im Kontrollzentrum',
   },
   approvals: {
     title: (count: number) => (count === 1 ? 'Eine Freigabe wartet auf dich' : `${count} Freigaben warten auf dich`),
@@ -199,15 +263,18 @@ export const de = {
       pending: 'Wartet auf eine Entscheidung.',
       executing: 'Freigegeben, wird gerade ausgeführt.',
       done: 'Freigegeben und ausgeführt.',
-      failed: 'Freigegeben, aber Pebbo hat keine Bestätigung bekommen. Schau nach, ob es trotzdem passiert ist. Pebbo versucht es nicht nochmals.',
+      notSent: 'Freigegeben, aber Pebbo hat den Auftrag nicht gesendet. Pebbo versucht es nicht nochmals.',
+      rejected: 'Das Werkzeug hat einen Fehler gemeldet. Prüfe, ob trotzdem etwas passiert ist. Pebbo versucht es nicht nochmals.',
+      failed: 'Ergebnis unbekannt. Schau nach, ob es passiert ist. Pebbo versucht es nicht nochmals.',
       denied: 'Abgelehnt. Es ist nichts passiert.',
       revoked: 'Zurückgezogen. Es ist nichts passiert.',
       expired: 'Abgelaufen, bevor jemand entschieden hat. Es ist nichts passiert.',
       other: 'Nicht mehr offen.',
     },
-    /** Why a request became invalid. In all of these nothing ran. */
+    /** Why the request ended. After a restart an older backup may hide a completed action. */
     invalid: {
-      restart: 'Pebbo wurde neu gestartet, darum gilt die Anfrage nicht mehr. Es ist nichts passiert. Frag Pebbo nochmals.',
+      restart: 'Pebbo wurde neu gestartet. Die Anfrage gilt nicht mehr. Ob die Aktion schon ausgeführt wurde, ist unklar. Prüfe das bitte, bevor du erneut fragst.',
+      'no overview': 'Pebbo konnte die Geräte gerade nicht lesen. Es ist nichts passiert. Versuch es später erneut.',
       pairing: 'Das Handy, von dem die Anfrage kam, ist nicht mehr gekoppelt. Es ist nichts passiert.',
       body: 'Der Pebbo-Körper, von dem die Anfrage kam, ist nicht mehr gekoppelt. Es ist nichts passiert.',
       approver: 'Wer freigegeben hat, darf das nicht mehr, oder das Handy dieser Person ist nicht mehr gekoppelt. Es ist nichts passiert.',

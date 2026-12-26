@@ -163,6 +163,10 @@ class ToolContext:
     # The devices the approvals judge the call by. They set them. A tool that reads the devices again
     # before it sends replaces them, and the checks above then judge by the new ones.
     devices: list[dict[str, str]] | None = None
+    # Set by the guard while a device action still waits for its reading: the connection that will send
+    # it reads the devices and hands them over, or ``None`` if that failed. A result stops the call.
+    # The function clears this field first, so anything else than ``None`` here means "not read yet".
+    check_devices: Callable[[list[dict[str, str]] | None], ToolResult | None] | None = None
     # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
     # carries the call out sets it, never a model or a client. It names the channel in approvals
     # and their log. For a routine it also says which routine's approval the call may rest on,
@@ -575,8 +579,16 @@ class Tool:
     prepare: Callable[[ToolContext], None] | None = None
     # What Pebbo says instead of asking for an approval, if a rule wants one for such a tool.
     not_approvable: str = "Das geht nur im Kontrollzentrum."
+    not_approvable_en: str = ""
+    # The original sentence is part of the authority to act and cannot be replayed later.
+    requires_turn: bool = False
+
     # For a routine, the exact remote operation behind the public name.
     binding: str = ""
+
+    @property
+    def can_defer(self) -> bool:
+        return self.prepare is None and not self.requires_turn
 
     def schema(self) -> dict[str, Any]:
         """The tool in the OpenAI function format that Ollama understands."""

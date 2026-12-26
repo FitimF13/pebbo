@@ -261,6 +261,8 @@ test.each([
       'schalte ich das Licht im Flur ein (erledigt)',
       'spiele ich Radio (nicht ausgeführt, das Werkzeug hat sich gerade geändert)',
       'schalte ich die Kaffeemaschine ein (nicht ausgeführt, das Werkzeug gibt es gerade nicht)',
+      'schalte ich die Stehlampe ein (gesendet, Wirkung unbekannt)',
+      'schalte ich den Ventilator ein (nicht ausgeführt, die Geräteliste war nicht lesbar)',
     ],
     /überspringt Pebbo die ganze Routine, bis du sie hier mit «Pausieren» und dann «Fortsetzen» neu freigibst\./,
     /nur ab, wenn allein Uhrzeit, Sonnenaufgang oder Sonnenuntergang die Routine startet\. Spielt Anwesenheit oder ein Gerät mit, braucht dieser Schritt jedes Mal eine eigene Freigabe, auch nach dem Fortsetzen\. Die anderen Schritte laufen trotzdem\./,
@@ -272,6 +274,8 @@ test.each([
       'schalte ich das Licht im Flur ein (done)',
       'spiele ich Radio (not carried out, the tool has just changed)',
       'schalte ich die Kaffeemaschine ein (not carried out, the tool is not there at the moment)',
+      'schalte ich die Stehlampe ein (sent, effect unknown)',
+      'schalte ich den Ventilator ein (not carried out, the list of devices could not be read)',
     ],
     /Pebbo skips the whole routine until you approve it again here with “Pause” and then “Resume”\./,
     /only if nothing but the time, sunrise or sunset starts the routine\. If presence or a device plays a part, that step needs an approval of its own every time, also after resuming\. The other steps run anyway\./,
@@ -284,6 +288,8 @@ test.each([
     { text: 'schalte ich das Licht im Flur ein', ok: true, outcome: 'done' },
     { text: 'spiele ich Radio', ok: false, outcome: 'changed' },
     { text: 'schalte ich die Kaffeemaschine ein', ok: false, outcome: 'unknown' },
+    { text: 'schalte ich die Stehlampe ein', ok: false, outcome: 'effect unknown' },
+    { text: 'schalte ich den Ventilator ein', ok: false, outcome: 'no overview' },
   ];
   mockCore({ ...responses, '/routine-runs': [{ ...run, trigger: 'wenn Alex kommt', conditions: [], result: 'partial', actions }] });
   renderPanel(<Routines people={people} />, language);

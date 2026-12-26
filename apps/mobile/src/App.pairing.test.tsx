@@ -2,7 +2,7 @@
 /** Pairing that breaks off: whether this phone is paired must be clear, and nothing half done may stay. */
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, test } from 'vitest';
-import { announced, button, FakePebbo, openUrl, QR, settle, startApp, type } from './test/phone';
+import { announced, answerDialog, button, FakePebbo, openUrl, QR, settle, startApp, type } from './test/phone';
 import { de } from './i18n/de';
 import { en } from './i18n/en';
 
@@ -101,7 +101,7 @@ test('another code gives up the unconfirmed pairing first', async () => {
   expect(services.credentials.value).toBeNull();
 });
 
-test('an app closed before the confirmation says at the next start if it is not paired', async () => {
+test('an app closed before the confirmation says at the next start if Pebbo does not know it', async () => {
   const pebbo = new UnsteadyPebbo();
   pebbo.fails['GET /me'] = 'lost';
   const { services, view } = await attempt(pebbo);
@@ -109,6 +109,8 @@ test('an app closed before the confirmation says at the next start if it is not 
   view.unmount();
   pebbo.fails = Object.fromEntries(['me', 'notifications', 'reminders', 'memories'].map((path) => [`GET /${path}`, 'refused']));
   await startApp({ pebbo, credentials: services.credentials });
-  expect(await alertText()).toBe(de.notices.removed);
-  expect(services.credentials.value).toBeNull();
+  expect(await alertText()).toBe(de.refused.text);
+  fireEvent.click(button(de.refused.remove));
+  await answerDialog(de.refused.remove);
+  await waitFor(() => expect(services.credentials.value).toBeNull());
 });

@@ -150,16 +150,15 @@ class Moments:
 
     def __init__(self) -> None:
         self.happens: dict[str, Callable[[], object]] = {}
-        self.listed = False
         self.lose_answer = False
         self.refusal: Exception | None = None
 
     def at(self, moment: str, happens: Callable[[], object]) -> None:
-        self.happens, self.listed = {moment: happens}, False
+        self.happens = {moment: happens}
 
     def refuse_the_call(self, refusal: Exception) -> None:
         """Let the connection for the approved call of the next decision fail."""
-        self.refusal, self.listed = refusal, False
+        self.refusal = refusal
 
     def now(self, moment: str) -> None:
         happens = self.happens.pop(moment, None)
@@ -168,20 +167,17 @@ class Moments:
 
     @asynccontextmanager
     async def session(self, server: McpServer) -> AsyncIterator[Any]:
-        if self.listed and self.refusal is not None:
-            raise self.refusal
+        if self.refusal is not None:
+            refusal, self.refusal = self.refusal, None
+            raise refusal
         async with open_session(server) as client:
-            if self.listed:
-                # The devices were read for this decision, so this connection is for the call.
-                self.now("connected")
+            self.now("connected")
             send = client.call_tool
 
             async def call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
                 if name == "GetLiveContext":
                     self.now("listing")
-                    devices = await send(name, arguments)
-                    self.listed = True
-                    return devices
+                    return await send(name, arguments)
                 answer = await send(name, arguments)
                 if self.lose_answer:
                     raise ConnectionError("The answer of the stand-in got lost.")
@@ -432,7 +428,7 @@ def test_a_change_while_the_devices_are_read_makes_the_yes_invalid(
 
     assert reply.status_code == 200
     assert (reply.json()["status"], reply.json()["outcome"]) == ("invalid", "routine")
-    assert house.log(number) == [("requested", "guarded device"), ("invalid", "routine")]
+    assert house.log(number) == [("requested", "guarded device"), ("approved", ""), ("invalid", "routine")]
     nothing_ran(house, number, via)
 
 
@@ -460,6 +456,7 @@ def test_an_unchanged_request_runs_its_step_exactly_once(house: House, via: str)
     reply = house.decide(number, via)
 
     assert reply.status_code == 200 and reply.json()["status"] == "done"
+    assert reply.json()["dispatch"] == "completed"
     assert house.stand_in.locked == ["Haustür"]
     assert house.log(number) == [("requested", "guarded device"), ("approved", ""), ("executed", "done")]
     # Neither a second yes nor the scheduler's next looks send it again.
@@ -492,8 +489,8 @@ def test_a_lost_answer_is_neither_a_call_that_was_not_sent_nor_sent_again(house:
     # The home did it, but the core never heard so. Nobody may take that for "nothing happened".
     assert house.stand_in.locked == ["Haustür"]
     assert reply.status_code == 200
-    assert (reply.json()["status"], reply.json()["outcome"]) == ("failed", "failed")
-    assert house.log(number)[-1] == ("failed", "failed")
+    assert (reply.json()["status"], reply.json()["dispatch"]) == ("failed", "unknown")
+    assert house.log(number)[-1] == ("failed", "unknown")
     house.moments.lose_answer = False
     assert house.decide(number, via).status_code == 409
     house.four_o_clock(minutes=5)
@@ -559,7 +556,7 @@ def test_a_request_does_not_outlive_the_core_that_made_it(
     old = house.held()
 
     for after in restarted(house, tmp_path, monkeypatch):
-        assert (after.request(old)["status"], after.request(old)["outcome"]) == ("invalid", "restart")
+        assert (after.request(old)["status"], after.request(old)["outcome"]) == ("failed", "restart")
         assert after.decide(old, via).status_code == 409 and after.stand_in.locked == []
 
         # The routine is still active. Its next run asks, and that request can be approved.
@@ -584,7 +581,7 @@ def test_a_request_from_before_versions_were_stored_approves_nothing(
         db, lock = after.store.extension("")
         with lock:
             assert [row["routine"] for row in db.execute("SELECT routine FROM approvals")] == [""]
-        assert after.request(old)["status"] == "invalid"
+        assert after.request(old)["status"] == "failed"
         assert after.decide(old, CONTROL).status_code == 409 and after.stand_in.locked == []
 
 
@@ -669,6 +666,34 @@ def asks(house: House, person: Person, origin: str = "voice", pairing: str = "")
     result = asyncio.run(registry.call(LOCK_UP, {"name": "Haustür", "code": SECRET}, context))
     assert result.outcome == "held", result
     return int(result.data["approval_id"])
+
+
+@pytest.mark.parametrize("via", CHANNELS)
+def test_a_profile_reusing_the_number_after_dispatch_inherits_no_request_or_audit_identity(
+    house: House, jonas: Person, via: str
+) -> None:
+    number = asks(house, jonas)
+
+    def replace_requester() -> None:
+        house.store.remove_person(jonas.id)
+        assert house.store.add_person("Robin", "adult").id == jonas.id
+
+    house.moments.at("arrived", replace_requester)
+    reply = house.decide(number, via)
+    assert reply.status_code == 404 and SECRET not in reply.text
+    assert house.stand_in.locked == ["Haustür"]
+    assert house.decide(number, via).status_code == 404 and not house.requests()
+    log = house.client.get("/api/control/approvals/audit")
+    entries = [row for row in reversed(log.json()) if row["approval_id"] == number]
+    assert [row["event"] for row in entries] == ["requested", "approved", "executed"]
+    assert SECRET not in log.text and "Robin" not in log.text
+    replacement = house.store.person(jonas.id)
+    assert replacement is not None and replacement.name == "Robin"
+    house.pair(replacement)
+    listed = house.client.get("/api/app/approvals", headers={"Authorization": f"Bearer {house.token}"})
+    assert listed.status_code == 200 and listed.json() == []
+    assert house.decide(number, PHONE).status_code == 404 and house.stand_in.locked == ["Haustür"]
+    assert all(row["person_id"] != replacement.id for row in entries)
 
 
 def starts_with(house: House, trigger: dict[str, Any], conditions: list[dict[str, Any]]) -> None:
@@ -808,7 +833,7 @@ def test_a_voice_request_does_not_outlive_the_core_either(
     for after in restarted(house, tmp_path, monkeypatch):
         voice_reset(after, jonas)
         ended = after.request(number)
-        assert (ended["status"], ended["outcome"]) == ("invalid", "restart")
+        assert (ended["status"], ended["outcome"]) == ("failed", "restart")
         assert after.log(number) == [("requested", "guarded device"), ("invalid", "restart")]
         assert after.decide(number, PHONE).status_code == 409 and after.stand_in.locked == []
 
@@ -918,7 +943,7 @@ def test_a_request_of_several_voices_does_not_outlive_the_core(
     voice_reset(house, lena)
 
     for after in restarted(house, tmp_path, monkeypatch):
-        assert (after.request(number)["status"], after.request(number)["outcome"]) == ("invalid", "restart")
+        assert (after.request(number)["status"], after.request(number)["outcome"]) == ("failed", "restart")
         voice_reset(after, jonas)
         assert after.log(number) == [("requested", "guarded device"), ("invalid", "restart")]
         assert after.decide(number, PHONE).status_code == 409 and after.stand_in.locked == []
@@ -950,18 +975,13 @@ def test_a_voice_that_ends_while_its_routine_runs_leaves_no_request(
     house: House, jonas: Person, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     starts_with(house, {"type": "arrive", "who": jonas.id}, [])
-    read = house.approvals._devices
-
-    async def reading(*args: Any, **kwargs: Any) -> Any:
-        devices = await read(*args, **kwargs)
-        voice_reset(house, jonas)
-        return devices
-
-    monkeypatch.setattr(house.approvals, "_devices", reading)
+    monkeypatch.setattr(mcp, "LIVE_SECONDS", 0)
+    house.moments.at("listing", lambda: voice_reset(house, jonas))
     presence_for(house.store).heard(jonas.id)
     asyncio.run(house.scheduler.tick())
 
     # The history says that a person of the routine or their voice was removed.
+    assert not house.moments.happens
     assert house.book.runs()[0].actions[0]["outcome"] == "no person"
     assert house.requests() == [] and house.stand_in.locked == []
 
@@ -1005,10 +1025,10 @@ def answer_nobody_can_read(house: House) -> None:
 
 ENDINGS: list[tuple[Change, tuple[str, str], list[str]]] = [
     (goes_through, ("done", "done"), ["Haustür"]),
-    (connection_refused, ("failed", "failed"), []),
+    (connection_refused, ("failed", "not_sent"), []),
     (stopped_before_sending, ("invalid", "routine"), []),
-    (error_from_the_home, ("failed", "failed"), []),
-    (answer_nobody_can_read, ("failed", "failed"), []),
+    (error_from_the_home, ("failed", "rejected"), []),
+    (answer_nobody_can_read, ("failed", "unknown"), []),
 ]
 
 
@@ -1024,6 +1044,10 @@ def test_details_for_troubleshooting_never_repeat_what_a_call_was_given_or_answe
     reply = house.decide(number, via)
 
     assert reply.status_code == 200 and (reply.json()["status"], reply.json()["outcome"]) == ends
+    if ends[0] == "failed":
+        assert reply.json()["dispatch"] == house.request(number)["dispatch"] == ends[1]
+        assert house.log(number)[-1] == ends
+        assert house.decide(number, via).status_code == 409
     assert house.stand_in.locked == locked
     written = "".join(details)
     # The call has its line at DEBUG, which says that it was made and nothing else.
