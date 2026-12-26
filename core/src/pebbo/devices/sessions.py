@@ -218,7 +218,7 @@ class BodySession:
 
 
 def _same_pairing(one: Device, other: Device) -> bool:
-    """Not just the same number, which the database gives to a later body as well."""
+    """Not just the same number, which an earlier version gave to a later body as well."""
     return (one.id, one.token_hash) == (other.id, other.token_hash)
 
 

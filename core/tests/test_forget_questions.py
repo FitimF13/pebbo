@@ -216,7 +216,9 @@ def test_an_entry_that_changed_since_the_question_stays(
 
 def test_a_new_pairing_answers_nothing(home: Home, sara: Person, phone: Phone) -> None:
     home.store.remove_phone(phone.id)
-    assert "vergessen:" not in home.phone(sara).says("Ja", forget())
+    give_numbers_again(home.store)
+    new = home.phone(sara)
+    assert new.id == phone.id and "vergessen:" not in new.says("Ja", forget())
     assert known(home.store, sara) == {TEA, BOTH}
 
 
