@@ -2899,3 +2899,15 @@ def test_removing_a_person_stops_their_reminder_while_it_is_said() -> None:
             assert await home.round() == []
 
     scene(play)
+
+
+def test_once_pebbo_stops_a_due_reminder_waits_for_the_next_start() -> None:
+    home = Home()
+    desk = home.desk()
+    home.hear(desk, home.sara)
+    reminder = home.remind(home.sara, "Paket mitnehmen")
+    home.delivery.router.stopping = True
+    assert home.run() == [] and home.said == [] and home.outbox(home.sara) == []
+    assert home.status(reminder) == "pending"
+    home.delivery.router.stopping = False
+    assert home.run() == [("spoken", None)] and len(home.said) == 1

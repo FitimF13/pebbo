@@ -564,6 +564,20 @@ def test_a_yes_opens_nothing_once_pebbo_stops(
         assert after.decide(number, via).status_code == 409 and after.stand_in.locked == []
 
 
+def test_nobody_is_asked_for_a_yes_once_pebbo_stops(house: House) -> None:
+    """The routine began before, and its devices are still being read."""
+
+    def stop() -> None:
+        house.approvals.registry.stopping = True
+
+    house.moments.at("listing", stop)
+    house.four_o_clock()
+
+    assert house.approvals.registry.stopping and house.requests() == []
+    assert [action["outcome"] for action in house.book.runs()[0].actions] == ["failed"]
+    assert house.stand_in.locked == []
+
+
 @pytest.mark.parametrize("via", CHANNELS)
 def test_a_call_on_its_way_when_pebbo_stops_counts_as_done(house: House, via: str) -> None:
     number = house.held()

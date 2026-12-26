@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from collections.abc import Sequence
@@ -625,6 +626,11 @@ _INTRODUCTIONS = {
 }
 
 
+# How long after an agreed introduction its answer comes, in seconds. Storing a request takes some
+# milliseconds that refusing one does not, and a guest could measure them.
+ANSWER_AFTER = 0.2
+
+
 def _introduction(context: ToolContext, sentence: str, name: str, outcome: str) -> ToolResult:
     sentences = _INTRODUCTIONS.get(context.language, _INTRODUCTIONS["de"])
     return ToolResult(sentences[sentence].format(name=name), outcome=outcome)
@@ -659,7 +665,7 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         logger.info("Introduction heard, but the voice was too short, mixed or not sure")
         return _introduction(context, "ask again", heard, "waiting")
     # From here on every answer is the same. The difference is for the control centre and the log.
-    outcome = "refused"
+    outcome, answer_at = "refused", asyncio.get_running_loop().time() + ANSWER_AFTER
     try:
         known = store.person_called(heard)
         name = known.name if known else heard
@@ -681,6 +687,7 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         logger.info("Introduction heard, but no voice is kept for this name")
     except LookupError:
         return _introduction(context, "ask again", heard, "waiting")
+    await asyncio.sleep(answer_at - asyncio.get_running_loop().time())
     return _introduction(context, "thanks", heard, outcome)
 
 

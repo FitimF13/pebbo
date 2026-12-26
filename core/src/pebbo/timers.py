@@ -196,6 +196,7 @@ class LocalTimers:
         language: str = "de",
         now: Callable[[], float] = time.monotonic,
         hear_out: Callable[[], Awaitable[object]] | None = None,
+        stopping: Callable[[], bool] = lambda: False,
     ) -> None:
         """
         Args:
@@ -205,11 +206,13 @@ class LocalTimers:
             now: The clock the timers go by, in seconds. It must never go back.
             hear_out: Waits, for a limited time, until whoever is speaking there is understood,
                 so that Pebbo does not start to talk over them.
+            stopping: Whether Pebbo ends. Then no end of a timer is said any more.
         """
         self.language: Language = language_of(language)
         self._announce = announce
         self._now = now
         self._hear_out = hear_out
+        self._stopping = stopping
         # In the order they were started.
         self._timers: list[Timer] = []
         self._started = 0
@@ -346,7 +349,7 @@ class LocalTimers:
         return ended
 
     def _next_over(self) -> Timer | None:
-        if self._closed:
+        if self._closed or self._stopping():
             return None
         now = self._now()
         over = [timer for timer in self._timers if timer.due <= now and timer.try_at <= now]
@@ -354,7 +357,8 @@ class LocalTimers:
 
     def _may_say(self, timer: Timer) -> bool:
         """Asked right before the first word: is this still the timer, and is it not too late?"""
-        return not self._closed and timer in self._timers and self._now() - timer.due <= SAY_WITHIN_SECONDS
+        gone = self._closed or self._stopping() or timer not in self._timers
+        return not gone and self._now() - timer.due <= SAY_WITHIN_SECONDS
 
     async def _say(self, timer: Timer) -> Said:
         return await self._speak(

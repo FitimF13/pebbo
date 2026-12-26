@@ -72,14 +72,16 @@ def create_app(
         approvals = registry.guard = Approvals(store, registry, integrations)
 
     connecting: list[asyncio.Task[None]] = []
-    stopped = False
+    stopping: asyncio.Task[None] | None = None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        nonlocal stopped
-        stopped = False
+        nonlocal stopping
+        stopping = None
         if registry is not None:
             registry.stopping = False
+        if delivery is not None:
+            delivery.router.stopping = False
         if delivery is not None:
             # Due reminders reach the phone outbox also when no voice pipeline is loaded.
             delivery.router.start()
@@ -110,27 +112,40 @@ def create_app(
                 if approvals is not None:
                     approvals.stop()
 
-    async def stop_planned() -> None:
-        """Nothing begins by itself any more. The server calls this before it waits for open pages
-        (pebbo.serving), and only the first call does something."""
-        nonlocal stopped
-        if stopped:
-            return
-        stopped = True
+    def begin_nothing() -> None:
+        """From now on no tool, reminder, routine or end of a timer begins. The signal handler calls
+        this too (pebbo.serving), so it does nothing else."""
         if registry is not None:
             registry.stopping = True
-        logger.info("Pebbo stops. Nothing begins any more.")
+        if delivery is not None:
+            delivery.router.stopping = True
+
+    async def stop_planned() -> None:
+        """End what Pebbo does by itself. The server calls this as it begins to wait for open pages
+        (pebbo.serving). Every later call waits for the first one."""
+        nonlocal stopping
+        begin_nothing()
+        if stopping is None:
+            logger.info("Pebbo stops. Nothing begins any more.")
+            stopping = asyncio.create_task(end_planned())
+        await asyncio.shield(stopping)
+
+    async def end_planned() -> None:
         for task in connecting:
             task.cancel()
+        ends = []
         if routines is not None and calendars is not None:
-            await routines.stop()
-            await calendars.stop()
+            ends += [routines.stop(), calendars.stop()]
         if voice is not None:
-            await voice.scheduler.stop()
+            ends.append(voice.scheduler.stop())
             if voice.router is not None:
-                await voice.router.stop()
+                ends.append(voice.router.stop())
         if delivery is not None:
-            await delivery.router.stop()
+            ends.append(delivery.router.stop())
+        # All at once, so that none goes on while another one takes long to end.
+        for error in await asyncio.gather(*ends, return_exceptions=True):
+            if isinstance(error, Exception):
+                logger.error("Something Pebbo had planned did not end: {}", type(error).__name__)
 
     async def no_conversations() -> None:
         pass
@@ -143,6 +158,7 @@ def create_app(
         openapi_url=None,
         lifespan=lifespan,
     )
+    app.state.begin_nothing = begin_nothing
     app.state.stop_planned = stop_planned
     app.state.end_conversations = no_conversations  # Replaced where there is a voice.
 

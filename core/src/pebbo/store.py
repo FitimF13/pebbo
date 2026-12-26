@@ -952,7 +952,7 @@ class Store:
         if not text:
             raise ValueError("A memory needs text.")
         now = time.time()
-        with self._lock, self._db:
+        with self._writing():
             self.check_voice_epoch_locked(person_id, epoch)
             if person_id is not None and origin.startswith("phone:"):
                 self.check_pairing_locked(person_id, origin, pairing)
