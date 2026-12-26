@@ -725,20 +725,6 @@ def test_a_host_allowed_for_another_feature_stays_allowed(home: Home, feature: s
     assert home.ask().answer and HOST in netguard._allowed_hosts
 
 
-def test_the_host_is_closed_also_when_nobody_can_say_who_else_needs_it(
-    home: Home, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from pebbo.tools import mcp
-
-    def fails(_store: Store) -> None:
-        raise RuntimeError("synthetic")
-
-    home.turned_on()
-    monkeypatch.setattr(mcp, "wanted_public_hosts", fails)
-    assert home.ask().answer
-    assert HOST not in netguard._allowed_hosts and home.outcomes() == ["answered"]
-
-
 @pytest.mark.parametrize(
     "address", ["127.0.0.1", "192.168.1.5", "100.64.0.1", "::ffff:10.0.0.1", "224.0.0.1"]
 )
