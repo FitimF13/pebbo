@@ -7,6 +7,7 @@ interface RobotProps {
   mode: Mode;
   face: FaceName;
   level: number;
+  mouthLevel: number | undefined;
   speaking: boolean;
   label: string;
 }
@@ -27,7 +28,7 @@ const SPEAKER_HOLES = [-3, -2, -1, 0, 1, 2, 3].flatMap((row) => {
  * Pebbo's body from the concept art: a stack of pebbles with a screen, wing fins and a light ring.
  * `data-mode` moves the parts and sets the light, see styles/robot.css.
  */
-export function Robot({ mode, face, level, speaking, label }: RobotProps) {
+export function Robot({ mode, face, level, mouthLevel, speaking, label }: RobotProps) {
   const id = useId();
   const { reduced } = useMotion();
   const cream = `cream-${id}`;
@@ -94,7 +95,7 @@ export function Robot({ mode, face, level, speaking, label }: RobotProps) {
           <path className="bezel" d="M 92 184 C 92 134 134 122 200 122 C 266 122 308 134 308 184 C 308 234 266 246 200 246 C 134 246 92 234 92 184 Z" />
           <path fill={`url(#${screen})`} d="M 97 184 C 97 138 137 127 200 127 C 263 127 303 138 303 184 C 303 230 263 241 200 241 C 137 241 97 230 97 184 Z" />
           <path className="reflection" d="M 118 150 C 134 136 164 133 196 133 C 164 140 140 148 124 166 C 116 170 112 158 118 150 Z" />
-          <Face face={face} level={level} speaking={speaking} frame={{ x: 104, y: 126, width: 192, height: 115.2 }} />
+          <Face face={face} mouthLevel={mouthLevel} frame={{ x: 104, y: 126, width: 192, height: 115.2 }} />
 
           <g className="cap">
             <path fill={`url(#${plum})`} d="M 114 72 C 102 36 150 4 208 3 C 266 2 302 36 290 72 C 284 92 244 97 202 97 C 160 97 120 92 114 72 Z" />
