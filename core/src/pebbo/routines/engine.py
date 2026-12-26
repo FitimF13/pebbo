@@ -171,6 +171,10 @@ class RoutineEngine:
             people = [person.id for person in self.store.people()]
             away = all(self.presence.status(person_id) == "away" for person_id in people)
             return away and not self.presence.near_people()
+        if kind == "nobody_else_home":
+            near = self.presence.near_people()
+            others = [person.id for person in self.store.people() if person.id not in near]
+            return len(near) <= 1 and all(self.presence.status(other) == "away" for other in others)
         if kind == "someone_home":
             return bool(self.presence.near_people())
         if kind == "device_state":
@@ -185,9 +189,11 @@ class RoutineEngine:
         """
         if names.lost(condition.get("who")):
             return ""
+        # How many people may be near without deciding the condition by that.
+        near = {"someone_home": 0, "nobody_home": 0, "nobody_else_home": 1}
         if condition["type"] in ("person_home", "person_away"):
             people = [int(condition["who"])]
-        elif condition["type"] in ("someone_home", "nobody_home") and not self.presence.near_people():
+        elif len(self.presence.near_people()) <= near.get(condition["type"], -1):
             people = [person.id for person in self.store.people()]
         else:
             return ""
@@ -259,9 +265,10 @@ class RoutineEngine:
         outcome = _Outcome(voices=list(firing.voices))
         met = True
         conditions = routine.conditions
-        if not dry_run and routine.trigger.get("who") == "last":
-            # Whoever left was the last one only if nobody else may still be there.
-            conditions = [*conditions, {"type": "nobody_home"}]
+        # Whoever left was the last one only if nobody else may still be there. Whoever came was the
+        # first one only if nobody else may have been there.
+        if alone := {"last": "nobody_home", "first": "nobody_else_home"}.get(str(routine.trigger.get("who"))):
+            conditions = [*conditions, {"type": alone}]
         for condition in conditions:
             heard = self._heard(condition)
             if heard is not None:

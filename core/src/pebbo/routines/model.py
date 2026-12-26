@@ -932,6 +932,8 @@ def describe_condition(condition: dict[str, Any], names: Names) -> str:
         return f"{subject} {'da' if kind == 'person_home' else 'weg'} {verb}"
     if kind == "nobody_home":
         return "niemand mehr da ist"
+    if kind == "nobody_else_home":  # Only what the first person who comes needs, see ``RoutineEngine.run``.
+        return "sonst niemand da ist"
     if kind == "someone_home":
         return "jemand da ist"
     return f"{condition['entity']} «{condition['state']}» ist"

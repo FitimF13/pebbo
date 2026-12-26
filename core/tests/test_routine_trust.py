@@ -26,7 +26,7 @@ from pebbo import clock
 from pebbo.presence import PresenceService
 from pebbo.routines.engine import Firing, RoutineEngine, RoutineScheduler
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
-from pebbo.routines.tools import routine_text
+from pebbo.routines.tools import dry_run, routine_text
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import Tool, ToolContext, ToolResult
@@ -120,6 +120,52 @@ def test_the_last_person_left_only_if_nobody_is_unknown(store: Store, known: boo
     assert run.trigger == "Mia geht" and len(lights.calls) == (1 if known else 0)
     if not known:
         assert run.result == "skipped" and "ob Noah da ist" in run.conditions[0]["text"]
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_the_first_person_came_only_if_nobody_is_unknown(store: Store, known: bool) -> None:
+    mia, noah = store.add_person("Mia", "owner"), store.add_person("Noah", "child")
+    presence, lights = presence_of(store), Lights()
+    active_routine(store, mia, trigger={"type": "arrive", "who": "first"}, actions=[LIGHT])
+    scheduler = RoutineScheduler(store, registry_with_lights(lights), Speaker(), presence)
+    if known:
+        left(presence, noah)
+        assert asyncio.run(scheduler.tick(NOON)) == []
+    presence.heard(mia.id, NOON.timestamp())
+
+    [run] = asyncio.run(scheduler.tick(NOON + timedelta(seconds=1)))
+
+    assert run.trigger == "Mia kommt" and len(lights.calls) == (1 if known else 0)
+    assert run.conditions == [
+        {
+            "text": "sonst niemand da ist" + ("" if known else " (ob Noah da ist, weiss ich gerade nicht)"),
+            "ok": known,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("trigger", "text"),
+    [
+        ({"type": "leave", "who": "last"}, "niemand mehr da ist (ob Noah da ist, weiss ich gerade nicht)"),
+        ({"type": "arrive", "who": "first"}, "sonst niemand da ist (ob Noah da ist, weiss ich gerade nicht)"),
+    ],
+)
+def test_a_dry_run_shows_what_the_first_and_the_last_person_need(
+    store: Store, trigger: dict[str, Any], text: str
+) -> None:
+    mia, noah = store.add_person("Mia", "owner"), store.add_person("Noah", "child")
+    presence = presence_of(store)
+    left(presence, mia)
+    engine = RoutineEngine(store, builtin_tools(), Speaker(), presence, [])
+    routine = active_routine(store, mia, trigger=trigger)
+
+    tried = asyncio.run(dry_run(engine, routine))
+    assert tried is not None and tried[1].conditions == [{"text": text, "ok": False}]
+    assert text in tried[0]
+    left(presence, noah)
+    tried = asyncio.run(dry_run(engine, routine))
+    assert tried is not None and [step["ok"] for step in tried[1].conditions] == [True]
 
 
 # A change during the run ----------------------------------------------------------------
