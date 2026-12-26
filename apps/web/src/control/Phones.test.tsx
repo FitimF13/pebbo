@@ -14,7 +14,7 @@ const people: Person[] = [
 ];
 
 /** A core with one phone. Its fields say what became of the code it gives out, as `GET /phones` does. */
-function mockPhones({ reachable = true } = {}) {
+function mockPhones({ reachable = true, identity = null as string | null } = {}) {
   const state = {
     pairings: [] as PhonePairing[],
     ended: [] as EndedPhonePairing[],
@@ -27,7 +27,7 @@ function mockPhones({ reachable = true } = {}) {
       const { person_id } = body as { person_id: number };
       const pairing = { id: ++id, person_id, seconds_left: 600 };
       state.pairings = [...state.pairings.filter((item) => item.person_id !== person_id), pairing];
-      return { ...pairing, code: '042817', addresses: ['http://192.168.1.20:8100', 'http://10.0.0.5:8100'], reachable };
+      return { ...pairing, code: '042817', addresses: ['http://192.168.1.20:8100', 'http://10.0.0.5:8100'], reachable, identity };
     },
     'DELETE /phones/pairings/11': () => {
       if (!state.pairings.some((item) => item.id === 11)) return refuse(404, 'Diese Kopplung ist nicht mehr offen.')();
@@ -345,4 +345,17 @@ test('removes a paired phone after asking', async () => {
   await screen.findByText('Alex iPhone');
   clickAndConfirm('Entkoppeln: Alex iPhone');
   await core.received('DELETE', '/phones/5');
+});
+
+test('the QR code carries the identity as soon as Pebbo has one', async () => {
+  // The code is drawn as squares, so a longer link shows in the drawing.
+  const drawn = async (identity: string | null) => {
+    mockPhones({ identity });
+    const view = renderPanel(<Phones people={people} />);
+    await showCode();
+    const html = screen.getByRole('img', { name: 'QR-Code zum Koppeln für Alex' }).outerHTML;
+    view.unmount();
+    return html;
+  };
+  expect((await drawn('0'.repeat(64))).length).toBeGreaterThan((await drawn(null)).length);
 });

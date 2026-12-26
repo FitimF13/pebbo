@@ -488,7 +488,9 @@ def test_a_word_that_belongs_to_nothing_does_not_hold_up_a_request(
 
 
 @pytest.mark.parametrize("before_it", ["", "Später"], ids=["nothing before", "a word before"])
-@pytest.mark.parametrize("word", ["Später", "Mhm"])
+@pytest.mark.parametrize(
+    "word", ["Später", "Mhm", "Thank you", "Vielen lieben Dank", "Danke, Pebbo", "Danke, später"]
+)
 def test_only_a_single_word_after_the_stop_counts_in_an_open_turn(
     play: Play, word: str, before_it: str
 ) -> None:
@@ -508,8 +510,8 @@ def test_only_a_single_word_after_the_stop_counts_in_an_open_turn(
         release()
         await stage.silence()
         assert stage.turns()[before:] == ["mach das Küchenlicht an"]
-        assert stage.lit() == int(word == "Mhm")
-        assert (WORD_MISSING.say in stage.played) == (word == "Später")
+        assert stage.lit() == int("päter" not in word)
+        assert (WORD_MISSING.say in stage.played) == ("päter" in word)
 
     play(scene)
 

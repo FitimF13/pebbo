@@ -46,6 +46,8 @@ KNOWN_SPELLINGS = frozenset(
     }
 )
 GREETINGS = frozenset({"hey", "hei", "hi", "hallo", "he", "ey", "hoi", "ok", "okay"})
+# "Okay" is also a yes, and begins a goodbye: "Okay, tschüss Pebbo".
+_CLEAR_GREETINGS = GREETINGS - {"ok", "okay"}
 # Biases Whisper towards the name. It can make Whisper hear "Bebbo" in a lone "mhm", which
 # is why a name on its own never wakes Pebbo (see addresses_pebbo).
 RECOGNITION_HOTWORDS = "Pebbo"
@@ -101,8 +103,11 @@ def addresses_pebbo(text: str) -> bool:
 
     The name must come with a greeting ("Hey Pebbo") or be followed by at least two more
     words ("Pebbo, wie spät ist es?"). A lone name is ignored, because speech recognition
-    sometimes hears it in short sounds such as "mhm".
+    sometimes hears it in short sounds such as "mhm". A sentence that is only a goodbye or thanks
+    calls nobody, wherever the name stands in it.
     """
+    if only_a_goodbye(text):
+        return False
     tokens = _WORD.findall(text.lower())
     for index, token in enumerate(tokens[: _SEARCH_WORDS + 1]):
         if index == 0 and greeting_with_name(token):
@@ -132,7 +137,7 @@ def only_a_call(text: str) -> bool:
     tokens = _WORD.findall(text.lower())
     if not tokens:
         return False
-    index = 1 if tokens[0] in GREETINGS - {"ok", "okay"} else 0
+    index = 1 if tokens[0] in _CLEAR_GREETINGS else 0
     if index < len(tokens):
         index += 1 if greeting_with_name(tokens[index]) else _name_length(tokens, index)
     return index == len(tokens)
@@ -174,6 +179,81 @@ FAREWELLS = (
     "mach s gut",
     "servus",
 )
+# Goodbyes that only show that a sentence is no call. They do not end a conversation.
+_WHEN = (
+    r"(?: (?:zum|am|im|in|nächste[nsr]?|next))*"
+    r"(?: (?:heute|heut|morgen|übermorgen|früh|mittag|nachmittag|abend|nacht|dann|nachher|gleich|bald|später"
+    r"|mal|woche|wochenende|jahr|\w+tag"
+    r"|today|tonight|tomorrow|morning|later|soon|then|time|week|weekend|year|\w+day))+"
+)
+_MORE_FAREWELLS = (
+    r"tschüss\w+",
+    rf"(?:bis|until|till){_WHEN}",
+    r"(?:schlaf|träum) (?:schön|süß|süss|was schönes)",
+    r"(?:schönen (?:tag|abend)|schöne (?:nacht|träume)|schönes wochenende)",
+    r"auf wiederhören",
+    r"mach es gut",
+    r"good ?(?:bye|night)",
+    rf"(?:see|catch|talk to) (?:you|ya)(?:{_WHEN})?",
+    r"sleep (?:well|tight)",
+    r"sweet dreams",
+    r"take care",
+    r"have a (?:good|nice|great) (?:night|day|evening)",
+)
+_THANKS = re.compile(
+    r"\b(?:"
+    r"(?:(?:vielen|besten|herzlichen|lieben|tausend) )*dank(?: dir| euch)?"
+    r"|(?:ich )?danke(?: dir| euch)?(?: sehr| schön| vielmals)?|dankeschön|merci(?: vielmals)?"
+    r"|(?:many )?thanks(?: a lot)?(?: so much| very much)?|thank you(?: so much| very much)?"
+    r")\b"
+)
+_FAREWELL = re.compile(rf"\b(?:{'|'.join((*_MORE_FAREWELLS, *map(re.escape, FAREWELLS)))})\b")
+_UNTIL_AN_HOUR = re.compile(r"\b(bis|until|till)(?: um)? \d{1,2}(?:[:.]\d{2})?(?: uhr)?\b(?! grad)")
+_THAT_WAS_ALL = re.compile(r"\b(?:das wars?(?: s)?(?: alles)?|that(?: s| is| was) all|für heute|for today)\b")
+# What else a goodbye may hold. No request can be made of these words alone.
+_AROUND_A_GOODBYE = GREETINGS | frozenset(
+    {"ja", "jo", "gut", "na", "dann", "also", "so", "auch", "noch", "dir", "euch", "lieber"}
+    | {"then", "too", "my", "dear"}
+)
+# The usual remarks after a goodbye, each to its last word. A request can begin like any of them ("für
+# zehn Minuten Musik", "bis Montag einen Termin eintragen"), and a lost request is worse than waking for
+# nothing. So whatever is not listed here is a call.
+_VERY = r"(?:(?:so|sehr|echt|wirklich|total|ganz|really|very|so much) )*"
+_PRAISE = (
+    r"(?:nett|lieb|süß|süss|super|toll|prima|perfekt|klasse|spitze|schön|hilfreich"
+    r"|great|nice|kind|lovely|perfect|awesome|helpful|the best|well done|good job|great job)"
+)
+_NOW = r"(?: (?:jetzt|dann|mal|schon|auch|now|then))*"
+_REMARK = re.compile(
+    "|".join(
+        (
+            # "bis nach dem Essen", "bis zum Sommer", "bis Weihnachten"
+            r"bis (?:(?:nach|vor|zu[mr]?|in) (?:de[mnr] )?)?(?!wann\b)\w+",
+            r"(?:für|for) (?:alles|everything|(?:heute|today)"
+            r"|(?:deine|die|your|the|all your|all the) (?:\w+ )?"
+            r"(?:hilfe|mühe|unterstützung|auskunft|antwort|geduld|help|support|answer|patience)"
+            r"|helping(?: me)?(?: out)?)",
+            r"dass du (?!.*\b(?:nicht|kein\w*|vergessen)\b)(?:\w+ ){0,4}(?:\w*ge\w+|erinnert) (?:hast|bist)",
+            r"du hast (?:mir |uns )?" + _VERY + r"geholfen",
+            r"(?:du bist|du warst|you are|you re|you were) (?:mir )?" + _VERY + _PRAISE,
+            r"du bist (?:ein|der|die|das) (?:schatz|engel|held|beste)",
+            r"(?:(?:das|es) (?:war|ist)|(?:that|it) (?:was|is|s)) "
+            + _VERY
+            + _PRAISE
+            + "(?: von dir| of you)?",
+            _VERY + _PRAISE + r"(?: gemacht| von dir| of you)?",
+            r"gemacht",  # "Gut" before it says nothing on its own.
+            r"das hat (?:mir |uns )?" + _VERY + r"(?:" + _PRAISE + r" )?(?:geholfen|geklappt|gereicht)",
+            r"das reicht(?: mir| uns)?" + _NOW,
+            r"that helped(?: me)?(?: a lot| so much)?",
+            # "ich geh jetzt ins Bett", "wir sind dann mal weg", "I'm going to bed"
+            r"(?:ich|wir) (?:geh|gehe|gehen|bin|sind|muss|müssen)" + _NOW + " "
+            r"(?:ins bett|schlafen|los|weg|heim|nach hause|müde)",
+            r"(?:i m|i am|we re|we are)" + _NOW + r" (?:going to (?:bed|sleep)|leaving|tired)",
+            rf"wir (?:sehen|hören|sprechen) uns(?:{_WHEN})?",
+        )
+    )
+)
 SLEEP_WORDS = frozenset(
     {"stopp", "stop", "halt", "ruhe", "schluss", "aufhören", "schlafen", "still", "pause"}
 )
@@ -185,6 +265,69 @@ def is_farewell(text: str) -> bool:
     """Return whether a transcript says goodbye, for example "Okay, tschüss Pebbo"."""
     lowered = " ".join(_WORD.findall(text.lower()))
     return any(re.search(rf"\b{re.escape(farewell)}\b", lowered) for farewell in FAREWELLS)
+
+
+def without_thanks(text: str) -> str:
+    """Leave every "danke" or "thank you" out of words in small letters without punctuation."""
+    return _THANKS.sub(" ", text)
+
+
+def only_a_goodbye(text: str) -> bool:
+    """Whether a transcript says goodbye or thanks and nothing else, such as "Okay, tschüss Pebbo".
+
+    One of a few usual remarks may stand with it ("Danke Pebbo, sehr nett"), but nothing else: it may be
+    a request or a question, and with a question mark it always is. A greeting right before the name
+    ("Hey Pebbo, danke") is the wake phrase and stays a call.
+    """
+    if "?" in text:
+        return False
+    lowered = _UNTIL_AN_HOUR.sub(r"\1 dann", text.lower())
+    if any(character.isalnum() for character in _WORD.sub("", lowered)):
+        return False  # Digits and letters of other scripts are words as well.
+    tokens = _WORD.findall(lowered)
+    for index, token in enumerate(tokens):
+        if greeting_with_name(token):
+            return False
+        if token in _CLEAR_GREETINGS and index + 1 < len(tokens) and _name_length(tokens, index + 1):
+            return False
+    parts = _parts(lowered)
+    rests = [_THAT_WAS_ALL.sub(" ", _FAREWELL.sub(" ", without_thanks(part))) for part in parts]
+    if all(_THAT_WAS_ALL.sub(" ", part) == rest for part, rest in zip(parts, rests, strict=True)):
+        return False
+    return all(_asks_for_nothing(rest.split()) for rest in rests)
+
+
+def _names_pebbo(text: str) -> bool:
+    tokens = _WORD.findall(text.lower())
+    return any(_name_length(tokens, index) for index in range(len(tokens)))
+
+
+def _parts(lowered: str) -> list[str]:
+    """The words of a sentence between its commas, its "und" and Pebbo's name."""
+    parts: list[str] = []
+    for clause in re.split(r"[^\w\s'’]+|\b(?:und|and)\b", lowered):
+        tokens, index = _WORD.findall(clause), 0
+        part: list[str] = []
+        while index < len(tokens):
+            length = _name_length(tokens, index)
+            if length:
+                parts.append(" ".join(part))
+                part = []
+            else:
+                part.append(tokens[index])
+            index += length or 1
+        parts.append(" ".join(part))
+    return [part for part in parts if part]
+
+
+def _asks_for_nothing(rest: list[str]) -> bool:
+    """Whether what a part holds besides a goodbye or thanks is nothing or a short remark."""
+    while rest and rest[0] in _AROUND_A_GOODBYE:
+        rest = rest[1:]
+    said = " ".join(rest)
+    if all(word in _AROUND_A_GOODBYE for word in rest):
+        return True
+    return _REMARK.fullmatch(said) is not None
 
 
 def is_sleep_command(text: str) -> bool:
@@ -211,7 +354,8 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
     """Pipecat's wake phrase strategy with phonetic matching of Pebbo's name.
 
     A short pause after "Hey Pebbo," splits speech into two transcripts. A short fragment is
-    therefore kept for a few seconds and checked together with the next transcript.
+    therefore kept for a few seconds and checked together with the next transcript. So is a goodbye or
+    thanks with Pebbo's name, however long: a request may follow after a pause.
 
     While awake, "Stopp" or "Ruhe" ends the conversation at once without an answer, and a
     goodbye ends it after Pebbo has said goodbye.
@@ -222,8 +366,10 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
     speaks from then on speaks in the next conversation. Of what is said meanwhile, a transcript that
     ``changes_nothing`` (a "danke", an echo) is ignored, and everything else ends the conversation at
     once. What the tools then still do about the sentence before is theirs to decide. A new call
-    begins the next conversation in the same moment, for which ``on_new_call`` ends the one before
-    without waiting.
+    begins the next conversation in the same moment.
+
+    ``on_end`` ends a conversation, however it came to its end. It runs before the next transcript is
+    looked at, so the words of a new call that is already there are not taken away with the old ones.
 
     ``own_voice`` tells whether a transcript is only Pebbo's own voice, whose words count for
     nothing of this. ``overheard`` tells whether a transcript holds something Pebbo said to one
@@ -251,14 +397,14 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         owes: Callable[[], bool] = lambda: False,
         changes_nothing: Callable[[str], bool] = lambda _text: False,
         on_only_work_left: Callable[[], None] = lambda: None,
-        on_new_call: Callable[[], None] = lambda: None,
+        on_end: Callable[[], None] = lambda: None,
     ) -> None:
         super().__init__(phrases=["hey pebbo"], timeout=timeout)
         self._own_voice, self._overheard = own_voice, overheard
         self._on_stop, self._on_stop_again = on_stop, on_stop_again
         self._on_dropped = on_dropped
         self._owes, self._changes_nothing = owes, changes_nothing
-        self._on_only_work_left, self._on_new_call = on_only_work_left, on_new_call
+        self._on_only_work_left, self._on_end = on_only_work_left, on_end
         self._fragment = ""
         self._fragment_at = 0.0
         self._fragment_seconds = fragment_seconds
@@ -325,7 +471,8 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         """Someone calls Pebbo, which only finished what the goodbye's sentence asked for."""
         logger.debug("A new call after the goodbye")
         self._goodbye, self._fragment = None, ""
-        self._on_new_call()
+        self._refresh_timeout()  # The silence before the call belongs to the old conversation.
+        self._on_end()
 
     @property
     def leaving(self) -> bool:
@@ -353,6 +500,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         """Also after a long silence. What was said before is no half of a call after it."""
         self._goodbye, self._fragment = None, ""
         super()._transition_to_idle()
+        self._on_end()
 
     def _check_wake_phrase(self, text: str) -> bool:
         if not self._calls(text):
@@ -367,8 +515,13 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
             return False
         now = time.monotonic()
         recent = self._fragment if now - self._fragment_at <= self._fragment_seconds else ""
-        if addresses_pebbo(text) or addresses_pebbo(f"{recent} {text}".strip()):
+        whole = f"{recent} {text}".strip()
+        if addresses_pebbo(text) or addresses_pebbo(whole):
             self._fragment = ""
             return True
-        self._fragment, self._fragment_at = (text, now) if is_fragment(text) else ("", 0.0)
+        if _names_pebbo(whole) and only_a_goodbye(whole):
+            self._fragment = whole
+        else:
+            self._fragment = text if is_fragment(text) else ""
+        self._fragment_at = now
         return False
