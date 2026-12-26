@@ -1901,8 +1901,8 @@ def test_a_sentence_that_is_dropped_with_the_session_is_not_in_the_summary(
 def players_of(home: Home, monkeypatch: pytest.MonkeyPatch) -> Players:
     """A stand-in for the home's Home Assistant with its players, and the real approvals.
 
-    ``home`` can wait at the first reading of the players, for the approvals, and at the second one,
-    right before the request is sent.
+    ``home`` can wait while the session that would send the request is being opened, and at the one
+    reading of the players in it, right before the request is sent.
     """
     players = Players(home.store)
 
@@ -1911,10 +1911,8 @@ def players_of(home: Home, monkeypatch: pytest.MonkeyPatch) -> Players:
         patience = time.monotonic() + 10
         while not home.asked and time.monotonic() < patience:
             time.sleep(0.005)
-        players.before_reads = [
-            lambda: home.pause("first reading"),
-            lambda: home.pause("second reading"),
-        ]
+        players.before_connects = [lambda: home.pause("connecting")]
+        players.before_reads = [lambda: home.pause("reading")]
 
     home.deciding = deciding
     call = players.registry.call
@@ -1930,11 +1928,17 @@ def players_of(home: Home, monkeypatch: pytest.MonkeyPatch) -> Players:
     return players
 
 
-def nothing() -> None:
-    """The devices are read as they are."""
+async def end_before_sending(home: Home, players: Players, device: Device, line: Line, ending: str) -> None:
+    """End the session while the request waits, and show that it did end before anything was sent."""
+    session = home.sessions._talking[device.id]
+    await end(home, device, line, ending)
+    assert home.store.is_paired(device) is (ending not in ("removed", "noticed by nobody"))
+    # Nobody has noticed yet that the pairing is gone. Only the last look before sending can.
+    assert session.ended is (ending not in ("noticed by nobody", "never"))
+    assert not home.registry.outcomes and not players.sent
 
 
-@pytest.mark.parametrize("moment", ["decision", "first reading", "second reading"])
+@pytest.mark.parametrize("moment", ["decision", "connecting", "reading"])
 @pytest.mark.parametrize("ending", ENDINGS)
 def test_nothing_plays_for_a_session_that_ended_while_the_player_is_looked_up(
     homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, ending: str, moment: str
@@ -1948,7 +1952,7 @@ def test_nothing_plays_for_a_session_that_ended_while_the_player_is_looked_up(
         line = await home.meet(device)
         await home.ask("Spiel meine Liste am Schreibtisch.")
         await until(home.reached.is_set)
-        await end(home, device, line, ending)
+        await end_before_sending(home, players, device, line, ending)
         home.go.set()
         await until(lambda: bool(home.registry.outcomes))
         assert home.registry.outcomes == (["done"] if ending == "never" else ["revoked"])
@@ -1958,11 +1962,12 @@ def test_nothing_plays_for_a_session_that_ended_while_the_player_is_looked_up(
     finish(play)
 
 
+@pytest.mark.parametrize("moment", ["connecting", "reading"])
 @pytest.mark.parametrize("ending", ENDINGS)
 def test_no_approval_to_play_is_made_for_a_session_that_ended(
-    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, ending: str
+    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, ending: str, moment: str
 ) -> None:
-    home = homes("first reading")
+    home = homes(moment)
     players = players_of(home, monkeypatch)
     asyncio.run(players.approvals.set_rule("", "Desk Speaker", "owner"))
 
@@ -1972,7 +1977,7 @@ def test_no_approval_to_play_is_made_for_a_session_that_ended(
         line = await home.meet(device)
         await home.ask("Spiel meine Liste am Schreibtisch.")
         await until(home.reached.is_set)
-        await end(home, device, line, ending)
+        await end_before_sending(home, players, device, line, ending)
         home.go.set()
         await until(lambda: bool(home.registry.outcomes))
         assert home.registry.outcomes == (["held"] if ending == "never" else ["revoked"])
@@ -1983,7 +1988,9 @@ def test_no_approval_to_play_is_made_for_a_session_that_ended(
     finish(play)
 
 
-@pytest.mark.parametrize("ending", ["removed", "removed while it is sent", "replaced", "hung up"])
+@pytest.mark.parametrize(
+    "ending", ["removed", "removed while connecting", "removed while reading", "replaced", "hung up", "never"]
+)
 def test_an_approval_to_play_ends_with_the_body_and_outlasts_a_reconnect(
     homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
@@ -1997,20 +2004,29 @@ def test_an_approval_to_play_ends_with_the_body_and_outlasts_a_reconnect(
         line = await home.meet(device)
         await home.ask("Spiel meine Liste am Schreibtisch.")
         await until(lambda: home.registry.outcomes == ["held"])
-        if ending == "removed while it is sent":
-            players.before_reads = [nothing, lambda: home.store.remove_device(device.id)]
+        removed: list[bool] = []
+        if ending in ("removed while connecting", "removed while reading"):
+
+            def remove() -> None:
+                assert not players.sent
+                removed.append(home.store.remove_device(device.id))
+
+            moments = players.before_connects if ending.endswith("connecting") else players.before_reads
+            moments.append(remove)
         elif ending == "removed":
             # What the control centre does. Another one in this test would count as a restart of the
             # core, which ends every open approval.
             assert home.store.remove_device(device.id)
             gateway.end_unpaired(home.store)
             assert await line.end() == sessions.NOT_PAIRED
-        else:
+        elif ending != "never":
             await end(home, device, line, ending)
             await line.end()
         [waiting] = players.approvals.visible(None)
         decided = await players.approvals.decide(waiting.id, True, by=None, via="control centre")
-        stands = ending in ("replaced", "hung up")
+        assert removed == ([True] if "while" in ending else [])
+        assert players.before_connects == players.before_reads == []
+        stands = not ending.startswith("removed")
         # The app says why from the outcome.
         assert (decided.status, decided.outcome) == (("done", "done") if stands else ("invalid", "pairing"))
         assert ("pairing" in [entry.detail for entry in players.approvals.audit()]) is not stands
