@@ -191,7 +191,6 @@ const KNOWN = new Map<string, Translation>([
   ),
   same('Ausgeschaltet.', 'Turned off.'),
   same('Noch nicht verbunden.', 'Not connected yet.'),
-  same('Werkzeuge mit mehrdeutigen Namen wurden übersprungen.', 'Tools with ambiguous names were skipped.'),
   same(
     'Werkzeuge mit mehrdeutigen Namen wurden übersprungen. Gib Servern oder Werkzeugen am Anfang unterschiedliche Namen und verbinde sie erneut.',
     'Tools with ambiguous names were skipped. Give servers or tools distinct names near the beginning and reconnect.',

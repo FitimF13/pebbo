@@ -950,23 +950,29 @@ def test_a_backup_of_a_newer_pebbo_is_not_restored(
 def test_an_older_unbound_routine_survives_backup_and_restore(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli
 ) -> None:
-    from test_mcp import Listing, older_routine
+    from test_mcp import Listing, previous_tool_rule
 
+    from pebbo.approvals.policy import definition
     from pebbo.tools.registry import ToolRegistry
 
-    with closing(Store(database)) as store:
-        store.add_mcp_server("My Home", "http://127.0.0.1/first", "")
-        old = older_routine(store)
-    sql(database, "DROP TABLE mcp_tool_names")
+    previous, pending = previous_tool_rule(database)
     assert cli("create", target, "--data-dir", data_dir)[0] == 0
     assert cli("restore", target, "--into", into)[0] == 0
     assert release(cli, into)[0] == 0
     listing = Listing()
     for _ in range(2):
         with closing(Store(into / "pebbo.sqlite3")) as store:
-            asyncio.run(mcp.McpTools(store, ToolRegistry(), listing.session).refresh())
+            registry = ToolRegistry()
+            tools = mcp.McpTools(store, registry, listing.session)
+            asyncio.run(tools.refresh())
             [saved] = routine_book(store).routines()
-            assert saved.actions[0].get("binding") and saved.actions[0]["tool"] == old.actions[0]["tool"]
+            book = approval_book(store)
+            [rule] = book.rules()
+            tool = registry.get(rule.tool)
+            assert tool and previous != rule.definition == definition(tool, tools.describe(rule.tool))
+            closed = book.approval(pending)
+            assert closed and closed.status == "invalid"
+            assert saved.actions[0].get("binding") and saved.actions[0]["tool"] == rule.tool
             assert saved.status == "paused" and not saved.needs_owner and saved.approved_by is None
     assert not listing.calls
 

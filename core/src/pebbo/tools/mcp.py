@@ -39,11 +39,12 @@ import ipaddress
 import json
 import re
 import socket
+import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 from weakref import WeakValueDictionary
@@ -56,7 +57,7 @@ from mcp.types import CallToolResult, Implementation, TextContent
 from mcp.types import Tool as McpTool
 
 from pebbo import __version__, netguard
-from pebbo.approvals.policy import OPENING, ToolInfo, secured
+from pebbo.approvals.policy import OPENING, ToolInfo, definition, secured
 from pebbo.approvals.storage import approval_book
 from pebbo.mcp_names import slug as slug
 from pebbo.mcp_names import tool_name as tool_name
@@ -856,6 +857,9 @@ class McpTools:
         self._registry = registry
         self._session = session
         self._status: dict[int, ServerStatus] = {}
+        self._attempted: dict[int, float] = {}
+        self._refreshing_all = 0
+        self._guard_lock = threading.Lock()
         # A contended lock belongs to its event loop. Keep it only while a refresh holds or awaits it.
         self._refresh_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self._sources: dict[int, str] = {}
@@ -874,20 +878,45 @@ class McpTools:
         known = {server.id for server in self._store.mcp_servers()}
         for server_id in set(self._sources) - known:
             self.forget(server_id)
-        for server_id in sorted(known):
-            await self.refresh_server(server_id)
+        self._attempted.clear()
+        self._refreshing_all += 1
+        try:
+            for server_id in sorted(known):
+                await self.refresh_server(server_id)
+        finally:
+            self._refreshing_all -= 1
+        self._bind_previous()
+
+    def _bind_previous(self) -> None:
+        """Never treat a server still waiting for its turn as an unreachable one."""
+        if self._refreshing_all or not self._names:
+            return
+        book = approval_book(self._store)
+        definitions = {}
+        for name in {rule.tool for rule in book.rules() if rule.policy == "allow" and rule.tool}:
+            tool, info = self._registry.get(name), self.describe(name)
+            if tool and info:
+                previous = replace(info, config=info.previous_config)
+                definitions[name] = (definition(tool, previous), definition(tool, info))
+        book.bind_previous_tools(self._attempted, set(self._names), definitions)
 
     def forget(self, server_id: int) -> None:
         """Remove a server's tools, for example after the owner deleted it."""
         self._drop(server_id)
+        self._attempted.pop(server_id, None)
         self._status.pop(server_id, None)
         self.refresh_guard()
 
     async def refresh_server(self, server_id: int) -> ServerStatus:
         """List the server's tools again and register them. Never raises."""
+        # Withdrawal must take effect even if a previous listing has not come back yet.
+        self.refresh_guard()
         lock = self._refresh_locks.setdefault(server_id, asyncio.Lock())
         async with lock:
-            return await self._refresh_server(server_id)
+            self._attempted.pop(server_id, None)
+            status = await self._refresh_server(server_id)
+            self._bind_previous()
+            return status
 
     async def _refresh_server(self, server_id: int) -> ServerStatus:
         self._drop(server_id)
@@ -908,9 +937,10 @@ class McpTools:
             self._drop(server_id)
             status = ServerStatus("error", describe(error), checked_at=time.time())
             logger.warning("MCP server {} is not available: {}", server.id, type(error).__name__)
-            self._status[server_id] = status
-            return status
-        logger.info("MCP server {} offers {} tools", server.id, len(status.tools))
+        else:
+            logger.info("MCP server {} offers {} tools", server.id, len(status.tools))
+        # Cancellation never reaches here. A failed attempt, unlike a pending one, counts.
+        self._attempted[server_id] = server.created_at
         self._status[server_id] = status
         return status
 
@@ -963,7 +993,7 @@ class McpTools:
             for name, candidate in offered.items()
             if candidate is not None and self._registry.get(name) is None
         }
-        owned = self._store.claim_tool_names(server, bindings, set(offered), set(self._names))
+        owned = self._store.claim_tool_names(server, bindings, set(offered))
         for name, candidate in offered.items():
             if candidate is None or name not in bindings or name not in owned:
                 continue
@@ -1004,12 +1034,13 @@ class McpTools:
 
     def refresh_guard(self) -> None:
         """Let exactly the public hosts the owner allowed through the network guard."""
-        wanted = wanted_public_hosts(self._store)
-        added = wanted - self._public_hosts
-        self._store.public_hosts.update("integrations", wanted)
-        if added:
-            logger.info("Network guard allows the public integration hosts {}", sorted(added))
-        self._public_hosts = wanted
+        with self._guard_lock:
+            wanted = wanted_public_hosts(self._store)
+            added = wanted - self._public_hosts
+            self._store.public_hosts.update("integrations", wanted)
+            if added:
+                logger.info("Network guard allows the public integration hosts {}", sorted(added))
+            self._public_hosts = wanted
 
     def public_hosts(self) -> set[str]:
         return set(self._public_hosts)

@@ -57,6 +57,8 @@ The owner can set what a tool, a device, or a tool on one device needs: `allow`,
 - A rule relaxes no device action whose devices Pebbo cannot work out, because a lock may be among them. That is so for a server that is not named as the home's Home Assistant, for a Home Assistant that offers no device list, while the list cannot be read, and for a device action of Home Assistant that Pebbo does not know. Each such call needs the owner, also with an `allow` rule for the tool. A request to play something at the home's Home Assistant is refused then, with or without a rule.
 - What a script or a tool of another server does, its name does not tell. An `allow` rule for one is the owner's own statement that it may run on a spoken sentence, also if it moves a lock.
 
+When upgrading from a version that saved only a shortened MCP name, Pebbo checks [which server offered the tool](smart-home.md#other-mcp-servers). It carries an `allow` rule over once, at the first unambiguous match, only if the recorded definition still fits. Stricter rules apply throughout.
+
 What a rule knows of a tool is its name, description, parameters, permission and the settings of its server (never the token), as of the last time the server listed its tools. Pebbo does not see what a tool does. A script that is changed in Home Assistant while all of this stays the same is still the tool the rule was made for. An `allow` rule for a script is therefore also the owner's trust in whoever can edit that script.
 
 Rules are set in the control centre API. They are part of the owner's settings and can only be changed on the computer that runs the core.

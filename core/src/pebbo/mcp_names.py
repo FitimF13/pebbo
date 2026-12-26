@@ -60,15 +60,15 @@ def unique_bindings(db: sqlite3.Connection, active: set[str]) -> dict[str, tuple
     return unique
 
 
-def record_listing(db: sqlite3.Connection, server_id: int, offered: set[str], active: set[str]) -> None:
+def record_listing(db: sqlite3.Connection, server_id: int, offered: set[str]) -> None:
     """Keep even empty lists and rejected duplicates. A listing can settle another server's step."""
     db.execute(
         "UPDATE mcp_servers SET listed_tools = ? WHERE id = ?", (json.dumps(sorted(offered)), server_id)
     )
-    if not active or not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'routines'").fetchone():
-        return
-    unique = unique_bindings(db, active)
-    if not unique:
+
+
+def bind_older_steps(db: sqlite3.Connection, unique: dict[str, tuple[str, float]]) -> None:
+    if not unique or not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'routines'").fetchone():
         return
     updates = []
     for row in db.execute("SELECT id, actions, created_at FROM routines"):

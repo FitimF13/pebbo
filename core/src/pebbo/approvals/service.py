@@ -342,7 +342,18 @@ class Approvals:
             "arguments": arguments,
             "targets": verdict.targets,
             "policy": verdict.policy,
-            "rules": [[r.tool, r.device, r.policy, r.domain, r.definition, r.source] for r in rules],
+            # Verify an older grant with the rule fingerprints that were in force at that time.
+            "rules": [
+                [
+                    r.tool,
+                    r.device,
+                    r.policy,
+                    r.domain,
+                    (r.previous_definition or r.definition) if previous else r.definition,
+                    r.source,
+                ]
+                for r in rules
+            ],
         }
         text = json.dumps(bound, sort_keys=True, ensure_ascii=False, default=str)
         return hashlib.sha256(text.encode()).hexdigest()

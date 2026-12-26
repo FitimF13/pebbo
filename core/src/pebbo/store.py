@@ -1030,9 +1030,7 @@ class Store:
         with self._lock, self._db:
             return self._db.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,)).rowcount > 0
 
-    def claim_tool_names(
-        self, server: McpServer, bindings: dict[str, str], offered: set[str], active: set[str]
-    ) -> set[str]:
+    def claim_tool_names(self, server: McpServer, bindings: dict[str, str], offered: set[str]) -> set[str]:
         """Reserve each free name for this server until it is deleted, even between listings."""
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
@@ -1051,7 +1049,7 @@ class Store:
                     "SELECT name FROM mcp_tool_names WHERE server_id = ?", (server.id,)
                 )
             }
-            mcp_names.record_listing(self._db, server.id, offered, active | (bindings.keys() & owned))
+            mcp_names.record_listing(self._db, server.id, offered)
             return owned
 
     def tool_newer_than(self, name: str, created_at: float) -> bool:

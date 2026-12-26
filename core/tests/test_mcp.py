@@ -24,8 +24,9 @@ from test_approvals import set_role
 
 from pebbo import netguard
 from pebbo.app import create_app
-from pebbo.approvals.policy import PLAYER_PROBLEMS
+from pebbo.approvals.policy import PLAYER_PROBLEMS, definition
 from pebbo.approvals.service import ASK_OWNER, Approvals
+from pebbo.approvals.storage import Policy
 from pebbo.routines.engine import Firing, RoutineEngine
 from pebbo.routines.model import normalise_action
 from pebbo.routines.storage import Routine, routine_book
@@ -442,6 +443,104 @@ def test_old_steps_use_listed_names_and_the_longest_unknown_prefix(
     assert run and run.result == "done" and listing.calls == ["Play"]
 
 
+@pytest.mark.parametrize("order", ["long-first", "short-first", "added"])
+def test_initial_refresh_does_not_bind_before_all_servers_answer(store: Store, order: str) -> None:
+    def add_short() -> None:
+        store.add_mcp_server("Musik", "http://127.0.0.1/short", "")
+
+    if order == "short-first":
+        add_short()
+    store.add_mcp_server("Musik Küche", "http://127.0.0.1/long", "")
+    if order == "long-first":
+        add_short()
+    old = older_routine(store, "musik_kueche_play")
+    listing = Listing()
+
+    @asynccontextmanager
+    async def session(server: McpServer) -> AsyncIterator[Listing]:
+        if order == "added" and server.name == "Musik Küche":
+            add_short()
+        listing.name = "play" if server.name == "Musik Küche" else "kueche_play"
+        yield listing
+
+    registry = ToolRegistry()
+    tools = McpTools(store, registry, session)
+    asyncio.run(tools.refresh())
+    assert routine_book(store).routine(old.id) == old
+    if order == "added":
+        short = store.mcp_servers()[-1]
+        asyncio.run(tools.refresh_server(short.id))
+    run = asyncio.run(RoutineEngine(store, registry).run(old, Firing("Clock", by_clock=True)))
+    assert run and run.result == "skipped" and not listing.calls
+    assert routine_book(store).routine(old.id) == old
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_only_a_finished_attempt_can_rule_out_an_unknown_shorter_prefix(store: Store, cancel: bool) -> None:
+    long = store.add_mcp_server("Home 2", "http://127.0.0.1/long", "")
+    short = store.add_mcp_server("Home", "http://127.0.0.1/short", "")
+    old = older_routine(store, "home_2_Play")
+    listing = Listing()
+    listing.name = "Play"
+    started = asyncio.Event()
+
+    @asynccontextmanager
+    async def session(server: McpServer) -> AsyncIterator[Listing]:
+        if server.id == short.id:
+            if cancel and not started.is_set():
+                started.set()
+                await asyncio.Event().wait()
+            raise ConnectionRefusedError
+        yield listing
+
+    tools = McpTools(store, ToolRegistry(), session)
+
+    async def check() -> None:
+        await tools.refresh_server(long.id)
+        assert routine_book(store).routine(old.id) == old
+        if cancel:
+            task = asyncio.create_task(tools.refresh_server(short.id))
+            await started.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert routine_book(store).routine(old.id) == old
+        assert (await tools.refresh_server(short.id)).state == "error"
+        saved = routine_book(store).routine(old.id)
+        assert saved and saved.actions[0].get("binding")
+
+    asyncio.run(check())
+
+
+def test_public_permission_closes_while_the_next_listing_waits(store: Store) -> None:
+    host = "192.0.0.9"
+    server = store.add_mcp_server("Radio", f"https://{host}/mcp", "", allow_public=True)
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    @asynccontextmanager
+    async def session(_server: McpServer) -> AsyncIterator[Listing]:
+        started.set()
+        await finish.wait()
+        yield Listing()
+
+    tools = McpTools(store, ToolRegistry(), session)
+
+    async def check() -> None:
+        first = asyncio.create_task(tools.refresh_server(server.id))
+        await started.wait()
+        assert host in netguard._allowed_hosts
+        store.update_mcp_server(server.id, allow_public=False)
+        second = asyncio.create_task(tools.refresh_server(server.id))
+        try:
+            await asyncio.sleep(0)
+            assert not second.done() and host not in netguard._allowed_hosts
+        finally:
+            finish.set()
+            await asyncio.gather(first, second)
+
+    asyncio.run(check())
+
+
 def test_a_later_listing_can_disambiguate_the_shorter_prefix(store: Store) -> None:
     listing = Listing()
     home = store.add_mcp_server("Home", "http://127.0.0.1/main", "")
@@ -486,7 +585,7 @@ def test_even_an_offline_server_has_a_known_list_after_restart(tmp_path: Path, h
     path = tmp_path / "listed.sqlite3"
     listing = Listing()
     with closing(Store(path)) as store:
-        first = store.add_mcp_server("My Home", "http://127.0.0.1/main", "")
+        store.add_mcp_server("My Home", "http://127.0.0.1/main", "")
         other = store.add_mcp_server("My.Home", "http://127.0.0.1/other", "")
         old = older_routine(store, "my_home_Play")
         listing.name = "Stop"
@@ -499,7 +598,7 @@ def test_even_an_offline_server_has_a_known_list_after_restart(tmp_path: Path, h
     with closing(Store(path)) as store:
         listing.offline = other.id
         listing.name = "Play"
-        asyncio.run(McpTools(store, ToolRegistry(), listing.session).refresh_server(first.id))
+        asyncio.run(McpTools(store, ToolRegistry(), listing.session).refresh())
         current = routine_book(store).routine(old.id)
         assert current and current.actions[0].get("binding")
 
@@ -553,6 +652,107 @@ def test_routine_identity_survives_an_edit_but_a_missing_name_is_unavailable(sto
     assert listing.calls == [listing.name]
 
 
+def previous_tool_rule(path: Path, policy: Policy = "allow") -> tuple[str, int]:
+    """A tool, a pending call, an owner rule and a routine from before bindings."""
+    with closing(Store(path)) as store:
+        server = store.add_mcp_server("My Home", "http://127.0.0.1/main", "")
+        registry = ToolRegistry()
+        tools = McpTools(store, registry, Listing().session)
+        approvals = registry.guard = Approvals(store, registry, tools)
+        asyncio.run(tools.refresh())
+        old = older_routine(store)
+        action = dict(old.actions[0])
+        action.pop("binding")
+        name = action["tool"]
+        info = tools.describe(name)
+        assert info
+        previous = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(tools, "describe", lambda _: replace(info, config=previous))
+            pending = asyncio.run(registry.call(name, {}, ToolContext(store, store.person(old.person_id))))
+            assert pending.outcome == "held"
+            rule = asyncio.run(approvals.set_rule(name, "", policy))
+        with store._lock, store._db:
+            store._db.execute("UPDATE routines SET actions = ?", (json.dumps([action]),))
+            store._db.execute("DROP TABLE mcp_tool_names")
+            store._db.execute("ALTER TABLE mcp_servers DROP COLUMN listed_tools")
+            store._db.execute("ALTER TABLE approval_rules DROP COLUMN previous_definition")
+        return rule.definition, int(pending.data["approval_id"])
+
+
+def test_previous_allow_rule_and_routine_survive_but_the_pending_call_does_not(tmp_path: Path) -> None:
+    path = tmp_path / "before.sqlite3"
+    previous, pending = previous_tool_rule(path)
+    listing = Listing()
+    for opening in range(3):
+        with closing(Store(path)) as store:
+            registry = ToolRegistry()
+            tools = McpTools(store, registry, listing.session)
+            approvals = registry.guard = Approvals(store, registry, tools)
+            if opening == 2:
+                listing.name = "Room_Light__Toggle"
+            asyncio.run(tools.refresh())
+            waiting = approvals.book.approval(pending)
+            assert waiting and (waiting.status, waiting.outcome) == ("invalid", "restart")
+            [rule] = approvals.book.rules()
+            [routine] = routine_book(store).routines()
+            owner = store.person(routine.person_id)
+            direct = asyncio.run(registry.call(rule.tool, {}, ToolContext(store, owner)))
+            run = asyncio.run(RoutineEngine(store, registry).run(routine, Firing("Clock", by_clock=True)))
+            if opening < 2:
+                assert direct.ok and run and run.result == "done"
+                tool = registry.get(rule.tool)
+                assert tool and previous != rule.definition == definition(tool, tools.describe(rule.tool))
+                migrated = rule.definition
+            else:
+                assert direct.outcome == "held" and run and run.result == "skipped"
+                assert rule.definition == migrated
+    assert listing.calls == ["Room.Light__Toggle"] * 4
+
+
+@pytest.mark.parametrize("change", ["address", "ambiguous"])
+def test_a_previous_rule_never_relaxes_a_different_or_ambiguous_tool(tmp_path: Path, change: str) -> None:
+    path = tmp_path / "before.sqlite3"
+    previous, _ = previous_tool_rule(path)
+    with closing(Store(path)) as store:
+        [server] = store.mcp_servers()
+        if change == "address":
+            store.update_mcp_server(server.id, url="http://127.0.0.1/new")
+        else:
+            store.add_mcp_server("My.Home", "http://127.0.0.1/other", "")
+        registry = ToolRegistry()
+        listing = Listing()
+        tools = McpTools(store, registry, listing.session)
+        approvals = registry.guard = Approvals(store, registry, tools)
+        asyncio.run(tools.refresh())
+        [rule] = approvals.book.rules()
+        assert rule.definition == previous
+        assert (
+            asyncio.run(registry.call(rule.tool, {}, ToolContext(store, store.people()[0]))).outcome == "held"
+        )
+        assert not listing.calls
+
+
+@pytest.mark.parametrize("policy", ["confirm", "refuse"])
+def test_stricter_rules_hold_before_and_after_the_last_listing(tmp_path: Path, policy: Policy) -> None:
+    path = tmp_path / "before.sqlite3"
+    previous, _ = previous_tool_rule(path, policy)
+    with closing(Store(path)) as store:
+        [first] = store.mcp_servers()
+        other = store.add_mcp_server("Office", "http://127.0.0.1/other", "")
+        registry = ToolRegistry()
+        listing = Listing()
+        tools = McpTools(store, registry, listing.session)
+        approvals = registry.guard = Approvals(store, registry, tools)
+        for server in (first, other):
+            asyncio.run(tools.refresh_server(server.id))
+            [rule] = approvals.book.rules()
+            assert (rule.definition, rule.policy) == (previous, policy)
+            result = asyncio.run(registry.call(rule.tool, {}, ToolContext(store, store.people()[0])))
+            assert result.outcome == ("held" if policy == "confirm" else "refused")
+        assert not listing.calls
+
+
 class House(Listing):
     async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
         return ListToolsResult(
@@ -604,6 +804,7 @@ def test_binding_preserves_exactly_the_previous_routine_approval(tmp_path: Path,
         previous = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(tools, "describe", lambda _: replace(info, config=previous))
+            old_rule = asyncio.run(approvals.set_rule(name, "Haustür", "allow"))
             active = (
                 asyncio.run(approvals.approve_routine(routine, lambda: owner))
                 if granted
@@ -633,6 +834,8 @@ def test_binding_preserves_exactly_the_previous_routine_approval(tmp_path: Path,
             )
             run = asyncio.run(engine.run(before, Firing("Clock", by_clock=True)))
             assert run and run.result == ("done" if granted else "skipped")
+            [rule] = approvals.book.rules()
+            assert rule.definition != old_rule.definition
     assert house.calls == (["HassTurnOn"] * 2 if granted else [])
 
 
