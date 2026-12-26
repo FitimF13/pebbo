@@ -14,11 +14,13 @@ from pebbo.lists import entry_book, list_key
 from pebbo.providers.service import providers_for
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
-from pebbo.tools.lists import NOT_IN_A_ROUTINE
+from pebbo.tools.lists import NOT_IN_A_ROUTINE, _day
 from pebbo.tools.registry import GUEST_UNKNOWN, VOICE_UNSURE, Consent, ToolContext, ToolResult
 from pebbo.voice.actions import decision_message
-from pebbo.voice.assistant import context_for
+from pebbo.voice.assistant import context_for, told_later
+from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.session import ConversationState
+from pebbo.voice.speech_text import clean_for_speech
 
 
 @pytest.fixture(autouse=True)
@@ -192,7 +194,7 @@ def test_an_unclear_target_is_asked_about_and_never_guessed(store: Store, sara: 
         (
             "Die Milch ist erledigt",
             {"what": "Milch"},
-            "Da passen mehrere: Milch (Liste «Einkauf») und Milch (Liste «Party»)",
+            "Da passen mehrere: Milch auf der Liste «Einkauf» und Milch auf der Liste «Party».",
         ),
         ("Die Milch ist erledigt", {"what": "Milch für Oma"}, "Welchen Eintrag meinst du?"),
         ("Der Käse ist erledigt", {"what": "Käse"}, "Dazu finde ich bei dir keinen Eintrag."),
@@ -222,6 +224,232 @@ def test_finish_reopen_change_and_remove(store: Store, sara: Person) -> None:
     assert ask(store, sara, "change_entry", "Ändere die Milch", what="Milch").outcome == "empty"
     assert ask(store, sara, "remove_entry", "Milch weg", what="Milch").say == "Eintrag entfernt: Milch."
     assert texts(store, sara) == ["Zwei Brote"]
+
+
+CHANGES = ["finish_entry", "change_entry", "remove_entry"]
+
+
+def entries_of(store: Store, person: Person) -> list[tuple[str, str, bool]]:
+    return [(e.list_name, e.text, e.done) for e in entry_book(store).entries(person.id)]
+
+
+@pytest.mark.parametrize("tool", CHANGES)
+@pytest.mark.parametrize(
+    ("language", "said", "name", "asks"),
+    [
+        # The entry is on another list than the one that was named, by the sentence, the call or both.
+        (
+            "de",
+            "Milch von der Partyliste",
+            "Partyliste",
+            "Auf der Liste «Party» finde ich diesen Eintrag nicht",
+        ),
+        ("de", "Milch von der Party-Liste", "", "Auf der Liste «Party» finde ich diesen Eintrag nicht"),
+        ("de", "Milch von der Party", "Party", "Auf der Liste «Party» finde ich diesen Eintrag nicht"),
+        ("de", "Milch von der Party", "", "Auf der Liste «Party» finde ich diesen Eintrag nicht"),
+        ("en", "Milch off the party list", "Party", "On the list «Party» I can't find that entry"),
+        ("en", "Milch off the party list", "", "On the list «Party» I can't find that entry"),
+        # There is no such list.
+        ("de", "Milch von der Baumarktliste", "", "Eine Liste «Baumarktliste» finde ich bei dir nicht."),
+        ("de", "Milch von der Baumarktliste", "Baumarkt", "Eine Liste «Baumarktliste» finde ich bei dir"),
+        ("de", "Milch von der Liste «Baumarkt»", "", "Eine Liste «Baumarkt» finde ich bei dir nicht."),
+        ("de", "Milch vom Baumarkt", "Baumarkt", "Eine Liste «Baumarkt» finde ich bei dir nicht."),
+        (
+            "en",
+            "Milch off the garden centre list",
+            "",
+            "I can't find a list of yours called «Garden centre list».",
+        ),
+        # Not the short list either, whose name is a part of the one that was said.
+        (
+            "en",
+            "Milch off the birthday party list",
+            "",
+            "I can't find a list of yours called «Birthday party",
+        ),
+        # The model names a list the sentence does not.
+        ("de", "Die Milch bitte", "Party", "Welche Liste meinst du?"),
+        ("en", "The Milch, please", "Party", "Which list do you mean?"),
+        ("de", "Milch von der Einkaufsliste", "Party", "Welche Liste meinst du?"),
+        ("en", "Milch off the shopping list and the party list", "", "Which list do you mean?"),
+    ],
+)
+def test_a_list_that_was_named_is_never_dropped(
+    store: Store, sara: Person, tool: str, language: str, said: str, name: str, asks: str
+) -> None:
+    add(store, sara, "Milch", name="Einkauf" if language == "de" else "Shopping")
+    add(store, sara, "Brot", name="Party")
+    before = entry_book(store).entries(sara.id)
+    more = {"text": "Käse"} if tool == "change_entry" else {}
+    result = ask(store, sara, tool, said, language=language, what="Milch", list=name, **more)
+    assert not result.ok and result.say.startswith(asks), result.say
+    assert entry_book(store).entries(sara.id) == before
+
+
+@pytest.mark.parametrize("tool", CHANGES)
+@pytest.mark.parametrize(
+    ("language", "said", "name"),
+    [
+        ("de", "Milch von der Partyliste", ""),
+        ("de", "Milch von der Party-Liste", "Party"),
+        ("de", "Milch von der Party", "Partyliste"),
+        ("de", "Milch auf der Liste Party", ""),
+        ("en", "Milch off the party list", ""),
+        ("en", "Milch, on my list called Party", "party list"),
+    ],
+)
+def test_the_list_in_the_sentence_decides_between_two_entries(
+    store: Store, sara: Person, tool: str, language: str, said: str, name: str
+) -> None:
+    add(store, sara, "Milch", name="Einkauf")
+    add(store, sara, "Milch", name="Party")
+    more = {"text": "Käse"} if tool == "change_entry" else {}
+    result = ask(store, sara, tool, said, language=language, what="Milch", list=name, **more)
+    # With more than one list the answer says which one it was.
+    assert result.ok and result.say.endswith(
+        " auf der Liste «Party»." if language == "de" else " on the list «Party»."
+    ), result.say
+    left = [entry for entry in entries_of(store, sara) if entry[0] == "Einkauf"]
+    assert left == [("Einkauf", "Milch", False)]
+    assert ("Party", "Milch", False) not in entries_of(store, sara)
+
+
+def test_words_of_an_entry_name_no_list(store: Store, sara: Person) -> None:
+    add(store, sara, "Milch für Oma", "Party Deko", "Post", name="Einkauf")
+    add(store, sara, "Blumen", name="Oma")
+    add(store, sara, "Musik", "Post", name="Party")
+    add(store, sara, "Fenster putzen", kind="task")
+    removed = "Eintrag entfernt: {} auf der Liste «Einkauf»."
+    for said, what in (("Streich die Milch für Oma", "Milch"), ("Party Deko weg", "Party Deko")):
+        full = "Milch für Oma" if what == "Milch" else what
+        assert ask(store, sara, "remove_entry", said, what=what).say == removed.format(full)
+    # The new text neither.
+    changed = ask(store, sara, "change_entry", "Mach aus Post Post Oma", what="Post", text="Post Oma")
+    assert changed.outcome == "ambiguous" and "Einkauf" in changed.say and "Party" in changed.say
+    # Pebbo itself calls these "Deine Aufgaben".
+    done = ask(
+        store, sara, "finish_entry", "Fenster putzen auf der Aufgabenliste ist erledigt", what="Fenster"
+    )
+    assert done.say == "Erledigt: Fenster putzen bei deinen Aufgaben."
+    again = ask(
+        store,
+        sara,
+        "finish_entry",
+        "Fenster putzen on my to-do list is still open",
+        language="en",
+        what="Fenster putzen",
+        list="to-do list",
+        open_again=True,
+    )
+    assert again.say == "Open again: Fenster putzen with your tasks."
+
+
+@pytest.mark.parametrize("tool", ["change_entry", "remove_entry"])
+@pytest.mark.parametrize(
+    ("language", "said", "gone"),
+    [
+        ("de", "Milch weg", None),
+        ("de", "Die Milch ist erledigt, weg damit", None),
+        ("en", "Remove Milch, it is done", None),
+        ("de", "Die erledigte Milch weg", True),
+        ("de", "Die offene Milch weg", False),
+        ("de", "Die nicht erledigte Milch weg", False),
+        ("en", "Remove the finished Milch", True),
+        ("en", "Remove the open Milch", False),
+    ],
+)
+def test_a_done_and_an_open_entry_are_told_apart(
+    store: Store, sara: Person, tool: str, language: str, said: str, gone: bool | None
+) -> None:
+    add(store, sara, "Milch", name="Einkauf")
+    ask(store, sara, "finish_entry", "Milch ist erledigt", what="Milch")
+    add(store, sara, "Milch", name="Einkauf")
+    more = {"text": "Käse"} if tool == "change_entry" else {}
+    result = ask(store, sara, tool, said, language=language, what="Milch", **more)
+    left = {done for _list, text, done in entries_of(store, sara) if text == "Milch"}
+    if gone is None:
+        assert not result.ok and left == {True, False}
+        where, *states = (
+            ("auf der Liste", "schon erledigt", "noch offen")
+            if language == "de"
+            else ("on the list", "already done", "still open")
+        )
+        # What stands in brackets is not spoken.
+        spoken = clean_for_speech(result.say)
+        for state in states:
+            assert f"Milch {where} Einkauf, {state}" in spoken, spoken
+    else:
+        assert result.ok and left == {not gone}, result.say
+
+
+def test_the_full_name_of_a_done_entry_does_not_beat_an_open_one(store: Store, sara: Person) -> None:
+    add(store, sara, "Milch", name="Einkauf")
+    ask(store, sara, "finish_entry", "Milch ist erledigt", what="Milch")
+    add(store, sara, "Milch für Oma", name="Einkauf")
+    result = ask(store, sara, "remove_entry", "Milch weg", what="Milch")
+    assert result.outcome == "ambiguous" and "erledigt" in result.say and "offen" in result.say
+    # A state nobody has is not replaced by the other one.
+    result = ask(store, sara, "remove_entry", "Die erledigte Milch für Oma weg", what="Milch für Oma")
+    assert not result.ok and len(texts(store, sara)) == 2
+
+
+@pytest.mark.parametrize("again", [True, "true", "True", "ja"])
+@pytest.mark.parametrize("language", ["de", "en"])
+def test_open_again_counts_as_text_too(store: Store, sara: Person, again: object, language: str) -> None:
+    add(store, sara, "Milch", name="Einkauf")
+    ask(store, sara, "finish_entry", "Milch ist erledigt", what="Milch")
+    add(store, sara, "Milch für Oma", name="Einkauf")
+    said = "Die Milch doch nicht" if language == "de" else "Milch is not done after all"
+    result = ask(store, sara, "finish_entry", said, language=language, what="Milch", open_again=again)
+    assert result.outcome == "open" and texts(store, sara, done=True) == []
+
+
+def test_the_second_look_reads_what_would_happen() -> None:
+    def plan(tool: str, **arguments: object) -> str:
+        return builtin_tools().preview(tool, {"what": "Milch", **arguments}).text
+
+    assert plan("finish_entry") == "den Eintrag «Milch» abhaken"
+    for again in (True, "true"):
+        assert plan("finish_entry", open_again=again) == "den Eintrag «Milch» wieder öffnen"
+    assert plan("change_entry") == "den Eintrag «Milch» ändern"
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+def test_a_removal_is_confirmed_for_one_turn_only(store: Store, sara: Person, language: str) -> None:
+    add(store, sara, "Milch", name="Einkauf")
+    said = ask(store, sara, "remove_entry", "Milch weg", language=language, what="Milch").say
+    speech = HonestSpeech()
+    speech.allow(said)
+    assert speech.speak(said) == said
+    speech.allow_claims(True)
+    assert not speech.speak(said)
+
+
+def test_english_days_do_not_depend_on_the_computer(store: Store, sara: Person) -> None:
+    class Foreign(date):
+        def __format__(self, _format: str) -> str:
+            return "vendredi"
+
+    context = ToolContext(store, sara, ConversationState(store, recognizer=None, language="en"))
+    assert _day(context, Foreign(2027, 1, 15)) == "on Friday, January 15"
+    assert _day(context, Foreign(2028, 3, 1)) == "on Wednesday, March 1, 2028"
+
+
+@pytest.mark.parametrize(
+    ("language", "app", "both"),
+    [
+        ("de", "Deine Listen stehen in der App.", "im Kontrollzentrum"),
+        ("en", "Your lists are in the app.", "in the control centre"),
+    ],
+)
+def test_what_is_told_later_sends_nobody_to_the_control_centre_for_a_list(
+    language: str, app: str, both: str
+) -> None:
+    alone = told_later(["listed", "listed"], language)
+    assert alone.endswith(app) and both not in alone
+    mixed = told_later(["listed", "remembered"], language)
+    assert mixed.endswith(app) and both in mixed
+    assert app not in told_later(["remembered"], language)
 
 
 @pytest.mark.parametrize("tool", ["change_entry", "remove_entry"])

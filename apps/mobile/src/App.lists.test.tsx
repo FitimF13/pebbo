@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** The person's lists on the phone: see, tick off, change and remove, each only for the entry as it was shown. */
-import { fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, test } from 'vitest';
 import type { AppListEntry } from '@pebbo/contracts';
 import { announced, answerDialog, button, dialog, FakePebbo, listEntry, openTab, settle, startApp, tapOnceFree, type } from './test/phone';
@@ -87,6 +87,27 @@ describe('changing an entry', () => {
       { text: 'Hafermilch', due: '2027-02-01' },
       { text: 'Hafermilch', due: null },
     ]);
+  });
+
+  test.each([
+    ['de', 'Abhaken: Milch', undefined],
+    ['en', 'Tick off: Milch', undefined],
+    ['de', 'Ändern: Milch', 'Speichern'],
+    ['en', 'Change: Milch', 'Save'],
+  ] as const)('sends two quick taps once (%s, %s)', async (language, name, save) => {
+    const pebbo = await openLists([listEntry(1)], language);
+    if (save) await tapOnceFree(name);
+    const target = button(save ?? name);
+    // Both come before the screen could show that the first one counts.
+    act(() => {
+      target.click();
+      target.click();
+    });
+    await settle();
+    await waitFor(() => expect(sent(pebbo)).toHaveLength(1));
+    expect(screen.queryByText({ de, en }[language].errors.changed)).toBeNull();
+    if (save) await waitFor(() => expect(screen.queryByRole('button', { name: save })).toBeNull());
+    expect(sent(pebbo)).toHaveLength(1);
   });
 
   test('removes it only after a yes', async () => {

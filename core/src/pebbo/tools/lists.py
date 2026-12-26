@@ -44,10 +44,12 @@ from pebbo.tools.registry import (
     ToolContext,
     ToolRegistry,
     ToolResult,
+    flag,
     speaker,
     text_argument,
 )
-from pebbo.voice.forgetting import content_words
+from pebbo.voice.forgetting import content_words, subject_words
+from pebbo.voice.honesty import ENTRY_REMOVED, ENTRY_REMOVED_EN
 
 ONLY_IN_THE_APP = "Diesen Eintrag kannst du nur in der App ändern oder entfernen."
 ONLY_IN_THE_APP_EN = "You can only change or remove this entry in the app."
@@ -59,6 +61,29 @@ NOT_IN_A_ROUTINE = (
 _MOST_READ = 10
 # "The list" names none.
 _JUST_A_LIST = ("", "list", "liste", "listen")
+# What people call the entries that stand on no list of their own, by their kind.
+_NAMELESS: dict[EntryKind, tuple[str, ...]] = {
+    "list": (),
+    "task": ("aufgabe", "aufgaben", "task", "to do", "todo"),
+    "plan": ("plan", "pläne"),
+}
+_WORD = re.compile(r"[\w'’]+|[^\s\w«»\"„“”‚‘-]")
+_LIST_WORD = re.compile(r"\w+liste|(?:check|shopping|todo|wish)list", re.IGNORECASE)
+# Words before "list" that say what to do or which one, and do not belong to its name.
+_NOT_A_NAME = re.compile(
+    r"ab|änder\w*|ganze\w*|gleiche\w*|hak\w*|diese\w*|change|cross|entire|finish\w*|mark|off|put|same|tick|whole",
+    re.IGNORECASE,
+)
+_CALLED = ("called", "named", "namens")
+# "Die erledigte Milch" tells two entries apart. "Die Milch ist erledigt, weg damit" does not.
+_SAYS_OPEN = re.compile(
+    r"\b(?:offene|unerledigte|nicht (?:erledigte|abgehakte))[nrsm]?\b"
+    r"|\b(?:the|my|that) (?:still )?(?:open|unfinished)\b"
+)
+_SAYS_DONE = re.compile(
+    r"(?<!nicht )\b(?:erledigte|abgehakte)[nrsm]?\b"
+    r"|\b(?:the|my|that) (?:already )?(?:done|finished|completed|ticked[ -]off|crossed[ -]out)\b"
+)
 
 _SENTENCES: dict[str, dict[str, str]] = {
     "de": {
@@ -67,6 +92,10 @@ _SENTENCES: dict[str, dict[str, str]] = {
         "which list": "Auf welche Liste soll das?",
         "which entry": "Welchen Eintrag meinst du? Nenn ihn bitte so, wie er da steht.",
         "several": "Da passen mehrere: {entries}. Welchen meinst du?",
+        "is done": "{entry}, schon erledigt",
+        "is open": "{entry}, noch offen",
+        "not there": "{where} finde ich diesen Eintrag nicht. Welchen meinst du?",
+        "list meant": "Welche Liste meinst du?",
         "missing": "Dazu finde ich bei dir keinen Eintrag.",
         "new text": "Wie soll der Eintrag neu heissen?",
         "past": "Dieser Tag liegt in der Vergangenheit.",
@@ -77,7 +106,7 @@ _SENTENCES: dict[str, dict[str, str]] = {
         "open": "Wieder offen: {entry}.",
         "changed": "Eintrag geändert: {old} heisst jetzt {new}.",
         "changed day": "Eintrag geändert: {new}.",
-        "removed": "Eintrag entfernt: {entry}.",
+        "removed": f"{ENTRY_REMOVED} {{entry}}.",
         "nothing open": "Da steht bei dir nichts Offenes.",
         "no list": "Eine Liste {name} finde ich bei dir nicht.",
         "more": "Und {count} weitere. Alle stehen in der App.",
@@ -98,6 +127,10 @@ _SENTENCES: dict[str, dict[str, str]] = {
         "which list": "Which list should that go on?",
         "which entry": "Which entry do you mean? Please name it the way it is written there.",
         "several": "Several fit: {entries}. Which one do you mean?",
+        "is done": "{entry}, already done",
+        "is open": "{entry}, still open",
+        "not there": "{where} I can't find that entry. Which one do you mean?",
+        "list meant": "Which list do you mean?",
         "missing": "I can't find an entry of yours like that.",
         "new text": "What should the entry say now?",
         "past": "That day is in the past.",
@@ -108,7 +141,7 @@ _SENTENCES: dict[str, dict[str, str]] = {
         "open": "Open again: {entry}.",
         "changed": "Entry changed: {old} is now {new}.",
         "changed day": "Entry changed: {new}.",
-        "removed": "Entry removed: {entry}.",
+        "removed": f"{ENTRY_REMOVED_EN} {{entry}}.",
         "nothing open": "You have nothing open there.",
         "no list": "I can't find a list of yours called {name}.",
         "more": "And {count} more. They are all in the app.",
@@ -140,7 +173,9 @@ def _day(context: ToolContext, day: date) -> str:
         year = f" {day.year}" if day.year != today.year and (day - today).days > 2 else ""
         return spoken_day(day) + year
     near = {0: "today", 1: "tomorrow"}.get((day - today).days)
-    return near or f"on {day:%A}, {day:%B} {day.day}" + (f", {day.year}" if day.year != today.year else "")
+    year = f", {day.year}" if day.year != today.year else ""
+    # Not strftime, which speaks the language of the computer.
+    return near or f"on {clock.WEEKDAYS_EN[day.weekday()]}, {clock.MONTHS_EN[day.month - 1]} {day.day}{year}"
 
 
 def _spoken(context: ToolContext, entry: ListEntry) -> str:
@@ -162,6 +197,21 @@ def _where(context: ToolContext, kind: EntryKind, name: str) -> str:
     if name and kind != "list":
         key = "on plan" if kind == "plan" else "on list"
     return _text(context, key, name=f"«{name}»")
+
+
+def _placed(context: ToolContext, entry: ListEntry, text: str, *, always: bool = False) -> str:
+    """The text with where it stands, if the person has more than one list. Without brackets: they are
+    not spoken."""
+    places = {(e.kind if not e.list_name else "", e.list_name) for e in _bound(context)}
+    if len(places) < 2 and not always:
+        return text
+    comma = "," if entry.due_on is not None and text == _spoken(context, entry) else ""
+    return f"{text}{comma} {_where(context, entry.kind, entry.list_name)}"
+
+
+def _bound(context: ToolContext) -> tuple[ListEntry, ...]:
+    seen: EntryView | None = context.entries
+    return seen.entries if seen is not None else ()
 
 
 def _heading(context: ToolContext, kind: EntryKind, name: str) -> str:
@@ -291,6 +341,103 @@ def _phrase(text: str) -> re.Pattern[str]:
     return re.compile(rf"(?<!\w){re.escape(' '.join(text.casefold().split()).rstrip('.'))}(?!\w)")
 
 
+def _key(name: str) -> str:
+    """Like :func:`list_key`, also for a name with a hyphen or in quotes: "Party-Liste", "«Party»"."""
+    return list_key(" ".join(_WORD.findall(name)))
+
+
+def _stands_on(entry: ListEntry, key: str) -> bool:
+    if entry.list_name and _key(entry.list_name) == key:
+        return True
+    return key in _NAMELESS["task" if entry.kind == "list" and not entry.list_name else entry.kind]
+
+
+def _without(sentence: str, texts: Sequence[str]) -> str:
+    """The sentence without the first of these texts that stands in it. Its words name no list."""
+    for text in sorted(filter(None, texts), key=len, reverse=True):
+        parts = re.split(rf"(?<!\w){re.escape(text)}(?!\w)", sentence, maxsplit=1, flags=re.IGNORECASE)
+        if len(parts) == 2:
+            return " | ".join(parts)
+    return sentence
+
+
+def _named_lists(sentence: str, known: set[str]) -> dict[str, str]:
+    """The lists a sentence names, by :func:`_key`, each as it was said.
+
+    A list the person has, or the call names, may be named alone: "von der Party". Any other one is
+    recognised by the word for a list: "Partyliste", "the party list", "Liste Party".
+    """
+    words = _WORD.findall(sentence)
+    named: list[tuple[int, int]] = []
+    for i, word in enumerate(words):
+        lower = word.casefold()
+        if _LIST_WORD.fullmatch(word):
+            named.append((i, i + 1))
+        elif lower in ("list", "liste"):
+            first = i
+            if [w.casefold() for w in words[max(0, i - 2) : i]] == ["to", "do"]:
+                first = i - 2
+            while first and subject_words(words[first - 1]) and not _NOT_A_NAME.fullmatch(words[first - 1]):
+                first -= 1
+            after = i + 1 + (words[i + 1 : i + 2] != [] and words[i + 1].casefold() in _CALLED)
+            last = after
+            while last < len(words) and words[last][0].isupper() and subject_words(words[last]):
+                last += 1
+            if first < i:
+                named.append((first, i + 1))
+            elif last > after:
+                named.append((after, last))
+    longest = 1 + max((len(key.split()) for key in known), default=0)
+    for first in range(len(words)):
+        for last in range(first + 1, min(first + longest, len(words)) + 1):
+            if _key(" ".join(words[first:last])) in known and subject_words(words[first]):
+                named.append((first, last))
+    # "The birthday party list" is not the one called "Party".
+    whole = [a for a in named if not any(b[0] <= a[0] and a[1] <= b[1] and a != b for b in named)]
+    said = [" ".join(words[first:last]) for first, last in whole]
+    return {_key(name): shown_name(name) for name in said if _key(name) not in _JUST_A_LIST}
+
+
+def _on_the_list(
+    context: ToolContext, arguments: dict[str, Any], matching: list[ListEntry]
+) -> list[ListEntry] | ToolResult:
+    """Those of the matching entries that stand on the list the sentence or the call names.
+
+    A list that was named is never dropped: if it is unknown, holds no such entry or is not the one of the
+    sentence, Pebbo asks.
+    """
+    name, what = shown_name(text_argument(arguments, "list")), text_argument(arguments, "what")
+    asked = "" if _key(name) in _JUST_A_LIST else _key(name)
+    lists = {_key(e.list_name) for e in _bound(context) if e.list_name}
+    said = _without(context.utterance, [*(e.text for e in matching), what])
+    new = text_argument(arguments, "text")
+    if not _named_lists(new, set()):
+        said = _without(said, [new])
+    named = _named_lists(said, {*lists, asked} - {""})
+    if asked and not named:
+        # Without a sentence there is only the call. Else the model alone chose this list, which is fine
+        # only if it changes nothing: the one entry that fits stands there anyway.
+        if context.utterance and not (len(matching) == 1 and _stands_on(matching[0], asked)):
+            return _no(context, "list meant", "ambiguous")
+        named = {asked: name}
+    if not named:
+        return matching
+    if len(named) > 1 or (asked and asked not in named):
+        return _no(context, "list meant", "ambiguous")
+    [(key, shown)] = named.items()
+    there = [e for e in _bound(context) if _stands_on(e, key)]
+    if not there and key not in {word for words in _NAMELESS.values() for word in words}:
+        says = [_text(context, "no list", name=f"«{shown}»"), _text(context, "list meant")]
+        return ToolResult(" ".join(says), ok=False, outcome="missing")
+    found = [e for e in matching if e in there]
+    if not found:
+        where = _where(context, there[0].kind, there[0].list_name) if there else ""
+        if not where:
+            return _no(context, "missing", "missing")
+        return _no(context, "not there", "missing", where=where[:1].upper() + where[1:])
+    return found
+
+
 def _selected(
     context: ToolContext, person: Person, arguments: dict[str, Any], *, done: bool | None = None
 ) -> ListEntry | ToolResult:
@@ -298,35 +445,56 @@ def _selected(
 
     The words of the call have to stand in the entry as a whole and must come from the sentence: a
     small model fills in what it saw earlier. An entry the sentence names in full goes before one that
-    only contains the words, and the longest such name counts ("Milch für Oma" beside "Milch").
+    only contains the words, and the longest such name counts ("Milch für Oma" beside "Milch"). An open
+    and a finished entry are told apart only by the sentence, unless ``done`` says which one it is about.
     """
     seen: EntryView | None = context.entries
     if seen is None or seen.person.id != person.id:
         # Run without the registry, so nothing says which entry was meant by these words.
         text = ONLY_IN_THE_APP_EN if context.language == "en" else ONLY_IN_THE_APP
         return ToolResult(text, ok=False, outcome="changed")
-    what, name = text_argument(arguments, "what"), shown_name(text_argument(arguments, "list"))
+    what = text_argument(arguments, "what")
     said = context.utterance
     if not content_words(what) or (said and not content_words(what) <= content_words(said)):
         return _no(context, "which entry", "ambiguous")
-    entries = list(seen.entries)
-    if name and content_words(name) <= content_words(said or name):
-        entries = [e for e in entries if list_key(e.list_name) == list_key(name)]
-    entries = [e for e in entries if done is None or e.done == done]
     pattern = _phrase(what)
-    found = [e for e in entries if pattern.search(" ".join(e.text.casefold().split()))]
-    # What is crossed out is only meant if nothing open is.
-    found = [e for e in found if not e.done] or found
+    matching = [e for e in seen.entries if pattern.search(" ".join(e.text.casefold().split()))]
+    on_the_list = _on_the_list(context, arguments, matching)
+    if isinstance(on_the_list, ToolResult):
+        return on_the_list
+    if done is None:
+        done = _said_state(said, [*(e.text for e in matching), what], text_argument(arguments, "text"))
+    fitting = found = [e for e in on_the_list if done is None or e.done == done]
     if len(found) > 1:
         sentence = " ".join((said or what).casefold().split())
         in_full = [e for e in found if _phrase(e.text).search(sentence)]
         found = [e for e in in_full if not any(_within(e, other) for other in in_full)] or found
+        if all(e.done for e in found) and not all(e.done for e in fitting):
+            found = fitting  # What is finished is rarely meant while something open fits too.
     if not found:
         return _no(context, "missing", "missing")
     if len(found) > 1:
-        named = [f"{e.text} ({_heading(context, e.kind, e.list_name)})" for e in found[:3]]
+        named = [_placed(context, e, e.text, always=True) for e in found[:3]]
+        if len({e.done for e in found}) > 1:
+            # One of each first, so the question never leaves out a state.
+            ordered = sorted(found, key=lambda e: [o for o in found if o.done == e.done].index(e))
+            named = [
+                _text(
+                    context,
+                    "is done" if e.done else "is open",
+                    entry=_placed(context, e, e.text, always=True),
+                )
+                for e in ordered[:3]
+            ]
         return _no(context, "several", "ambiguous", entries=_listed(context, named))
     return found[0]
+
+
+def _said_state(sentence: str, texts: Sequence[str], new: str) -> bool | None:
+    """Whether the sentence says "die erledigte" or "die offene" of the entry, outside of its text."""
+    said = " ".join(_without(_without(sentence, texts), [new]).casefold().split())
+    opened, finished = _SAYS_OPEN.search(said), _SAYS_DONE.search(said)
+    return None if bool(opened) == bool(finished) else bool(finished)
 
 
 def _within(entry: ListEntry, other: ListEntry) -> bool:
@@ -342,7 +510,7 @@ async def finish_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     person = speaker(context)
     if (refused := _refused(context)) is not None:
         return refused
-    done = arguments.get("open_again") is not True
+    done = not flag(arguments, "open_again")
     entry = _selected(context, person, arguments, done=not done)
     if isinstance(entry, ToolResult):
         return entry
@@ -355,9 +523,8 @@ async def finish_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
-    return ToolResult(
-        _text(context, "done" if done else "open", entry=entry.text), outcome="done" if done else "open"
-    )
+    key = "done" if done else "open"
+    return ToolResult(_text(context, key, entry=_placed(context, entry, entry.text)), outcome=key)
 
 
 async def change_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -391,7 +558,8 @@ async def change_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
     key = "changed day" if changed.text == entry.text else "changed"
-    return ToolResult(_text(context, key, old=entry.text, new=_spoken(context, changed)), outcome="changed")
+    new = _placed(context, changed, _spoken(context, changed))
+    return ToolResult(_text(context, key, old=entry.text, new=new), outcome="changed")
 
 
 async def remove_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -409,7 +577,7 @@ async def remove_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
-    return ToolResult(_text(context, "removed", entry=entry.text), outcome="removed")
+    return ToolResult(_text(context, "removed", entry=_placed(context, entry, entry.text)), outcome="removed")
 
 
 def _plan(template: str) -> Any:
@@ -425,8 +593,12 @@ def _plan(template: str) -> Any:
             )
             if part
         )
+        change = change or "ändern"
+        step = "wieder öffnen" if flag(arguments, "open_again") else "abhaken"
         where = f" (Liste «{values['list']}»)" if values["list"] else ""
-        return Preview(template.format(**values, change=change, where=where), problem=NOT_IN_A_ROUTINE)
+        return Preview(
+            template.format(**values, change=change, step=step, where=where), problem=NOT_IN_A_ROUTINE
+        )
 
     return preview
 
@@ -498,7 +670,7 @@ def register_list_tools(registry: ToolRegistry) -> None:
             prepare=_prepare,
             not_approvable=ONLY_IN_THE_APP,
             not_approvable_en=ONLY_IN_THE_APP_EN,
-            preview=_plan("den Eintrag «{what}»{where} abhaken"),
+            preview=_plan("den Eintrag «{what}»{where} {step}"),
         )
     )
     registry.register(

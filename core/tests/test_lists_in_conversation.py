@@ -61,6 +61,24 @@ def test_the_chat_reads_a_list_only_when_asked(
     assert entry_book(chat.store).entries(chat.alex.id) == []
 
 
+@pytest.mark.parametrize(
+    ("language", "add", "asks"),
+    [
+        ("de", "Schreib Lampenöl auf die Liste.", "Auf welche Liste soll das?"),
+        ("en", "Put Lampenöl on the list.", "Which list should that go on?"),
+    ],
+)
+def test_the_question_for_the_list_replaces_the_answer(
+    monkeypatch: pytest.MonkeyPatch, language: str, add: str, asks: str
+) -> None:
+    monkeypatch.setattr("pebbo.phones.local_addresses", lambda: ["192.0.2.20"])
+    with fake_ollama(lambda _kind, _body: words("")) as ollama:
+        chat = Chat(ollama, language)
+        chat.write(add, ("add_entry", {"entries": ["Lampenöl"], "kind": "list", "list": ""}))
+        assert chat.said == asks
+        assert entry_book(chat.store).entries(chat.sara.id) == []
+
+
 def test_a_list_belongs_to_the_voice_that_asks(decisions: Decisions) -> None:
     show = [("show_entries", {"list": "Einkauf"})]
     heard: dict[str, list[str]] = {}

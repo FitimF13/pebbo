@@ -1040,8 +1040,10 @@ class Store:
             self._db.execute("BEGIN IMMEDIATE")
             row = self._db.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
             now = self._memory(row) if row else None
-            if origin and now is not None and now.person_id is not None:
-                self.check_pairing_locked(now.person_id, origin, pairing)
+            # First, also if the entry went together with its person.
+            asked = seen or now
+            if origin and asked is not None and asked.person_id is not None:
+                self.check_pairing_locked(asked.person_id, origin, pairing)
             if seen is not None and now != seen:
                 raise MemoryChanged
             if now is None or now.text == text:

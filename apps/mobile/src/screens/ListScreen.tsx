@@ -70,6 +70,8 @@ export function ListScreen<T>({ load, toItem, remove, area, step, editing, heade
   const [edit, setEdit] = useState<{ value: T; draft: Draft; wrong?: string }>();
   /** The newest list, also for what began before it arrived. */
   const newest = useRef<T[]>([]);
+  /** A second tap can come before the buttons rest. It would send a version that is already outdated. */
+  const working = useRef(false);
 
   const ask = useCallback(async () => {
     try {
@@ -82,8 +84,10 @@ export function ListScreen<T>({ load, toItem, remove, area, step, editing, heade
   }, [load, report]);
   const { run: refresh, settled, running } = useSingleRun(ask);
 
-  /** Returns whether the core did it. If the entry had changed, the list shows how it is now. */
-  async function carryOut(id: number, work: () => Promise<unknown>, done: () => string, gone = false): Promise<boolean> {
+  /** Returns whether the core did it, or nothing while it does something else. If the entry had changed, the list shows how it is now. */
+  async function carryOut(id: number, work: () => Promise<unknown>, done: () => string, gone = false): Promise<boolean | undefined> {
+    if (working.current) return undefined;
+    working.current = true;
     setBusy(id);
     setProblem(undefined);
     try {
@@ -105,6 +109,7 @@ export function ListScreen<T>({ load, toItem, remove, area, step, editing, heade
       }
       return false;
     } finally {
+      working.current = false;
       setBusy(undefined);
     }
   }
@@ -117,7 +122,9 @@ export function ListScreen<T>({ load, toItem, remove, area, step, editing, heade
       return;
     }
     const { id } = toItem(value);
-    if (await carryOut(id, () => send(value, draft), () => latest.current.common.changed)) return setEdit(undefined);
+    const worked = await carryOut(id, () => send(value, draft), () => latest.current.common.changed);
+    if (worked === undefined) return;
+    if (worked) return setEdit(undefined);
     // What was typed stays. Saving again counts for the entry as it is shown by then.
     const now = newest.current.find((other) => toItem(other).id === id);
     setEdit(now && { value: now, draft });

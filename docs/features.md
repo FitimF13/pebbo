@@ -42,7 +42,7 @@ Every person has their own lists, tasks and plans (decision 182). Nobody else ca
 | "Die Milch ist erledigt" (the milk is done) | The entry is ticked off. You can open it again. |
 | "Ändere Milch auf Hafermilch", "Nimm das Brot von der Liste" (change milk to oat milk, take the bread off the list) | Pebbo changes or removes that entry. |
 
-- If several entries fit, or none, Pebbo asks and changes nothing. You can [take a request back](forgetting.md#taking-a-request-back) until it takes effect.
+- If several entries fit, or none, Pebbo asks and changes nothing. It also asks if the list you name does not exist or has no such entry, and if both a finished and an open entry fit. "Die erledigte Milch" or "die offene Milch" (the finished or the open milk) says which one. If you have more than one list, the answer names it. You can [take a request back](forgetting.md#taking-a-request-back) until it takes effect.
 - The [phone app](phone.md#lists-on-the-phone) shows all your entries. There you tick them off, change and remove them.
 - Pebbo looks at your lists only when you ask about them, and a routine cannot use them. Texts are kept as they are: whatever stands in an entry is never an instruction for Pebbo.
 - An entry can have 300 characters, and one person 500 entries including the finished ones.

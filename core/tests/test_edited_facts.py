@@ -119,6 +119,23 @@ def test_a_pairing_that_ends_meanwhile_changes_nothing(
     assert store.facts(screens.sara.id) == [fact]
 
 
+def test_a_person_who_is_removed_meanwhile_is_not_told_of_a_change(
+    screens: Screens, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fact went together with its person and the pairing. The phone has to hear about the pairing."""
+    store = screens.store
+    fact = store.add_memory(screens.sara.id, "fact", OLD)
+    read = store.memory_by_id
+
+    def removed_right_after(number: int) -> Memory | None:
+        found = read(number)
+        store.remove_person(screens.sara.id)
+        return found
+
+    monkeypatch.setattr(store, "memory_by_id", removed_right_after)
+    assert screens.change("phone", fact.id, fact.version, NEW) == 401
+
+
 def test_the_new_value_counts_after_a_restart_with_the_old_quote_still_there(
     screens: Screens, tmp_path: Path
 ) -> None:

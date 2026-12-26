@@ -64,8 +64,8 @@ HISTORY_MESSAGES = 10
 MAX_ANSWER_TOKENS = 200
 # Outcomes of tools that read out what the person asked for: appointments, the day, routines.
 ANSWERING_OUTCOMES = frozenset({"listed", "briefed", "tested", "empty"})
-# Tools that ask which entry is meant instead of guessing. The question replaces the model's answer.
-_SELECTING = ("delete_event", "cancel_reminder", "finish_entry", "change_entry", "remove_entry")
+# Tools that ask which entry or list is meant instead of guessing. The question replaces the model's answer.
+_SELECTING = ("delete_event", "cancel_reminder", "add_entry", "finish_entry", "change_entry", "remove_entry")
 # What the reply adds when something the model may have promised did not happen.
 NOTHING_DONE = "Ob ich dafür etwas tun soll, konnte ich gerade nicht prüfen. Getan habe ich nichts."
 NOT_POSSIBLE = "Das kann ich noch nicht, getan habe ich dafür nichts."

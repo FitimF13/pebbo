@@ -160,6 +160,8 @@ WHERE_TO_LOOK = {
     "de": "Deine Einträge stehen in der App und im Kontrollzentrum.",
     "en": "Your entries are in the app and in the control centre.",
 }
+# The control centre shows nobody's lists (decision 182).
+WHERE_LISTS_ARE = {"de": "Deine Listen stehen in der App.", "en": "Your lists are in the app."}
 _DONE_BEFORE: dict[Done, dict[str, str]] = {
     "remembered": {"de": "Das habe ich mir gemerkt.", "en": "I remembered that."},
     "changed": {"de": "Das habe ich geändert.", "en": "I changed that."},
@@ -365,7 +367,10 @@ def told_later(done: Sequence[Done], language: str = "de") -> str:
     """What the next answer says about what took effect earlier. It names no entry."""
     if not done:
         return ""
-    texts = [FROM_BEFORE, *(_DONE_BEFORE[what] for what in dict.fromkeys(done)), WHERE_TO_LOOK]
+    where = [WHERE_TO_LOOK] if set(done) - {"listed"} else []
+    if "listed" in done:
+        where.append(WHERE_LISTS_ARE)
+    texts = [FROM_BEFORE, *(_DONE_BEFORE[what] for what in dict.fromkeys(done)), *where]
     return " ".join(text.get(language, text["de"]) for text in texts)
 
 

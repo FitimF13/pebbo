@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useI18n } from '../i18n';
 import { controlApi, type Memory, type Person } from './api';
 import { OwnerField } from './owner';
@@ -78,6 +78,8 @@ function MemoryEntry({ memory, question, run }: { memory: Memory; question: stri
   const { t } = useI18n();
   /** What the person typed, for the entry as it was shown. `seen` is missing after a refusal. */
   const [edit, setEdit] = useState<{ seen?: Memory; text: string }>();
+  const sending = useRef(false);
+  const [busy, setBusy] = useState(false);
   const summary = memory.kind === 'summary';
 
   // After a refusal the entry shows how it is now. Saving again is a decision about that one.
@@ -89,8 +91,13 @@ function MemoryEntry({ memory, question, run }: { memory: Memory; question: stri
     event.preventDefault();
     const text = edit?.text.trim();
     const seen = edit?.seen;
-    if (!seen || !text) return;
+    // A second click must not send the same version twice: the core would refuse it as changed.
+    if (!seen || !text || sending.current) return;
+    sending.current = true;
+    setBusy(true);
     const worked = await run(() => controlApi.updateMemory(seen, text), t.memories.changed);
+    sending.current = false;
+    setBusy(false);
     setEdit((current) => (worked || !current ? undefined : { text: current.text }));
   }
 
@@ -125,7 +132,7 @@ function MemoryEntry({ memory, question, run }: { memory: Memory; question: stri
       }
     >
       {edit && (
-        <form className="inline-form" onSubmit={(event) => void save(event)}>
+        <form className="inline-form" aria-busy={busy} onSubmit={(event) => void save(event)}>
           <input
             aria-label={t.memories.changedText}
             value={edit.text}
@@ -133,8 +140,8 @@ function MemoryEntry({ memory, question, run }: { memory: Memory; question: stri
             maxLength={MAX_TEXT}
             autoFocus
           />
-          <button type="submit" className="button button-primary" disabled={!edit.text.trim()}>
-            {t.common.save}
+          <button type="submit" className="button button-primary" disabled={!edit.text.trim()} aria-disabled={busy}>
+            {busy ? t.common.working : t.common.save}
           </button>
         </form>
       )}
