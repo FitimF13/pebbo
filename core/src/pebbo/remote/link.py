@@ -21,8 +21,7 @@ from starlette.types import ASGIApp
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
-from pebbo import identity, netguard
-from pebbo.providers.service import hosts_of_others
+from pebbo import identity
 from pebbo.remote.channel import PhoneChannel
 from pebbo.remote.gate import Gate
 from pebbo.remote.session import PHONE_FRAME_BYTES, SessionBroken
@@ -73,7 +72,6 @@ class RelayLink:
         self._changing = asyncio.Lock()
         self._phones_changed = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
-        self._host = ""
         # Whether phones may come in. Not any more from the moment the connection is to end.
         self._open = False
         self._gate: Gate | None = None
@@ -116,7 +114,7 @@ class RelayLink:
                 self._now("locked")
                 return
             self._now("connecting")
-            self._host = setting.host
+            self._store.public_hosts.update(self, {setting.host})
             self._open = True
             self._task = asyncio.create_task(self._stay(setting))
 
@@ -138,11 +136,7 @@ class RelayLink:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
-        if self._host:
-            hosts = {self._host} - await asyncio.to_thread(hosts_of_others, self._store)
-            self._host = ""
-            if hosts:
-                netguard.revoke(hosts)
+        self._store.public_hosts.update(self, set())
         self._now("off")
 
     def _wake(self) -> None:
@@ -264,8 +258,6 @@ class RelayLink:
         self, setting: RelaySetting, path: str, first: dict[str, Any], max_size: int
     ) -> AsyncIterator[ClientConnection]:
         """A connection to the relay after both said their first word."""
-        # Each time, because whoever else used this host may have closed it for everyone.
-        netguard.allow((setting.host,))
         async with _Connect(
             setting.address + path,
             proxy=None,

@@ -106,6 +106,7 @@ Safety rules:
 
 - Routines keep working when no language model is available.
 - Routines affecting shared devices are visible to the whole household. Routines that unlock doors, disable alarms or affect someone else need the owner's approval.
+- The control centre points out [older routines that need a new device review](approvals.md#reviewing-an-older-routine). A notice appears alongside the saved status. The preview identifies steps that will ask for approval on every run. An unavailable device list alone does not prevent resuming a routine, but Pebbo may skip its runs until the list is back.
 - Pebbo points out contradicting routines while teaching and asks which one wins.
 - "Probier es jetzt" (try it now) runs a routine once, or shows what it would do without acting.
 - Every run is logged with its trigger, the checked conditions and the actions taken.
@@ -133,7 +134,7 @@ Pebbo learns voices gradually in everyday use. Only the owner adds people.
 ## Smart home
 
 - Pebbo controls devices through a local, open-source smart home hub (Home Assistant). It never needs a vendor cloud.
-- Home Assistant is connected through its built-in MCP server. Its tools are Pebbo's tools: the action agent picks them from the conversation, without command words. See [smart home and music](smart-home.md).
+- Home Assistant is connected through its built-in MCP server. The control centre warns when tool names collide after shortening. An offline integration keeps its names. Once identified, a routine step stays tied to its original tool. Pebbo checks all enabled servers before matching older routines and `allow` rules. A rule carries over only for an unambiguous tool with matching settings. The action agent picks the remaining tools from the conversation without command words. See [smart home and music](smart-home.md).
 - The owner chooses which devices and actions Pebbo may use: in Home Assistant by exposing devices to Assist, and in the control centre by choosing who may use the integration (everyone, household or owner only).
 - Pebbo knows the current state of the exposed devices for recognised household members, so it answers "Ist das Licht an?" truthfully. Guests never get device states.
 - Risky actions need approval. Locks, alarms, doors, gates, valves, scripts and anything Pebbo cannot judge are held until the owner approves that one call, and the owner can set per device and per tool what needs an approval. Devices are judged one by one only for the integration the owner named as the home's Home Assistant. See [approvals](approvals.md). The phone app has a tab to [approve, turn down and withdraw](phone.md#approving-on-the-phone), and in the control centre the owner [decides about each request](approvals.md#deciding-in-the-control-centre). The screens for the owner's rules and the log are still open.
@@ -153,7 +154,7 @@ Pebbo learns voices gradually in everyday use. Only the owner adds people.
 - **Read-only first:** appointments feed briefings, reminders and conflict hints. Creating appointments in external calendars comes later and needs approval each time.
 - **Separated:** the office Pebbo uses the work calendar, the home Pebbo the private ones. Credentials stay encrypted on the home box.
 
-Current state: Pebbo's own calendar lives in its database, with appointments per person or for the household, added by voice or in the control centre. Any calendar that offers an ICS address (iCloud, Google and Microsoft 365 all do) can be subscribed read-only; a host outside the home network needs the owner's permission. Today's appointments are part of the recognised person's context. See [routines, calendar and the morning briefing](routines.md#calendar).
+Current state: Pebbo's own calendar lives in its database, with appointments per person or for the household, added by voice or in the control centre. Any calendar that offers an ICS address (iCloud, Google and Microsoft 365 all do) can be subscribed read-only; an outside host needs the owner's permission. Pebbo refuses redirects and checks the subscription again before saving a reply. Series follow their original time zone across clock changes. The agenda accounts for single moved or cancelled meetings. Today's appointments are part of the recognised person's context. See [routines, calendar and the morning briefing](routines.md#calendar).
 
 ## Home and office
 
@@ -201,6 +202,10 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 
 **LED ring and wings** show status (listening, thinking, muted in red, error), mood (colour and pulse) and waiting notifications (a soft glow). Brightness dims at night.
 
+## Restoring a backup
+
+Pebbo closes pending approvals and never repeats interrupted calls. The [restore report](backup.md#restore-a-backup) warns that an action may already have taken effect. Check before trying again.
+
 ## Control centre
 
 The full control centre runs in the browser and is served by the core. It manages people and voices, memories, reminders, routines, devices, compute devices, providers and integrations. The phone apps contain only the daily essentials and link to the web control centre for everything else.
@@ -218,10 +223,11 @@ The full control centre runs in the browser and is served by the core. It manage
 Each Pebbo has a settings page where the owner manages where thinking and speech happen:
 
 - **Add a compute device:** install a small Pebbo worker on another machine (for example a gaming PC) and pair it with a short-lived code. The worker reports what it can run and how fast.
+- **Order of computers** — Move any computer up one place, including the one running Pebbo. New conversations use the first reachable computer in the saved order.
 - **Remove a compute device:** unpair it. Its access ends immediately.
 - **Model providers:** local runtimes and optional external providers. External providers are off by default and clearly marked.
 - **Routing rules:** quick chat, private topics and everything Pebbo does stay on the computers at home. A question about the world may go to an outside provider only for a person who consented and only when they ask for it in that sentence ("Frag draussen, …"). A second switch, off by default, lets hard questions go by themselves. Word lists keep private topics at home, but cannot recognise all of them.
-- **Outside providers today:** an own `https` address with an own key per person, a preview of exactly what goes out, a limit per day, withdrawal with immediate effect and a log without content. Its answer is marked as foreign and cannot lead to an action. Word lists take out sentences that claim one, but do not recognise all of them ("Die Kaffeemaschine ist eingeschaltet."). If the provider fails, the model at home answers. Tested only against a stand-in, see [outside providers](providers.md). Named providers and subscriptions are not available.
+- **Outside providers today:** an own `https` address with an own key per person, a preview of exactly what goes out, a limit per day, access to each host only while needed, withdrawal with immediate effect and a log without content. Its answer is marked as foreign and cannot lead to an action. Word lists take out sentences that claim one, but do not recognise all of them ("Die Kaffeemaschine ist eingeschaltet."). If the provider fails, the model at home answers. Tested only against a stand-in, see [outside providers](providers.md). Named providers and subscriptions are not available.
 - **Transparency:** for every answer, which device produced it, how long it took and whether anything left the local network.
 
 The same pairing flow is used for phones, Pebbo bodies and the second instance.

@@ -112,7 +112,7 @@ Keys are stored encrypted like other credentials (see [architecture](architectur
 
 - Only `https://` with the full name of a server on the internet, checked against the normal certificates. No address made of numbers, no user name or password and no additions with `?` or `#`.
 - A name that leads to a computer at home is refused, a redirect is not followed, and proxy settings of the computer are ignored.
-- Pebbo's network guard lets exactly this host through, only while a question is on its way. The exception is a host that a calendar or an integration of yours uses as well, which stays allowed for them. While it is open, the host is open for the whole Pebbo process, not only for this one request.
+- Pebbo's network guard lets exactly this host through, only until the last question to that host ends, even if another provider is still answering. The exception is a host that a calendar or an integration of yours uses as well, which stays allowed for them. While it is open, the whole Pebbo process can reach the host. Features share permissions within one store, so run separate instances in separate processes. Closing another host can clear a lookup before the connection opens. Pebbo can look up the address once more for that question. It never repeats a sent question.
 
 The service must offer an interface compatible with OpenAI's `chat/completions`. Pebbo adds that path itself, so the address usually ends in `/v1`.
 

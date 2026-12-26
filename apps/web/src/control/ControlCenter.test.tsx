@@ -37,6 +37,13 @@ const open = (section: Section = 'people') => render(<ControlCenter section={sec
 
 beforeEach(() => setLanguage('de'));
 
+test('links directly to routines waiting for the owner from another section', async () => {
+  mockCore({ ...household, '/routines': [{ needs_review: true }] });
+  open();
+  const notice = await screen.findByRole('link', { name: /Routinen warten/ });
+  expect(notice.getAttribute('href')).toBe(addressOf('routines'));
+});
+
 test('shows people with voice status and a pending voice claim', async () => {
   const core = mockCore(household);
   open();

@@ -301,6 +301,25 @@ def test_the_host_is_open_only_while_it_is_on(home: Household) -> None:
     run(test)
 
 
+def test_a_host_that_something_else_needs_as_well_stays_open(home: Household) -> None:
+    home.give_identity()
+
+    async def test() -> None:
+        async with running(create_app(store=home.store)) as client:
+            await switch(client, RELAY)
+            await until(lambda: "relay.example.org" in netguard._allowed_hosts)
+            home.store.public_hosts.update("calendars", {"relay.example.org"})
+            await switch(client, RELAY, enabled=False)
+            assert "relay.example.org" in netguard._allowed_hosts
+            await switch(client, RELAY)
+            home.store.public_hosts.update("calendars", set())
+            assert "relay.example.org" in netguard._allowed_hosts
+            await switch(client, RELAY, enabled=False)
+            assert "relay.example.org" not in netguard._allowed_hosts
+
+    run(test)
+
+
 def test_the_core_names_its_phones_and_a_removed_one_is_gone_at_once(home: Household) -> None:
     home.give_identity()
     first, token = home.phone()

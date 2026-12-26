@@ -8,7 +8,7 @@ the host in that address, and only:
 - if the owner switched on "Externen Host erlauben" for this source. Then that one host is
   added to the runtime network guard (``pebbo.netguard``) and HTTPS is required.
 
-Redirects to another host are refused by the network guard. Proxies are never used, so the
+Redirects are refused by the client. Proxies are never used, so the
 feed is fetched directly from the host the owner sees in the control centre.
 """
 
@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import threading
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -71,9 +72,14 @@ def is_home_host(host: str) -> bool:
     return netguard.is_local_address(host)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: object, **kwargs: object) -> None:
+        return None
+
+
 def fetch_url(url: str) -> str:
     """Download a feed without any proxy, at most :data:`MAX_BYTES`."""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     request = urllib.request.Request(url, headers={"User-Agent": "Pebbo", "Accept": "text/calendar"})  # noqa: S310
     with opener.open(request, timeout=20) as response:
         data: bytes = response.read(MAX_BYTES + 1)
@@ -86,33 +92,19 @@ def allowed_hosts(book: CalendarBook) -> set[str]:
     return {s.host for s in book.sources() if s.external and s.allow_external}
 
 
-def apply_guard(book: CalendarBook, previous: set[str] | None = None) -> set[str]:
-    """Allow exactly the external hosts the owner allowed. Returns them."""
-    hosts = allowed_hosts(book)
-    netguard.allow(hosts)
-    stale = (previous or set()) - hosts
-    if stale:
-        netguard.revoke(stale)
-    return hosts
-
-
 def sync_source(store: Store, source: CalendarSource, fetch: Fetch = fetch_url) -> int:
     """Read a subscription again. Returns the number of events, raises on failure."""
     book = calendar_book(store)
-    if source.external and not source.allow_external:
-        raise PermissionError("Externer Host nicht freigegeben.")
+    book.check_source(source)
     if source.locked:
-        book.synced(source.id, LOCKED)
+        book.sync_failed(source, LOCKED)
         raise CalendarAddressError(LOCKED)
-    if source.external:
-        netguard.allow((source.host,))
     try:
         events = parse_ics(fetch(source.url), clock.timezone())
     except Exception as error:
-        book.synced(source.id, _failure(error))
+        book.sync_failed(source, _failure(error))
         raise
-    count = book.replace_source_events(source.id, source.person_id, events)
-    book.synced(source.id, None)
+    count = book.replace_source_events(source, events)
     logger.info("Calendar source {} synced with {} events", source.id, count)
     return count
 
@@ -142,10 +134,11 @@ class CalendarSync:
         self._fetch = fetch
         self._interval = interval
         self._task: asyncio.Task[None] | None = None
-        self._hosts: set[str] = set()
+        self._guard_lock = threading.Lock()
 
     def refresh_guard(self) -> None:
-        self._hosts = apply_guard(calendar_book(self._store), self._hosts)
+        with self._guard_lock:
+            self._store.public_hosts.update("calendars", allowed_hosts(calendar_book(self._store)))
 
     async def sync(self, source_id: int) -> int:
         source = calendar_book(self._store).source(source_id)
