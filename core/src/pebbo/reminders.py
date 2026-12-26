@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 from pebbo import clock
+from pebbo.languages import Phrase
 from pebbo.store import Person, Reminder, Store
 
 if TYPE_CHECKING:
@@ -40,13 +41,18 @@ async def _heard(speak: Speaker, text: str) -> bool:
 LATE_AFTER_SECONDS = 120
 
 
-def reminder_text(reminder: Reminder, person: Person | None, now: float) -> str:
+def reminder_text(reminder: Reminder, person: Person | None, now: float) -> Phrase:
     """What Pebbo says for a due reminder."""
     name = f"{person.name}, " if person else ""
     if now - reminder.due_at > LATE_AFTER_SECONDS:
         due = datetime.fromtimestamp(reminder.due_at, clock.timezone())
-        return f"{name}du hattest eine Erinnerung für {clock.spoken_datetime(due)}: {reminder.text}."
-    return f"{name}ich soll dich erinnern: {reminder.text}."
+        return Phrase(
+            "{name}du hattest eine Erinnerung für {when}: {text}.",
+            "{name}you had a reminder for {when}: {text}.",
+        ).fill(name=name, when=clock.spoken_datetime(due), text=reminder.text)
+    return Phrase("{name}ich soll dich erinnern: {text}.", "{name}I am to remind you: {text}.").fill(
+        name=name, text=reminder.text
+    )
 
 
 class ReminderScheduler:

@@ -18,15 +18,16 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from pebbo import clock
+from pebbo.languages import DEFAULT, Phrase, in_language, joined, within
 from pebbo.tools.registry import Consent
 from pebbo.voice.ollama_setup import llm_request
 
 # How many earlier lines the decision sees, for "das" or "ja, mach das". More lines confuse small models.
 RECENT_LINES = 2
 # The name the agent sees for a voice Pebbo does not know.
-GUEST = "Gast"
+GUEST = Phrase("Gast", "guest")
 
-DECISION_PROMPT = "\n".join(
+_DECISION_DE = "\n".join(
     [
         "Du bist der Teil von Pebbo, der handelt. Pebbo ist ein kleiner Tischroboter, der bei einer Familie "
         "wohnt. Du liest das Ende eines Gesprächs zwischen einer Person und Pebbo und entscheidest wie ein "
@@ -49,12 +50,36 @@ DECISION_PROMPT = "\n".join(
         "- Wenn nichts zu tun ist, rufe nothing auf.",
     ]
 )
+_DECISION_EN = "\n".join(
+    [
+        "You are the part of Pebbo that acts. Pebbo is a small desk robot that lives with a family. You "
+        "read the end of a conversation between a person and Pebbo and decide, like an attentive person "
+        "would, whether Pebbo should use one of its tools now. The message gives the time, who is speaking "
+        "and what Pebbo already knows.",
+        "",
+        "This is how you decide:",
+        "- Only the person's last utterance counts. The lines before it are context, for example what "
+        '"that" refers to or what Pebbo has just offered.',
+        "- Use a tool when the person wants something that a tool does, or when the description of a tool "
+        "fits the utterance. Several tools are allowed.",
+        "- Pebbo answers questions itself from what is written above, unless the description of a tool "
+        'names exactly this question. "Do you remember ...?", '
+        '"Do you still know ...?" or "Which reminders do I have?" need no tool.',
+        '- A question about a device, for example "Is the lamp still on?" or "Is there still a light on?", '
+        "switches nothing. Pebbo answers it from the device list.",
+        "- You switch devices by their name from the device list. If a room is meant, for example "
+        '"the light in the living room", the room belongs in the area and not in the name.',
+        "- Make nothing up. Take content only from the conversation, and write it in English.",
+        "- If there is nothing to do, call nothing.",
+    ]
+)
+DECISION_PROMPT = Phrase(_DECISION_DE, _DECISION_EN)
 
 NOTHING: dict[str, Any] = {
     "type": "function",
     "function": {
         "name": "nothing",
-        "description": "Nichts zu tun.",
+        "description": Phrase("Nichts zu tun.", "Nothing to do."),
         "parameters": {"type": "object", "properties": {}},
     },
 }
@@ -62,7 +87,7 @@ NOTHING: dict[str, Any] = {
 
 # The second look at a sentence before something happens in the home or a routine is saved. It is a
 # separate short request, because the decision above already made up its mind when it erred.
-CONSENT_PROMPT = "\n".join(
+_CONSENT_DE = "\n".join(
     [
         "Du bist eine Sicherheitsprüfung. Pebbo, ein kleiner Tischroboter, will gleich etwas tun. Du liest, "
         "was die Person zuletzt gesagt hat, und prüfst, ob sie genau das jetzt möchte.",
@@ -80,6 +105,27 @@ CONSENT_PROMPT = "\n".join(
         "wanted ist nur dann true, wenn die Person genau das jetzt möchte. Im Zweifel false.",
     ]
 )
+# The values are the same in both languages, so one table reads the answer.
+_CONSENT_EN = "\n".join(
+    [
+        "You are a safety check. Pebbo, a small desk robot, is about to do something. You read what the "
+        "person said last and check whether they want exactly that now.",
+        "",
+        "meaning is what the last utterance is:",
+        "- bitte (request): The person asks Pebbo to do exactly that now, also politely like 'Can you turn "
+        "on the light?'.",
+        "- zustimmung (agreement): The person says yes, without a change, to what Pebbo has just asked.",
+        "- frage (question): The person wants to know something, for example whether a device is on or when "
+        "something happens.",
+        "- aenderung (change): The person wants it differently, for example at another time or with another "
+        "device, even if they begin with yes.",
+        "- ablehnung (refusal): The person does not want it.",
+        "- anderes (other): Everything else, for example when they are only telling something, when Pebbo "
+        "should do something later or when their yes belongs to another question.",
+        "wanted is true only if the person wants exactly that now. In doubt false.",
+    ]
+)
+CONSENT_PROMPT = Phrase(_CONSENT_DE, _CONSENT_EN)
 _MEANINGS: dict[str, Consent] = {
     "bitte": "given",
     "zustimmung": "given",
@@ -106,21 +152,29 @@ CONSENT_FORMAT: dict[str, Any] = {
 }
 
 
-def known_block(name: str, facts: Sequence[str], reminders: Sequence[str]) -> str:
+_GUEST_SPEAKS = Phrase(
+    "Die Stimme ist unbekannt, es spricht ein Gast. Für Gäste speichert Pebbo nichts.",
+    "The voice is unknown, a guest is speaking. Pebbo stores nothing for guests.",
+)
+_NOW = Phrase("Jetzt ist {now}, {weekday}. {speaker}", "It is now {now}, {weekday}. {speaker}")
+
+
+def known_block(name: str, facts: Sequence[str], reminders: Sequence[str], language: str = DEFAULT) -> str:
     """What Pebbo already knows, so the decision can avoid duplicates and resolve corrections."""
     if name == GUEST:
-        return "Die Stimme ist unbekannt, es spricht ein Gast. Für Gäste speichert Pebbo nichts."
-    lines = [f"Was Pebbo schon über {name} weiss:"]
-    lines += [f"- {fact}" for fact in facts] or ["- noch nichts"]
+        return within(_GUEST_SPEAKS, language)
+    known = Phrase("Was Pebbo schon über {name} weiss:", "What Pebbo already knows about {name}:")
+    lines: list[str] = [known.fill(name=name)]
+    lines += [f"- {fact}" for fact in facts] or [Phrase("- noch nichts", "- nothing yet")]
     if reminders:
-        lines.append("Offene Erinnerungen:")
+        lines.append(Phrase("Offene Erinnerungen:", "Open reminders:"))
         lines += [f"- {reminder}" for reminder in reminders]
-    return "\n".join(lines)
+    return within(joined("\n", lines), language)
 
 
-def recent_lines(messages: Sequence[dict[str, Any]], name: str) -> str:
+def recent_lines(messages: Sequence[dict[str, Any]], name: str, language: str = DEFAULT) -> str:
     """The person's last sentence, with the two lines before it as context."""
-    lines = []
+    lines, name = [], within(name, language)
     for message in messages:
         role, content = message.get("role"), message.get("content")
         if role in ("user", "assistant") and isinstance(content, str) and content.strip():
@@ -129,8 +183,12 @@ def recent_lines(messages: Sequence[dict[str, Any]], name: str) -> str:
         return "\n".join(line for _, line in lines[-RECENT_LINES:])
     before = [line for _, line in lines[-RECENT_LINES - 1 : -1]]
     last = lines[-1][1].split(": ", 1)[1]
-    parts = ["Davor im Gespräch:", *before, ""] if before else []
-    return "\n".join([*parts, f"Letzte Äusserung von {name}, nur darum geht es:", last])
+    earlier = Phrase("Davor im Gespräch:", "Before that in the conversation:")
+    newest = Phrase(
+        "Letzte Äusserung von {name}, nur darum geht es:", "Last utterance of {name}, only this matters:"
+    )
+    parts: list[str] = [earlier, *before, ""] if before else []
+    return within(joined("\n", [*parts, newest.fill(name=name), last]), language)
 
 
 def decision_message(
@@ -140,6 +198,7 @@ def decision_message(
     reminders: Sequence[str] = (),
     devices: Sequence[str] = (),
     open_question: str = "",
+    language: str = DEFAULT,
 ) -> str:
     """Everything that changes between turns: the time, who speaks, what Pebbo knows, the lines.
 
@@ -148,17 +207,25 @@ def decision_message(
     says what Pebbo waits for an answer to (see ``pebbo.routines.talk``).
     """
     moment = clock.now()
-    speaker = "Es spricht ein Gast mit unbekannter Stimme." if name == GUEST else f"Es spricht {name}."
+    speaker = Phrase("Es spricht {name}.", "{name} is speaking.").fill(name=name)
+    if name == GUEST:
+        speaker = Phrase(
+            "Es spricht ein Gast mit unbekannter Stimme.", "A guest with an unknown voice is speaking."
+        )
+    # Everyone needs the date: "morgen um acht" is a date the model writes out.
+    now = _NOW.fill(
+        now=moment.isoformat(timespec="minutes"),
+        weekday=clock.spoken_weekday(moment.weekday()),
+        speaker=speaker,
+    )
     return "\n".join(
         [
-            # Everyone needs the date: "morgen um acht" is a date the model writes out.
-            f"Jetzt ist {moment.isoformat(timespec='minutes')}, {clock.WEEKDAYS[moment.weekday()]}. "
-            + speaker,
+            within(now, language),
             "",
-            known_block(name, facts, reminders),
+            known_block(name, facts, reminders, language),
             "",
             *[f"{block}\n" for block in (*devices, open_question) if block],
-            recent_lines(messages, name),
+            recent_lines(messages, name, language),
         ]
     )
 
@@ -175,6 +242,7 @@ def choose_actions(
     open_question: str = "",
     timeout: float = 30.0,
     *,
+    language: str = DEFAULT,
     allowed: Callable[[], bool] | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
     """Ask the model what to do after the person's last sentence. Returns ``(name, arguments)`` pairs.
@@ -189,14 +257,16 @@ def choose_actions(
         "model": model,
         "stream": False,
         "temperature": 0,
-        "tools": [*tools, NOTHING],
+        "tools": [*tools, in_language(NOTHING, language)],
         "messages": [
             # The system prompt and the tools stay the same from turn to turn, so Ollama reuses
             # them from its cache and only reads the short message (0.2 instead of 1.1 seconds).
-            {"role": "system", "content": DECISION_PROMPT},
+            {"role": "system", "content": within(DECISION_PROMPT, language)},
             {
                 "role": "user",
-                "content": decision_message(messages, name, facts, reminders, devices, open_question),
+                "content": decision_message(
+                    messages, name, facts, reminders, devices, open_question, language
+                ),
             },
         ],
     }
@@ -204,12 +274,13 @@ def choose_actions(
     return parse_tool_calls(reply, strict=True)
 
 
-def warm_up(base_url: str, model: str, tools: Sequence[dict[str, Any]]) -> None:
+def warm_up(base_url: str, model: str, tools: Sequence[dict[str, Any]], language: str = DEFAULT) -> None:
     """Let the model read the action agent's prompt and tools once, before anyone speaks.
 
     Reading them the first time takes several seconds, longer than Pebbo waits for a decision.
     """
-    choose_actions(base_url, model, tools, [{"role": "user", "content": "Hallo"}], GUEST, timeout=120)
+    greeting = [{"role": "user", "content": within(Phrase("Hallo", "Hello"), language)}]
+    choose_actions(base_url, model, tools, greeting, GUEST, timeout=120, language=language)
 
 
 def _message(reply: Any) -> dict[str, Any]:
@@ -254,6 +325,7 @@ def check_consent(
     name: str,
     action: str,
     *,
+    language: str = DEFAULT,
     allowed: Callable[[], bool] | None = None,
 ) -> Consent:
     """Read the person's last sentence again: do they want ``action`` now?
@@ -261,6 +333,9 @@ def check_consent(
     Both answers of the model have to agree before something counts as wanted. Raises an error if
     the model does not answer in the format.
     """
+    about_to = within(Phrase("Pebbo will jetzt: {action}", "Pebbo now wants to: {action}"), language).format(
+        action=within(action, language)
+    )
     body = {
         "model": model,
         "stream": False,
@@ -268,8 +343,8 @@ def check_consent(
         "max_tokens": 60,
         "response_format": CONSENT_FORMAT,
         "messages": [
-            {"role": "system", "content": CONSENT_PROMPT},
-            {"role": "user", "content": f"{recent_lines(messages, name)}\n\nPebbo will jetzt: {action}"},
+            {"role": "system", "content": within(CONSENT_PROMPT, language)},
+            {"role": "user", "content": f"{recent_lines(messages, name, language)}\n\n{about_to}"},
         ],
     }
     reply = json.loads(llm_request(base_url, "/v1/chat/completions", body, timeout=10, allowed=allowed))

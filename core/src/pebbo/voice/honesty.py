@@ -25,6 +25,7 @@ import re
 from collections import deque
 from collections.abc import Iterator
 
+from pebbo.languages import Phrase
 from pebbo.voice.speech_text import clean_for_speech
 
 # Common abbreviations, whose dot ends no sentence.
@@ -36,12 +37,13 @@ _FULL_STOP = re.compile(r"(?<=[.!?])\s+")
 _MAY_GO_ON = re.compile(rf"(?:(?<![\d:])\d+\.|{_ABBREVIATION})$", re.IGNORECASE)
 
 # How the tools' confirmations of a deletion begin.
-APPOINTMENT_DELETED = "Termin gelöscht:"
-REMINDER_DELETED = "Erinnerung gelöscht:"
+APPOINTMENT_DELETED = Phrase("Termin gelöscht:", "Appointment deleted:")
+REMINDER_DELETED = Phrase("Erinnerung gelöscht:", "Reminder deleted:")
 # A deletion or urgent priority counts for one turn, see ``allow_claims``. It begins a sentence, unlike the
 # task of a reminder that is read out: "Ich soll dich erinnern: Termin gelöscht: Anna anrufen."
 _TURN_ONLY = re.compile(
-    rf"(?:^|[.!?]\s)(?:{APPOINTMENT_DELETED}|{REMINDER_DELETED}|(?:schon )?als dringend eingetragen)",
+    rf"(?:^|[.!?]\s)(?:{APPOINTMENT_DELETED}|{REMINDER_DELETED}|(?:schon )?als dringend eingetragen"
+    rf"|{APPOINTMENT_DELETED.en}|{REMINDER_DELETED.en}|(?:already )?marked as urgent)",
     re.IGNORECASE,
 )
 
@@ -281,18 +283,78 @@ _CLAIMS = [
     # "Erledigt."
     r"^\W*erledigt\b",
 ]
-_CLAIM = re.compile("|".join(_CLAIMS), re.IGNORECASE)
+# "I" in a sentence that states something: "Shall I set a timer?" and "If I turn it off" claim nothing.
+_I = "".join(
+    rf"(?<!\b{word} )"
+    for word in ("shall", "should", "can", "could", "may", "do", "did", "would", "if", "when", "what", "have")
+)
+_I += r"\bi"
+_BY_THE_WAY = r"(?:(?:just|now|already|also|gladly|quickly|then|gone\s+ahead\s+and)\s+)*"
+_I_DID = rf"{_I}(?:['’]ve|\s+have)?\s+{_BY_THE_WAY}"
+_I_DO = rf"{_I}(?:['’]ll|\s+will|['’]m|\s+am|['’]m\s+going\s+to)\s+{_BY_THE_WAY}"
+_I_DO_OR_DID = rf"(?:{_I_DID}|{_I_DO})"
+_THING = r"(?:reminder|timer|alarm|countdown|routine|appointment|event|entry|note)s?\b"
+_ON_OFF = r"(?:on|off|up|down)\b"
+# The same claims in English, in the same order.
+_CLAIMS_EN = [
+    # "I've noted that", "I saved it", "I remembered that". Not "I remember that you like tea".
+    rf"{_I_DID}(?:noted|saved|stored|recorded|memori[sz]ed|scheduled|forgotten)\b",
+    rf"{_I_DID}remembered\s+(?:it|that|this)\b|{_I_DID}(?:written|wrote)\s+(?:it|that|this)\s+down\b",
+    rf"{_I_DID}(?:put|added)\b[^.!?]{{0,40}}?\b(?:calendar|list|reminders|memory)\b",
+    # "I'll remember that", "I'll keep that in mind", "I'm making a note"
+    rf"{_I_DO}(?:remember|note|save|store|forget)\s+(?:it|that|this|you|your)\b",
+    rf"{_I_DO}(?:keep|bear)\s+(?:it|that|this)\s+in\s+mind\b|{_I_DO}(?:write|jot)\s+(?:it|that|this)\s+down\b",
+    # "Noted!", "Okay, saved.", "Done.", "All set!"
+    r"^\W*(?:(?:okay|ok|sure|great|perfect|all\s+right|alright|got\s+it|yes)\W+)*"
+    r"(?:noted|saved|stored|remembered|recorded|added|scheduled|(?:all\s+)?done|(?:you['’]re\s+)?all\s+set)\W*"
+    r"(?:$|(?<=[,:;–—.!])\s)",
+    # "It's saved", "That has been noted"
+    r"\b(?:is|are|was|were|been|it['’]s|that['’]s)\s+(?:now\s+)?(?:noted|saved|remembered)\b",
+    # "I'll remind you tomorrow at seven", "I'll let you know then"
+    rf"{_I_DO}(?:remind(?:ing)?\s+you|let\s+you\s+know)\b",
+    # "Your reminder is set", "Timer started", "The alarm has been cancelled"
+    r"\b(?:reminder|timer|alarm|countdown|entry|note)\b[^.!?]{0,20}\b(?:set|created|saved|added|scheduled|confirmed|"
+    r"started|activated|changed|cancelled|canceled|stopped|in\s+place)\b",
+    # "I set a timer", "I'll add an appointment"
+    rf"{_I_DO_OR_DID}(?:set|start|creat|add|mak|made|plan|schedul|send)\w*\s+(?:up\s+)?(?:[\w'’-]+\s+){{0,4}}{_THING}",
+    # "(After the answer: ...": the prompt's wording, imitated as a note
+    r"\bafter\s+(?:the|my)\s+answer\b",
+    # "The routine is active", "Your routine has been saved"
+    r"\broutine\b[^.!?]{0,30}\b(?:saved|set\s+up|created|active|activated|deleted|paused|running|in\s+place)\b"
+    r"(?![^.!?]*\?)",
+    # Passing something on: "I'll tell her", "I'll let Tom know", "I'll pass it on"
+    rf"{_I_DO}(?:tell|let|ask|inform|message|call)\s+(?:her|him|them|(?-i:[A-Z])\w+)\b",
+    rf"{_I_DO}pass\s+(?:it|that|this)\s+on\b",
+    # "I turned off the light", "I'm switching the heating on", "I'll dim the lamp"
+    rf"{_I_DO_OR_DID}(?:turn|switch)(?:ed|ing)?\s+(?:[\w'’-]+\s+){{0,6}}?{_ON_OFF}",
+    rf"{_I_DO_OR_DID}(?:dim|paus|stopp?|start|open|clos|lock|unlock|play)(?:m?ed|m?ing|e|s)?\s+(?:the|your|all|it|some)\b",
+    # "The kitchen is now dark", "The light is off now", "Music is now playing"
+    r"(?:\b(?:is|are)|\w['’]s)\s+now\s+(?:switched\s+|turned\s+)?(?:on|off)\b(?!\s+\w)",
+    r"(?:\b(?:is|are)|\w['’]s)\s+now\s+(?:dark|bright|paused|stopped|open|closed|locked|unlocked|dimmed|playing|quieter|louder)\b",
+    r"(?:\b(?:is|are)|\w['’]s)\s+(?:switched\s+|turned\s+)?(?:on|off|dark|paused|open|closed|locked|unlocked|playing)\s+now\b"
+    r"(?![^.!?]*\?)",
+]
+_CLAIM = re.compile("|".join([*_CLAIMS, *_CLAIMS_EN]), re.IGNORECASE)
 # Pebbo is a robot that neither eats nor drinks. "Ich trink ihn auch so" in an answer about the
 # person's coffee is the model mixing itself up with the person (decision 99).
 _EATS = re.compile(
     r"\b(?:ich\s+(?:trink|trinke|ess|esse)|(?:trink|trinke|esse)\s+ich)\b"
-    r"(?![^.!?]{0,12}\b(?:nichts|nie|kein\w*)\b)",
+    r"(?![^.!?]{0,12}\b(?:nichts|nie|kein\w*)\b)"
+    rf"|{_I}(?:['’]ll|['’]d)?\s+(?:(?:also|always|usually|mostly|like\s+to|love\s+to)\s+)*(?:drink|eat)\b"
+    r"(?![^.!?]{0,12}\b(?:nothing|no|never)\b)",
     re.IGNORECASE,
 )
 # "Mach ich!", "Wird erledigt", and a bare "Gern!" or "Alles klar!", with which Pebbo answers a request.
 _PROMISE = re.compile(
     r"\b(?:mach|mache|erledige|erledig)(?:['’]?s)?\s+ich\b|\bwird\s+(?:gemacht|erledigt)\b|"
-    r"^\W*(?:(?:ja|sehr|alles|aber|klar|okay)\W+)*(?:gern|gerne|klar)\W*$",
+    r"^\W*(?:(?:ja|sehr|alles|aber|klar|okay)\W+)*(?:gern|gerne|klar)\W*$|"
+    # "Will do!", "I'm on it", "I'll do that", "Consider it done", and a bare "Sure!" or "Of course!"
+    r"(?:^|[.!,;–—]\s*)\W*(?:will\s+do\b|on\s+it\b)|\bi['’]m\s+(?:already\s+)?on\s+it\b|"
+    r"\bi(?:['’]ll|\s+will)\s+(?:do\s+(?:that|it)|take\s+care\s+of\s+(?:that|it)|see\s+to\s+it)\b|"
+    r"\bconsider\s+it\s+done\b|"
+    r"^\W*(?:(?:yes|yeah|okay|ok|oh|but|got\s+it|all\s+right|alright)\W+)*"
+    r"(?:sure(?:\s+thing)?|of\s+course|certainly|absolutely|gladly|with\s+pleasure|got\s+it|no\s+problem|"
+    r"all\s+right|alright)\W*$",
     re.IGNORECASE,
 )
 _TAG = re.compile(r"[\[(<*][^\])>*]*[\])>*]")

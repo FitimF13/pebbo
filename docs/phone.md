@@ -172,7 +172,7 @@ Update Pebbo on the computer first, then the app. With several Pebbos, update ea
 
 The app follows the phone's language: German for German (Swiss German and Low German included), English for English, and otherwise the next of the phone's languages it knows, or English. **Einstellungen > Sprache** (**Settings > Language**) sets it to German or English. The change applies at once, also to an error that is on the screen, and is kept on the phone. Dates and times follow the phone's region if it fits the language.
 
-Pebbo itself answers in German for now (decision 90 brings English). Its answers, its confirmations and the texts of reminders and memories are shown as they are. The app shows its own texts for errors, never the core's German messages.
+Pebbo itself answers in the language of its core, German unless the owner chose English (decision 192). Its answers, its confirmations and the texts of reminders and memories are shown as they are. The app shows its own texts for errors, never the core's German messages.
 
 ### Every state has a screen
 

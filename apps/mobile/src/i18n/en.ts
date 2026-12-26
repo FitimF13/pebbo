@@ -327,7 +327,7 @@ export const en: Strings = {
     check: 'Check connection',
     language: 'Language',
     languageAuto: 'Automatic',
-    languageHint: 'The language of the app. Pebbo itself answers in German for now.',
+    languageHint: 'The language of the app. The language Pebbo itself answers in is set on the Pebbo.',
     more: 'People, voices, devices and everything else are set up in the control centre on the computer that runs Pebbo.',
     relay: {
       title: 'Away from home',

@@ -131,8 +131,8 @@ class SimulatedHome:
     def register(self, registry: ToolRegistry) -> None:
         source = f"mcp:{SERVER}"
 
-        async def devices(_context: ToolContext) -> str:
-            return live_summary(SERVER, self.live())
+        async def devices(context: ToolContext) -> str:
+            return live_summary(SERVER, self.live(), context.language)
 
         registry.add_context(ContextSource(source, devices))
         for name, on, description in (

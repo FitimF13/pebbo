@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from pebbo.approvals.service import Approvals, RoutinePreview
+from pebbo.languages import within
 from pebbo.routines.engine import RoutineScheduler
 from pebbo.routines.model import RoutineError, on_days, with_text
 from pebbo.routines.storage import Routine, RoutineRun
@@ -114,7 +115,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
 
     def read_out(routine: Routine) -> str:
         # Described for the person who taught it, as they would hear it.
-        return routine_text(routine, store, store.person(routine.person_id))
+        return within(routine_text(routine, store, store.person(routine.person_id)), store.language)
 
     def out(routine: Routine) -> RoutineOut:
         saved = routine.status != "draft" or routine.waiting_for_owner
@@ -250,7 +251,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
         if tried is None:
             raise HTTPException(404, GONE)
         say, run = tried
-        return RoutineTestOut(say=say, run=_run(run))
+        return RoutineTestOut(say=within(say, store.language), run=_run(run))
 
     @router.get("/routine-runs")
     def runs(routine_id: int | None = None, limit: int = 50) -> list[RoutineRunOut]:

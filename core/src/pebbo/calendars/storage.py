@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 from pebbo import clock
 from pebbo.calendars.ics import IcsEvent, occurrences
 from pebbo.calendars.times import spoken_time
+from pebbo.languages import Phrase
 from pebbo.store import Person, Store
 
 SCHEMA = """
@@ -496,8 +497,8 @@ def calendar_book(store: Store) -> CalendarBook:
         return book
 
 
-def spoken_occurrence(occurrence: Occurrence) -> str:
+def spoken_occurrence(occurrence: Occurrence) -> Phrase:
     """An appointment as Pebbo says it, for example "um 09:00 Zahnarzt" or "ganztägig Ferien"."""
     if occurrence.all_day:
-        return f"ganztägig {occurrence.title}"
-    return f"um {spoken_time(occurrence.start)} {occurrence.title}"
+        return Phrase("ganztägig ", "all day ") + occurrence.title
+    return Phrase("um ", "at ") + spoken_time(occurrence.start) + " " + occurrence.title

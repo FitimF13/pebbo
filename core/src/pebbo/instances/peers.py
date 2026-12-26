@@ -20,6 +20,7 @@ from typing import Any
 
 from loguru import logger
 
+from pebbo.languages import Phrase, within
 from pebbo.local_http import fetch, server_url
 from pebbo.store import Store
 from pebbo.vault import NOT_STORED, VaultError
@@ -163,6 +164,23 @@ def known_by_handoffs(store: Store) -> tuple[list[str], list[str]]:
     names = [row["person_name"] for row in handoffs]
     texts = [row[key] for row in handoffs for key in ("peer_name", "content")]
     return names, [*texts, *(row["name"] for row in peers)]
+
+
+# What the person who prepares a handoff hears. The control centre shows its own texts for the others.
+CHECK_HANDOFF = Phrase(
+    "Prüfe bitte den Namen und die Länge der Übergabe.",
+    "Please check the name and the length of the handoff.",
+)
+NAME_ONE = Phrase(
+    "Nenne bitte genau eine verbundene Pebbo-Instanz mit eindeutigem Namen.",
+    "Please name exactly one connected Pebbo instance with a name of its own.",
+)
+CHECK_PEOPLE = Phrase(
+    "Prüfe die Personen und verbinde die beiden Instanzen erneut.",
+    "Check the people and connect the two instances again.",
+)
+# The reminder a handoff becomes, in the language of the instance that receives it.
+FROM_PEER = Phrase("Übergabe von {name}: {content}", "Handoff from {name}: {content}")
 
 
 class PeerError(Exception):
@@ -379,15 +397,15 @@ class Peers:
         """Only the person asking can be the recipient. Nothing leaves at preparation."""
         content = content.strip()
         if not content or len(content) > 2000 or not person_name.strip() or len(person_name) > 60:
-            raise PeerError("Prüfe bitte den Namen und die Länge der Übergabe.")
+            raise PeerError(CHECK_HANDOFF)
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
             peer = self._destination(peer_name)
             if peer is None:
-                raise PeerError("Nenne bitte genau eine verbundene Pebbo-Instanz mit eindeutigem Namen.")
+                raise PeerError(NAME_ONE)
             current = self._person(peer["id"], person_name)
             if current is None or (person_id is not None and person_id != current):
-                raise PeerError("Prüfe die Personen und verbinde die beiden Instanzen erneut.")
+                raise PeerError(CHECK_PEOPLE)
             row = self._db.execute(
                 "INSERT INTO handoffs (id, peer_id, peer_name, direction, person_name, content, "
                 "status, created_at) VALUES (?, ?, ?, 'out', ?, ?, 'pending', ?) RETURNING *",
@@ -510,10 +528,11 @@ class Peers:
                 (cursor.lastrowid, delivery, digest),
             )
             if received:
+                text = FROM_PEER.fill(name=peer["name"], content=content)
                 self._db.execute(
                     "INSERT INTO reminders (person_id, text, due_at, status, created_at) "
                     "VALUES (?, ?, ?, 'pending', ?)",
-                    (person_id, f"Übergabe von {peer['name']}: {content}", now, now),
+                    (person_id, within(text, self.store.language), now, now),
                 )
             return received
 

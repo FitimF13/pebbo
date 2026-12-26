@@ -13,8 +13,8 @@ JSON objects in Pebbo's own format:
   (``tool``, ``arguments``) for any tool in the registry, so smart home tools work too.
 
 The action agent fills these in from a sentence. :func:`normalise` accepts the loose shapes
-small models produce and turns them into the stored format, or explains in German what is
-missing. :func:`describe` reads a routine back in natural German, always from the stored
+small models produce and turns them into the stored format, or explains what is
+missing. :func:`describe` reads a routine back in natural sentences, always from the stored
 parts. What a tool action does comes from the tool (:class:`~pebbo.tools.registry.Preview`), or
 its name and arguments are read back too, so the person hears what will really run.
 """
@@ -27,6 +27,7 @@ from collections.abc import Callable, Collection, Iterator, Sequence
 from typing import Any
 
 from pebbo import clock
+from pebbo.languages import Phrase, capitalised, joined, listed, within
 from pebbo.routines.wording import (
     DAY_NAMES,
     NUMBERS,
@@ -79,42 +80,109 @@ DEFAULT_DAILY_LIMIT = 6
 LIMITS = ("cooldown_minutes", "daily_limit")
 MAX_ACTIONS = 10
 
-_SHORT_DAYS = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
+_SHORT_DAYS = tuple(
+    map(Phrase, ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"), ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"))
+)
 _WEEKEND = ("wochenende", "wochenenden", "wochenends", "am wochenende", "weekend", "weekends", "sa-so")
 _EVERY_DAY = ("täglich", "taeglich", "jeden tag", "daily", "every day", "alle tage", "immer")
-_ASK_DAYS = "An welchen Wochentagen soll die Routine laufen?"
-_ASK_TIME = (
+_ASK_DAYS = Phrase(
+    "An welchen Wochentagen soll die Routine laufen?", "On which days of the week should the routine run?"
+)
+_ASK_TIME = Phrase(
     "Die Uhrzeit habe ich nicht verstanden. Wann genau soll die Routine laufen? "
-    "Sag es bitte so: um 14 Uhr 30."
+    "Sag es bitte so: um 14 Uhr 30.",
+    "I didn't understand the time. When exactly should the routine run? Please say it like this: at 14:30.",
 )
-_ASK_WINDOW = "Von wann bis wann soll das gelten? Sag es bitte so: von 14 Uhr 30 bis 18 Uhr."
-_ASK_MIDNIGHT = (
+_ASK_WINDOW = Phrase(
+    "Von wann bis wann soll das gelten? Sag es bitte so: von 14 Uhr 30 bis 18 Uhr.",
+    "From when until when should that apply? Please say it like this: from 14:30 to 18:00.",
+)
+_ASK_MIDNIGHT = Phrase(
     "Meinst du Mitternacht am Anfang oder am Ende des Tages? "
-    "Sag mir bitte den Tag mit 0 Uhr, zum Beispiel: Samstag um 0 Uhr."
+    "Sag mir bitte den Tag mit 0 Uhr, zum Beispiel: Samstag um 0 Uhr.",
+    "Do you mean midnight at the beginning or at the end of the day? "
+    "Please tell me the day with 00:00, for example: Saturday at 00:00.",
 )
-_ASK_OFFSET = "Wie viele Minuten vor oder nach {event} soll die Routine laufen? Höchstens 720."
-_ASK_DELAY = "Wie viele Minuten später soll ich dich erinnern? Höchstens 1440."
-_ASK_COOLDOWN = (
-    "Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080, das ist eine Woche."
+_ASK_OFFSET = Phrase(
+    "Wie viele Minuten vor oder nach {event} soll die Routine laufen? Höchstens 720.",
+    "How many minutes before or after {event} should the routine run? At most 720.",
 )
-_ASK_DAILY_LIMIT = "Wie oft am Tag soll die Routine höchstens laufen? Möglich ist 1- bis 100-mal."
-_SUN_EVENTS = {"sunrise": "Sonnenaufgang", "sunset": "Sonnenuntergang"}
-_UNCLEAR_CONDITION = "Eine Bedingung habe ich nicht verstanden."
-_UNCLEAR_TRIGGER = "Eine Angabe zum Start habe ich nicht verstanden. Wann soll die Routine laufen?"
+_ASK_DELAY = Phrase(
+    "Wie viele Minuten später soll ich dich erinnern? Höchstens 1440.",
+    "How many minutes later should I remind you? At most 1440.",
+)
+_ASK_COOLDOWN = Phrase(
+    "Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080, das ist eine Woche.",
+    "How many minutes should pass between two runs at least? At most 10080, which is a week.",
+)
+_ASK_DAILY_LIMIT = Phrase(
+    "Wie oft am Tag soll die Routine höchstens laufen? Möglich ist 1- bis 100-mal.",
+    "How often a day should the routine run at most? It can be 1 to 100 times.",
+)
+_ASK_START = Phrase(
+    "Mir fehlt noch, wann die Routine starten soll.", "I still need to know when the routine should start."
+)
+_ASK_AT = Phrase("Um welche Uhrzeit soll das passieren?", "At what time should that happen?")
+_ASK_DEVICE = Phrase("Welches Gerät meinst du?", "Which device do you mean?")
+_ASK_DEVICE_STATE = Phrase(
+    "Welches Gerät in welchem Zustand meinst du?", "Which device in which state do you mean?"
+)
+_ASK_WHAT_TO_DO = Phrase("Was soll ich dann tun?", "What should I do then?")
+_ASK_WHAT_TO_SAY = Phrase("Was soll ich dann sagen?", "What should I say then?")
+_ASK_REMIND_OF = Phrase("Woran soll ich dich dann erinnern?", "What should I remind you of then?")
+_SUN_EVENTS = {
+    "sunrise": Phrase("Sonnenaufgang", "sunrise"),
+    "sunset": Phrase("Sonnenuntergang", "sunset"),
+}
+_UNCLEAR_CONDITION = Phrase(
+    "Eine Bedingung habe ich nicht verstanden.", "There is a condition I didn't understand."
+)
+_UNCLEAR_TRIGGER = Phrase(
+    "Eine Angabe zum Start habe ich nicht verstanden. Wann soll die Routine laufen?",
+    "There is something about the start I didn't understand. When should the routine run?",
+)
 # What the format cannot hold yet, with what it can (decision 165).
-_NO_INTERVAL = (
+_NO_INTERVAL = Phrase(
     "Abstände wie «jeden zweiten Montag» oder «alle zwei Stunden» kann ich noch nicht. "
-    "Feste Wochentage gehen, zum Beispiel jeden Montag. Wann soll die Routine laufen?"
+    "Feste Wochentage gehen, zum Beispiel jeden Montag. Wann soll die Routine laufen?",
+    "I can't do intervals like «every other Monday» or «every two hours» yet. "
+    "Fixed days of the week work, for example every Monday. When should the routine run?",
 )
-_ASK_LESS_A_DAY = (
+_ASK_LESS_A_DAY = Phrase(
     "Eine Grenze pro Woche kann ich noch nicht. Ein kleineres Tageslimit geht, zum Beispiel einmal am Tag. "
-    "Wie oft am Tag soll die Routine höchstens laufen?"
+    "Wie oft am Tag soll die Routine höchstens laufen?",
+    "I can't do a limit per week yet. A lower daily limit works, for example once a day. "
+    "How often a day should the routine run at most?",
 )
-_NO_EXCEPTION = (
+_NO_EXCEPTION = Phrase(
     "Feiertage, Ferien und einzelne Kalendertage kenne ich noch nicht. "
-    "Feste Wochentage gehen, zum Beispiel Montag bis Freitag. Wann soll die Routine laufen?"
+    "Feste Wochentage gehen, zum Beispiel Montag bis Freitag. Wann soll die Routine laufen?",
+    "I don't know public holidays, school holidays or single calendar days yet. "
+    "Fixed days of the week work, for example Monday to Friday. When should the routine run?",
 )
-_UNCLEAR_ACTION = "Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal."
+_UNCLEAR_ACTION = Phrase(
+    "Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal.",
+    "I didn't understand what exactly I should do then. Please say it again.",
+)
+_WHO_IS_THAT = Phrase(
+    "Wen meinst du mit «{who}»? Diese Person kenne ich nicht.",
+    "Who do you mean by «{who}»? I don't know that person.",
+)
+_NO_PLACE = Phrase(
+    "Für Sonnenaufgang und Sonnenuntergang braucht Pebbo den Standort. Der Besitzer kann ihn in "
+    "den Einstellungen mit PEBBO_LATITUDE und PEBBO_LONGITUDE eintragen.",
+    "For sunrise and sunset Pebbo needs its location. The owner can enter it in "
+    "the settings with PEBBO_LATITUDE and PEBBO_LONGITUDE.",
+)
+_NOT_IN_A_ROUTINE = Phrase(
+    "Das kann ich in einer Routine noch nicht: {name}.", "I can't do that in a routine yet: {name}."
+)
+_TOO_MUCH = Phrase("Eine Routine kann höchstens {most} Dinge tun.", "A routine can do {most} things at most.")
+_FIXED_STEP = Phrase(
+    "Diesen Schritt kannst du hier nicht ändern. Bring mir die Routine dafür neu bei.",
+    "You can't change this step here. Teach me the routine again for that.",
+)
+_NO_TEXT = Phrase("Der Text darf nicht leer sein.", "The text must not be empty.")
 # What the core reads of a routine: beside its parts, and in each kind of part besides its type.
 ROUTINE_FIELDS = frozenset(
     (
@@ -180,19 +248,31 @@ _SHORT_NAMES = frozenset(name for name in DAY_NAMES if len(name) <= 5)
 _DAYS_FIELDS = frozenset({"day", "days", "weekday", "weekdays"})
 # A text of nothing but days and a time, such as "Jeden Montag um zwei".
 _HOUR = rf"(?:\d{{1,2}}|{'|'.join(word for hour in range(1, 13) for word in NUMBERS[hour].split())})"
-_TIME = rf"(?:um\s+{_HOUR}(?:[:.]\d{{2}})?|\d{{1,2}}:\d{{2}})(?:\s+uhr)?"
-_DAY_OR_FILLER = rf"(?:{'|'.join(name for name in _NAMED_DAYS if name.isalpha())})\.?|jeden|am|und"
+_TIME = rf"(?:(?:um|at)\s+{_HOUR}(?:[:.]\d{{2}})?|\d{{1,2}}:\d{{2}})(?:\s+uhr)?"
+_FILLER = "jeden|am|und|every|on|and"
+_DAY_OR_FILLER = rf"(?:{'|'.join(name for name in _NAMED_DAYS if name.isalpha())})\.?|{_FILLER}"
 _JUST_DAYS = re.compile(rf"(?:(?:{_TIME}|{_DAY_OR_FILLER})(?:[\s,]+|\.?$))+", re.IGNORECASE)
 _DAY_WORD = re.compile(r"(?<![^\W\d_])(?:days?(?:of\w*)?|tage?n?)(?![^\W\d_])", re.IGNORECASE)
 _CONDITION_FIELD = re.compile(r"condition|bedingung", re.IGNORECASE)
-_SELF = {"", "ich", "mich", "mir", "me", "self", "selbst", "du", "dich"}
-_ANYONE = {"jemand", "irgendwer", "irgendjemand", "anyone", "someone", "egal", "wer auch immer", "alle"}
-_LAST = {"letzte", "der letzte", "die letzte", "letzter", "last", "niemand mehr", "zuletzt"}
-_FIRST = {"erste", "der erste", "die erste", "erster", "first"}
+_SELF = {"", "ich", "mich", "mir", "i", "me", "myself", "self", "selbst", "du", "dich", "you"}
+_ANYONE = {
+    "jemand",
+    "irgendwer",
+    "irgendjemand",
+    "anyone",
+    "anybody",
+    "someone",
+    "somebody",
+    "egal",
+    "wer auch immer",
+    "alle",
+}
+_LAST = {"letzte", "der letzte", "die letzte", "letzter", "last", "the last", "niemand mehr", "zuletzt"}
+_FIRST = {"erste", "der erste", "die erste", "erster", "first", "the first"}
 
 
 class RoutineError(ValueError):
-    """A routine that cannot be saved. The message is German and spoken to the person."""
+    """A routine that cannot be saved. The message is a phrase and spoken to the person."""
 
 
 class UnclearField(RoutineError):
@@ -619,7 +699,7 @@ def _who(value: Any, store: Store, person: Person, allowed: Sequence[str]) -> in
             return keyword
     found = store.find_similar_person(word)
     if found is None:
-        raise RoutineError(f"Wen meinst du mit «{_text(value)}»? Diese Person kenne ich nicht.")
+        raise RoutineError(_WHO_IS_THAT.fill(who=_text(value)))
     return found.id
 
 
@@ -631,22 +711,19 @@ def normalise_trigger(raw: Any, store: Store, person: Person) -> dict[str, Any]:
     if isinstance(raw, str):
         raw = {"type": raw}
     if not isinstance(raw, dict) or not raw.get("type"):
-        raise UnclearField("Mir fehlt noch, wann die Routine starten soll.")
+        raise UnclearField(_ASK_START)
     kind = _text(raw.get("type")).lower()
     if kind not in TRIGGER_TYPES:
-        raise UnclearField("Mir fehlt noch, wann die Routine starten soll.")
+        raise UnclearField(_ASK_START)
     if kind == "time":
         if _blank(raw.get("at")):
-            raise UnclearField("Um welche Uhrzeit soll das passieren?")
+            raise UnclearField(_ASK_AT)
         at = parse_time_of_day(raw["at"])
         return {"type": "time", "at": at, "weekdays": parse_weekdays(raw.get("weekdays", []))}
     if kind in ("sunrise", "sunset"):
         if not sun_configured():
-            raise RoutineError(
-                "Für Sonnenaufgang und Sonnenuntergang braucht Pebbo den Standort. Der Besitzer kann ihn in "
-                "den Einstellungen mit PEBBO_LATITUDE und PEBBO_LONGITUDE eintragen."
-            )
-        question = _ASK_OFFSET.format(event=_SUN_EVENTS[kind])
+            raise RoutineError(_NO_PLACE)
+        question = _ASK_OFFSET.fill(event=_SUN_EVENTS[kind])
         offset = parse_number(raw.get("offset_minutes"), 0, -720, 720, question)
         return {"type": kind, "offset_minutes": offset, "weekdays": parse_weekdays(raw.get("weekdays", []))}
     if kind in ("arrive", "leave"):
@@ -654,7 +731,7 @@ def normalise_trigger(raw: Any, store: Store, person: Person) -> dict[str, Any]:
         return {"type": kind, "who": _who(raw.get("who"), store, person, allowed)}
     entity = _text(raw.get("entity"))
     if not entity:
-        raise UnclearField("Welches Gerät meinst du?")
+        raise UnclearField(_ASK_DEVICE)
     trigger: dict[str, Any] = {"type": "device", "entity": entity}
     if _text(raw.get("to")):
         trigger["to"] = _text(raw.get("to"))
@@ -684,30 +761,30 @@ def normalise_condition(raw: Any, store: Store, person: Person) -> dict[str, Any
     if kind == "device_state":
         entity, state = _text(raw.get("entity")), _text(raw.get("state"))
         if not entity or not state:
-            raise UnclearField("Welches Gerät in welchem Zustand meinst du?")
+            raise UnclearField(_ASK_DEVICE_STATE)
         return {"type": kind, "entity": entity, "state": state}
     return {"type": kind}
 
 
 def normalise_action(raw: Any, preview: PreviewTool) -> dict[str, Any]:
     if not isinstance(raw, dict):
-        raise UnclearField("Was soll ich dann tun?")
+        raise UnclearField(_ASK_WHAT_TO_DO)
     kind = _action_kind(raw)
     if kind == "say":
         text = _text(raw.get("text")) or _text(raw.get("spoken"))
         if not text:
-            raise UnclearField("Was soll ich dann sagen?")
+            raise UnclearField(_ASK_WHAT_TO_SAY)
         return {"type": "say", "text": text}
     if kind == "remind":
         text = _text(raw.get("text")) or _text(raw.get("spoken"))
         if not text:
-            raise UnclearField("Woran soll ich dich dann erinnern?")
+            raise UnclearField(_ASK_REMIND_OF)
         delay = parse_number(raw.get("in_minutes"), 0, 0, 24 * 60, _ASK_DELAY)
         return {"type": "remind", "text": text, "in_minutes": delay}
     if kind == "tool":
         name = _text(raw.get("tool"))
         if name in ROUTINE_TOOLS:
-            raise RoutineError(f"Das kann ich in einer Routine noch nicht: {name}.")
+            raise RoutineError(_NOT_IN_A_ROUTINE.fill(name=name))
         arguments = raw.get("arguments")
         if _blank(arguments):
             arguments = {}
@@ -725,11 +802,19 @@ def normalise_action(raw: Any, preview: PreviewTool) -> dict[str, Any]:
         # An explicit false distinguishes a checked device from older, unmarked steps.
         action["guarded"] = plan.needs_owner
         if plan.text:
-            action["spoken"] = plan.text
+            keep_spoken(action, plan.text)
         elif spoken:
             action["spoken"] = _with_details(spoken, name, given)
         return action
-    raise UnclearField("Was soll ich dann tun?")
+    raise UnclearField(_ASK_WHAT_TO_DO)
+
+
+def keep_spoken(action: dict[str, Any], text: str) -> None:
+    """Store what a step does, in both languages if the tool has it: the core may change its language."""
+    action["spoken"] = within(text, "de")
+    action.pop("spoken_en", None)
+    if (english := within(text, "en")) != action["spoken"]:
+        action["spoken_en"] = english
 
 
 def normalise(
@@ -762,9 +847,9 @@ def normalise(
         raise UnclearField(_ASK_MIDNIGHT)
     raw_actions = actions if isinstance(actions, list) else [actions] if actions else []
     if not raw_actions:
-        raise UnclearField("Was soll ich dann tun?")
+        raise UnclearField(_ASK_WHAT_TO_DO)
     if len(raw_actions) > MAX_ACTIONS:
-        raise RoutineError(f"Eine Routine kann höchstens {MAX_ACTIONS} Dinge tun.")
+        raise RoutineError(_TOO_MUCH.fill(most=MAX_ACTIONS))
     clean_actions = [normalise_action(a, preview) for a in raw_actions]
     return clean_trigger, clean_conditions, clean_actions
 
@@ -798,19 +883,30 @@ def named_limits(routine: dict[str, Any], before: Collection[str] = ()) -> froze
     return frozenset(field for field in LIMITS if field in before or not _blank(routine.get(field)))
 
 
-def describe_limits(agreed: dict[str, int]) -> str:
-    """The limits to read back in German, so each of them is heard."""
-    parts = []
+def describe_limits(agreed: dict[str, int]) -> Phrase:
+    """The limits to read back, so each of them is heard."""
+    parts: list[Phrase] = []
     cooldown, daily = (agreed.get(field) for field in LIMITS)
     if cooldown == 0:
-        parts.append("Sie darf sofort wieder laufen.")
+        parts.append(Phrase("Sie darf sofort wieder laufen.", "It may run again at once."))
     elif cooldown == 1:
-        parts.append("Zwischen zwei Läufen vergeht mindestens eine Minute.")
+        parts.append(
+            Phrase(
+                "Zwischen zwei Läufen vergeht mindestens eine Minute.",
+                "At least one minute passes between two runs.",
+            )
+        )
     elif cooldown:
-        parts.append(f"Zwischen zwei Läufen vergehen mindestens {cooldown} Minuten.")
+        gap = Phrase(
+            "Zwischen zwei Läufen vergehen mindestens {minutes} Minuten.",
+            "At least {minutes} minutes pass between two runs.",
+        )
+        parts.append(gap.fill(minutes=cooldown))
     if daily:
-        parts.append(f"Sie läuft höchstens {'einmal' if daily == 1 else f'{daily}-mal'} am Tag.")
-    return " ".join(parts)
+        often = Phrase("einmal", "once") if daily == 1 else Phrase("{n}-mal", "{n} times").fill(n=daily)
+        most = Phrase("Sie läuft höchstens {often} am Tag.", "It runs at most {often} a day.")
+        parts.append(most.fill(often=often))
+    return joined(" ", parts)
 
 
 def on_days(
@@ -831,9 +927,9 @@ def on_days(
 def with_text(actions: Sequence[dict[str, Any]], step: int, text: str) -> list[dict[str, Any]]:
     """The same steps with other words in one that says something or reminds of something."""
     if not 0 <= step < len(actions) or actions[step]["type"] not in ("say", "remind"):
-        raise RoutineError("Diesen Schritt kannst du hier nicht ändern. Bring mir die Routine dafür neu bei.")
+        raise RoutineError(_FIXED_STEP)
     if not text.strip():
-        raise RoutineError("Der Text darf nicht leer sein.")
+        raise RoutineError(_NO_TEXT)
     return [{**action, "text": text.strip()} if i == step else action for i, action in enumerate(actions)]
 
 
@@ -845,19 +941,20 @@ def people_referenced(trigger: dict[str, Any], conditions: Sequence[dict[str, An
 # Reading a routine back -------------------------------------------------------
 
 
+_EVERY_DAY_TEXT = Phrase("jeden Tag", "every day")
+
+
 def _days_text(days: Sequence[int]) -> str:
     if not days:
         return ""
     if list(days) == [0, 1, 2, 3, 4]:
-        return "Montag bis Freitag"
+        return Phrase("Montag bis Freitag", "Monday to Friday")
     if list(days) == [5, 6]:
-        return "am Wochenende"
-    names = [clock.WEEKDAYS[day] for day in days]
-    return "am " + (names[0] if len(names) == 1 else ", ".join(names[:-1]) + " und " + names[-1])
+        return Phrase("am Wochenende", "at the weekend")
+    return Phrase("am ", "on ") + listed([clock.spoken_weekday(day) for day in days])
 
 
-def _join(parts: Sequence[str]) -> str:
-    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " und " + parts[-1]
+_SOMEBODY = Phrase("jemand", "somebody")
 
 
 class Names:
@@ -871,44 +968,48 @@ class Names:
     def subject(self, who: Any) -> tuple[str, bool]:
         """A name, and whether it is the person Pebbo talks to (who is addressed as "du")."""
         if self.lost(who):
-            return "eine gelöschte Person", False
+            return Phrase("eine gelöschte Person", "a removed person"), False
         if self._person is not None and who == self._person.id:
-            return "du", True
+            return Phrase("du", "you"), True
         if who == "anyone":
-            return "jemand", False
+            return _SOMEBODY, False
         if who == "first":
-            return "die erste Person", False
+            return Phrase("die erste Person", "the first person"), False
         if who == "last":
-            return "die letzte Person", False
+            return Phrase("die letzte Person", "the last person"), False
         found = self._store.person(who) if isinstance(who, int) else None
-        return (found.name if found else "jemand"), False
+        return (found.name if found else _SOMEBODY), False
 
 
 def describe_trigger(trigger: dict[str, Any], names: Names, *, every_day: bool = True) -> tuple[str, bool]:
-    """The trigger in German, and whether it is a "wenn" clause (otherwise a time phrase).
+    """The trigger, and whether it is a "wenn" or "when" clause (otherwise a time phrase).
 
     A time phrase without days begins with "jeden Tag", unless a condition names the days.
     """
     kind = trigger["type"]
-    days = _days_text(trigger.get("weekdays", [])) or ("jeden Tag" if every_day else "")
+    days = _days_text(trigger.get("weekdays", [])) or (_EVERY_DAY_TEXT if every_day else "")
+    days = days + " " if days else days
     if kind == "time":
-        return f"{days} um {trigger['at']}".lstrip(), False
+        return days + Phrase("um {at}", "at {at}").fill(at=trigger["at"]), False
     if kind in ("sunrise", "sunset"):
         event = _SUN_EVENTS[kind]
         offset = int(trigger.get("offset_minutes", 0))
-        when = (
-            f"bei {event}"
-            if offset == 0
-            else f"{abs(offset)} Minuten {'nach' if offset > 0 else 'vor'} {event}"
-        )
-        return f"{days} {when}".lstrip(), False
+        if offset == 0:
+            return days + Phrase("bei ", "at ") + event, False
+        side = Phrase("nach", "after") if offset > 0 else Phrase("vor", "before")
+        when = Phrase("{minutes} Minuten {side} {event}", "{minutes} minutes {side} {event}")
+        return days + when.fill(minutes=abs(offset), side=side, event=event), False
     if kind in ("arrive", "leave"):
         subject, addressed = names.subject(trigger["who"])
         if kind == "arrive":
-            return f"wenn {subject} {'heimkommst' if addressed else 'heimkommt'}", True
-        return f"wenn {subject} {'gehst' if addressed else 'geht'}", True
-    target = f" auf «{trigger['to']}» wechselt" if trigger.get("to") else " sich ändert"
-    return f"wenn {trigger['entity']}{target}", True
+            come = Phrase("heimkommst", "come home") if addressed else Phrase("heimkommt", "comes home")
+        else:
+            come = Phrase("gehst", "leave") if addressed else Phrase("geht", "leaves")
+        return Phrase("wenn {subject} {come}", "when {subject} {come}").fill(subject=subject, come=come), True
+    if trigger.get("to"):
+        changes = Phrase("wenn {entity} auf «{to}» wechselt", "when {entity} changes to «{to}»")
+        return changes.fill(entity=trigger["entity"], to=trigger["to"]), True
+    return Phrase("wenn {entity} sich ändert", "when {entity} changes").fill(entity=trigger["entity"]), True
 
 
 def describe_condition(condition: dict[str, Any], names: Names) -> str:
@@ -916,48 +1017,57 @@ def describe_condition(condition: dict[str, Any], names: Names) -> str:
     if kind == "weekday":
         days = condition.get("days", [])
         if days == [0, 1, 2, 3, 4]:
-            return "es ein Werktag ist"
+            return Phrase("es ein Werktag ist", "it is a weekday")
         if days == [5, 6]:
-            return "Wochenende ist"
-        return "es " + " oder ".join(clock.WEEKDAYS[d] for d in days) + " ist" if days else "es ein Tag ist"
+            return Phrase("Wochenende ist", "it is the weekend")
+        if not days:
+            return Phrase("es ein Tag ist", "it is a day")
+        named = joined(Phrase(" oder ", " or "), [clock.spoken_weekday(day) for day in days])
+        return Phrase("es {days} ist", "it is {days}").fill(days=named)
     if kind == "time_window":
-        return f"es zwischen {condition['from']} und {condition['to']} ist"
+        window = Phrase("es zwischen {start} und {end} ist", "it is between {start} and {end}")
+        return window.fill(start=condition["from"], end=condition["to"])
     if kind == "quiet_hours":
-        return "gerade Ruhezeit ist"
+        return Phrase("gerade Ruhezeit ist", "it is quiet hours")
     if kind == "outside_quiet_hours":
-        return "gerade keine Ruhezeit ist"
+        return Phrase("gerade keine Ruhezeit ist", "it is not quiet hours")
     if kind in ("person_home", "person_away"):
         subject, addressed = names.subject(condition["who"])
-        verb = "bist" if addressed else "ist"
-        return f"{subject} {'da' if kind == 'person_home' else 'weg'} {verb}"
+        verb = Phrase("bist", "are") if addressed else Phrase("ist", "is")
+        where = Phrase("da", "at home") if kind == "person_home" else Phrase("weg", "away")
+        return Phrase("{who} {where} {verb}", "{who} {verb} {where}").fill(
+            who=subject, where=where, verb=verb
+        )
     if kind == "nobody_home":
-        return "niemand mehr da ist"
+        return Phrase("niemand mehr da ist", "nobody is at home any more")
     if kind == "nobody_else_home":  # Only what the first person who comes needs, see ``RoutineEngine.run``.
-        return "sonst niemand da ist"
+        return Phrase("sonst niemand da ist", "nobody else is at home")
     if kind == "someone_home":
-        return "jemand da ist"
-    return f"{condition['entity']} «{condition['state']}» ist"
+        return Phrase("jemand da ist", "somebody is at home")
+    state = Phrase("{entity} «{state}» ist", "{entity} is «{state}»")
+    return state.fill(entity=condition["entity"], state=condition["state"])
 
 
 def describe_action(action: dict[str, Any], first: bool) -> str:
-    """An action as a verb phrase. The first one carries the subject "ich"."""
+    """An action as a verb phrase. The first one carries the subject "ich" or "I'll"."""
     kind = action["type"]
+    subject = Phrase(" ich", "I'll ") if first else ""
     if kind == "say":
-        return f"sage ich «{action['text']}»" if first else f"sage «{action['text']}»"
+        return Phrase("sage{ich} «{text}»", "{ich}say «{text}»").fill(ich=subject, text=action["text"])
     if kind == "remind":
         later = int(action.get("in_minutes", 0))
-        when = f" {later} Minuten später" if later else ""
-        return (
-            f"erinnere ich dich{when} an «{action['text']}»"
-            if first
-            else f"erinnere dich{when} an «{action['text']}»"
-        )
+        when = Phrase(" {n} Minuten später", " {n} minutes later").fill(n=later) if later else ""
+        remind = Phrase("erinnere{ich} dich{when} an «{text}»", "{ich}remind you{when} of «{text}»")
+        return remind.fill(ich=subject, when=when, text=action["text"])
     spoken = str(action.get("spoken") or "").strip().rstrip(".")
     if spoken:
-        return f"werde ich {spoken}" if first else f"werde {spoken}"
+        # Without English words the step is older, or its words are the model's.
+        does = Phrase(spoken, str(action.get("spoken_en") or spoken).strip().rstrip("."))
+        return Phrase("werde{ich} {does}", "{ich}{does}").fill(ich=subject, does=does)
     arguments = ", ".join(f"{key}: {value}" for key, value in action.get("arguments", {}).items())
     detail = f" ({arguments})" if arguments else ""
-    return f"nutze ich «{action['tool']}»{detail}" if first else f"nutze «{action['tool']}»{detail}"
+    use = Phrase("nutze{ich} «{tool}»{detail}", "{ich}use «{tool}»{detail}")
+    return use.fill(ich=subject, tool=action["tool"], detail=detail)
 
 
 def describe(
@@ -969,7 +1079,7 @@ def describe(
     person: Person | None,
     lost: Collection[int] = (),
 ) -> str:
-    """The routine as one or two German sentences, addressed to ``person``.
+    """The routine as one or two sentences, addressed to ``person``.
 
     They always say the days: those of the trigger or of a condition, otherwise "jeden Tag".
     """
@@ -978,15 +1088,17 @@ def describe(
     when, clause = describe_trigger(trigger, names, every_day=every_day)
     checks = [describe_condition(c, names) for c in conditions]
     doing = [describe_action(a, i == 0) for i, a in enumerate(actions)]
+    both = Phrase(" und ", " and ")
     if clause:
-        when = f"jeden Tag, {when}" if every_day else when
-        head = when + (" und " + " und ".join(checks) if checks else "") + ","
+        when = _EVERY_DAY_TEXT + ", " + when if every_day else when
+        head = joined(both, [when, *checks]) + ","
+    elif checks:
+        head = when + Phrase(", wenn ", ", if ") + joined(both, checks) + ","
     else:
-        head = when + (", wenn " + " und ".join(checks) + "," if checks else "")
-    sentence = f"{head} {_join(doing)}."
-    sentence = sentence[:1].upper() + sentence[1:]
+        head = when + Phrase("", ",")
+    sentence = capitalised(head + " " + listed(doing) + ".")
     if report:
-        sentence += " Danach sage ich, was ich getan habe."
+        sentence += Phrase(" Danach sage ich, was ich getan habe.", " Afterwards I'll say what I did.")
     return sentence
 
 

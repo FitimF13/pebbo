@@ -145,6 +145,7 @@ class Decisions:
         question: str = "",
         timeout: float = 30.0,
         *,
+        language: str = "de",
         allowed: Callable[[], bool] | None = None,
     ) -> Actions:
         # Taken before the test can see this decision: a later one must not get what this one is

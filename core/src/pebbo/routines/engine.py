@@ -22,6 +22,7 @@ from typing import Any, Protocol, cast
 from loguru import logger
 
 from pebbo import clock
+from pebbo.languages import Phrase, capitalised, joined, within
 from pebbo.presence import PresenceEvent, PresenceService, presence_for
 from pebbo.reminders import NotHeardError
 from pebbo.routines.model import Names, describe_action, describe_condition, describe_trigger
@@ -44,8 +45,20 @@ from pebbo.tools.registry import ToolContext, ToolRegistry
 Speak = Callable[[str, Callable[[], bool]], Awaitable[bool]]
 # A draft nobody said yes to is removed after this long. Its question is stale much earlier.
 DRAFT_SECONDS = 60 * 60
-NOT_APPROVED = "der Besitzer die Routine freigegeben hat"
-CHANGED = "die Geräte dieselben sind wie beim Beibringen"
+NOT_APPROVED = Phrase("der Besitzer die Routine freigegeben hat", "the owner has approved the routine")
+CHANGED = Phrase(
+    "die Geräte dieselben sind wie beim Beibringen", "the devices are the same as when it was taught"
+)
+SERVER_NEWER = Phrase(
+    "Der Server ist neuer als die Routine. Prüfe das Gerät und den Schritt.",
+    "The server is newer than the routine. Check the device and the step.",
+)
+SERVER_UNCLEAR = Phrase(
+    "Der Server ist nicht eindeutig. Verbinde die passenden Server erneut, um ihre "
+    "Werkzeuge zu prüfen. Bleibt der Name mehrdeutig, gib den Servern unterschiedliche Namen.",
+    "It is not clear which server is meant. Connect the matching servers again to check their "
+    "tools. If the name stays ambiguous, give the servers different names.",
+)
 
 
 @dataclass(frozen=True)
@@ -198,8 +211,13 @@ class RoutineEngine:
         else:
             return ""
         unknown = [names.subject(who) for who in people if self.presence.status(who) == "unknown"]
-        whether = [f"ob {name} da {'bist' if addressed else 'ist'}" for name, addressed in unknown]
-        return f" ({', '.join(whether)}, weiss ich gerade nicht)" if whether else ""
+        at_home = Phrase("ob {name} da {verb}", "whether {name} {verb} at home")
+        verbs = {True: Phrase("bist", "are"), False: Phrase("ist", "is")}
+        whether = [at_home.fill(name=name, verb=verbs[addressed]) for name, addressed in unknown]
+        if not whether:
+            return ""
+        not_known = Phrase(" ({whether}, weiss ich gerade nicht)", " (I don't know right now {whether})")
+        return not_known.fill(whether=joined(", ", whether))
 
     def _heard(self, condition: dict[str, Any]) -> dict[int, int] | None:
         """The voices that each fulfil a condition about people at home on their own, with their
@@ -239,13 +257,13 @@ class RoutineEngine:
         current = self._unchanged(routine)
         if current is None or current.status != "active":
             return None
-        routine = current
+        routine, started_by = current, within(firing.text, self.store.language)
         acted = self.book.acted(routine.id, stamp)
         if acted and stamp - max(acted) < routine.cooldown_minutes * 60:
-            return self.book.record_run(routine, firing.text, [], [], "cooldown", started_at=stamp)
+            return self.book.record_run(routine, started_by, [], [], "cooldown", started_at=stamp)
         midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
         if sum(at >= midnight.timestamp() for at in acted) >= routine.daily_limit:
-            return self.book.record_run(routine, firing.text, [], [], "limit", started_at=stamp)
+            return self.book.record_run(routine, started_by, [], [], "limit", started_at=stamp)
         return await self.run(routine, firing, moment)
 
     def _unchanged(self, routine: Routine) -> Routine | None:
@@ -263,6 +281,8 @@ class RoutineEngine:
         logged, and neither is it for the routine that has its number now.
         """
         moment = moment or clock.now()
+        # What the log says is stored, so it stays in the language it was written in.
+        language, trigger = self.store.language, within(firing.text, self.store.language)
         outcome = _Outcome(voices=list(firing.voices))
         met = True
         conditions = routine.conditions
@@ -280,13 +300,13 @@ class RoutineEngine:
             names = Names(self.store, self.store.person(routine.person_id), lost)
             ok = ok and condition.get("who") not in lost
             text = describe_condition(condition, names) + ("" if ok else self._not_known(condition, names))
-            outcome.conditions.append({"text": text, "ok": ok})
+            outcome.conditions.append({"text": within(text, language), "ok": ok})
             met = met and ok
         # A draft has no permission yet, so its dry run shows what it would do with one.
         saved = not dry_run or routine.status != "draft"
         missing = await self._missing_permission(routine) if met and saved else ""
         if missing:
-            outcome.conditions.append({"text": missing, "ok": False})
+            outcome.conditions.append({"text": within(missing, language), "ok": False})
             met = False
         # The people first, the routine after them. It goes with the person who taught it and loses its
         # approval with the owner who gave it. If both still stand, nobody else has their number.
@@ -295,7 +315,7 @@ class RoutineEngine:
         result: RunResult
         if dry_run:
             outcome.actions = [
-                {"text": describe_action(action, True), "ok": True, "outcome": "would"}
+                {"text": within(describe_action(action, True), language), "ok": True, "outcome": "would"}
                 for action in routine.actions
             ]
             result = "test"
@@ -315,11 +335,13 @@ class RoutineEngine:
                 # cooldown and the daily limit count this run. The error goes on to the caller.
                 if len(outcome.actions) < len(routine.actions):
                     step = describe_action(routine.actions[len(outcome.actions)], True)
-                    outcome.actions.append({"text": step, "ok": False, "outcome": INTERRUPTED})
+                    outcome.actions.append(
+                        {"text": within(step, language), "ok": False, "outcome": INTERRUPTED}
+                    )
                 with contextlib.suppress(sqlite3.Error):
                     outcome.run = self.book.record_run(
                         routine,
-                        firing.text,
+                        trigger,
                         outcome.conditions,
                         outcome.actions,
                         result_of(outcome.actions),
@@ -329,7 +351,7 @@ class RoutineEngine:
             result = result_of(outcome.actions)
         run = outcome.run = self.book.record_run(
             routine,
-            firing.text,
+            trigger,
             outcome.conditions,
             outcome.actions,
             result,
@@ -372,11 +394,8 @@ class RoutineEngine:
                 saved = next((a.get("binding") for a in current.actions if a.get("tool") == name), None)
             if not saved:
                 if self.store.tool_newer_than(name, routine.created_at):
-                    return "Der Server ist neuer als die Routine. Prüfe das Gerät und den Schritt."
-                return (
-                    "Der Server ist nicht eindeutig. Verbinde die passenden Server erneut, um ihre "
-                    "Werkzeuge zu prüfen. Bleibt der Name mehrdeutig, gib den Servern unterschiedliche Namen."
-                )
+                    return SERVER_NEWER
+                return SERVER_UNCLEAR
         return CHANGED if (saved or "") != tool.binding else ""
 
     def _still_here(self, *people: Person | None) -> bool:
@@ -418,7 +437,7 @@ class RoutineEngine:
 
         reports: list[str] = []
         for action in routine.actions:
-            entry: dict[str, Any] = {"text": describe_action(action, True)}
+            entry: dict[str, Any] = {"text": within(describe_action(action, True), self.store.language)}
             kind = action["type"]
             if person is None or (why := ended()):
                 entry.update(ok=False, outcome="no person" if person is None else why)
@@ -438,7 +457,7 @@ class RoutineEngine:
                 if problem == CHANGED:
                     entry.update(ok=False, outcome="changed")
                 else:
-                    entry.update(ok=False, outcome="unknown", text=problem)
+                    entry.update(ok=False, outcome="unknown", text=within(problem, self.store.language))
             else:
                 # The call uses the runner's permissions, but it stays the request of the person who
                 # taught the routine. A call that needs an approval is held like any other. It ends
@@ -613,7 +632,7 @@ class RoutineScheduler:
                     continue
                 if reserved:
                     text = describe_trigger(routine.trigger, Names(self.engine.store, None))[0]
-                    firing = Firing(text[:1].upper() + text[1:], by_clock=True)
+                    firing = Firing(capitalised(text), by_clock=True)
                     runs.append(await self._fire(routine, firing, now))
             self._look_again = since if failed else None
         return [run for run in runs if run is not None]
@@ -648,9 +667,10 @@ class RoutineScheduler:
         if isinstance(who, int) and (who != event.person_id or who in self.book.lost_people(routine)):
             return None
         person = self.engine.store.person(event.person_id)
-        name = person.name if person else "Jemand"
-        text = f"{name} {'kommt' if event.kind == 'arrive' else 'geht'}"
-        return Firing(text, event.person_id, voices=[{event.person_id: event.epoch}])
+        name = person.name if person else Phrase("Jemand", "Somebody")
+        came = Phrase("{name} kommt", "{name} comes home")
+        text = came if event.kind == "arrive" else Phrase("{name} geht", "{name} leaves")
+        return Firing(text.fill(name=name), event.person_id, voices=[{event.person_id: event.epoch}])
 
     async def _run(self) -> None:
         while True:

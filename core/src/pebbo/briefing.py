@@ -17,6 +17,7 @@ from typing import Any
 from pebbo import clock
 from pebbo.calendars.storage import spoken_occurrence
 from pebbo.calendars.tools import appointments_sentence, day_occurrences
+from pebbo.languages import Phrase, joined, listed
 from pebbo.routines.schedule import fold_label, next_occurrence
 from pebbo.routines.storage import routine_book
 from pebbo.store import Person, Store
@@ -25,6 +26,7 @@ from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, sp
 # Before this, a first "hello" is still the night and gets no briefing offer.
 MORNING = time(5, 0)
 _MAX_ITEMS = 5
+_AT = Phrase("um ", "at ")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS briefing_offers (
@@ -82,29 +84,33 @@ def today_routines(store: Store, person: Person, reference: datetime) -> list[tu
     return sorted(found, key=lambda item: (item[0].timestamp(), item[1]))
 
 
-def briefing_text(store: Store, person: Person, reference: datetime | None = None) -> str:
+def briefing_text(store: Store, person: Person, reference: datetime | None = None) -> Phrase:
     """The day in a few spoken sentences."""
     reference = reference or clock.now()
-    greeting = "Guten Morgen" if reference.hour < 11 else "Hallo"
+    greeting = Phrase("Guten Morgen", "Good morning") if reference.hour < 11 else Phrase("Hallo", "Hello")
     events = day_occurrences(store, person, reference.date())
     reminders = today_reminders(store, person, reference)
     routines = today_routines(store, person, reference)
-    parts = [f"{greeting}, {person.name}!"]
+    parts = [greeting + f", {person.name}!"]
     if not (events or reminders or routines):
-        parts.append("Heute stehen keine Termine und keine Erinnerungen an.")
-        return " ".join(parts)
-    parts.append(appointments_sentence(events[:_MAX_ITEMS], "heute"))
+        parts.append(
+            Phrase(
+                "Heute stehen keine Termine und keine Erinnerungen an.",
+                "There are no appointments and no reminders today.",
+            )
+        )
+        return joined(" ", parts)
+    parts.append(appointments_sentence(events[:_MAX_ITEMS], clock.RELATIVE_DAYS[0]))
     if reminders:
-        items = [f"um {moment.strftime('%H:%M')} {text}" for moment, text in reminders[:_MAX_ITEMS]]
-        parts.append(f"Erinnerungen: {_join(items)}.")
+        items = [_AT + f"{moment:%H:%M} {text}" for moment, text in reminders[:_MAX_ITEMS]]
+        parts.append(Phrase("Erinnerungen: ", "Reminders: ") + listed(items) + ".")
     if routines:
-        items = [f"um {moment:%H:%M}{fold_label(moment)} «{name}»" for moment, name in routines[:_MAX_ITEMS]]
-        parts.append(f"Routinen: {_join(items)}.")
-    return " ".join(parts)
-
-
-def _join(items: list[str]) -> str:
-    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " und " + items[-1]
+        items = [
+            _AT + f"{moment:%H:%M}" + fold_label(moment) + f" «{name}»"
+            for moment, name in routines[:_MAX_ITEMS]
+        ]
+        parts.append(Phrase("Routinen: ", "Routines: ") + listed(items) + ".")
+    return joined(" ", parts)
 
 
 def briefing_hint(store: Store, person: Person, reference: datetime | None = None) -> str:
@@ -121,12 +127,15 @@ def briefing_hint(store: Store, person: Person, reference: datetime | None = Non
     )
     if not has_day:
         return ""
-    return (
-        f"Du hörst {person.name} heute zum ersten Mal. Biete am Ende deiner Antwort kurz an, einen Überblick "
+    return Phrase(
+        "Du hörst {name} heute zum ersten Mal. Biete am Ende deiner Antwort kurz an, einen Überblick "
         "über den Tag zu geben, ohne ihn schon zu geben. Möchte die Person ihn, folgt er nach deiner Antwort "
         "von selbst, "
-        "dann antwortest du nur kurz, zum Beispiel 'Gern, hier kommt dein Tag.'"
-    )
+        "dann antwortest du nur kurz, zum Beispiel 'Gern, hier kommt dein Tag.'",
+        "You hear {name} for the first time today. At the end of your answer, briefly offer an overview of "
+        "the day, without giving it yet. If the person wants it, it follows your answer by itself, and you "
+        "only answer briefly, for example 'Sure, here comes your day.'",
+    ).fill(name=person.name)
 
 
 def personal_lines(store: Store, person: Person, reference: datetime | None = None) -> list[str]:
@@ -135,8 +144,8 @@ def personal_lines(store: Store, person: Person, reference: datetime | None = No
     lines: list[str] = []
     events = day_occurrences(store, person, reference.date())
     if events:
-        lines.append("Termine heute:")
-        lines += [f"- {spoken_occurrence(event)}" for event in events[:10]]
+        lines.append(Phrase("Termine heute:", "Appointments today:"))
+        lines += ["- " + spoken_occurrence(event) for event in events[:10]]
     hint = briefing_hint(store, person, reference)
     if hint:
         lines.append(hint)
@@ -152,10 +161,12 @@ def register_briefing_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="daily_briefing",
-            description=(
+            description=Phrase(
                 "Gibt der Person einen kurzen Überblick über ihren Tag: Termine, Erinnerungen und Routinen. "
                 "Wenn sie den Überblick möchte, zum Beispiel nachdem Pebbo ihn angeboten hat, oder fragt, "
-                "was heute ansteht."
+                "was heute ansteht.",
+                "Gives the person a short overview of their day: appointments, reminders and routines. When "
+                "they want the overview, for example after Pebbo offered it, or ask what is on today.",
             ),
             parameters={"type": "object", "properties": {}},
             run=daily_briefing,

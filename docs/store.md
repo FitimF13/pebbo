@@ -245,7 +245,7 @@ An installable Android build needs these versions, which change with Expo and Re
 1. Start from a clean checkout of the release commit. Run `pnpm install --frozen-lockfile` and [`pnpm check`](development.md#checks).
 2. Set `version` in `apps/mobile/app.json`, and raise `ios.buildNumber` and `android.versionCode`, which are not set yet, for every upload.
 3. Compare the listing, the permissions and the data use on this page with the app.
-4. Once Pebbo answers in English ([issue 43](https://github.com/FitimF13/pebbo/issues/43)), take out that it answers in German for now: both descriptions, step 3 of the notes for the review and the English pictures on this page, and `demo.chat` in `en.ts` and `demo.languageHint` and `settings.languageHint` in both files of `apps/mobile/src/i18n/`.
+4. Once English was tested with real models ([issue 43](https://github.com/FitimF13/pebbo/issues/43)), take out that it answers in German for now: both descriptions, step 3 of the notes for the review and the English pictures on this page, and `demo.chat` in `en.ts` and `demo.languageHint` in both files of `apps/mobile/src/i18n/`.
 
 ### Android
 

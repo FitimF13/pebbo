@@ -353,10 +353,10 @@ def test_the_decision_model_gets_nothing_if_preparation_outlasts_the_voice(
         agent = room.personal._agent
         schemas = agent._registry.schemas
 
-        def tools() -> list[dict[str, Any]]:
+        def tools(*language: str) -> list[dict[str, Any]]:
             if when == "dispatch":
                 room.store.reset_voice(room.alex.id)
-            return schemas()
+            return schemas(*language)
 
         monkeypatch.setattr(agent._registry, "schemas", tools)
         agent._registry.add_context(ContextSource("home", devices))

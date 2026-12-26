@@ -24,6 +24,7 @@ import numpy as np
 from loguru import logger
 
 from pebbo import mcp_names, restored, voice_consent
+from pebbo.languages import DEFAULT
 from pebbo.public_hosts import PublicHosts
 from pebbo.vault import BODY_TOKENS_TABLE, Vault, default_key_dir
 from pebbo.voice_consent import (
@@ -379,6 +380,8 @@ class Store:
         # name. They end with it. A table in their module would keep both for good, even one with
         # weak keys, because its values hold the key.
         self.services: dict[str, object] = {}
+        # The language of what the core says on its own, such as a reminder or a routine. The app sets it.
+        self.language = DEFAULT
         self.public_hosts = PublicHosts()
         # Before an introduction is transcribed we cannot know which name it will mention.
         self._people_revision = 0

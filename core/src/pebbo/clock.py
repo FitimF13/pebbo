@@ -1,4 +1,4 @@
-"""Local time in German, as Pebbo speaks it."""
+"""Local time as Pebbo speaks it, in German and English."""
 
 from __future__ import annotations
 
@@ -8,17 +8,42 @@ from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from datetime import timezone as fixed_timezone
 from zoneinfo import ZoneInfo
 
+from pebbo.languages import Phrase
+
 WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
 MONTHS = (
     "Januar", "Februar", "März", "April", "Mai", "Juni",
     "Juli", "August", "September", "Oktober", "November", "Dezember",
+)  # fmt: skip
+WEEKDAYS_EN = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+MONTHS_EN = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
 )  # fmt: skip
 MAX_REMINDER_AHEAD = timedelta(days=366)
 _NUMERIC_OFFSET = re.compile(
     r"(?P<sign>[+-])[0-9]{2}(?::?(?P<minutes>[0-9]{2})(?::?(?P<seconds>[0-9]{2}))?)?"
     r"(?:[.,](?P<fraction>[0-9]+))?\Z"
 )
-_ASK_FOR_ANOTHER_TIME = "Nenn mir eine andere Uhrzeit oder sag, in wie vielen Stunden."
+TOO_FAR_AHEAD = Phrase(
+    "Erinnerungen gehen höchstens ein Jahr im Voraus.",
+    "Reminders can be at most a year ahead.",
+)
+# Today, tomorrow and the day after.
+RELATIVE_DAYS = (
+    Phrase("heute", "today"),
+    Phrase("morgen", "tomorrow"),
+    Phrase("übermorgen", "the day after tomorrow"),
+)
+# Which of two equal times is meant when the clocks go back.
+FOLD_LABELS = (
+    Phrase(" vor der Zeitumstellung", " before the clocks change"),
+    Phrase(" nach der Zeitumstellung", " after the clocks change"),
+)
+_ASK_FOR_ANOTHER_TIME = Phrase(
+    "Nenn mir eine andere Uhrzeit oder sag, in wie vielen Stunden.",
+    "Tell me another time, or say in how many hours.",
+)
 
 
 def timezone() -> ZoneInfo:
@@ -38,20 +63,35 @@ def parse_instant(value: str, zone: tzinfo) -> datetime:
         r"(?:Z|[+-]\d\d(?::?[0-5]\d)?)?",
         text,
     ):
-        raise ValueError("Bitte gib Datum und Uhrzeit als JJJJ-MM-TTTHH:MM an.")
+        raise ValueError(
+            Phrase(
+                "Bitte gib Datum und Uhrzeit als JJJJ-MM-TTTHH:MM an.",
+                "Please give the date and time as YYYY-MM-DDTHH:MM.",
+            )
+        )
     try:
         moment = datetime.fromisoformat(text)
     except ValueError as error:
-        raise ValueError("Datum oder Uhrzeit stimmen nicht.") from error
+        raise ValueError(
+            Phrase("Datum oder Uhrzeit stimmen nicht.", "The date or the time is not right.")
+        ) from error
     if moment.tzinfo is not None:
         return moment.astimezone(zone)
     local = moment.replace(tzinfo=zone)
     change = _fold_offset_change(local)
     if change > timedelta(0):
-        raise ValueError("Diese Uhrzeit gibt es an diesem Tag nicht. Bitte wähle eine andere.")
+        raise ValueError(
+            Phrase(
+                "Diese Uhrzeit gibt es an diesem Tag nicht. Bitte wähle eine andere.",
+                "That time does not exist on that day. Please choose another one.",
+            )
+        )
     if change < timedelta(0):
         raise ValueError(
-            "Diese Uhrzeit gibt es zweimal. Bitte gib den UTC-Versatz an oder wähle eine andere."
+            Phrase(
+                "Diese Uhrzeit gibt es zweimal. Bitte gib den UTC-Versatz an oder wähle eine andere.",
+                "That time happens twice. Please give the UTC offset or choose another one.",
+            )
         )
     # A stored timestamp must be readable again, so the instant has to exist in UTC as well.
     return local.astimezone(UTC).astimezone(zone)
@@ -66,26 +106,36 @@ def after(moment: datetime, elapsed: timedelta) -> datetime:
     return (moment.astimezone(UTC) + elapsed).astimezone(moment.tzinfo)
 
 
-def spoken_datetime(moment: datetime, reference: datetime | None = None) -> str:
+def spoken_date(day: date) -> Phrase:
+    """A day with its weekday, for example "Freitag, 21. November" or "Friday, 21 November"."""
+    return Phrase(
+        f"{WEEKDAYS[day.weekday()]}, {day.day}. {MONTHS[day.month - 1]}",
+        f"{WEEKDAYS_EN[day.weekday()]}, {day.day} {MONTHS_EN[day.month - 1]}",
+    )
+
+
+def spoken_weekday(day: int) -> Phrase:
+    """A day of the week, counted from Monday as 0."""
+    return Phrase(WEEKDAYS[day], WEEKDAYS_EN[day])
+
+
+def spoken_datetime(moment: datetime, reference: datetime | None = None) -> Phrase:
     """Say a point in time naturally, for example "morgen um 07:30" or "Freitag, 21. November um 18:00"."""
     reference = reference or now()
     moment = moment.astimezone(reference.tzinfo)
     clock = moment.strftime("%H:%M")
     days = (moment.date() - reference.date()).days
-    if days == 0:
-        return f"heute um {clock}"
-    if days == 1:
-        return f"morgen um {clock}"
-    if days == 2:
-        return f"übermorgen um {clock}"
-    return f"{WEEKDAYS[moment.weekday()]}, {moment.day}. {MONTHS[moment.month - 1]} um {clock}"
+    day = RELATIVE_DAYS[days] if days in (0, 1, 2) else spoken_date(moment.date())
+    return Phrase("{day} um {clock}", "{day} at {clock}").fill(day=day, clock=clock)
 
 
-def describe_now(reference: datetime | None = None) -> str:
+def describe_now(reference: datetime | None = None) -> Phrase:
     reference = reference or now()
-    return (
-        f"{WEEKDAYS[reference.weekday()]}, {reference.day}. {MONTHS[reference.month - 1]} {reference.year}, "
-        f"{reference.strftime('%H:%M')} Uhr ({reference.tzinfo})"
+    return Phrase("{day} {year}, {clock} Uhr ({zone})", "{day} {year}, {clock} ({zone})").fill(
+        day=spoken_date(reference.date()),
+        year=reference.year,
+        clock=reference.strftime("%H:%M"),
+        zone=reference.tzinfo,
     )
 
 
@@ -101,13 +151,24 @@ def parse_due(value: str, reference: datetime | None = None) -> datetime:
     # fromisoformat carries excess offset minutes and seconds into the next unit.
     offset = _NUMERIC_OFFSET.search(value)
     if offset and any(int(offset[part] or "0") >= 60 for part in ("minutes", "seconds")):
-        raise ValueError(f"Der Zeitversatz hat ungültige Minuten oder Sekunden. {_ASK_FOR_ANOTHER_TIME}")
+        raise ValueError(
+            Phrase(
+                "Der Zeitversatz hat ungültige Minuten oder Sekunden. ",
+                "The time offset has invalid minutes or seconds. ",
+            )
+            + _ASK_FOR_ANOTHER_TIME
+        )
     try:
         if "\0" in value:
             raise ValueError("NUL inside date or time")
         moment = datetime.fromisoformat(value)
     except (ValueError, OverflowError) as error:
-        raise ValueError("Die Zeit muss im Format JJJJ-MM-TTTHH:MM angegeben werden.") from error
+        raise ValueError(
+            Phrase(
+                "Die Zeit muss im Format JJJJ-MM-TTTHH:MM angegeben werden.",
+                "The time has to be given as YYYY-MM-DDTHH:MM.",
+            )
+        ) from error
     if moment.tzinfo is None:
         if moment.time() == time.min:
             _require_explicit_time(value)
@@ -117,9 +178,9 @@ def parse_due(value: str, reference: datetime | None = None) -> datetime:
     # Times in the same zone are subtracted as the clock shows them, so one side is in UTC.
     ahead = moment - reference.astimezone(UTC)
     if ahead <= timedelta(0):
-        raise ValueError("Dieser Zeitpunkt liegt in der Vergangenheit.")
+        raise ValueError(Phrase("Dieser Zeitpunkt liegt in der Vergangenheit.", "That time is in the past."))
     if ahead > MAX_REMINDER_AHEAD:
-        raise ValueError("Erinnerungen gehen höchstens ein Jahr im Voraus.")
+        raise ValueError(TOO_FAR_AHEAD)
     return moment.astimezone(reference.tzinfo)
 
 
@@ -129,13 +190,24 @@ def _require_explicit_time(value: str) -> None:
         date.fromisoformat(value)
     except ValueError:
         return
-    raise ValueError("Zu diesem Datum fehlt eine Uhrzeit. Nenn mir bitte die Uhrzeit.")
+    raise ValueError(
+        Phrase(
+            "Zu diesem Datum fehlt eine Uhrzeit. Nenn mir bitte die Uhrzeit.",
+            "That date has no time. Please tell me the time.",
+        )
+    )
 
 
 def _preserve_offset_fraction(moment: datetime, offset: re.Match[str]) -> datetime:
     fraction = offset["fraction"]
     if len(fraction.rstrip("0")) > 6:
-        raise ValueError(f"Der Zeitversatz ist feiner als eine Mikrosekunde. {_ASK_FOR_ANOTHER_TIME}")
+        raise ValueError(
+            Phrase(
+                "Der Zeitversatz ist feiner als eine Mikrosekunde. ",
+                "The time offset is finer than a microsecond. ",
+            )
+            + _ASK_FOR_ANOTHER_TIME
+        )
     if moment.utcoffset():
         return moment
     # fromisoformat treats an offset with zero whole seconds as UTC, even with a fraction.
@@ -148,10 +220,16 @@ def _only_instant(local: datetime) -> datetime:
     change = _fold_offset_change(local)
     if not change:
         return local
-    happens = (
-        "nicht, weil die Uhr vorgestellt" if change > timedelta(0) else "zweimal, weil die Uhr zurückgestellt"
+    why = Phrase(
+        "Diese Uhrzeit gibt es an diesem Tag nicht, weil die Uhr vorgestellt wird. ",
+        "That time does not exist on that day, because the clocks go forward. ",
     )
-    raise ValueError(f"Diese Uhrzeit gibt es an diesem Tag {happens} wird. {_ASK_FOR_ANOTHER_TIME}")
+    if change < timedelta(0):
+        why = Phrase(
+            "Diese Uhrzeit gibt es an diesem Tag zweimal, weil die Uhr zurückgestellt wird. ",
+            "That time happens twice on that day, because the clocks go back. ",
+        )
+    raise ValueError(why + _ASK_FOR_ANOTHER_TIME)
 
 
 def is_repeated_time(local: datetime) -> bool:
@@ -164,11 +242,11 @@ def different_occurrences(first: datetime, second: datetime) -> bool:
     return first.fold != second.fold and is_repeated_time(first) and is_repeated_time(second)
 
 
-def spoken_side(moment: datetime) -> str:
+def spoken_side(moment: datetime) -> Phrase:
     """What to say after a repeated clock reading to tell which one is meant, otherwise nothing."""
     if not is_repeated_time(moment):
-        return ""
-    return " nach der Zeitumstellung" if moment.fold else " vor der Zeitumstellung"
+        return Phrase("", "")
+    return FOLD_LABELS[moment.fold]
 
 
 def _fold_offset_change(local: datetime) -> timedelta:
@@ -188,12 +266,14 @@ def parse_clock_time(value: str) -> tuple[int, int]:
         text = text.split("T", 1)[1]
     match = re.search(r"(\d{1,2})(?:[:.h](\d{2}))?", text)
     if not match:
-        raise ValueError("Die Uhrzeit muss im Format HH:MM angegeben werden.")
+        raise ValueError(
+            Phrase("Die Uhrzeit muss im Format HH:MM angegeben werden.", "The time has to be given as HH:MM.")
+        )
     hour, minute = int(match.group(1)), int(match.group(2) or 0)
     if hour == 24 and minute == 0:
         hour = 0
     if not (0 <= hour < 24 and 0 <= minute < 60):
-        raise ValueError("Diese Uhrzeit gibt es nicht.")
+        raise ValueError(Phrase("Diese Uhrzeit gibt es nicht.", "There is no such time."))
     return hour, minute
 
 

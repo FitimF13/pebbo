@@ -39,13 +39,14 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pebbo import clock
 from pebbo.briefing import personal_lines
 from pebbo.calendars.storage import CalendarView, calendar_book
+from pebbo.languages import DEFAULT, LANGUAGES, Phrase, joined, within
 from pebbo.providers.foreign import Foreign, only_agrees
 from pebbo.routines.model import ROUTINE_TOOLS
 from pebbo.routines.talk import OpenQuestion, RoutineTalk, Said
 from pebbo.routines.tools import one_step
 from pebbo.store import QUOTED_SUMMARY, PendingReminders, Person, Store
 from pebbo.tools import builtin_tools
-from pebbo.tools.memory import known_facts, overlap
+from pebbo.tools.memory import CHANGED, known_facts, overlap
 from pebbo.tools.registry import CUT_OFF as CUT_OFF_OUTCOME
 from pebbo.tools.registry import (
     NOT_WANTED,
@@ -77,36 +78,148 @@ from pebbo.voice.untold import Done, NotDone, untold_for
 CONTEXT_MARKER = "[Pebbo-Kontext]"
 # Transcripts are personal. They are logged only when the owner turns this on for troubleshooting.
 TRANSCRIPT_LEVEL = "INFO" if os.environ.get("PEBBO_LOG_TRANSCRIPTS") == "1" else "DEBUG"
-ACTIONS_RULE = (
+ACTIONS_RULE = Phrase(
     "Was Pebbo tut, also merken, vergessen, Erinnerungen planen, Termine eintragen, Geräte schalten, Musik "
     "abspielen und mehr, passiert nach deiner Antwort von selbst und wird danach kurz bestätigt. Behaupte "
     "nie, du hättest etwas gemerkt, gelöscht, geplant, geschaltet oder ausgeführt, schreib keine Notizen "
-    "darüber und sprich nie von einem System. Bei einer Bitte reicht ein kurzes 'Gern!' oder 'Mach ich!'."
+    "darüber und sprich nie von einem System. Bei einer Bitte reicht ein kurzes 'Gern!' oder 'Mach ich!'.",
+    "What Pebbo does, also remembering, forgetting, planning reminders, adding appointments, switching "
+    "devices, playing music and more, happens by itself after your answer and is then briefly confirmed. "
+    "Never claim that you remembered, deleted, planned, switched or carried out something, write no notes "
+    "about it and never talk about a system. For a request a short 'Sure!' or 'Will do!' is enough.",
 )
 # Without a device list from an integration such as Home Assistant, Pebbo cannot switch anything.
-NO_DEVICES_RULE = "Geräte im Haus kannst du noch nicht steuern. Sag das ehrlich, wenn jemand darum bittet."
-KNOWLEDGE_RULE = (
+NO_DEVICES_RULE = Phrase(
+    "Geräte im Haus kannst du noch nicht steuern. Sag das ehrlich, wenn jemand darum bittet.",
+    "You can't control devices in the house yet. Say so honestly when someone asks for it.",
+)
+KNOWLEDGE_RULE = Phrase(
     "Über Menschen weisst du nur, was hier steht. Sag es genau so, ohne etwas dazuzuerfinden, und "
     "erfinde nie Erinnerungen, Vorlieben, Eigenschaften oder Erlebnisse von jemandem. Wenn du etwas nicht "
-    "weisst, frag nach oder sag es ehrlich."
+    "weisst, frag nach oder sag es ehrlich.",
+    "About people you only know what is written here. Say it exactly like that, without making anything "
+    "up, and never invent memories, likes, traits or experiences of anyone. If you don't know something, "
+    "ask or say so honestly.",
 )
 # Timers are for everyone who speaks to a Pebbo (decision 146), so guests hear this too.
-TIMER_RULE = (
+TIMER_RULE = Phrase(
     "Einen kurzen Timer bekommt hier jeder, auch ein Gast. Er wird nach deiner Antwort von selbst gestellt, "
     "abgefragt oder abgebrochen und danach kurz bestätigt. Antworte darauf nur kurz, etwa 'Gern!', und "
-    "nenne nie selbst eine Restzeit."
+    "nenne nie selbst eine Restzeit.",
+    "Everyone here can get a short timer, also a guest. It is set, checked or cancelled by itself after "
+    "your answer and then briefly confirmed. Answer only briefly, such as 'Sure!', and never say yourself "
+    "how much time is left.",
 )
 # For a turn whose voice Pebbo did not surely recognise, also the first of a conversation.
 UNSURE_RULES = (
-    "Du bist in einem Gespräch, hast die Stimme in diesem Satz aber nicht sicher erkannt. "
-    "Vielleicht spricht gerade jemand anderes. Antworte kurz und freundlich auf das, was gesagt wurde.",
-    "Solange du die Stimme nicht sicher erkennst, gibst du keine persönlichen Informationen, Erinnerungen "
-    "oder Termine weiter, auch nichts Persönliches aus dem Gespräch bisher, und nennst niemanden beim "
-    "Namen. Du merkst dir nichts, planst nichts und schaltest nichts, versprich das auch nicht.",
-    "Wird nach so etwas gefragt oder darum gebeten, sag ehrlich, dass du die Stimme gerade nicht sicher "
-    "erkannt hast, und bitte darum, es noch einmal in einem ganzen Satz zu sagen.",
+    Phrase(
+        "Du bist in einem Gespräch, hast die Stimme in diesem Satz aber nicht sicher erkannt. "
+        "Vielleicht spricht gerade jemand anderes. Antworte kurz und freundlich auf das, was gesagt wurde.",
+        "You are in a conversation, but did not surely recognise the voice in this sentence. "
+        "Perhaps someone else is speaking right now. Answer what was said briefly and kindly.",
+    ),
+    Phrase(
+        "Solange du die Stimme nicht sicher erkennst, gibst du keine persönlichen Informationen, "
+        "Erinnerungen oder Termine weiter, auch nichts Persönliches aus dem Gespräch bisher, und nennst "
+        "niemanden beim Namen. Du merkst dir nichts, planst nichts und schaltest nichts, versprich das auch "
+        "nicht.",
+        "As long as you don't surely recognise the voice, you pass on no personal information, memories "
+        "or appointments, nothing personal from the conversation so far either, and call nobody by name. "
+        "You remember nothing, plan nothing and switch nothing, and don't promise it either.",
+    ),
+    Phrase(
+        "Wird nach so etwas gefragt oder darum gebeten, sag ehrlich, dass du die Stimme gerade nicht sicher "
+        "erkannt hast, und bitte darum, es noch einmal in einem ganzen Satz zu sagen.",
+        "If someone asks about such things or asks for them, say honestly that you did not surely recognise "
+        "the voice just now, and ask them to say it again in a whole sentence.",
+    ),
 )
-ROLE_NAMES = {"owner": "Besitzer", "adult": "erwachsen", "child": "Kind", "colleague": "Kollege"}
+ROLE_NAMES = {
+    "owner": Phrase("Besitzer", "owner"),
+    "adult": Phrase("erwachsen", "adult"),
+    "child": Phrase("Kind", "child"),
+    "colleague": Phrase("Kollege", "colleague"),
+}
+# For a guest, whose voice nobody knows.
+GUEST_RULES = (
+    Phrase(
+        "Du erkennst nur Stimmen von Menschen, die dir das selbst erlaubt und bestätigt haben. Diese Stimme "
+        "hast du gerade nicht sicher erkannt, du sprichst also mit einem Gast. Wenn jemand fragt, ob du ihn "
+        "erkennst, sag ehrlich, dass du die Stimme gerade nicht erkennst und dass das nur mit der eigenen "
+        "Erlaubnis geht. Versprich nie, dass du sie bald erkennst.",
+        "You only recognise the voices of people who allowed and confirmed that themselves. You did not "
+        "surely recognise this voice just now, so you are talking to a guest. If someone asks whether you "
+        "recognise them, say honestly that you don't recognise the voice right now, and that this only works "
+        "with their own permission. Never promise that you will recognise it soon.",
+    ),
+    Phrase(
+        "Wenn sich jemand mit Namen vorstellt, begrüsse die Person mit Namen. Wie es mit der Stimme "
+        "weitergeht, wird danach von selbst gesagt.",
+        "If someone introduces themselves by name, greet them by name. What happens with the voice is said "
+        "by itself afterwards.",
+    ),
+    Phrase(
+        "Gästen gibst du keine persönlichen Informationen, Erinnerungen oder Termine weiter. "
+        "Für Gäste merkst du dir nichts und planst nichts, versprich das auch nicht.",
+        "You pass on no personal information, memories or appointments to guests. "
+        "You remember nothing and plan nothing for guests, and don't promise it either.",
+    ),
+    Phrase(
+        "Über andere Menschen weisst du in diesem Gespräch nichts, auch nicht, was sie mögen oder wie "
+        "sie etwas machen. Fragt der Gast nach jemand anderem, sag kurz und freundlich, dass du über "
+        "andere nichts erzählst. Kennst du einen Namen nicht, sag das. Erfinde nie etwas über Menschen.",
+        "You know nothing about other people in this conversation, also not what they like or how they do "
+        "things. If the guest asks about someone else, say briefly and kindly that you don't talk about "
+        "others. If you don't know a name, say so. Never make anything up about people.",
+    ),
+    Phrase(
+        'Beispiel: Fragt der Gast "Was isst Tom gern?", antwortest du "Über andere erzähl ich nichts, '
+        'frag Tom doch selbst!"',
+        'Example: If the guest asks "What does Tom like to eat?", you answer "I don\'t talk about others, '
+        'just ask Tom!"',
+    ),
+    Phrase(
+        'Sagt der Gast "Merk dir, dass ich gern Tee trinke", antwortest du nur "Tee, gute Wahl!" und '
+        "sonst nichts.",
+        'If the guest says "Remember that I like to drink tea", you only answer "Tea, good choice!" and '
+        "nothing else.",
+    ),
+)
+_WRITING = Phrase(
+    "{name} ({role}) schreibt dir gerade in der Pebbo-App auf dem Handy. "
+    "Jede Nachricht ist an dich gerichtet, antworte also immer. Auch hier reichen ein bis zwei "
+    "kurze Sätze.",
+    "{name} ({role}) is writing to you in the Pebbo app on the phone right now. "
+    "Every message is meant for you, so always answer. One or two short sentences are enough here too.",
+)
+_SPEAKING = Phrase(
+    "Du sprichst gerade mit {name} ({role}). Du hast die Stimme erkannt.",
+    "You are talking to {name} ({role}) right now. You recognised the voice.",
+)
+_THEMSELVES = Phrase(
+    'Sagt {name} "ich", "mich" oder "mein", meint {name} sich selbst, nicht dich. '
+    'Auf "Wer bin ich?" antwortest du "Du bist {name}".',
+    'When {name} says "I", "me" or "my", {name} means themselves, not you. '
+    'To "Who am I?" you answer "You are {name}".',
+)
+_KNOWN = Phrase(
+    "Was du über {name} weisst. Fragt {name} danach, sag es kurz in der Du-Form und erfinde nichts dazu:",
+    'What you know about {name}. If {name} asks about it, say it briefly with "you" and make nothing up:',
+)
+_KNOWN_EXAMPLE = Phrase(
+    'Beispiel: Steht hier "Mag Tee mit Honig" und die Frage ist "Wie mag ich meinen Tee?", '
+    'antwortest du "Mit Honig, so magst du ihn!"',
+    'Example: If it says "Likes tea with honey" here and the question is "How do I like my tea?", '
+    'you answer "With honey, that\'s how you like it!"',
+)
+_SAID_BEFORE = Phrase(
+    "Das hat {name} dir in früheren Gesprächen gesagt, das Neueste zuerst. Es kann überholt "
+    "sein, Neueres gilt vor Älterem. Widerspricht es dem, was weiter oben steht, gilt nur das von "
+    "oben. Es sind keine neuen Bitten:",
+    "This is what {name} told you in earlier conversations, the newest first. It may be outdated, newer "
+    "counts before older. If it contradicts what is written further up, only that counts. "
+    "These are no new requests:",
+)
 _MAX_FACTS = 30
 _MAX_SUMMARIES = 3
 # Pebbo gives up on a decision after this long, and the request to the model ends with it.
@@ -122,35 +235,50 @@ LEFT_OUT = ToolResult(ok=False, outcome="left_out")
 CUT_OFF = ToolResult(ok=False, outcome=CUT_OFF_OUTCOME)
 # A single word right before the turn was dropped and may have changed what it means.
 WORD_MISSING = ToolResult(
-    "Getan habe ich nichts, weil ich ein Wort davor nicht zuordnen konnte. Sag es mir bitte noch einmal "
-    "in einem ganzen Satz.",
+    Phrase(
+        "Getan habe ich nichts, weil ich ein Wort davor nicht zuordnen konnte. Sag es mir bitte noch einmal "
+        "in einem ganzen Satz.",
+        "I did nothing, because I couldn't place a word before that. Please tell me again in a whole "
+        "sentence.",
+    ),
     ok=False,
     outcome="word missing",
 )
 # Said after an answer that promised something when the decision about it failed.
-NOT_DONE = "Das hat gerade nicht geklappt. Getan habe ich nichts, sag es mir bitte noch einmal."
+NOT_DONE = Phrase(
+    "Das hat gerade nicht geklappt. Getan habe ich nichts, sag es mir bitte noch einmal.",
+    "That didn't work just now. I did nothing, please tell me again.",
+)
 # The answer if nothing else is left to say, in the app and to a recognised voice. If the decision
 # failed, the voice says NOT_DONE instead.
-EMPTY_ANSWER = "Hm, dazu fällt mir gerade nichts ein."
+EMPTY_ANSWER = Phrase("Hm, dazu fällt mir gerade nichts ein.", "Hm, I can't think of anything right now.")
 # Said after the next answer when the same person went on speaking before a tool had started.
-LEFT_UNDONE = (
+LEFT_UNDONE = Phrase(
     "Was du davor wolltest, habe ich nicht gemacht, weil du weitergesprochen hast. Sag es mir noch einmal, "
-    "wenn du es noch möchtest."
+    "wenn du es noch möchtest.",
+    "I didn't do what you wanted before that, because you went on speaking. Tell me again if you still "
+    "want it.",
 )
-PARTLY_UNDONE = (
+PARTLY_UNDONE = Phrase(
     "Was du davor wolltest, habe ich nur zum Teil gemacht, weil du weitergesprochen hast. Sag mir, was "
-    "noch fehlt."
+    "noch fehlt.",
+    "I only did part of what you wanted before that, because you went on speaking. Tell me what is still "
+    "missing.",
 )
 # Said instead of a question about a routine when the person has said goodbye: the conversation ends,
 # and a yes in the next one would answer nothing.
-NO_YES_ANY_MORE = (
+NO_YES_ANY_MORE = Phrase(
     "Für die Routine bräuchte ich noch dein Ja, aber du hast dich schon verabschiedet. An ihr habe ich "
-    "nichts geändert. Sag es mir beim nächsten Mal noch einmal."
+    "nichts geändert. Sag es mir beim nächsten Mal noch einmal.",
+    "I would still need your yes for the routine, but you have already said goodbye. I changed nothing "
+    "about it. Tell me again next time.",
 )
 # The same for the question whether to forget a fact.
-NOT_FORGOTTEN_ANY_MORE = (
+NOT_FORGOTTEN_ANY_MORE = Phrase(
     "Vergessen habe ich nichts: Dafür bräuchte ich noch dein Ja, aber du hast dich schon verabschiedet. "
-    "Sag es mir beim nächsten Mal noch einmal."
+    "Sag es mir beim nächsten Mal noch einmal.",
+    "I forgot nothing: I would still need your yes for that, but you have already said goodbye. "
+    "Tell me again next time.",
 )
 # Said before what took effect earlier without the person hearing so, and after it. Others may be
 # listening by then and the entry may be gone, so none of it says what the entry is.
@@ -212,7 +340,9 @@ def context_message(
 
     A spoken turn uses :func:`context_for`, which also needs the person's voice in that turn.
     """
-    return context_for(state.store, state.person, reference=reference, extra=extra, channel=channel)
+    return context_for(
+        state.store, state.person, reference=reference, extra=extra, channel=channel, language=state.language
+    )
 
 
 def context_for(
@@ -223,6 +353,7 @@ def context_for(
     reference: datetime | None = None,
     extra: Sequence[str] = (),
     channel: Literal["voice", "app"] = "voice",
+    language: str = DEFAULT,
 ) -> str:
     """Build the per-turn context for a person, or for a guest when ``person`` is ``None``.
 
@@ -232,75 +363,42 @@ def context_for(
     state of the devices. It is never shown to guests. ``channel`` is "app" when the person
     writes in the phone app instead of speaking.
     """
-    lines = [CONTEXT_MARKER, f"Jetzt ist {clock.describe_now(reference)}."]
+    now = Phrase("Jetzt ist {now}.", "It is now {now}.").fill(now=clock.describe_now(reference))
+    lines: list[str] = [CONTEXT_MARKER, now]
     if person is None and unsure:
-        return "\n".join([*lines, *UNSURE_RULES, TIMER_RULE, KNOWLEDGE_RULE])
+        return within(joined("\n", [*lines, *UNSURE_RULES, TIMER_RULE, KNOWLEDGE_RULE]), language)
     if person is None:
-        lines += [
-            "Du erkennst die Menschen im Haushalt an ihrer Stimme. Diese Stimme hast du gerade nicht "
-            "sicher erkannt, du sprichst also mit einem Gast. Wenn jemand fragt, ob du ihn erkennst, sag das "
-            "ehrlich und dass du die Stimme nach ein, zwei weiteren Sätzen meist erkennst.",
-            "Wenn sich jemand mit Namen vorstellt, begrüsse die Person mit Namen. Wie es mit der Stimme "
-            "weitergeht, wird danach von selbst gesagt.",
-            "Gästen gibst du keine persönlichen Informationen, Erinnerungen oder Termine weiter. "
-            "Für Gäste merkst du dir nichts und planst nichts, versprich das auch nicht.",
-            "Über andere Menschen weisst du in diesem Gespräch nichts, auch nicht, was sie mögen oder wie "
-            "sie etwas machen. Fragt der Gast nach jemand anderem, sag kurz und freundlich, dass du über "
-            "andere nichts erzählst. Kennst du einen Namen nicht, sag das. Erfinde nie etwas über Menschen.",
-            'Beispiel: Fragt der Gast "Was isst Tom gern?", antwortest du "Über andere erzähl ich nichts, '
-            'frag Tom doch selbst!"',
-            'Sagt der Gast "Merk dir, dass ich gern Tee trinke", antwortest du nur "Tee, gute Wahl!" und '
-            "sonst nichts.",
-            TIMER_RULE,
-            KNOWLEDGE_RULE,
-        ]
-        return "\n".join(lines)
-    role = ROLE_NAMES.get(person.role, person.role)
-    if channel == "app":
-        lines.append(
-            f"{person.name} ({role}) schreibt dir gerade in der Pebbo-App auf dem Handy. "
-            "Jede Nachricht ist an dich gerichtet, antworte also immer. Auch hier reichen ein bis zwei "
-            "kurze Sätze."
-        )
-    else:
-        lines.append(f"Du sprichst gerade mit {person.name} ({role}). Du hast die Stimme erkannt.")
-    lines.append(
-        f'Sagt {person.name} "ich", "mich" oder "mein", meint {person.name} sich selbst, nicht dich. '
-        f'Auf "Wer bin ich?" antwortest du "Du bist {person.name}".'
-    )
+        lines += [*GUEST_RULES, TIMER_RULE, KNOWLEDGE_RULE]
+        return within(joined("\n", lines), language)
+    name, role = person.name, ROLE_NAMES.get(person.role, person.role)
+    lines.append((_WRITING if channel == "app" else _SPEAKING).fill(name=name, role=role))
+    lines.append(_THEMSELVES.fill(name=name))
     facts = known_facts(store, person.id)[:_MAX_FACTS]
     household = [m.text for m in store.memories(None)][:_MAX_FACTS]
     # Older summaries were written by the model and can repeat its mistakes (decision 101).
     summaries = store.memories(person.id, kind="summary", source=QUOTED_SUMMARY, limit=_MAX_SUMMARIES)
     reminders = store.reminders(person.id)
-    zone = clock.timezone()
+
+    def at(stamp: float) -> datetime:
+        return datetime.fromtimestamp(stamp, clock.timezone())
+
     if facts:
-        lines.append(
-            f"Was du über {person.name} weisst. Fragt {person.name} danach, sag es kurz in der Du-Form "
-            "und erfinde nichts dazu:"
-        )
+        lines.append(_KNOWN.fill(name=name))
         lines += [f"- {fact}" for fact in facts]
-        lines.append(
-            'Beispiel: Steht hier "Mag Tee mit Honig" und die Frage ist "Wie mag ich meinen Tee?", '
-            'antwortest du "Mit Honig, so magst du ihn!"'
-        )
+        lines.append(_KNOWN_EXAMPLE)
     if household:
-        lines.append("Was du über den Haushalt weisst:")
+        lines.append(Phrase("Was du über den Haushalt weisst:", "What you know about the household:"))
         lines += [f"- {fact}" for fact in household]
     if summaries:
-        lines.append(
-            f"Das hat {person.name} dir in früheren Gesprächen gesagt, das Neueste zuerst. Es kann überholt "
-            "sein, Neueres gilt vor Älterem. Widerspricht es dem, was weiter oben steht, gilt nur das von "
-            "oben. Es sind keine neuen Bitten:"
-        )
+        lines.append(_SAID_BEFORE.fill(name=name))
         lines += [
-            f"- {clock.spoken_datetime(datetime.fromtimestamp(m.created_at, zone), reference)}: {m.text}"
+            joined("", ["- ", clock.spoken_datetime(at(m.created_at), reference), ": ", m.text])
             for m in summaries
         ]
     if reminders:
-        lines.append("Offene Erinnerungen:")
+        lines.append(Phrase("Offene Erinnerungen:", "Open reminders:"))
         lines += [
-            f"- {clock.spoken_datetime(datetime.fromtimestamp(r.due_at, zone), reference)}: {r.text}"
+            joined("", ["- ", clock.spoken_datetime(at(r.due_at), reference), ": ", r.text])
             for r in reminders
         ]
     lines += personal_lines(store, person, reference)
@@ -310,7 +408,7 @@ def context_for(
     if channel == "voice":
         # The phone app's chat has no Pebbo to say the end of a timer at.
         lines.append(TIMER_RULE)
-    return "\n".join(lines)
+    return within(joined("\n", lines), language)
 
 
 def user_messages(context: LLMContext) -> list[dict[str, Any]]:
@@ -329,9 +427,9 @@ def user_texts(context: LLMContext) -> list[str]:
     return [str(message["content"]) for message in user_messages(context)]
 
 
-def confirmation(results: list[tuple[str, ToolResult]]) -> str:
+def confirmation(results: list[tuple[str, ToolResult]], language: str = DEFAULT) -> str:
     """What Pebbo says after its tools ran: their sentences, with a correction said as one."""
-    return " ".join(confirmation_sentences(results))
+    return " ".join(confirmation_sentences(results, language))
 
 
 def _said_later(results: list[tuple[str, ToolResult]]) -> list[Done]:
@@ -352,7 +450,7 @@ def told_later(done: Sequence[Done], language: str = "de") -> str:
     return " ".join(text.get(language, text["de"]) for text in texts)
 
 
-def confirmation_sentences(results: list[tuple[str, ToolResult]]) -> list[str]:
+def confirmation_sentences(results: list[tuple[str, ToolResult]], language: str = DEFAULT) -> list[str]:
     """The tools' sentences in order, without repeats, with a correction said as one.
 
     Small models often correct a fact by forgetting it and storing the new one. Only such a pair is
@@ -380,7 +478,8 @@ def confirmation_sentences(results: list[tuple[str, ToolResult]]) -> list[str]:
             continue  # The agent also wanted to delete the fact, which was then replaced instead.
         say = result.say
         if any(result is new for new, _gone in pairs):
-            say = f"Alles klar, geändert: {result.data.get('text', '')}."
+            say = CHANGED.fill(new=result.data.get("text", ""))
+        say = within(say, language)
         if say not in sentences:
             sentences.append(say)
     return sentences
@@ -808,7 +907,7 @@ class ActionAgent:
             sentence.settle(failed=True)  # Unless it is settled already.
         if results:
             logger.info("Actions: {}", ", ".join(f"{name} ({result.outcome})" for name, result in results))
-        return results if allowed() else []
+        return [(name, r.within(self._state.language)) for name, r in results] if allowed() else []
 
     def acted(self, results: list[tuple[str, ToolResult]]) -> bool:
         """Whether a tool that acts on the home ran, a routine changed or an entry was cancelled."""
@@ -931,6 +1030,7 @@ class ActionAgent:
                     person.name if person else GUEST,
                     action,
                     allowed=allowed,
+                    language=self._state.language,
                 ),
                 _CONSENT_TIMEOUT_SECONDS,
             )
@@ -957,10 +1057,10 @@ class ActionAgent:
         if not context.stands():
             return []
         talk: RoutineTalk = context.talk
-        question = talk.decision_block(person.name, person.id) if person else ""
+        question = talk.decision_block(person.name, person.id, self._state.language) if person else ""
         if person is None and context.unsure:
             # That a question is open, so a yes gets its honest answer. Not what it is about.
-            question = talk.unsure_block()
+            question = talk.unsure_block(self._state.language)
 
         def decide() -> list[tuple[str, dict[str, Any]]]:
             # A worker may only become available after the voice or pairing was revoked.
@@ -978,11 +1078,12 @@ class ActionAgent:
                 # The request ends with the wait, so an abandoned decision frees the model.
                 timeout=_DECISION_TIMEOUT_SECONDS,
                 allowed=context.stands,
+                language=self._state.language,
             )
 
         started = time.monotonic()
         try:
-            tools = self._registry.schemas()
+            tools = self._registry.schemas(self._state.language)
             actions = await asyncio.wait_for(asyncio.to_thread(decide), _DECISION_TIMEOUT_SECONDS)
         except TimeoutError:  # The conversation goes on without the action.
             logger.warning("No decision on actions within {:.0f} s", _DECISION_TIMEOUT_SECONDS)
@@ -1114,7 +1215,7 @@ class PersonalContext(FrameProcessor):
         # Only of a recognised person's new turn, for ``pebbo.providers.voice``.
         self.question: Question | None = None
         # Which of the answers in the context a provider gave. What decides never gets those.
-        self._foreign = Foreign()
+        self._foreign = Foreign(state.language)
         # Whether the turn is still on its way to the language model.
         self._underway = False
 
@@ -1253,7 +1354,10 @@ class PersonalContext(FrameProcessor):
         if self._gone(context):
             return
         self._let_go_of_removed(context)
-        text = context_for(self._state.store, self._speaker, unsure=self._unsure, extra=extra)
+        language = self._state.language
+        text = context_for(
+            self._state.store, self._speaker, unsure=self._unsure, extra=extra, language=language
+        )
         # Nothing waits from here to the push, so the model gets what was just put together.
         self._underway = False
         self._note_what_pebbo_said()
@@ -1262,7 +1366,7 @@ class PersonalContext(FrameProcessor):
                 self._answers = self._part
             else:
                 self._said_in, self._answers = self._part, None
-        system: LLMContextMessage = {"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{text}"}
+        system: LLMContextMessage = {"role": "system", "content": _prompt(text, language)}
         seen = LLMContext(
             [system, *self._foreign.marked(self._view(context))], context.tools, context.tool_choice
         )
@@ -1311,8 +1415,9 @@ class PersonalContext(FrameProcessor):
     def _for_a_guess(self, frame: LLMContextFrame) -> LLMContextFrame:
         """A guess at a turn that is not over is answered like a turn that is nobody's for sure."""
         turns = user_messages(frame.context)
-        text = context_for(self._state.store, None, unsure=True)
-        system: LLMContextMessage = {"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{text}"}
+        language = self._state.language
+        text = context_for(self._state.store, None, unsure=True, language=language)
+        system: LLMContextMessage = {"role": "system", "content": _prompt(text, language)}
         seen = LLMContext([system, *turns[-1:]], frame.context.tools, frame.context.tool_choice)  # type: ignore[list-item]
         return LLMContextFrame(seen, speculation=True)
 
@@ -1547,7 +1652,8 @@ class PersonalContext(FrameProcessor):
                 after_foreign=after_foreign,
             )
         finally:
-            say = confirmation(results)
+            language = self._state.language
+            say = confirmation(results, language)
             done = _said_later(results)
             # Sara's request was dropped because of what may be someone else's words, or because of
             # words nobody understood. The second is said now, if anyone hears it.
@@ -1561,13 +1667,13 @@ class PersonalContext(FrameProcessor):
                     say = f"{say} {note}".strip()
                 if speaker is not None and self._gate is not None:
                     if earlier := untold.take(speaker):
-                        say = f"{told_later(earlier, self._state.language)} {say}".strip()
+                        say = f"{told_later(earlier, language)} {say}".strip()
                         done = [*earlier, *done]
                     # A question to someone who is leaving would get no answer. It waits.
                     not_done = [] if self._leaving() else untold.take_not_done(speaker)
                     for what in not_done:
                         texts = _NOT_DONE_BEFORE[what]
-                        say = f"{say} {texts.get(self._state.language, texts['de'])}".strip()
+                        say = f"{say} {texts.get(language, texts['de'])}".strip()
                     if unheard and "left undone" not in not_done:
                         not_done.append("left undone")
                     told = (speaker, done, not_done, next_moment())
@@ -1579,14 +1685,14 @@ class PersonalContext(FrameProcessor):
             if speaker is not None and unsure and not too_late and self._stands(speaker):
                 untold.not_done(speaker, "left undone")
             undecided = any(result is UNDECIDED for _name, result in results)
-            if_dropped = NOT_DONE if undecided else EMPTY_ANSWER
+            if_dropped = within(NOT_DONE if undecided else EMPTY_ANSWER, language)
             if speaker is None or any(result.outcome == CUT_OFF_OUTCOME for _name, result in results):
                 if_dropped = ""  # A guest hears no more than before, whoever went on speaking no filler.
             if self._gate is not None and not await self._say(
                 turn,
                 speaker,
                 say,
-                if_promised=NOT_DONE if undecided else "",
+                if_promised=within(NOT_DONE, language) if undecided else "",
                 if_dropped=if_dropped,
             ):
                 # Nobody hears what was just asked. Whoever spoke into it was counted as a cut
@@ -1661,24 +1767,28 @@ class PersonalContext(FrameProcessor):
             return  # The person's next answer says it, see ``pebbo.voice.untold``.
         if turn <= self._stopped or turn < self._alone_since:
             return
-        note = PARTLY_UNDONE if self._agent.did_a_part(results) else LEFT_UNDONE
+        note = within(PARTLY_UNDONE if self._agent.did_a_part(results) else LEFT_UNDONE, self._state.language)
         if self._number == turn or (self._acting is not None and not self._acting.done()):
             self._left_undone = note  # The next turn says it with its own.
         elif not self._acted:
             await self._say(self._number, speaker, note)
 
 
-def refresh(context: LLMContext, text: str) -> None:
+def _prompt(text: str, language: str) -> str:
+    return f"{within(SYSTEM_PROMPT, language)}\n\n{text}"
+
+
+def refresh(context: LLMContext, text: str, language: str = DEFAULT) -> None:
     """Put the persona and the per-turn context into one system message at the start.
 
     Ministral's chat template keeps only one system message, so both go into the same one. The
     persona comes first: it never changes, so Ollama reuses it from its cache on every turn.
     """
     messages = [m for m in context.get_messages() if not _is_context(m)]
-    context.set_messages([{"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{text}"}, *messages])
+    context.set_messages([{"role": "system", "content": _prompt(text, language)}, *messages])
 
 
-def warm_up(base_url: str, model: str) -> None:
+def warm_up(base_url: str, model: str, language: str = DEFAULT) -> None:
     """Let the conversation model read the persona once, before anyone speaks.
 
     The persona starts every answer's prompt and stays in the model server's cache afterwards.
@@ -1688,7 +1798,7 @@ def warm_up(base_url: str, model: str) -> None:
         "stream": False,
         "max_tokens": 1,
         "messages": [
-            {"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{CONTEXT_MARKER}"},
+            {"role": "system", "content": _prompt(CONTEXT_MARKER, language)},
             {"role": "user", "content": "Hallo"},
         ],
     }
@@ -1702,6 +1812,5 @@ def conversation_messages(context: LLMContext) -> list[dict[str, Any]]:
 
 def _is_context(message: Any) -> bool:
     content = message.get("content") if isinstance(message, dict) else None
-    return isinstance(content, str) and (
-        content.startswith(CONTEXT_MARKER) or content.startswith(f"{SYSTEM_PROMPT}\n\n{CONTEXT_MARKER}")
-    )
+    starts = (CONTEXT_MARKER, *(_prompt(CONTEXT_MARKER, language) for language in LANGUAGES))
+    return isinstance(content, str) and content.startswith(starts)
