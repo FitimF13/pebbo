@@ -257,6 +257,7 @@ export const de = {
     heldOther: 'Zu dieser Routine wartet gerade eine Anfrage auf ein Ja, das hier nicht gegeben werden kann. Wer es geben kann, steht bei der Anfrage.',
     heldRunning: 'Eine Anfrage dieser Routine ist freigegeben und läuft gerade.',
     heldApproved: 'Eine Anfrage dieser Routine wurde in den letzten 24 Stunden freigegeben. Was daraus wurde, steht bei den Freigaben.',
+    heldRestart: 'Eine Anfrage dieser Routine endete mit einem Neustart des Kerns. Ob die Aktion vorher schon ausgeführt wurde, ist unklar.',
     heldClosed: 'Gerade ist zu dieser Routine keine Anfrage offen, und in den letzten 24 Stunden ist keine bekannt, die nach einem Ja lief.',
     heldUnknown: 'Ob zu dieser Routine gerade eine Anfrage offen ist, lässt sich nicht feststellen.',
     toApprovals: 'Zu den Freigaben',
@@ -285,6 +286,7 @@ export const de = {
       refused: 'abgelehnt',
       changed: 'nicht ausgeführt, das Werkzeug hat sich gerade geändert',
       unknown: 'nicht ausgeführt, das Werkzeug gibt es gerade nicht',
+      'effect unknown': 'gesendet, Wirkung unbekannt',
       answered: 'beantwortet',
       'no person': 'nicht ausgeführt, eine Person der Routine oder ihre Stimme wurde entfernt',
       'quiet hours': 'Ruhezeit, nichts gesagt',
@@ -338,8 +340,8 @@ export const de = {
     },
     /** Why a request became invalid, by the code of the core. For any other code, `results` has a general sentence. */
     invalid: {
-      restart: 'Pebbo wurde neu gestartet. Die Anfrage gilt nicht mehr. Ob die Aktion schon ausgeführt wurde, ist unklar. Prüfe das bitte, bevor du erneut fragst.',
-      'no overview': 'Pebbo konnte die Geräte gerade nicht lesen. Es wurde nichts ausgeführt. Versuch es später erneut.',
+      restart: 'Der Kern wurde neu gestartet. Die Anfrage gilt nicht mehr. Ob die Aktion schon ausgeführt wurde, ist unklar. Prüfe das bitte, bevor du erneut fragst.',
+      'no overview': 'Der Kern konnte die Geräte gerade nicht lesen. Es wurde nichts ausgeführt. Versuch es später erneut.',
       pairing: 'Das Gerät, über das die Anfrage kam, ist nicht mehr gekoppelt. Es wurde nichts ausgeführt.',
       approver: 'Wer Ja gesagt hat, darf das nicht mehr, oder das Handy dieser Person ist nicht mehr gekoppelt. Es wurde nichts ausgeführt.',
       routine: 'Die Routine wurde seit der Anfrage geändert, pausiert oder gelöscht. Es wurde nichts ausgeführt. Läuft sie später wieder, hängt es von ihrer Freigabe ab, ob der Schritt erneut fragt.',

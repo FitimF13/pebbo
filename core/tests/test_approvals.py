@@ -776,24 +776,6 @@ def test_expiry_retries_every_failed_step(
     asyncio.run(run())
 
 
-def test_shutdown_does_not_close_another_cores_call(world: World, sara: Person, jonas: Person) -> None:
-    other = restart(world, world.store)
-    number = held(other.call(ON, LOCK, person=jonas))
-    waiting = held(other.call(ON, {**LOCK, "note": 2}, person=jonas))
-
-    async def run() -> None:
-        other.home.gate = asyncio.Event()
-        decision = asyncio.create_task(other.approvals.decide(number, True, by=None, via="control centre"))
-        while not other.home.calls and not decision.done():
-            await asyncio.sleep(0)
-        world.approvals.stop()
-        assert (other.status(number), other.status(waiting)) == ("executing", "pending")
-        other.home.gate.set()
-        assert (await decision).status == "done"
-
-    asyncio.run(run())
-
-
 def test_idle_expiry_during_a_decision_and_shutdown(
     store: Store, sara: Person, jonas: Person, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -828,7 +810,7 @@ def test_idle_expiry_during_a_decision_and_shutdown(
             await asyncio.sleep(0)
             rows = {entry.id: entry for entry in approvals.book.approvals()}
             assert (rows[first].status, rows[first].arguments) == ("expired", {})
-            assert (rows[running].status, rows[running].arguments) == ("executing", {})
+            assert rows[running].status == "executing" and rows[running].arguments["code"] == SECRET
             assert rows[later].status == "pending" and rows[later].arguments["code"] == SECRET
             home.gate.set()
             assert (await decision).status == "done" and len(home.calls) == 1
@@ -2333,6 +2315,40 @@ def test_the_control_centre_decides_for_the_owner(served: Served, sara: Person, 
     ]
     assert log[1]["via"] == "control centre" and log[1]["person_id"] == sara.id
     assert all("arguments" not in entry for entry in log)
+
+
+def test_an_upgrade_clears_only_orphaned_audit_numbers(world: World, sara: Person, jonas: Person) -> None:
+    book = world.approvals.book
+    world.store.remove_person(jonas.id)
+    book.log("rule", person_id=sara.id)
+    book.log("rule", person_id=jonas.id)  # An earlier release kept this number.
+    db, lock = world.store.extension("")
+    with lock, db:
+        storage.add_missing_columns(db)
+        storage.add_missing_columns(db)
+    assert world.store.add_person("Mia", "adult").id == jonas.id
+    assert [entry.person_id for entry in book.audit()] == [None, sara.id]
+
+
+def test_a_routine_closure_retries_a_failed_audit(
+    world: World, sara: Person, mia: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    routine = routine_with(world, mia, sara)
+    number = held(
+        world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia, by_clock=False)
+    )
+    pause(world, routine, sara)
+
+    def busy(*args: Any, **kwargs: Any) -> None:
+        raise sqlite3.OperationalError("busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "add_log_in", busy)
+        with pytest.raises(sqlite3.OperationalError):
+            world.waiting()
+    assert not world.waiting()
+    assert world.status(number) == "invalid"
+    assert world.log().count(("invalid", "routine")) == 1
 
 
 def test_an_upgrade_keeps_the_rule_number_it_found(

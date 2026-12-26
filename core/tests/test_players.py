@@ -250,6 +250,31 @@ def test_other_controls_reach_what_they_reached_before(
     assert home.ask(adult, intent, **arguments).ok and home.sent == [(intent, arguments)]
 
 
+def test_the_action_gets_its_own_timeout_after_reading_devices(
+    home: Home, adult: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp, "CALL_TIMEOUT", 6.0)
+    call = home.call_tool
+    ticks = [0.0]
+
+    async def slow(name: str, arguments: dict[str, Any]) -> CallToolResult:
+        result = await call(name, arguments)
+        ticks[0] += 3.5
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        return result
+
+    async def run() -> ToolResult:
+        monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: ticks[0])
+        monkeypatch.setattr(home, "call_tool", slow)
+        arguments = {"name": "Desk Speaker", "search_query": LIST}
+        return await home.registry.call(f"home_{PLAY}", arguments, ToolContext(home.store, adult))
+
+    result = asyncio.run(run())
+    assert ticks[0] == 7 and len(home.sent) == 1
+    assert result.ok and result.say == "Erledigt."
+
+
 def test_an_earlier_reading_of_the_devices_decides_nothing(home: Home, adult: Person) -> None:
     source = "mcp:Home"
     assert asyncio.run(home.tools.overview(source))

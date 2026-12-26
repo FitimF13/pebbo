@@ -141,7 +141,7 @@ Pebbo learns voices gradually in everyday use. Only the owner adds people.
 - Pebbo keeps issued approval and rule numbers without their contents. If it cannot reserve a fresh number, it leaves existing requests and rules alone.
 - Simple actions can use a current device list. Protected actions read it once in the sending connection. A change of room, kind or selection can stop the call even after approval.
 - The phone and control centre distinguish an unsent action, an error from the tool, a completed call and an unknown result. They never repeat a decision automatically.
-- An idle Pebbo clears a request's details when its five minutes are up, even if the clock went back. An approved call loses its stored arguments as soon as it starts.
+- An idle Pebbo clears a request's details when its five minutes are up, even if the clock went back. An approved call loses its stored arguments as soon as it ends.
 - If a rule requires approval to forget a fact, delete it yourself in the app. A later yes cannot select the original fact.
 
 ## Music

@@ -613,7 +613,7 @@ def test_a_call_without_an_approval_follows_a_redirect_as_well(
     outcome = house.ask().outcome
 
     assert (outcome, house.watched.sent) == (
-        ("done", ["HassTurnOn"]) if change is nothing else ("unknown", [])
+        ("done", ["HassTurnOn"]) if change is nothing else ("effect unknown", [])
     )
 
 
@@ -677,6 +677,7 @@ def test_a_redirected_step_of_a_routine_ends_with_its_people_only_until_it_was_s
     else:
         assert house.watched.happens is None and house.watched.sent == []
         assert run.result == "failed" and run.actions[0]["ok"] is False
+        assert run.actions[0]["outcome"] == "effect unknown"
 
 
 @pytest.mark.parametrize("status", [307, 308])

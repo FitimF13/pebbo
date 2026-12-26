@@ -153,11 +153,14 @@ function HeldStep({ routine, approvals }: { routine: Routine; approvals: AppAppr
   // An older request belongs to a deleted routine that had the same number.
   const requests = approvals?.filter((request) => request.origin === `routine:${routine.id}` && request.created_at >= routine.created_at);
   const waiting = requests?.filter((request) => isOpen(request, now)) ?? [];
-  const ran = (...states: AppApproval['status'][]) => requests?.some(({ status }) => states.includes(status));
+  // The core reports a request that a restart ended as failed, but nobody may ever have said yes to it.
+  const restarted = (request: AppApproval) => request.status === 'failed' && request.outcome === 'restart';
+  const ran = (...states: AppApproval['status'][]) => requests?.some((request) => states.includes(request.status) && !restarted(request));
   const known = [
     ...(waiting.some((request) => request.can_approve) ? [t.routines.heldOpen] : waiting.length > 0 ? [t.routines.heldOther] : []),
     ...(ran('executing') ? [t.routines.heldRunning] : []),
     ...(ran('done', 'failed') ? [t.routines.heldApproved] : []),
+    ...(requests?.some(restarted) ? [t.routines.heldRestart] : []),
   ];
   const text = !requests ? t.routines.heldUnknown : known.length > 0 ? known.join(' ') : t.routines.heldClosed;
   return (

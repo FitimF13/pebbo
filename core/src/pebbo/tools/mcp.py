@@ -1008,7 +1008,8 @@ class McpTools:
         Connecting takes a moment. ``withdrawn`` is asked after that and once more right before the
         call is sent (see :func:`open_session`). If it returns a result, the server gets no call and
         that is the result. With ``judge_by`` the devices are read first in the same session and
-        handed to it, so ``withdrawn`` can judge the call by them, or by ``None`` if that failed.
+        handed to it, so ``withdrawn`` can judge the call by them, or by ``None`` if that failed. The
+        call then has the whole ``CALL_TIMEOUT`` for itself.
         """
         stopped: ToolResult | None = None
 
@@ -1028,11 +1029,13 @@ class McpTools:
         # The session's own tasks send the call. They see what was set before it was opened.
         opened = _MAY_SEND.set(may_send)
         try:
-            async with asyncio.timeout(CALL_TIMEOUT), self._open(server) as client:
+            async with asyncio.timeout(CALL_TIMEOUT) as limit, self._open(server) as client:
                 if judge_by is not None:
                     reading = True
                     devices = await self._read_devices(server_id, client, name)
                     reading = False
+                    # A slow list must not cut off the action, which may then have arrived all the same.
+                    limit.reschedule(asyncio.get_running_loop().time() + CALL_TIMEOUT)
                     stopped = judge_by(devices)
                 if stopped is None and may_send():
                     result: CallToolResult = await client.call_tool(name, arguments)
@@ -1098,8 +1101,10 @@ class McpTools:
                 return ToolResult(FAILED, ok=False, outcome="failed")
             if isinstance(result, ToolResult):
                 if dispatched:
-                    # A redirect was stopped, but the first address already had the action.
-                    return ToolResult(FAILED, ok=False, outcome="unknown")
+                    # A redirect was stopped, but the first address already had the action. Outside an
+                    # approval "unknown" means that there is no such tool, so that nothing was done.
+                    approved = context.origin.startswith("approval:")
+                    return ToolResult(FAILED, ok=False, outcome="unknown" if approved else "effect unknown")
                 return result
             live = self._live.get(server_id)
             if live is not None:

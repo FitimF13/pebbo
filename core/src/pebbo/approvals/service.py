@@ -144,13 +144,10 @@ class Approvals:
         # Each request ends at its displayed time or after its original duration, whichever
         # comes first. Remember only numbers and deadlines, never arguments.
         self._deadlines: dict[int, tuple[float, float]] = {}
-        self._executing: set[int] = set()
         self._end_open()
 
-    def _end_open(self, *, stopping: bool = False) -> None:
-        waiting = set(self._deadlines) if stopping else None
-        executing = self._executing.copy() if stopping else None
-        for approval in self.book.end_open(self._now(), waiting=waiting, executing=executing):
+    def _end_open(self) -> None:
+        for approval in self.book.end_open(self._now()):
             # Either the core stopped while this call ran and nobody knows whether it took effect,
             # or it was still waiting, perhaps in a backup older than its decision.
             self._log(approval.status, approval, detail=approval.outcome)
@@ -165,9 +162,8 @@ class Approvals:
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
-        self._end_open(stopping=True)
+        self._end_open()
         self._deadlines.clear()
-        self._executing.clear()
 
     def _ticks(self) -> float:
         return self._loop.time() if self._loop is not None else time.monotonic()
@@ -539,7 +535,6 @@ class Approvals:
         if not self.book.claim(approval.id, decider.id, via, self._now()):
             # Someone else decided in the same moment, or the time just ran out.
             raise ApprovalError("closed")
-        self._executing.add(approval.id)
         self._log("approved", approval, person_id=decider.id, via=via)
         logger.info("Approval {} given, running {}", approval.id, tool.name)
 
@@ -570,10 +565,7 @@ class Approvals:
                 pending=context.check_devices is not None,
             )
 
-        try:
-            await self._run(tool, approval, actor, requester, devices, ended, pending=pending)
-        finally:
-            self._executing.discard(approval.id)
+        await self._run(tool, approval, actor, requester, devices, ended, pending=pending)
         return self._closed(approval.id)
 
     def _changed(
@@ -929,9 +921,9 @@ class Approvals:
         due = {key for key, (wall, end) in self._deadlines.copy().items() if wall <= now or end <= ticks}
         self.book.expire(now, due)
         for approval in self.book.pending_of_routines():
-            stands = self._routine_stands(approval.origin, approval.routine)
-            if not stands and self.book.close(approval.id, "invalid", now, outcome="routine"):
-                self._log("invalid", approval, detail="routine")
+            if not self._routine_stands(approval.origin, approval.routine):
+                self.book.end_with_routine(approval, now)
+                self._deadlines.pop(approval.id, None)
         # Leave the alarm armed until every part of the sweep has succeeded.
         for key in due:
             self._deadlines.pop(key, None)

@@ -32,7 +32,8 @@ POLICIES: tuple[Policy, ...] = ("allow", "confirm", "owner", "refuse")
 # pending: waits for the approver. executing: approved and running, which uses the approval up.
 # done and failed: it ran. denied: the approver or the owner said no. revoked: the person who
 # asked withdrew it. expired: nobody decided in time. invalid: something it was bound to changed
-# before the call was sent, so nothing ran.
+# before the call was sent, so nothing ran. Only after a restart may it have: the database can be a
+# backup from before the decision (``outcome`` is then ``restart``).
 Status = Literal["pending", "executing", "done", "failed", "denied", "revoked", "expired", "invalid"]
 CLOSED: tuple[Status, ...] = ("done", "failed", "denied", "revoked", "expired", "invalid")
 
@@ -429,8 +430,7 @@ class ApprovalBook:
         with self._lock, self._db:
             return (
                 self._db.execute(
-                    "UPDATE approvals SET status = 'executing', arguments = '{}', "
-                    "decided_at = ?, decided_by = ?, "
+                    "UPDATE approvals SET status = 'executing', decided_at = ?, decided_by = ?, "
                     "decided_via = ? WHERE id = ? AND status = 'pending' AND expires_at > ?",
                     (now, decided_by, via, approval_id, now),
                 ).rowcount
@@ -485,6 +485,16 @@ class ApprovalBook:
             ).fetchall()
         return [_approval(row) for row in rows]
 
+    def end_with_routine(self, approval: Approval, now: float) -> None:
+        """Close and log a waiting request whose routine is no longer active as it ran.
+
+        In one step, so a log entry that cannot be written is made up for with the request.
+        """
+        with self._lock, self._db:
+            if self._close(approval.id, "invalid", now, None, "", "routine"):
+                names = "; ".join(target["name"] for target in approval.targets)
+                add_log_in(self._db, (now, "invalid", approval.id, approval.tool, names, None, "", "routine"))
+
     def finish(self, approval_id: int, status: Status, outcome: str) -> None:
         """Record how an approved call went, or why it was not sent after all (``invalid``).
         Its arguments are no longer needed."""
@@ -519,16 +529,14 @@ class ApprovalBook:
                 (KEEP_CLOSED,),
             )
 
-    def end_open(
-        self, now: float, *, waiting: set[int] | None = None, executing: set[int] | None = None
-    ) -> list[Approval]:
-        """Close every approval that is still open when the core starts, and return them as closed.
+    def end_open(self, now: float) -> list[Approval]:
+        """Close every approval that is still open when the core starts or stops, and return them as closed.
 
         One that was running is never run again. One that was waiting is void: the database may be
         a restored backup, and what is waiting in it may have been denied or used since.
         """
         with self._lock, self._db:
-            return end_open_in(self._db, now, waiting=waiting, executing=executing)
+            return end_open_in(self._db, now)
 
     # Audit ----------------------------------------------------------------
 
@@ -595,8 +603,8 @@ class ApprovalBook:
 
 
 def add_missing_columns(db: sqlite3.Connection) -> None:
-    """Bring the table of a database from before a request named its routine's version, or the voices
-    it rests on, up to date.
+    """Bring the tables of a database from before a request named its routine's version, or the voices
+    it rests on, up to date. Can be repeated.
 
     Within the caller's transaction. What waits in such a database names no version, so a request
     of a routine in it stays void. Any other ends when the core starts.
@@ -611,6 +619,11 @@ def add_missing_columns(db: sqlite3.Connection) -> None:
         "INSERT OR IGNORE INTO approval_ids SELECT id FROM approvals UNION ALL "
         "SELECT id FROM approval_rules UNION ALL "
         "SELECT approval_id FROM approval_audit WHERE approval_id IS NOT NULL"
+    )
+    # Earlier releases left the number of a removed person in the log. The next profile can get it.
+    db.execute(
+        "UPDATE approval_audit SET person_id = NULL "
+        "WHERE person_id IS NOT NULL AND person_id NOT IN (SELECT id FROM people)"
     )
 
 
@@ -633,24 +646,16 @@ def add_log_in(
     )
 
 
-def end_open_in(
-    db: sqlite3.Connection, now: float, *, waiting: set[int] | None = None, executing: set[int] | None = None
-) -> list[Approval]:
+def end_open_in(db: sqlite3.Connection, now: float) -> list[Approval]:
     """See :meth:`ApprovalBook.end_open`. Within the caller's transaction."""
-    # Startup and restore close everything. At shutdown only close requests in the state
-    # this core owns. Another core may have claimed one that this one created.
-    running = None if executing is None else json.dumps(list(executing))
-    pending = None if waiting is None else json.dumps(list(waiting))
     rows = db.execute(
         "UPDATE approvals SET status = 'failed', outcome = 'interrupted', arguments = '{}' "
-        "WHERE status = 'executing' AND (? IS NULL OR id IN (SELECT value FROM json_each(?))) RETURNING *",
-        (running, running),
+        "WHERE status = 'executing' RETURNING *"
     ).fetchall()
     rows += db.execute(
         "UPDATE approvals SET status = 'invalid', outcome = 'restart', arguments = '{}', "
-        "decided_at = ? WHERE status = 'pending' "
-        "AND (? IS NULL OR id IN (SELECT value FROM json_each(?))) RETURNING *",
-        (now, pending, pending),
+        "decided_at = ? WHERE status = 'pending' RETURNING *",
+        (now,),
     ).fetchall()
     return [_approval(row) for row in sorted(rows, key=lambda row: row["seq"])]
 

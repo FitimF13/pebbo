@@ -911,6 +911,7 @@ describe('a held step of a routine', () => {
     ['was carried out', [closed(step, 'done', 'done')], routines.heldApproved],
     ['failed after a yes', [closed(step, 'failed', 'failed')], routines.heldApproved],
     ['was cut off after a yes', [closed(step, 'failed', 'interrupted')], routines.heldApproved],
+    ['ended with a restart, perhaps without any yes', [{ ...closed(step, 'failed', 'restart'), dispatch: 'unknown' }], routines.heldRestart],
     ['has expired', [{ ...step, expires_at: seconds - 1 }], routines.heldClosed],
     ['was turned down', [closed(step, 'denied')], routines.heldClosed],
     ['belonged to a deleted routine of that number', [{ ...step, created_at: routine.created_at - 1 }], routines.heldClosed],
@@ -920,7 +921,7 @@ describe('a held step of a routine', () => {
     press(`${routines.log}: Abend`);
     const said = screen.getByText(text, { exact: false }).textContent!;
     expect(said).toContain(routines.held);
-    for (const other of [routines.heldOpen, routines.heldOther, routines.heldRunning, routines.heldApproved, routines.heldClosed]) {
+    for (const other of [routines.heldOpen, routines.heldOther, routines.heldRunning, routines.heldApproved, routines.heldRestart, routines.heldClosed]) {
       expect(said.includes(other), other).toBe(other === text);
     }
     expect(document.body.textContent).not.toMatch(/nicht nachträglich|nicht ausgeführt/);
