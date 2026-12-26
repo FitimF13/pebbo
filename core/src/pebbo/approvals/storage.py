@@ -495,22 +495,29 @@ class ApprovalBook:
                 (status, outcome, approval_id),
             )
 
-    def expire(self, now: float, due: set[int]) -> list[Approval]:
-        """Close the approvals nobody decided in time and return them."""
+    def expire(self, now: float, due: set[int]) -> None:
+        """Close and log each expired request together so a failed write can be retried."""
         with self._lock, self._db:
             rows = self._db.execute(
                 "UPDATE approvals SET status = 'expired', arguments = '{}', decided_at = ? "
                 "WHERE status = 'pending' AND (expires_at <= ? OR id IN (SELECT value FROM json_each(?))) "
-                "RETURNING *",
+                "RETURNING id, tool, targets",
                 (now, now, json.dumps(list(due))),
             ).fetchall()
+            for row in rows:
+                self._add_log(
+                    "expired",
+                    approval_id=row["id"],
+                    tool=row["tool"],
+                    targets="; ".join(target["name"] for target in json.loads(row["targets"])),
+                    now=now,
+                )
             self._db.execute(
                 "DELETE FROM approvals WHERE status NOT IN ('pending', 'executing') AND seq NOT IN "
                 "(SELECT seq FROM approvals WHERE status NOT IN ('pending', 'executing') "
                 "ORDER BY seq DESC LIMIT ?)",
                 (KEEP_CLOSED,),
             )
-        return [_approval(row) for row in rows]
 
     def end_open(
         self, now: float, *, waiting: set[int] | None = None, executing: set[int] | None = None

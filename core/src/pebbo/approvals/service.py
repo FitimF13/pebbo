@@ -178,23 +178,26 @@ class Approvals:
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
+        if retry:
+            self._timer = self._loop.call_later(1, self._wake, True)
+            return
         deadlines = self._deadlines.copy()
         if deadlines:
             now, ticks = self._now(), self._ticks()
             delay = min(min(wall - now, end - ticks) for wall, end in deadlines.values())
             # The loop clock cannot signal a jump of the system clock. Compare the clocks
             # once a second only while waiting, without opening the database until due.
-            self._timer = self._loop.call_later(1 if retry else min(1, max(0, delay)), self._wake)
+            self._timer = self._loop.call_later(min(1, max(0, delay)), self._wake)
 
-    def _wake(self) -> None:
+    def _wake(self, retrying: bool = False) -> None:
         self._timer = None
-        retry = False
+        retry = True
         try:
             now, ticks = self._now(), self._ticks()
-            if any(now >= wall or ticks >= end for wall, end in self._deadlines.copy().values()):
+            if retrying or any(now >= wall or ticks >= end for wall, end in self._deadlines.copy().values()):
                 self._expire(now)
+            retry = False
         except sqlite3.Error:
-            retry = True
             logger.warning("Could not expire approvals, retrying")
         finally:
             self._schedule(retry=retry)
@@ -924,15 +927,14 @@ class Approvals:
         routine that is no longer active as it ran."""
         ticks = self._ticks()
         due = {key for key, (wall, end) in self._deadlines.copy().items() if wall <= now or end <= ticks}
-        expired = self.book.expire(now, due)
-        for key in due:
-            self._deadlines.pop(key, None)
-        for approval in expired:
-            self._log("expired", approval)
+        self.book.expire(now, due)
         for approval in self.book.pending_of_routines():
             stands = self._routine_stands(approval.origin, approval.routine)
             if not stands and self.book.close(approval.id, "invalid", now, outcome="routine"):
                 self._log("invalid", approval, detail="routine")
+        # Leave the alarm armed until every part of the sweep has succeeded.
+        for key in due:
+            self._deadlines.pop(key, None)
 
     def _refuse(self, tool: Tool, verdict: Verdict, person: Person | None, origin: str) -> ToolResult:
         """Log a call that is refused and answer it. A call a rule forbids always gets the same answer."""

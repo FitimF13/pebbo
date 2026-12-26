@@ -743,6 +743,39 @@ def test_clock_changes_and_a_failed_wake_cannot_leave_arguments(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("stage", ["expire", "_add_log", "pending_of_routines"])
+def test_expiry_retries_every_failed_step(
+    world: World, sara: Person, jonas: Person, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    approvals = world.approvals
+    book = approvals.book
+    original = getattr(book, stage)
+
+    def fail_once(*args: Any, **kwargs: Any) -> None:
+        monkeypatch.setattr(book, stage, original)
+        raise sqlite3.OperationalError("busy")
+
+    async def run() -> None:
+        monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: world.clock[0])
+        approvals.start()
+        number = held(await world.registry.call(ON, LOCK, ToolContext(world.store, jonas)))
+        monkeypatch.setattr(book, stage, fail_once)
+        world.clock[0] += APPROVAL_SECONDS
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert approvals._timer is not None and not approvals._timer.cancelled()
+        world.clock[0] += 1
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        entry = book.approval(number)
+        assert entry and entry.status == "expired" and not entry.arguments
+        assert [e.approval_id for e in book.audit() if e.event == "expired"] == [number]
+        assert approvals._timer is None
+        approvals.stop()
+
+    asyncio.run(run())
+
+
 def test_shutdown_does_not_close_another_cores_call(world: World, sara: Person, jonas: Person) -> None:
     other = restart(world, world.store)
     number = held(other.call(ON, LOCK, person=jonas))
