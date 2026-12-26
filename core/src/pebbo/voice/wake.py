@@ -238,45 +238,29 @@ _NOBODY_ELSE = frozenset(
     | {"ist", "sind", "hat", "is", "are", "has", "dass", "that", "liste", "einkaufsliste", "list"}
 )
 _CONDITIONS = frozenset(
-    {"jeden", "jede", "jedes", "täglich", "every", "daily"}
-    | {"wenn", "falls", "sobald", "dass", "ob", "nachdem", "bevor"}
-    | {"when", "whenever", "if", "that", "after", "before", "once"}
+    {"wenn", "falls", "sobald", "dass", "ob", "nachdem", "bevor", "jeden", "jede", "jedes", "täglich"}
+    | {"when", "whenever", "if", "that", "after", "before", "once", "soon", "each", "every", "daily"}
 )
-# Between a word and the name after it: "eine Routine für gute Nacht", "Start the good night scene".
-_BETWEEN = frozenset(
+_ARTICLES = frozenset(
     {"der", "die", "das", "den", "dem", "ein", "eine", "einen", "einer", "neue", "sie", "es"}
-    | {"für", "als", "for", "as", "to"}
     | {"mein", "meine", "meinen", "meiner", "unsere", "a", "an", "the", "my", "our", "new", "it"}
 )
 _ROUTINES = frozenset(
     {"routine", "routinen", "routines", "szene", "szenen", "scene", "scenes"}
     | {"automation", "automations", "automatisierung"}
 )
+# What stands right before a name. No request ends with "to", "as", "für" or "als".
 _NAMED_BEFORE = _ROUTINES | frozenset(
-    {"heißt", "heisst", "namens", "name", "namen", "nenn", "nenne", "wort", "worten", "satz", "befehl", "bei"}
+    {"für", "als", "in", "zu", "zur", "bei", "for", "as", "to", "into"}
+    | {"heißt", "heisst", "namens", "name", "namen", "nenn", "nenne", "wort", "worten", "satz", "befehl"}
     | {"called", "named", "call", "word", "words", "phrase", "command"}
-    | {"starte", "aktiviere", "lösche", "ändere", "spiel", "spiele"}
-    | {"start", "run", "activate", "delete", "change", "play"}
+    | {"starte", "aktiviere", "deaktiviere", "lösche", "ändere", "lerne", "spiel", "spiele"}
+    | {"start", "run", "activate", "disable", "enable", "delete", "change", "learn", "play"}
 )
 _NAMED_AFTER = _ROUTINES | frozenset(
-    {
-        "heißt",
-        "heisst",
-        "heißen",
-        "heissen",
-        "geschichte",
-        "lied",
-        "musik",
-        "gruß",
-        "kuss",
-        "modus",
-        "ritual",
-        "ansage",
-        "nachricht",
-    }
-    | {"story", "song", "music", "playlist", "kiss", "mode", "message", "announcement"}
+    {"geschichte", "lied", "musik", "modus", "heißt", "heisst", "soll", "sollte", "ist"}
+    | {"story", "song", "music", "mode", "should", "is", "means"}
 )
-_AND = frozenset({"und", "and"})
 _PLEASE = frozenset({"bitte", "please", "jetzt", "now"})
 _UNTIL_AN_HOUR = re.compile(r"\b(bis|until|till)(?: um)? \d{1,2}(?:[:.]\d{2})?(?: uhr)?\b(?! grad)")
 _THAT_WAS_ALL = re.compile(r"\b(?:das wars?(?: s)?(?: alles)?|that(?: s| is| was) all|für heute|for today)\b")
@@ -354,23 +338,26 @@ def is_farewell(text: str) -> bool:
 def _only_spoken_of(before: list[str], after: list[str]) -> bool:
     """Whether a goodbye between these words is a name, a quote or a message for someone else.
 
-    In doubt it is the person's own goodbye, as in "Ich sag dann mal tschüss" or "Sag tschüss".
+    One's own goodbye stands at the start or the end of what someone says, or on its own. There it is
+    taken for one in doubt, as in "Ich sag dann mal tschüss" or "Sag tschüss".
     """
-    if before and before[-1] in _AND and _SAID.isdisjoint(after[:1]):
-        return False  # "Schreib Milch auf und tschüss"
     name = next((index for index, word in enumerate(after) if is_name(word)), len(after))
     after = [word for word in after[:name] if word not in _PLEASE]
-    while before and before[-1] in _BETWEEN:
+    verb = after[1:2] if after[:1] == ["zu"] else after[:1]
+    reported = not _CONDITIONS.isdisjoint(before)
+    if before and not _SAID.isdisjoint(verb):
+        return reported or _I.isdisjoint(before)  # "Kannst du Anna gute Nacht sagen?"
+    if before and before[-1] in ("und", "and"):
+        return False  # "Schreib Milch auf und tschüss"
+    if not _says_nothing_else(before) and not _says_nothing_else(after):
+        return True  # "Erstelle eine Gute-Nacht-Routine", "Say good night to Anna"
+    while before and before[-1] in _ARTICLES:
         before = before[:-1]
-    if (before and before[-1] in _NAMED_BEFORE) or (
-        after and after[0] not in _AND and not _NAMED_AFTER.isdisjoint(after[:2])
-    ):
+    if (before and before[-1] in _NAMED_BEFORE) or not _NAMED_AFTER.isdisjoint(after[:1]):
         return True
-    reported = not _CONDITIONS.isdisjoint(before + after)
     said_at = next((i for i in reversed(range(len(before))) if before[i] in _SAYING), None)
     if said_at is None:
-        verb = after[1:2] if after[:1] == ["zu"] else after[:1]
-        return bool(before and verb) and verb[0] in _SAID and (reported or _I.isdisjoint(before))
+        return False
     to = before[said_at + 1 :]
     if len(to) > _MOST_ADDRESSED or not _NOBODY_ELSE.isdisjoint(to) or any(map(is_name, to)):
         return False
@@ -378,9 +365,14 @@ def _only_spoken_of(before: list[str], after: list[str]) -> bool:
         return True
     if said_at and before[said_at - 1] in _I:
         return False
-    if to or after:
+    if to:
         return _I.isdisjoint(to) and _TO_PEBBO.isdisjoint(to)
     return said_at > 0 and _I.isdisjoint(before)
+
+
+def _says_nothing_else(words: list[str]) -> bool:
+    """Whether these words beside a goodbye are only thanks, another goodbye or a short remark."""
+    return _asks_for_nothing(_FAREWELL.sub(" ", without_thanks(" ".join(words))).split())
 
 
 def without_thanks(text: str) -> str:
