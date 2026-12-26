@@ -8,11 +8,11 @@ Every change names the version it was decided for and happens in one statement t
 it reaches exactly that routine in exactly that state, or nothing. The same statement stores when it
 happened, ``changed_at``, so a time that had passed by then does not start the changed routine.
 
-The clock starts a routine once for a planned time. The scheduler writes that time into
-``reserved_start`` before anything can happen, in one statement that expects the version it checked
-and another time than the one it reserves. The value stays with the routine through changes and
-restarts, and does not depend on the run log, which keeps only the newest runs. Where nobody knows
-which planned times started a routine, the value says up to when: see ``forget_starts_in``.
+The clock starts a routine once for a planned time. The scheduler adds that time to ``routine_starts``
+before anything can happen, in one statement that expects the version it checked, and a time that is
+in there starts nothing. The entries stay with the routine through changes and restarts, and do not
+depend on the run log, which keeps only the newest runs. Where nobody knows which planned times
+started a routine, ``reserved_start`` says up to when: see ``forget_starts_in``.
 
 The clock of the computer can be wrong for a while, in both directions. So nothing here is moved to
 another time. ``routine_starts`` keeps every planned time that was used, and a run keeps the time the
