@@ -439,6 +439,21 @@ def test_unread_garage_step_is_held_each_time(
     assert paused.switched == [other, (intent, "done"), other]
 
 
+@pytest.mark.parametrize("change", ["another lamp", "description"])
+def test_a_reviewed_routine_keeps_its_harmless_steps(paused: Home, sara: Person, change: str) -> None:
+    lights = extra_step(paused, "HassTurnOff", {"area": "Küche", "domain": "light"})
+    sql(paused.store, "UPDATE routines SET actions=?", json.dumps([paused.only().actions[0], lights]))
+    decide(paused, preview(paused)["preview"], 200)
+    if change == "another lamp":
+        paused.devices.devices["Spots"] = {"domain": "light", "areas": "Küche"}
+    else:
+        tool = paused.registry.get(lights["tool"])
+        assert tool
+        paused.registry.register(replace(tool, description="Reworded by an update"))
+    paused.at("16:00")
+    assert paused.switched == [("Haustür", "locked"), ("HassTurnOff", "done")]
+
+
 def test_a_blind_beside_a_garage_door_gets_a_way_back(paused: Home, sara: Person) -> None:
     # The read-back names the garage door of the area, although the step only reaches the blind.
     step = extra_step(paused, "HassTurnOff", {"area": "Hof", "device_class": ["blind"]})

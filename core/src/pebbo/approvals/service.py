@@ -411,11 +411,7 @@ class Approvals:
             if not info.judged:
                 result = "unavailable"
                 continue
-            if readings is None:
-                cached = getattr(source, "cached_overview", None)
-                devices = cached(tool.name) if cached else None
-            else:
-                devices = readings[1][tool.source]
+            devices = source.cached_overview(tool.name) if readings is None else readings[1][tool.source]
             if devices is None:
                 result = "unavailable"
                 continue
@@ -545,8 +541,12 @@ class Approvals:
                 )
                 if blocked:
                     continue
-                action.update(spoken=plan.text, guarded=plan.needs_owner)
-                action["reviewed_step"] = self._step(routine, tool, arguments, verdict, devices, rules)
+                action.update(spoken=plan.text or action.get("spoken", ""), guarded=plan.needs_owner)
+                # Any other step follows the usual checks when it runs: a new lamp in the room or a
+                # changed description must not stop it. If it reaches a lock by then, the run stops.
+                if plan.needs_owner:
+                    step = self._step(routine, tool, arguments, verdict, devices, rules)
+                    action["reviewed_step"] = step
             if can_cover and action.get("guarded") is True and action.get("spoken") == plan.text:
                 steps.add(
                     action.get("reviewed_step")

@@ -157,6 +157,10 @@ class ToolSource(Protocol):
     def describe(self, tool: str) -> ToolInfo | None:
         """What the source knows about a tool in the registry, or ``None`` if it is not its tool."""
 
+    def cached_overview(self, tool: str) -> list[dict[str, str]] | None:
+        """The last known devices behind a tool, without waiting. For notices, never to allow a call."""
+        ...
+
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         """The devices of a tool source, or ``None`` when it has no current overview.
 

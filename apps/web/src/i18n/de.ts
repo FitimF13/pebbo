@@ -243,7 +243,7 @@ export const de = {
     onDays: (days: string) => `am ${days}`,
     approve: 'Freigeben',
     reviewNeeded: 'Diese Routine läuft erst, wenn der Besitzer die Geräte hier geprüft und die Schritte neu freigegeben hat.',
-    reviewUnavailable: 'Geräte noch nicht prüfbar. Prüfe die Verbindung. Unabhängige Schritte können weiterhin laufen.',
+    reviewUnavailable: 'Geräte noch nicht prüfbar. Prüfe bei den Integrationen die Verbindung und ob dein Home Assistant ausgewählt ist. Bis dahin überspringt Pebbo diese Routine vielleicht.',
     blockedStep: 'Nicht freigebbar.',
     asksEachTime: 'Pebbo fragt jedes Mal nach einer Freigabe für diesen Schritt.',
     uncheckedSelectors: (fields: string) => `Die Geräteliste reicht nicht aus, um die Auswahl nach «${fields}» zu prüfen.`,
