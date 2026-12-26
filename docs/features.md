@@ -19,7 +19,7 @@ Pebbo keeps listening while it speaks and distinguishes:
 | --- | --- |
 | A backchannel such as "mhm", "ja", "genau" (yes, exactly) or "danke" (also "vielen Dank" and "thank you") | Keeps talking, and still does what was asked for |
 | A stop word or a real correction such as "stopp" or "nein, morgen" (no, tomorrow) | Stops at once and listens |
-| Only "warte mal" or "Moment" (hold on) | Stops and listens without answering |
+| Only "warte mal", "Moment", "wait" or "hold on" | Stops and listens without answering |
 | Something while music plays | Lowers the music when it hears the wake word |
 
 ## Memory

@@ -2,7 +2,7 @@
 
 People say "mhm", "ja" or "genau" while listening. Those must not stop Pebbo. A stop word
 or real content must stop it at once. Pebbo's own voice leaking into the microphone must be
-ignored as well. "Warte mal" or "Moment" on its own stops Pebbo and lets the person go on,
+ignored as well. "Warte mal", "Moment" or "Wait" on its own stops Pebbo and lets the person go on,
 without an answer.
 
 Pebbo can have finished its answer while its tools still run or their confirmation is still to
@@ -90,9 +90,13 @@ STOP_WORDS = frozenset(
 )
 # These stop Pebbo when nothing else is said: "Falsch!" is a stop, "Das ist nicht schlecht" is not.
 LONE_STOP_WORDS = frozenset({"nicht", "falsch", "abbrechen", "abbruch", "nee", "nö", "lass"})
-# "Warte mal", "Moment bitte": Pebbo stops and listens. "Nein" is an answer, not a hold.
-HOLD_WORDS = frozenset({"warte", "wart", "moment", "momentchen", "sekunde"})
-_HOLD_FILLERS = frozenset({"mal", "bitte", "kurz", "eine", "einen", "ganz", "doch", "noch", "pebbo"})
+# "Warte mal", "Moment bitte", "Hold on": Pebbo stops and listens. "Nein" is an answer, not a hold.
+# "Second" is missing, because "the second one" is an answer too.
+HOLD_WORDS = frozenset({"warte", "wart", "moment", "momentchen", "sekunde", "wait", "hold", "hang"})
+_HOLD_FILLERS = frozenset(
+    {"mal", "bitte", "kurz", "eine", "einen", "ganz", "doch", "noch", "pebbo"}
+    | {"on", "a", "one", "just", "minute", "please"}
+)
 _HOLD_MAX_WORDS = 4
 
 # How many of the words must be Pebbo's own for a transcript to count as its echo.

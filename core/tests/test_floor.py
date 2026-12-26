@@ -541,7 +541,7 @@ def test_a_single_word_does_not_cancel_the_action_before_it(play: Play) -> None:
     play(scene)
 
 
-@pytest.mark.parametrize("stop", ["Stopp", "Warte mal"])
+@pytest.mark.parametrize("stop", ["Stopp", "Warte mal", "Wait"])
 def test_a_stop_still_clears_a_request_that_was_begun(play: Play, stop: str) -> None:
     async def scene(stage: Stage) -> None:
         release = await teach(stage)

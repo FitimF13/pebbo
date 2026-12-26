@@ -25,13 +25,40 @@ from pebbo.voice.session import ConversationState
 from pebbo.voice.turn_end import UNFINISHED_PAUSE_SECONDS, TranscriptTurnStopStrategy
 
 
-@pytest.mark.parametrize("text", ["Warte mal", "Moment bitte", "Warte, warte!", "Moment mal kurz"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Warte mal",
+        "Moment bitte",
+        "Warte, warte!",
+        "Moment mal kurz",
+        "Wait",
+        "Wait, wait!",
+        "Wait a minute",
+        "Hold on",
+        "Hang on, please",
+        "Just a moment",
+        "One moment",
+    ],
+)
 def test_hold_on_commands(text: str) -> None:
     assert is_hold_command(text)
 
 
 @pytest.mark.parametrize(
-    "text", ["Nein", "Warte, ich will noch was sagen", "Stopp", "Einen Moment lang dachte ich"]
+    "text",
+    [
+        "Nein",
+        "Warte, ich will noch was sagen",
+        "Stopp",
+        "Einen Moment lang dachte ich",
+        "Wait until tomorrow",
+        "One minute",
+        "Just one",
+        "On",
+        "Hold the door",
+        "I can wait",
+    ],
 )
 def test_other_sentences_are_no_hold_on_commands(text: str) -> None:
     assert not is_hold_command(text)
