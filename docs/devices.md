@@ -31,7 +31,7 @@ An N100 mini PC is too slow for the language model and speech recognition. It on
    ```
    Both steps remove the saved settings, also those of an earlier Pebbo image: the body then needs the Wi-Fi password and pairing again. If settings survive because only the program was written from the build folder, the firmware ignores every saved server and deletes it at the next start. The Wi-Fi and the pairing with the same core stay.
 4. **Wi-Fi.** On first start the body opens a hotspot named `Xiaozhi-XXXX`. Join it with a phone, open `http://192.168.4.1` and enter the home Wi-Fi. To set up another Wi-Fi later, see [changing the Wi-Fi](#what-the-body-shows). The core cannot be chosen there: the field for a server that the stock firmware shows under "Advanced" is hidden. The page belongs to a component that Pebbo does not change, so it still saves a server that someone sends to it directly. The body never uses that server and deletes it at the next start.
-5. **Pair it.** The body shows a six-digit code and says it once. Open the control centre, section **Geräte**, and enter the code. The body connects and Pebbo greets you. A body that was removed there goes quiet at once, soon restarts by itself (at the earliest two minutes after it was switched on) and shows a new code. Only a core that refuses the conversation as not allowed has this effect, never one that is off, busy, without its voice or hangs up. Every body must also pair again after [a backup was restored](backup.md#restore-a-backup).
+5. **Pair it.** The body shows a six-digit code and says it once. Open the control centre, section **Geräte**, and enter the code. The body connects and Pebbo greets you. A body that was removed there goes quiet at once, soon restarts by itself (at the earliest two minutes after it was switched on) and shows a new code. Only a core that refuses the conversation as not allowed has this effect, never one that is off, busy, without its voice or hangs up. Every body must also pair again after [a backup was restored](backup.md#restore-a-backup), and whenever it shows a code by itself, see [pairing](#pairing).
 6. **Talk.** Say "Hey Pebbo" as with the PC app. Pressing the cap mutes the microphones. A single click on the BOX-3's boot button (left side, under the case) pauses and resumes listening. The light is red during a pause; two quick clicks do nothing. See [what the body shows](#what-the-body-shows).
 
 ## How it works
@@ -40,12 +40,12 @@ The body runs the open-source [xiaozhi-esp32](https://github.com/78/xiaozhi-esp3
 
 | Step | Endpoint | What happens |
 | --- | --- | --- |
-| Boot | `POST /xiaozhi/ota/` | An unpaired body gets a pairing code (valid for ten minutes). A paired body gets the WebSocket address, its own token and the time. |
-| Pairing | `POST /xiaozhi/ota/activate` | The body asks every few seconds whether the code was entered. |
+| Boot | `POST /xiaozhi/ota/` | An unpaired body gets a pairing code (valid for ten minutes). After the code was entered it gets its own token, once. A paired body shows its token and gets the WebSocket address. Every answer has the time. |
+| Pairing | `POST /xiaozhi/ota/activate` | The body asks every few seconds whether its code was entered. |
 | Conversation | `WS /xiaozhi/v1/` | 16 kHz Opus from the microphones, 24 kHz Opus to the speaker, 60 ms packets. Face changes are sent as emotion messages. A body gets no captions. |
 
 - **Listening:** the BOX-3 cancels Pebbo's own voice on the device (acoustic echo cancellation), so its microphone stream stays clean while Pebbo speaks and Pebbo can be interrupted. Pebbo's board code keeps the conversation channel open all the time. The core decides when it hears "Hey Pebbo", as for the PC app, so the body has no wake word of its own.
-- **Security:** each body has its own token. The core accepts body connections only from private network addresses, and the control centre only from the computer itself (decision 55). A connection belongs to one pairing, see [connections](#connections).
+- **Security:** each body has its own token, which it gets once, see [pairing](#pairing). The core accepts body connections only from private network addresses, and the control centre only from the computer itself (decision 55). A connection belongs to one pairing, see [connections](#connections).
 - **Testing without hardware:** `core/tools/device_sim.py` behaves like a body: it pairs, connects, streams WAV clips as Opus and records Pebbo's answers.
 
 ```sh
@@ -53,7 +53,33 @@ cd core
 uv run python tools/device_sim.py script.json --pair --out reply.wav
 ```
 
-After a [restore](backup.md#old-answers-at-the-same-address), leave out `--pair`. Enter the new code in a freshly loaded control centre, then start `device_sim.py` again. Its automatic pairing request does not carry the mark required after a restore.
+It keeps nothing and is paired again every time. After a [restore](backup.md#old-answers-at-the-same-address), leave out `--pair` and enter the code in a freshly loaded control centre while it waits. Its automatic pairing request does not carry the mark required after a restore.
+
+## Pairing
+
+The core gives the token of a body only to the body that showed the code (decision 199):
+
+1. For each pairing the body makes up a random secret and sends it along (`Pairing-Secret`). The core stores only its hash and ties the code to it. The body keeps the secret over a restart, until it has its token.
+2. The owner enters the code from the screen in the control centre.
+3. The body fetches its token with the same secret. This works once and within two minutes. The body saves the token and forgets the secret.
+4. From then on the body shows its token, and the core never names it again. A body's names (`Device-Id` and `Client-Id`) only say which body asks. They give no right to anything.
+
+| What happens | What follows |
+| --- | --- |
+| The body or the core restarts before the token was fetched | Nothing is lost within the two minutes |
+| The two minutes are over, the answer got lost, or the body lost its token | The body shows a new code. When the owner enters it, the body keeps its name in the control centre, and its earlier token ends at that moment |
+| The body is removed before it fetched its token | It gets none and shows a new code |
+| Someone else asks with the same names | They get a code of their own, which nobody sees on the body. The body, its code and its token are not affected. **Enter only the code that the body shows.** |
+| More than 20 bodies wait to be paired | The next one is refused and tries again by itself. Codes end after ten minutes |
+
+**Update the core and the firmware together.** The firmware is updated by USB.
+
+| Core | Firmware | A body that is paired | A body that is not |
+| --- | --- | --- | --- |
+| new | older | Goes on with the token it saved. If it lost that token, it cannot connect: remove it in the control centre and give it the new firmware | Shows that its firmware is too old, and no code |
+| older | new | Goes on with the token it saved | Shows that the core is too old, and no code |
+
+**Limits:** the body and the core talk over plain HTTP. Whoever can read along in the home network while a body is paired, connects or starts, sees its secret and its token and could use them. A protected Wi-Fi with a good password and a separate network for guests make that harder. Someone in the home network can also keep all 20 places busy, so that no new body can be paired in that time. The token is stored in the core's database as it was issued. Removing the body in the control centre ends it.
 
 ## What the body shows
 
@@ -177,7 +203,7 @@ During Wi-Fi setup the body runs an open hotspot with a web page. Someone within
 | Faces and font | 1,430,237 | `cfc66f53b19e5a11d5f4028b19aeb4d8d4d12bef2bcbe2aad14e6ac162575853` |
 | Image | 9,818,845 | `47bebe85ca15461562c8f2c0ce74522f5bcb33659670ec0c0ce0e5111549bdaf` |
 
-This image came out the same, byte for byte, in several builds in different new folders on the same computer. The last one took its sources from a folder that `fetch_firmware.py` had filled. For that run the components came over HTTP from a stand-in on the same computer, and xiaozhi-esp32 from a local clone, by git's protocol for folders. The way from fetching to the image was used once like this, but not with the real servers. During this build the connections of all its processes were sampled, with at most 63 ms between two looks, and only connections within the computer were seen. This does not rule out short connections, the targets of UDP, or name lookups of native programs and of two short Python calls that could not be recorded. Names of GitHub's servers appeared in the computer's name cache during that time. What was recorded does not show which program asked for them. Other computers and systems were not compared. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.
+This image came out the same, byte for byte, in several builds in different new folders on the same computer. The last one took its sources from a folder that `fetch_firmware.py` had filled. For that run the components came over HTTP from a stand-in on the same computer, and xiaozhi-esp32 from a local clone, by git's protocol for folders. The way from fetching to the image was used once like this, but not with the real servers. During this build the connections of all its processes were sampled, with at most 63 ms between two looks, and only connections within the computer were seen. This does not rule out short connections, the targets of UDP, or name lookups of native programs and of two short Python calls that could not be recorded. Names of GitHub's servers appeared in the computer's name cache during that time. What was recorded does not show which program asked for them. Other computers and systems were not compared. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet. It was built before the secret for [pairing](#pairing) was added to the board code. Since then only the simulator was built, so the sizes and sums of the current firmware are open.
 
 ## The simulator
 
@@ -185,14 +211,14 @@ This image came out the same, byte for byte, in several builds in different new 
 
 These parts are fakes: ESP-IDF with its tasks, timers and saved settings, the firmware's `Assets` (packed faces and font) and `SystemInfo` (memory and MAC address), the TCP connection below the network guard (`HostTcp` opens a loopback socket instead of the chip's `EspTcp`), the display (it keeps names of faces and texts, no pixels; `lcd_display.cc` does not run), the lights (they keep the colours), the touch panel, the button, the sound chip, echo cancellation and voice detection, the chip's own wake word (`custom_wake_word.h`, switched off in Pebbo's firmware), the conversion between sample rates, Wi-Fi and its setup page. Opus is the real library, in the build that PyAV brings along, not the one for the chip. The few build settings that matter are set by hand in `sim_idf.h` instead of being taken from `sdkconfig.pebbo`, with a message style that needs no LVGL. The address of the core is given when the simulator starts instead of being compiled in. The clock runs 2 to 100 times faster where the body only waits. The simulator opens connections to the one port of its core on this computer and to nothing else, and reports every attempt.
 
-The tests in [test_firmware_simulator.py](../core/tests/test_firmware_simulator.py) connect it to the real core over loopback. Only speech recognition, the language model and the voice are replaced, and all sound is silence or a tone. A core that is busy is imitated by the test. The last run (2026-12-25) had 49 cases on Windows 11, with a simulator built by `zig c++` 0.17.1 (clang 22.1.8, C++23, `-O1`). Linux and other compilers are untested, and CI skips these tests:
+The tests in [test_firmware_simulator.py](../core/tests/test_firmware_simulator.py) connect it to the real core over loopback. Only speech recognition, the language model and the voice are replaced, and all sound is silence or a tone. A core that is busy is imitated by the test. The last run (2026-12-26) had 54 cases on Windows 11, with a simulator built by `zig c++` 0.17.1 (clang 22.1.8, C++23, `-O1`). Linux and other compilers are untested, and CI skips these tests:
 
 | Area | What is tested |
 | --- | --- |
-| Pairing | Code on the screen, read out once, own token after pairing. A body that is removed while it talks or while it is off goes quiet, gets a new code and a new token, also after a backup was restored. An answer that was still on its way is not played |
+| Pairing | Code on the screen, read out once, own token after pairing. Someone else with the same names gets neither the code nor the token, before and after the pairing. A restart of body and core after the code was entered, a token that got lost on its way, and an older core. A body that is removed while it talks or while it is off goes quiet, gets a new code and a new token, also after a backup was restored. An answer that was still on its way is not played |
 | Several bodies | Two bodies with their own tokens: sound, faces and texts reach only the one they are meant for, and removing one does not disturb the other |
 | Connection | Core off for longer than two minutes and on again, core started after the body, Wi-Fi lost, restart with a saved pairing, no Wi-Fi at start, also for a body that is already paired. A core that is busy, hangs up or does not answer: growing waits, no restart, same pairing. The same for the real core without its voice (1013). A second connection with the pairing of the body: it ends the first one (4409), the body comes back, and then only its new connection counts. A core that accepts the connection but never greets, and the attempt after it. A core that refuses a body it still knows (401 or 403): one restart, not one after the other |
-| Change of the core | An image for another core on the same flash: neither core sees the token of the other. Servers saved by another firmware or through the setup page are not used, also not for the first question right after the setup |
+| Change of the core | An image for another core on the same flash: neither core sees the token of the other, and back at the first one the body is paired again. Servers saved by another firmware or through the setup page are not used, also not for the first question right after the setup |
 | Sound | Opus in both directions, microphones on while Pebbo speaks |
 | Waking | The core wakes Pebbo and sets every face. That the body has no wake word of its own follows from the setting `CONFIG_WAKE_WORD_DISABLED`, which a test of the build checks, not from the simulator |
 | Pause | No sound from a pause reaches the core, not even afterwards, also after a restart, when the button is pressed while the core is still answering, and in the moment in which the body decides to connect. The light answers every click, even while the core does not. A power cut or a restart right after the click does not lose the pause. Sound from just before the click can still arrive if it was already on its way; the rest that was waiting is dropped. A click while the body starts or is set up changes nothing |

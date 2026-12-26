@@ -963,18 +963,33 @@ def test_a_connection_the_server_cancels_is_released(scene: Callable[..., None])
     scene(play)
 
 
+def test_pairing_a_body_again_ends_its_earlier_connection(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        old, other = core.pair(1), core.pair(2)
+        line, talk = await core.talk(old)
+        neighbour, _ = await core.talk(other)
+        new = core.pair(1)
+        assert new.id == old.id and new.token != old.token
+        assert await line.end() == sessions.NOT_PAIRED and talk.over
+        assert await core.line(old).end() == sessions.NOT_PAIRED
+        assert not neighbour.served.done()
+        await core.talk(new)
+
+    scene(play)
+
+
 def test_what_a_body_says_at_its_start_is_limited() -> None:
     store = Store(":memory:")
     client = local_client(create_app(store=store))
-    body = {"Device-Id": "02:00:00:00:00:01", "Client-Id": "client-1"}
+    body = {"Device-Id": "02:00:00:00:00:01", "Client-Id": "client-1", "Pairing-Secret": "5a" * 32}
     assert client.post("/xiaozhi/ota/", content=b" " * 40_000, headers=body).status_code == 413
-    for name in body:
+    for name in ("Device-Id", "Client-Id"):
         assert client.post("/xiaozhi/ota/", headers={**body, name: "a" * 65}).status_code == 400
-    assert not store.devices()
+    assert not store.waiting_bodies()
     for content in (b"", b"[]", b"\xff", b"[" * 10_000, b'{"application": 1, "board": []}'):
         assert "activation" in client.post("/xiaozhi/ota/", content=content, headers=body).json()
     client.post("/xiaozhi/ota/", json={"board": {"name": "b" * 5000}}, headers={**body, "Client-Id": "c"})
-    assert max(len(device.board) for device in store.devices()) == 64
+    assert max(len(each.board) for each in store.waiting_bodies()) == 64
 
 
 def test_a_start_that_is_never_finished_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -989,11 +1004,11 @@ def test_a_start_that_is_never_finished_is_given_up(monkeypatch: pytest.MonkeyPa
 
         network = httpx.ASGITransport(create_app(store=core.store), client=LOCAL_ADDRESS)
         async with httpx.AsyncClient(transport=network, base_url=LOCAL_URL) as client:
-            headers = {"Device-Id": "02:00:00:00:00:01", "Client-Id": "client-1"}
+            headers = {"Device-Id": "02:00:00:00:00:01", "Client-Id": "client-1", "Pairing-Secret": "5a" * 32}
             async with asyncio.timeout(3):
                 reply = await client.post("/xiaozhi/ota/", content=endless(), headers=headers)
         assert reply.status_code == 408
-        assert not core.store.devices()
+        assert not core.store.waiting_bodies()
 
     asyncio.run(play())
 

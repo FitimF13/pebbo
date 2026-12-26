@@ -160,7 +160,7 @@ def _device(store: Store, device: Device) -> DeviceOut:
         id=device.id,
         name=device.name,
         board=device.board,
-        status="paired" if device.status == "paired" else "pending",
+        status="paired",
         online=is_online(store, device),
         last_seen_at=device.last_seen_at,
     )
@@ -284,12 +284,21 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
 
     @router.get("/devices")
     def devices() -> list[DeviceOut]:
-        return [_device(store, device) for device in store.devices()]
+        paired = [_device(store, device) for device in store.devices()]
+        # Nothing can be done with a waiting body but enter its code, so its number names no device.
+        waiting = [
+            DeviceOut(
+                id=-body.id, name="Pebbo", board=body.board, status="pending", online=False, last_seen_at=None
+            )
+            for body in store.waiting_bodies()
+        ]
+        return paired + waiting
 
     @router.post("/devices/pair")
-    def pair_device(body: PairDevice) -> DeviceOut:
+    async def pair_device(body: PairDevice) -> DeviceOut:
         from pebbo.devices.gateway import pair
 
+        # Runs in the event loop, as the requests of the bodies do.
         device = pair(store, body.code)
         if device is None:
             raise HTTPException(404, "Kein Gerät zeigt diesen Code. Prüfe ihn oder starte das Gerät neu.")

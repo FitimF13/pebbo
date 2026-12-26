@@ -400,7 +400,7 @@ def test_a_new_body_shows_its_code_and_talks_after_pairing(
 ) -> None:
     body = make_body()
     code = shown_code(body)
-    assert core.store.devices()[0].pairing_code == code
+    assert [each.code for each in core.store.waiting_bodies()] == [code]
     seen = body.until(lambda seen: seen["played"] > 0, "the code is read out")
     assert code in seen["message"]
     assert seen["state"] == "activating"
@@ -1118,13 +1118,131 @@ def test_a_pairing_stays_with_its_core(
     assert len(core.requests) == requests
     assert token not in str(other.requests)
 
-    # Back at the first core, which still knows this body.
+    # Back at the first core. It still knows this body, but gives nobody its token a second time.
     body.core_url = f"{core.url}/xiaozhi/ota/"
     body.plug_in()
+    core.pair(shown_code(body))
     body.until_state("listening")
     core.conversation(2)
-    assert body.setting("websocket", "token") == token
+    assert len(core.store.devices()) == 1
+    assert body.setting("websocket", "token") == core.store.devices()[0].token != token
     assert str(other_token) not in str(core.requests)
+
+
+def ask_as(core: Core, body: Body, **headers: str) -> tuple[str, str]:
+    """Someone else on the network who calls itself like this body. Gives the token and code it gets."""
+    names = {"Device-Id": body.device_id, "Client-Id": str(body.setting("board", "uuid")), **headers}
+    reply = httpx.post(f"{core.url}/xiaozhi/ota/", json={}, headers=names, trust_env=False, timeout=PATIENCE)
+    found = reply.json()
+    return found.get("websocket", {}).get("token", ""), found.get("activation", {}).get("code", "")
+
+
+def test_only_the_body_that_showed_the_code_gets_the_token(
+    core: Core, make_body: Callable[..., Body]
+) -> None:
+    body = make_body()
+    code = shown_code(body)
+    secret = body.setting("pebbo", "pairing")
+    assert secret and re.fullmatch("[0-9a-f]{64}", secret)
+    core.answers.clear()  # The conversation waits, the pairing does not.
+    strangers = [{}, {"Pairing-Secret": "5a" * 32}]
+    assert ask_as(core, body) == ("", "")
+    token, other_code = ask_as(core, body, **strangers[1])
+    assert not token and other_code != code
+    core.pair(code)
+    for headers in strangers * 3:
+        assert ask_as(core, body, **headers)[0] == ""
+    core.answers.set()
+    body.until_state("listening")
+    token = body.setting("websocket", "token") or ""
+    assert token == core.store.devices()[0].token
+    assert body.setting("pebbo", "pairing") is None
+    # Not even the secret helps once the token is with the body.
+    for headers in [*strangers, {"Pairing-Secret": secret}]:
+        assert ask_as(core, body, **headers)[0] == ""
+    for private in (token, secret):
+        assert not body.logged(private)
+
+
+def test_a_body_that_restarts_after_its_code_was_entered(core: Core, make_body: Callable[..., Body]) -> None:
+    body = make_body()
+    code = shown_code(body)
+    secret = body.setting("pebbo", "pairing")
+    body.unplug()
+    core.pair(code)
+    core.stop()  # And the core restarts, too.
+    core.start()
+    body.plug_in()
+    body.until_state("listening")
+    core.conversation(1)
+    assert body.logged(f"Alert [link] Code {code}") == 1
+    assert secret and body.setting("pebbo", "pairing") is None
+    assert body.setting("websocket", "token") == core.store.devices()[0].token
+
+
+def test_a_body_whose_token_got_lost_shows_a_new_code(core: Core, make_body: Callable[..., Body]) -> None:
+    """The core gave the token away, but the answer never arrived."""
+    body = make_body()
+    code = shown_code(body)
+    secret = str(body.setting("pebbo", "pairing"))
+    body.unplug()
+    core.pair(code)
+    lost, _ = ask_as(core, body, **{"Pairing-Secret": secret})
+    assert lost
+    body.plug_in()
+    again = shown_code(body)
+    assert again != code and not core.conversations
+    core.pair(again)
+    body.until_state("listening")
+    core.conversation(1)
+    assert len(core.store.devices()) == 1
+    assert body.setting("websocket", "token") == core.store.devices()[0].token != lost
+
+
+def older_core(core: Core, answer: dict[str, Any]) -> list[str]:
+    """Puts a core in its place that knows no secret and gives this answer. Notes what it is asked."""
+    asked: list[str] = []
+    app = FastAPI()
+
+    @app.post("/xiaozhi/ota/")
+    async def ota() -> dict[str, Any]:
+        asked.append("settings")
+        return answer
+
+    @app.post("/xiaozhi/ota/activate")
+    async def activate() -> dict[str, str]:
+        asked.append("activate")
+        return {}
+
+    core.stop()
+    core.start(app)
+    return asked
+
+
+def test_an_older_core_cannot_pair_this_firmware(core: Core, make_body: Callable[..., Body]) -> None:
+    address = f"ws://127.0.0.1:{core.port}/xiaozhi/v1/"
+    asked = older_core(core, {"websocket": {"url": address, "token": "synthetic", "version": 1}})
+    body = make_body(speed=20)
+    seen = body.until(lambda seen: "Core ist zu alt" in seen["message"], "why it cannot be paired")
+    assert seen["state"] == "activating" and "synthetic" not in body.flash.read_text(encoding="utf-8")
+    time.sleep(1)
+    assert asked == ["settings"]  # It asks again after a hundred seconds, not in a loop.
+    core.stop()
+    core.start()
+    core.pair(shown_code(body))
+    body.until_state("listening")
+
+
+def test_an_older_core_keeps_a_paired_body(core: Core, paired: Callable[..., Body]) -> None:
+    body = paired()
+    token = body.setting("websocket", "token")
+    body.unplug()
+    address = f"ws://127.0.0.1:{core.port}/xiaozhi/v1/"
+    asked = older_core(core, {"websocket": {"url": address, "token": token, "version": 1}})
+    body.plug_in()
+    body.until_state("idle")
+    assert asked == ["settings"]
+    assert body.setting("websocket", "token") == token
 
 
 def test_a_restart_keeps_the_pairing_without_asking_the_core(core: Core, paired: Callable[..., Body]) -> None:
@@ -1222,8 +1340,9 @@ def test_a_foreign_firmware_is_refused(core: Core, make_body: Callable[..., Body
     asked: list[str] = []
 
     @app.post("/xiaozhi/ota/")
-    async def ota() -> dict[str, Any]:
+    async def ota(response: Response) -> dict[str, Any]:
         asked.append("ota")
+        response.headers["Pebbo-Pairing"] = "token"
         url = f"{core.url}/firmware.bin"
         return {
             "firmware": {"version": "99.0.0", "url": url, "force": 1},

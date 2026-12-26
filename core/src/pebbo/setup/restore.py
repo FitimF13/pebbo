@@ -244,6 +244,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
         for statement in (
             "DELETE FROM phone_pairings",
             "DELETE FROM devices",
+            "DELETE FROM body_pairings",
             "DELETE FROM peer_invites",
         )
     )

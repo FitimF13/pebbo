@@ -1,14 +1,17 @@
 """Simulate a Pebbo body against a running ``pebbo serve``, like the ESP32-S3 firmware does.
 
 Runs the whole device path without hardware: the boot-time OTA request, pairing with the
-code (entered through the control centre API when ``--pair`` is given), the WebSocket
-handshake, 60 ms Opus packets from the microphone and Opus playback of Pebbo's answers.
+code (entered through the control centre API when ``--pair`` is given, otherwise it waits until
+you enter it), the WebSocket handshake, 60 ms Opus packets from the microphone and Opus playback
+of Pebbo's answers.
 
 Usage:
     uv run python tools/device_sim.py SCRIPT.json [--url http://127.0.0.1:8100] [--pair] [--out reply.wav]
 
 SCRIPT.json is the same as for tools/e2e_voice.py: {"at": seconds, "clip": "path.wav"} steps and
 a final {"at": seconds, "end": true}.
+
+It keeps nothing, so it is paired again every time.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import secrets
 import time
 import wave
 from pathlib import Path
@@ -51,19 +55,26 @@ def load_clip(path: str) -> np.ndarray:
 
 async def boot(session: aiohttp.ClientSession, url: str, pair: bool) -> dict[str, str]:
     """Do what the firmware does at boot until it knows where to connect."""
+    headers = {**HEADERS, "Pairing-Secret": secrets.token_hex(32)}
     for _ in range(3):
-        async with session.post(f"{url}/xiaozhi/ota/", json=BOOT_INFO, headers=HEADERS) as response:
+        async with session.post(f"{url}/xiaozhi/ota/", json=BOOT_INFO, headers=headers) as response:
+            response.raise_for_status()
             reply = await response.json()
         if "websocket" in reply:
             return dict(reply["websocket"])
         code = reply["activation"]["code"]
         print(f"Pairing code on the screen: {code}")
-        if not pair:
-            raise SystemExit("Enter the code in the control centre, or run with --pair.")
-        async with session.post(f"{url}/api/control/devices/pair", json={"code": code}) as response:
-            response.raise_for_status()
-        async with session.post(f"{url}/xiaozhi/ota/activate", json={}, headers=HEADERS) as response:
-            print("Activation:", response.status)
+        if pair:
+            async with session.post(f"{url}/api/control/devices/pair", json={"code": code}) as response:
+                response.raise_for_status()
+        else:
+            print("Enter it in the control centre.")
+        end = time.monotonic() + reply["activation"]["timeout_ms"] / 1000
+        while time.monotonic() < end:
+            async with session.post(f"{url}/xiaozhi/ota/activate", json={}, headers=headers) as response:
+                if response.status == 200:
+                    break
+            await asyncio.sleep(3)
     raise SystemExit("The core never sent a WebSocket address.")
 
 

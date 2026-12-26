@@ -84,8 +84,12 @@ from pebbo.voice.session import ConversationState, SpokenTurn, Voice
 __all__ = ["clean_process", "data_dir", "database", "password_file", "services", "target"]
 
 Cli = Callable[..., tuple[int, dict[str, Any]]]
-BODY = {"Device-Id": "aa:bb:cc:00:11:22", "Client-Id": "synthetic-body"}
-NEW_BODY = {"Device-Id": "aa:bb:cc:00:11:33", "Client-Id": "synthetic-other-body"}
+BODY = {"Device-Id": "aa:bb:cc:00:11:22", "Client-Id": "synthetic-body", "Pairing-Secret": "5a" * 32}
+NEW_BODY = {
+    "Device-Id": "aa:bb:cc:00:11:33",
+    "Client-Id": "synthetic-other-body",
+    "Pairing-Secret": "c3" * 32,
+}
 BOOT = {"application": {"version": "2.6.0"}, "board": {"name": "esp-box-3"}}
 HEADER = restored.HEADER
 
@@ -1017,7 +1021,16 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
         db.row_factory = sqlite3.Row
         restore._bring_up_to_date(db)
         known = set(restore._tables(db))
-    ended = {"phones", "phone_pairings", "devices", "peers", "peer_invites", "voiceprints", "voice_claims"}
+    ended = {
+        "phones",
+        "phone_pairings",
+        "devices",
+        "body_pairings",
+        "peers",
+        "peer_invites",
+        "voiceprints",
+        "voice_claims",
+    }
     ended |= {"approval_grants", "served_deliveries", "handoff_people", "provider_consents"}
     changed = {"approvals", "approval_audit", "handoffs", "routines", "open_deliveries", "urgent_reminders"}
     changed |= {"providers"}

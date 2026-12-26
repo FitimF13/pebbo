@@ -3,9 +3,10 @@
 The firmware asks an OTA address at boot where to connect. Pebbo answers that address
 itself, so a body talks only to the local core:
 
-1. ``POST /xiaozhi/ota/``: an unpaired body gets a six-digit pairing code, which it shows
-   and speaks. The owner enters the code in the control centre. A paired body gets the
-   WebSocket address and its own token instead.
+1. ``POST /xiaozhi/ota/``: an unpaired body names a secret that it made up for this pairing
+   and gets a six-digit code, which it shows and speaks. The owner enters the code in the
+   control centre. Then the body that knows the secret gets its own token, once. A body that
+   shows its token gets the WebSocket address only.
 2. ``POST /xiaozhi/ota/activate``: the body asks whether the code was entered yet.
 3. ``WS /xiaozhi/v1/``: the conversation. The body streams 16 kHz Opus from its
    microphone (with echo cancellation on the device) and plays 24 kHz Opus from Pebbo.
@@ -20,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import secrets
 import sqlite3
 import time
@@ -58,6 +60,12 @@ if TYPE_CHECKING:
     from pebbo.voice.pipeline import VoiceServices
 
 PAIRING_CODE_SECONDS = 10 * 60
+# After the owner entered the code, the body has this long to fetch its token. It asks every few
+# seconds. The rest is for a restart in between.
+TOKEN_SECONDS = 2 * 60
+# So many codes can be open at the same time. More would make it likely that a typing error pairs
+# something else.
+MAX_WAITING = 20
 INPUT_RATE = 16_000
 OUTPUT_RATE = 24_000
 # A body that connected has this long to say hello.
@@ -66,6 +74,8 @@ _HELLO_TIMEOUT_SECONDS = 10.0
 _MAX_BOOT_BYTES = 32 * 1024
 _BOOT_SECONDS = 10.0
 _MAX_IDENTITY_CHARACTERS = 64
+_SECRET = re.compile(r"[0-9a-f]{64}")
+_OLD_FIRMWARE = "Die Firmware dieses Körpers ist zu alt zum Koppeln. Spiele die neue Firmware auf."
 # Sound the core has taken but not worked through yet. A body that is further ahead than this
 # is disconnected, so that its sound does not pile up in memory.
 MAX_BACKLOG_SECONDS = 60.0
@@ -133,8 +143,36 @@ def _part(info: dict[str, Any], name: str) -> dict[str, Any]:
     return part if isinstance(part, dict) else {}
 
 
-def _new_code() -> str:
-    return f"{secrets.randbelow(1_000_000):06d}"
+def _secret_hash(request: Request) -> str | None:
+    """The hash of the secret with which a body shows that the code on its screen is its own."""
+    secret = request.headers.get("pairing-secret", "")
+    return hash_of_token(secret) if _SECRET.fullmatch(secret) else None
+
+
+def _address(request: Request) -> dict[str, Any]:
+    """Where the conversation is. Without it the firmware looks for another way to talk."""
+    host = request.url.hostname or "localhost"
+    port = request.url.port or (443 if request.url.scheme == "https" else 80)
+    scheme = "wss" if request.url.scheme == "https" else "ws"
+    return {"url": f"{scheme}://{host}:{port}/xiaozhi/v1/", "version": 1}
+
+
+def _code_for(store: Store, device_id: str, client_id: str, secret_hash: str, board: str) -> str | None:
+    """The code that this body shows, or None if too many wait already."""
+    waiting, now = store.waiting_bodies(), time.time()
+    mine = (device_id, client_id, secret_hash)
+    own = next((body for body in waiting if (body.device_id, body.client_id, body.secret_hash) == mine), None)
+    if own is not None and own.expires_at > now + 60:
+        return own.code
+    if own is None and len(waiting) >= MAX_WAITING:
+        logger.warning("Too many bodies wait to be paired")
+        return None
+    taken = {body.code for body in waiting}
+    while (code := f"{secrets.randbelow(1_000_000):06d}") in taken:
+        pass
+    store.request_pairing(device_id, client_id, board, code, now + PAIRING_CODE_SECONDS, secret_hash)
+    logger.info("A new Pebbo body asks to be paired")
+    return code
 
 
 def device_router(store: Store, voice: VoiceServices | None = None) -> APIRouter:
@@ -154,38 +192,41 @@ def device_router(store: Store, voice: VoiceServices | None = None) -> APIRouter
         info = await _boot_info(request) if request.method == "POST" else {}
         version = str(_part(info, "application").get("version", "0.0.0"))
         reply: dict[str, Any] = {"server_time": _server_time(), "firmware": {"version": version, "url": ""}}
+        # Its names say which body asks, not that it is that body: anyone may know them.
         device = store.device(device_id, client_id)
-        if device is not None and device.status == "paired" and device.token:
+        secret_hash = _secret_hash(request)
+        shown = _bearer(request.headers.get("authorization", ""))
+        kind = "none"
+        if device is not None and shown and hash_of_token(shown) == hash_of_token(device.token or ""):
             store.touch_device(device)
-            host = request.url.hostname or "localhost"
-            port = request.url.port or (443 if request.url.scheme == "https" else 80)
-            scheme = "wss" if request.url.scheme == "https" else "ws"
-            reply["websocket"] = {
-                "url": f"{scheme}://{host}:{port}/xiaozhi/v1/",
-                "token": device.token,
-                "version": 1,
-            }
-            return JSONResponse(reply)
-        board = str(_part(info, "board").get("name") or request.headers.get("user-agent", "")).split("/")[0]
-        board = board[:_MAX_IDENTITY_CHARACTERS]
-        now = time.time()
-        if device is not None and device.pairing_code and (device.code_expires_at or 0) > now + 60:
-            code = device.pairing_code
+            reply["websocket"] = _address(request)
+        elif secret_hash is None and device is not None:
+            reply["websocket"] = _address(request)  # Older firmware goes on with the token it has.
+        elif secret_hash is None:
+            reply["activation"] = {"code": "", "message": _OLD_FIRMWARE}
+        elif handed := store.hand_over(device_id, client_id, secret_hash):
+            store.touch_device(handed)
+            logger.info("Pebbo body {} was given its token", handed.id)
+            reply["websocket"] = {**_address(request), "token": handed.token}
+            kind = "token"
         else:
-            code = _new_code()
-            store.request_pairing(device_id, client_id, board or "unknown", code, now + PAIRING_CODE_SECONDS)
-            logger.info("A new Pebbo body asks to be paired")
-        reply["activation"] = {
-            "code": code,
-            "message": "Gib diesen Code im Kontrollzentrum unter Geräte ein.",
-            "timeout_ms": PAIRING_CODE_SECONDS * 1000,
-        }
-        return JSONResponse(reply)
+            board = str(_part(info, "board").get("name") or request.headers.get("user-agent", ""))
+            board = board.split("/")[0][:_MAX_IDENTITY_CHARACTERS] or "unknown"
+            code = _code_for(store, device_id, client_id, secret_hash, board)
+            if code is None:
+                return JSONResponse({"error": "Too many bodies wait to be paired"}, status_code=503)
+            reply["activation"] = {
+                "code": code,
+                "message": "Gib diesen Code im Kontrollzentrum unter Geräte ein.",
+                "timeout_ms": PAIRING_CODE_SECONDS * 1000,
+            }
+            kind = "code"
+        return JSONResponse(reply, headers={"Pebbo-Pairing": kind})
 
     @router.post("/ota/activate")
     async def activate(request: Request) -> Response:
-        device = store.device(*identity(request))
-        if device is not None and device.status == "paired":
+        secret_hash = _secret_hash(request)
+        if secret_hash is not None and store.awaits_token(*identity(request), secret_hash):
             return JSONResponse({"status": "paired"})
         return JSONResponse({"status": "pending"}, status_code=202)
 
@@ -210,8 +251,9 @@ def end_unpaired(store: Store) -> None:
 
 def pair(store: Store, code: str) -> Device | None:
     """Pair the body that shows this code. Called from the control centre."""
-    device = store.pair_device(code, secrets.token_urlsafe(32))
+    device = store.pair_device(code, secrets.token_urlsafe(32), time.time() + TOKEN_SECONDS)
     if device is not None:
+        end_unpaired(store)  # If it was paired before, its earlier token is over.
         logger.info("Pebbo body {} paired", device.id)
     return device
 

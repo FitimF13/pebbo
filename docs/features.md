@@ -224,4 +224,4 @@ Each Pebbo has a settings page where the owner manages where thinking and speech
 - **Outside providers today:** an own `https` address with an own key per person, a preview of exactly what goes out, a limit per day, withdrawal with immediate effect and a log without content. Its answer is marked as foreign and cannot lead to an action. Word lists take out sentences that claim one, but do not recognise all of them ("Die Kaffeemaschine ist eingeschaltet."). If the provider fails, the model at home answers. Tested only against a stand-in, see [outside providers](providers.md). Named providers and subscriptions are not available.
 - **Transparency:** for every answer, which device produced it, how long it took and whether anything left the local network.
 
-The same pairing flow is used for phones, Pebbo bodies and the second instance.
+The same pairing flow is used for phones, Pebbo bodies and the second instance. A body gets its access once, right after the code on its screen was entered, see [pairing](devices.md#pairing).
