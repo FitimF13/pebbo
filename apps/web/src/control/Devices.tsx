@@ -26,7 +26,7 @@ export function Devices() {
         {(items) => {
           const paired = items.filter((device) => device.status === 'paired');
           const waiting = items.some((device) => device.status === 'pending');
-          const replaced = [...new Set(items.flatMap((device) => device.replaces ?? []))];
+          const notes = items.flatMap(({ replaces, drops }) => (replaces ? t.devices.replaces(replaces, drops ?? []) : []));
           return (
             <>
               {paired.length === 0 ? (
@@ -48,7 +48,7 @@ export function Devices() {
                   <>
                     <p className="waiting" role="status">
                       {waiting && t.devices.waiting}
-                      {replaced.map((name) => ` ${t.devices.replaces(name)}`)}
+                      {[...new Set(notes)].map((note) => ` ${note}`)}
                     </p>
                     <p className="hint">{t.devices.hint}</p>
                   </>

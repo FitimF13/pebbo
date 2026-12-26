@@ -486,8 +486,8 @@ export const en: Messages = {
     pair: 'Pair',
     paired: 'Device paired.',
     waiting: 'A device is waiting to be paired.',
-    replaces: (name) =>
-      `A waiting device says it is this paired body: ${name}. Its code replaces the earlier pairing, and the name stays. Enter only the code that you see on the body’s screen.`,
+    replaces: (name, drops) =>
+      `A waiting device says it is this paired body: ${name}. Its code replaces the earlier pairing, and the name stays. ${drops.length > 0 ? `The same body is in the list more than once. These entries go: ${drops.join(', ')}. ` : ''}Enter only the code that you see on the body’s screen.`,
     hint: 'A new Pebbo body shows a six-digit code when it starts and reads it out. Enter it here, and the body connects only to this Pebbo from then on. The guide in hardware/README.md explains how to set up a device.',
   },
 

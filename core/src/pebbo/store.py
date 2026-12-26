@@ -933,12 +933,11 @@ class Store:
         return [self._device(row) for row in rows]
 
     def request_pairing(
-        self, device_id: str, client_id: str, board: str, code: str, expires_at: float, secret_hash: str = ""
+        self, device_id: str, client_id: str, board: str, code: str, expires_at: float, secret_hash: str
     ) -> None:
         """Let a body wait for its code to be entered, or give a waiting one a fresh code.
 
         The code and what follows from it belong to whoever knows the secret with this hash.
-        Without one, nobody can fetch the token.
         """
         with self._lock, self._db:
             self._db.execute(
@@ -978,11 +977,8 @@ class Store:
                 "DELETE FROM body_pairings WHERE code IS NULL AND device_id = ? AND id <> ?",
                 (row["device_id"], row["id"]),
             )
-            earlier = self._paired_as(row["device_id"], row["client_id"])
-            self._db.execute(
-                "DELETE FROM devices WHERE device_id = ? AND id IS NOT ?",
-                (row["device_id"], earlier["id"] if earlier else None),
-            )
+            earlier, *others = self._paired_as(row["device_id"], row["client_id"]) or [None]
+            self._db.executemany("DELETE FROM devices WHERE id = ?", [(other["id"],) for other in others])
             names = (row["client_id"], row["board"])
             if earlier:
                 device = self._db.execute(
@@ -997,20 +993,21 @@ class Store:
                 ).fetchone()
         return self._device(device)
 
-    def replaced_by(self, body: WaitingBody) -> Device | None:
-        """The paired body whose place this one takes if the owner enters its code."""
-        with self._lock:
-            row = self._paired_as(body.device_id, body.client_id)
-        return self._device(row) if row else None
+    def replaced_by(self, body: WaitingBody) -> list[Device]:
+        """The entries whose place this body takes if the owner enters its code.
 
-    def _paired_as(self, device_id: str, client_id: str) -> sqlite3.Row | None:
-        # Earlier versions could pair a body twice. Then the one that was here last counts.
-        found: sqlite3.Row | None = self._db.execute(
+        The first one gives its name and number. Any others are deleted.
+        """
+        with self._lock:
+            return [self._device(row) for row in self._paired_as(body.device_id, body.client_id)]
+
+    def _paired_as(self, device_id: str, client_id: str) -> list[sqlite3.Row]:
+        # Earlier versions could pair a body twice. Then the entry that was here last comes first.
+        return self._db.execute(
             "SELECT * FROM devices WHERE device_id = ? AND status = 'paired' "
-            "ORDER BY client_id = ? DESC, last_seen_at DESC, id LIMIT 1",
+            "ORDER BY client_id = ? DESC, last_seen_at DESC, id",
             (device_id, client_id),
-        ).fetchone()
-        return found
+        ).fetchall()
 
     def awaits_token(self, device_id: str, client_id: str, secret_hash: str) -> bool:
         """Whether the owner entered the code of this body and its token was not handed over yet."""

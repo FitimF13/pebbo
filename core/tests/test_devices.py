@@ -352,13 +352,35 @@ def test_a_body_that_an_earlier_core_paired_twice_becomes_one(store: Store, owne
             "created_at) VALUES (?, ?, ?, 'box', 'paired', ?, ?, 1)",
             [(IDS["Device-Id"].lower(), *row) for row in rows],
         )
-    owner.enter(owner.code())
+    before = store.devices()
+    code = owner.code()
+    # Until then all entries stay, and the owner sees which name stays and which ones go.
+    assert store.devices() == before
+    waiting = owner.client.get("/api/control/devices").json()[-1]
+    assert (waiting["status"], waiting["replaces"], waiting["drops"]) == (
+        "pending",
+        "Küche",
+        ["Alt", "Früher"],
+    )
+    owner.enter(code)
     # The one that was here last gives its name and number.
     assert [(each.id, each.name, each.client_id) for each in store.devices()] == [
         (2, "Küche", IDS["Client-Id"])
     ]
     assert not any(store.is_paired_by_hash(token_hash) for *_, token_hash in rows)
     assert owner.token() and len(store.devices()) == 1
+
+
+def test_removing_one_of_two_entries_leaves_the_other_paired(store: Store, owner: Owner) -> None:
+    with store._db:
+        store._db.executemany(
+            "INSERT INTO devices (device_id, client_id, name, board, status, token_hash, created_at) "
+            "VALUES (?, ?, ?, 'box', 'paired', ?, 1)",
+            [(IDS["Device-Id"].lower(), f"client-{name}", name, name) for name in ("Alt", "Küche")],
+        )
+    assert owner.client.delete("/api/control/devices/1").is_success
+    assert [each.name for each in store.devices()] == ["Küche"]
+    assert store.is_paired_by_hash("Küche") and not store.is_paired_by_hash("Alt")
 
 
 def everything_in(folder: Path) -> bytes:

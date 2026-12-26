@@ -314,6 +314,14 @@ test('says which paired body a waiting one would replace', async () => {
   const note = await screen.findByText(/meldet sich als dieser gekoppelte Körper: Wohnzimmer/);
   expect(note.textContent?.match(/Wohnzimmer/g)).toHaveLength(1);
   expect(note.getAttribute('role')).toBe('status');
+  expect(note.textContent).not.toMatch(/fallen dabei weg/);
+});
+
+test('names the entries that go when a body was paired more than once', async () => {
+  const [paired, waiting] = household['/devices'];
+  mockCore({ ...household, '/devices': [paired, { ...waiting, replaces: 'Wohnzimmer', drops: ['Küche', 'Früher'] }] });
+  open('devices');
+  await screen.findByText(/Körper: Wohnzimmer\. .* der Name bleibt\. .* fallen dabei weg: Küche, Früher\./);
 });
 
 test('asks for the owner on first use and shows nothing else', async () => {

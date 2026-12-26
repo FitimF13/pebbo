@@ -45,6 +45,8 @@ export interface Device {
   last_seen_at: number | null;
   /** The name of the paired body whose place a waiting one would take. */
   replaces?: string | null;
+  /** The names of further entries of that body, from an earlier version. They go. */
+  drops?: string[];
 }
 
 const BASE = '/api/control';

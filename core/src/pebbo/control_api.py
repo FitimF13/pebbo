@@ -90,6 +90,8 @@ class DeviceOut(BaseModel):
     last_seen_at: float | None
     # The name of the paired body whose place a waiting one would take.
     replaces: str | None = None
+    # The names of further entries of that body, which go. Only an earlier version made such entries.
+    drops: list[str] = []
 
 
 class PairDevice(BaseModel):
@@ -288,18 +290,21 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
     def devices() -> list[DeviceOut]:
         paired = [_device(store, device) for device in store.devices()]
         # Nothing can be done with a waiting body but enter its code, so its number names no device.
-        waiting = [
-            DeviceOut(
-                id=-body.id,
-                name="Pebbo",
-                board=body.board,
-                status="pending",
-                online=False,
-                last_seen_at=None,
-                replaces=earlier.name if (earlier := store.replaced_by(body)) else None,
+        waiting = []
+        for body in store.waiting_bodies():
+            names = [earlier.name for earlier in store.replaced_by(body)]
+            waiting.append(
+                DeviceOut(
+                    id=-body.id,
+                    name="Pebbo",
+                    board=body.board,
+                    status="pending",
+                    online=False,
+                    last_seen_at=None,
+                    replaces=names[0] if names else None,
+                    drops=names[1:],
+                )
             )
-            for body in store.waiting_bodies()
-        ]
         return paired + waiting
 
     @router.post("/devices/pair")
