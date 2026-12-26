@@ -74,7 +74,7 @@ class Home:
         self.lists_devices = lists_devices
         # Each runs once, in this order, right before the devices are read. One may also be waited for.
         self.before_reads: list[Callable[[], object]] = []
-        # Each runs once, in this order, while a session is being opened.
+        # Each runs once, in this order, while a session is being opened. One may also be waited for.
         self.before_connects: list[Callable[[], object]] = []
         self.store = store
         self.registry = ToolRegistry()
@@ -91,7 +91,9 @@ class Home:
     @asynccontextmanager
     async def session(self, _server: McpServer) -> AsyncIterator[Any]:
         if self.before_connects:
-            self.before_connects.pop(0)()
+            happens = self.before_connects.pop(0)()
+            if isinstance(happens, Awaitable):
+                await happens
         yield self
 
     async def list_tools(self, cursor: str | None = None) -> Any:
