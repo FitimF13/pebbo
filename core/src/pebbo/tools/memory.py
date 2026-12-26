@@ -597,7 +597,8 @@ def _unsure_yes(context: ToolContext) -> ToolResult:
 
 
 # What Pebbo says to a voice that introduces itself. It asks for the permission without ever saying the
-# sentence itself, so its own echo can never agree for anyone.
+# sentence itself, so its own echo can never agree for anyone. An unknown voice can be anybody's, so
+# which of these it hears depends only on what it said and how well that was heard (decision 183).
 _INTRODUCTIONS = {
     "de": {
         "ask": "Sag mir bitte in einem Satz, dass du {name} bist und dass ich mir deine Stimme merken darf. "
@@ -605,37 +606,21 @@ _INTRODUCTIONS = {
         "jederzeit zurücknehmen.",
         "ask again": "Sag mir bitte noch einmal in einem ganzen Satz, dass du {name} bist und dass ich mir "
         "deine Stimme merken darf.",
-        "repeat": "Sag mir bitte noch einmal in einem ganzen Satz, dass du {name} bist, damit ich mir deine "
-        "Stimme merken kann.",
-        "full name": "Sag mir bitte in einem Satz deinen vollen Namen, {name}, und dass ich mir deine Stimme "
-        "merken darf.",
         "own name": "Sag mir bitte in einem Satz deinen eigenen Namen und dass ich mir deine Stimme merken "
         "darf. Ich speichere davon nur einen Stimmabdruck auf diesem Pebbo, keine Aufnahme, und du kannst "
         "es jederzeit zurücknehmen.",
-        "child": "Stimmen von Kindern merke ich mir nicht, {name}. Reden können wir trotzdem.",
-        "no profile": "{name}, dich gibt es bei mir noch nicht. Im Kontrollzentrum kann man dich hinzufügen, "
-        "dann erkenne ich dich.",
-        "claimed": "Bestätige deine Stimme bitte einmal im Kontrollzentrum, {name}, dann erkenne ich dich.",
-        "rejected": "Die Anfrage für {name} wurde im Kontrollzentrum abgelehnt. In diesem Gespräch merke ich "
-        "mir deine Stimme darum nicht.",
+        "thanks": "Danke, {name}. Im Kontrollzentrum steht, wie es mit deiner Stimme weitergeht, auch wenn "
+        "dort keine Anfrage erscheint.",
     },
     "en": {
         "ask": "Please tell me in one sentence that you are {name} and that I may remember your voice. "
         "I only keep a voice fingerprint on this Pebbo, no recording, and you can take it back at any time.",
         "ask again": "Please tell me once more in a whole sentence that you are {name} and that I may "
         "remember your voice.",
-        "repeat": "Please tell me once more in a whole sentence that you are {name}, so I can remember your "
-        "voice.",
-        "full name": "Please tell me your full name in one sentence, {name}, and that I may remember your "
-        "voice.",
         "own name": "Please tell me your own name in one sentence, and that I may remember your voice. "
         "I only keep a voice fingerprint on this Pebbo, no recording, and you can take it back at any time.",
-        "child": "I do not remember the voices of children, {name}. We can still talk.",
-        "no profile": "{name}, I do not know you yet. Someone can add you in the control centre, then I will "
-        "recognise you.",
-        "claimed": "Please confirm your voice once in the control centre, {name}, then I will recognise you.",
-        "rejected": "The request for {name} was rejected in the control centre. So I will not remember your "
-        "voice in this conversation.",
+        "thanks": "Thank you, {name}. The control centre shows what happens next with your voice, also if "
+        "no request appears there.",
     },
 }
 
@@ -663,54 +648,40 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     if heard is None or heard.lower() in ("pebbo", "gast"):
         logger.info("A name was mentioned, but nobody introduced themselves")
         return ToolResult(outcome="ignored")
-    # Whoever says "Hier ist Sara" may be someone else. Without the permission only "Ich bin Sara" counts,
-    # and only as the whole sentence.
-    theirs = said is not None or voice_consent.same_name(
-        heard, voice_consent.own_name(context.utterance or "") or ""
-    )
-    try:
-        known = store.person_called(heard)
-    except voice_consent.SomeoneElsesName:
-        return _introduction(context, "own name", heard, "waiting")
-    except voice_consent.NameUnclear:
-        if not theirs:
-            return _introduction(context, "own name", heard, "waiting")
-        return _introduction(context, "full name", heard, "waiting")
-    # Pebbo only ever says the name it heard: a stranger learns nothing about the profiles from it.
-    name = known.name if known else heard
-    earlier = state.claims.get(name)
-    became = store.voice_claim_state(earlier.id) if earlier is not None else "gone"
-    if became == "open":
-        return ToolResult(outcome="pending")
-    if became == "rejected":
-        # Saying the name once more must not put the same question to whoever just said no.
-        return _introduction(context, "rejected", heard, "refused")
-    if not theirs:
-        return _introduction(context, "own name", heard, "waiting")
-    if context.voice is None or context.people_revision is None:
+    if said is None:
+        # Whoever says "Hier ist Sara" may be someone else, so Pebbo repeats the name only after "Ich bin
+        # Sara" as the whole sentence.
+        own = voice_consent.own_name(context.utterance or "") or ""
+        asks = "ask" if voice_consent.same_name(heard, own) else "own name"
+        return _introduction(context, asks, heard, "waiting")
+    if context.voice is None or context.people_revision != store.voice_snapshot()[0]:
         # The name does not wait for the next sentence, which may be someone else's.
         logger.info("Introduction heard, but the voice was too short, mixed or not sure")
-        return _repeat_introduction(context, heard, agreed=said is not None, known=known)
+        return _introduction(context, "ask again", heard, "waiting")
+    # From here on every answer is the same. The difference is for the control centre and the log.
+    outcome = "refused"
     try:
-        claim = store.add_voice_claim(
-            heard,
-            context.voice,
-            revision=context.people_revision,
-            agreed_to=voice_consent.AGREED_TO if said is not None else None,
-        )
-    except voice_consent.ChildsVoice:
-        return _introduction(context, "child", heard, "refused")
-    except voice_consent.NotAgreed:
-        return _introduction(context, "ask", heard, "waiting")
+        known = store.person_called(heard)
+        name = known.name if known else heard
+        earlier = state.claims.get(name)
+        became = store.voice_claim_state(earlier.id) if earlier is not None else "gone"
+        if earlier is not None and became == "open":
+            # One request is enough. A no right after this sentence takes it back as well.
+            state.claimed(name, earlier)
+            outcome = "pending"
+        elif became != "rejected":
+            # Saying the name once more must not put a question again to whoever just said no.
+            claim = store.add_voice_claim(
+                heard, context.voice, revision=context.people_revision, agreed_to=voice_consent.AGREED_TO
+            )
+            state.claimed(name, claim)
+            logger.info("Voice claim {} created", claim.id)
+            outcome = "claimed"
+    except (voice_consent.NameUnclear, voice_consent.ChildsVoice):
+        logger.info("Introduction heard, but no voice is kept for this name")
     except LookupError:
-        return _repeat_introduction(
-            context, heard, agreed=said is not None, known=store.person(known.id) if known else None
-        )
-    state.claimed(name, claim)
-    logger.info("Voice claim {} created", claim.id)
-    return _introduction(
-        context, "claimed" if claim.person_id is not None else "no profile", heard, "claimed"
-    )
+        return _introduction(context, "ask again", heard, "waiting")
+    return _introduction(context, "thanks", heard, outcome)
 
 
 def _introduced_as(sentence: str, name: str) -> str | None:
@@ -724,20 +695,6 @@ def _introduced_as(sentence: str, name: str) -> str | None:
         if any(similarity(part, name) >= SAME_TOPIC for part in heard.lower().split()):
             return " ".join(part[:1].upper() + part[1:] for part in heard.split())
     return None
-
-
-def _repeat_introduction(
-    context: ToolContext, name: str, *, agreed: bool, known: Person | None
-) -> ToolResult:
-    """Ask for the introduction again, with the permission in it if it is still needed.
-
-    Only chooses the words. The store decides what is needed when the voice is to be kept.
-    """
-    if known is not None and known.role == "child":
-        return _introduction(context, "child", name, "refused")
-    if known is not None and known.voice_enabled and voice_consent.same_name(name, known.name):
-        return _introduction(context, "repeat", name, "waiting")
-    return _introduction(context, "ask again" if agreed else "ask", name, "waiting")
 
 
 def register_memory_tools(registry: ToolRegistry) -> None:

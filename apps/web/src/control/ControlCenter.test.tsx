@@ -306,6 +306,17 @@ describe('consent to voice recognition', () => {
     expect(screen.getByRole('switch', { name: 'An der Stimme erkennen: Sara' })).toBeDefined();
   });
 
+  // Pebbo tells an unknown voice none of this (core/tests/test_same_answer.py), so it has to stand here.
+  test.each([
+    ['de', /mehreren Personen, braucht es den eigenen vollen Namen\. Stimmen von Kindern werden nicht gespeichert\. Nach einer Ablehnung/],
+    ['en', /fits several people, the person’s own full name is needed\. The voices of children are not stored\. After a rejection/],
+  ] as const)('in %s, says why no request appears after an introduction', async (language, says) => {
+    setLanguage(language);
+    mockCore({ ...household, '/voice-claims': [] });
+    open();
+    expect(await screen.findByText(says)).toBeDefined();
+  });
+
   test('a new voice without a matching profile asks for the invitation first', async () => {
     mockCore({ ...household, '/voice-claims': [{ id: 8, claimed_name: 'Quirin', person_id: null, created_at: 0, outdated: false, agreed: true, candidates: [] }] });
     open();

@@ -426,10 +426,6 @@ class ConversationState:
         people = [self.store.person(person_id) for person_id in ids if person_id is not None]
         return [p for p in people if p is not None and self._epochs.get(p.id) == p.voice_epoch]
 
-    def awaits_confirmation(self) -> bool:
-        """Whether a voice request made in this conversation is still open."""
-        return any(self.store.voice_claim_state(claim.id) == "open" for claim in self.claims.values())
-
     def claimed(self, name: str, claim: VoiceClaim) -> None:
         self.claims[name] = claim
         self.newest_claim = claim.id, self.turn_count
