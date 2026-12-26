@@ -151,6 +151,7 @@ class ModelRouter:
         self._waiting = 0
         self._checked_at = 0.0
         self._task: asyncio.Task[None] | None = None
+        self.stopping = False  # Pebbo ends (pebbo.app). No device is asked any more.
         with store._lock, store._db:
             store._db.executescript(SCHEMA)
             add_missing_columns(store._db)
@@ -247,11 +248,14 @@ class ModelRouter:
     def refresh(self) -> None:
         """Check every device once. Blocking: call it in a thread."""
         devices = self.devices()
-        reachable = {
+        reachable = {}
+        for device in devices:
+            if self.stopping:
+                return
             # A device that waits for its address is not asked: there is nothing to ask.
-            self._key(device): not device.needs_address and bool(self._check(device.base_url, device.model))
-            for device in devices
-        }
+            reachable[self._key(device)] = not device.needs_address and bool(
+                self._check(device.base_url, device.model)
+            )
         changed = reachable != self._reachable
         self._reachable, self._checked_at = reachable, time.monotonic()
         if changed:

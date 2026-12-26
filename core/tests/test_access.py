@@ -243,7 +243,7 @@ def test_pebbo_stops_although_a_conversation_is_open(
     conversation that does not end when it is asked to is broken off by the server, with an error."""
     monkeypatch.setattr("pebbo.serving.CONVERSATION_SECONDS", 0.2)
     told: list[str] = []
-    page_closed = asyncio.Event()
+    page_closed, ended = asyncio.Event(), asyncio.Event()
 
     async def talk() -> None:
         told.append("talks")
@@ -252,6 +252,7 @@ def test_pebbo_stops_although_a_conversation_is_open(
             told.append("said goodbye")
         finally:
             told.append("conversation ended")
+            ended.set()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> Any:
@@ -259,9 +260,10 @@ def test_pebbo_stops_although_a_conversation_is_open(
         told.append("core stopped")
 
     async def stop_planned() -> None:
-        """A tool that takes long to end keeps no page waiting."""
+        """A tool that takes long to end keeps no page waiting: here it ends only after the page."""
         told.append("nothing planned begins")
-        await asyncio.sleep(1.5 if answers else 0)
+        await asyncio.wait_for(ended.wait(), 10)
+        told.append("all planned ended")
 
     app = FastAPI(lifespan=lifespan)
 
@@ -296,9 +298,10 @@ def test_pebbo_stops_although_a_conversation_is_open(
     assert told[:2] == ["talks", "nothing planned begins"] and took < 15
     errors = [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
     if answers:
-        assert told[2:] == ["said goodbye", "conversation ended", "core stopped"] and not errors
+        assert told[2:] == ["said goodbye", "conversation ended", "all planned ended", "core stopped"]
+        assert not errors
     else:
-        assert sorted(told[2:]) == ["conversation ended", "core stopped"] and errors
+        assert sorted(told[2:]) == ["all planned ended", "conversation ended", "core stopped"] and errors
 
 
 def test_no_tool_begins_once_pebbo_stops_and_a_running_one_acts_once(monkeypatch: pytest.MonkeyPatch) -> None:

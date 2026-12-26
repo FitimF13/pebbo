@@ -138,6 +138,7 @@ class CalendarSync:
         self._store = store
         self._fetch = fetch
         self._interval = interval
+        self.stopping = False  # Pebbo ends (pebbo.app). No planned reading begins any more.
         self._task: asyncio.Task[None] | None = None
         self._guard_lock = threading.Lock()
 
@@ -155,14 +156,20 @@ class CalendarSync:
         return await asyncio.to_thread(sync_source, self._store, source, self._fetch)
 
     async def sync_all(self) -> None:
+        if self.stopping:
+            return
         self.refresh_guard()
         for source in calendar_book(self._store).sources():
             if source.external and not source.allow_external:
                 continue
             try:
-                await asyncio.to_thread(sync_source, self._store, source, self._fetch)
+                await asyncio.to_thread(self._sync_planned, source)
             except Exception as error:
                 logger.warning("Calendar source {} could not be synced: {}", source.id, type(error).__name__)
+
+    def _sync_planned(self, source: CalendarSource) -> None:
+        if not self.stopping:
+            sync_source(self._store, source, self._fetch)
 
     def start(self) -> None:
         if self._task is None:

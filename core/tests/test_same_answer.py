@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sqlite3
 from collections.abc import Callable, Sequence
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -139,6 +141,11 @@ def call(state: ConversationState, tool: str, **arguments: Any) -> ToolResult:
     return asyncio.run(builtin_tools().call(tool, arguments, ToolContext(state.store, None, state)))
 
 
+def settled(state: ConversationState) -> None:
+    """Wait until what was agreed to and taken back so far is in the database."""
+    state.voice_requests._thread.submit(int).result(20)
+
+
 def hears(state: ConversationState, sentence: str) -> list[tuple[bool, str, dict[str, Any]]]:
     """What an unknown voice hears after this sentence, and when it then asks for something."""
     if sentence == OWNER_REJECTS:
@@ -152,12 +159,13 @@ def hears(state: ConversationState, sentence: str) -> list[tuple[bool, str, dict
     state.turn_count += 1
     state.turns = [SpokenTurn({"role": "user"}, [heard])]
     state.last_utterance = words
-    state.take_back_claims(words)
+    state.voice_requests.take_back(words, turn=state.turn_count)
     said = [
         call(state, "introduce", name="Mia"),
         call(state, "remember", text="Mag Quitten", explicit=True),
         call(state, "forget", what="Stimme"),
     ]
+    settled(state)
     # The outcome is for the log of the core. Nobody in the conversation gets it.
     return [(result.ok, result.say, result.data) for result in said]
 
@@ -272,35 +280,86 @@ def test_a_voice_is_stored_only_with_its_permission_and_never_for_nobody_in_part
     assert (store.voiceprints().keys(), store.people()) == before[1:]
 
 
+AGREES = "Ich bin Mia und du darfst dir meine Stimme merken"
+
+
+def agrees(state: ConversationState) -> str:
+    """What the voice hears, without waiting until its request is stored."""
+    revision, _epochs = state.store.voice_snapshot()
+    heard = Voice(1, fresh=True, done=True, people_revision=revision)
+    heard.unknown_print = voice(1)
+    state.turn_count += 1
+    state.turns = [SpokenTurn({"role": "user"}, [heard])]
+    state.last_utterance = AGREES
+    return call(state, "introduce", name="Mia").say
+
+
 @pytest.mark.parametrize("state", ["a child", NOBODY])
-def test_storing_a_request_does_not_show_in_the_time_until_the_answer(
+def test_no_answer_waits_until_the_database_can_be_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
 ) -> None:
-    """Nothing is stored for a child. For a name nobody has, a request is, here on a slow disk."""
+    """Nothing is stored for a child. For a name nobody has, a request is. Both hear the same after the
+    same time, also while another program writes, and a no in the meantime still counts."""
     store = prepared(tmp_path / "state.db", state)
+    usual = agrees(conversation(store))
+    before = len(store.voice_claims())
     waited: list[float] = []
-    now, add, sleep = 0.0, store.add_voice_claim, asyncio.sleep
+    sleep = asyncio.sleep
 
-    def slowly(*arguments: Any, **options: Any) -> Any:
-        nonlocal now
-        claim = add(*arguments, **options)
-        now += 0.15
-        return claim
+    async def waits(seconds: float) -> None:
+        waited.append(seconds)
+        await sleep(0)
 
-    async def waits(seconds: float, *rest: Any) -> None:
-        waited.append(now + seconds)
-        await sleep(0, *rest)
-
-    monkeypatch.setattr(store, "add_voice_claim", slowly)
-    monkeypatch.setattr(
-        memory,
-        "asyncio",
-        SimpleNamespace(sleep=waits, get_running_loop=lambda: SimpleNamespace(time=lambda: now)),
-    )
-    hears(conversation(store), "Ich bin Mia und du darfst dir meine Stimme merken")
-    assert len(store.voice_claims()) == (state == NOBODY)
-    assert waited == [pytest.approx(memory.ANSWER_AFTER)]
+    monkeypatch.setattr(memory, "asyncio", SimpleNamespace(sleep=waits))
+    talk, other = conversation(store), conversation(store)
+    with closing(sqlite3.connect(tmp_path / "state.db", isolation_level=None)) as busy:
+        busy.execute("BEGIN IMMEDIATE")
+        kept = agrees(talk)
+        taken_back = talk.voice_requests.take_back("Nein, doch nicht", turn=talk.turn_count + 1)
+        assert taken_back is not None and not taken_back.done()
+        busy.execute("ROLLBACK")
+    settled(talk)
+    assert len(store.voice_claims()) == before, "the no came in time"
+    assert kept == agrees(other) == usual
+    settled(other)
+    assert len(store.voice_claims()) == before + (state == NOBODY)
+    assert waited == [memory.ANSWER_AFTER] * 2
     store.close()
+
+
+@pytest.mark.parametrize("state", ["a child", NOBODY])
+def test_a_full_disk_does_not_show_in_the_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    store = prepared(tmp_path / "state.db", state)
+    usual = agrees(conversation(store))
+    talk = conversation(store)
+
+    def full(*_arguments: Any, **_options: Any) -> Any:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(store, "add_voice_claim", full)
+    assert agrees(talk) == usual
+    settled(talk)
+    store.close()
+
+
+def test_all_requests_of_a_conversation_are_taken_back_at_once(store: Store) -> None:
+    """The same steps for none and for three, so nobody can count them by the time."""
+    written: list[str] = []
+    for names in ([], ["Mia", "Tom", "Lena"]):
+        talk = conversation(store)
+        for name in names:
+            talk.voice_requests.keep(name, voice(1), revision=None, turn=1)
+        settled(talk)
+        assert len(store.voice_claims()) == len(names)
+        store._db.set_trace_callback(lambda text: written.append(text.split()[0]))
+        talk.voice_requests.take_back("Vergiss meine Stimme", turn=9)
+        settled(talk)
+        store._db.set_trace_callback(None)
+        assert store.voice_claims() == []
+        assert (written.count("BEGIN"), written.count("COMMIT")) == (1, 1)
+        written.clear()
 
 
 def test_a_no_right_after_a_repeated_introduction_takes_it_back(store: Store) -> None:

@@ -1201,7 +1201,9 @@ class PersonalContext(FrameProcessor):
                 if self._unsure and spoken is not None:
                     asking = [*self._state.may_have_asked(spoken)]
                 if self._speaker is None:
-                    self._state.take_back_claims(str(self._turn["content"]))
+                    self._state.voice_requests.take_back(
+                        str(self._turn["content"]), turn=self._state.turn_count
+                    )
                 for each in asking:
                     withdraw_if_asked(self._state.store, each, self._turn["content"])
                 if self._speaker is not None and read_request(str(self._turn["content"])).asks:

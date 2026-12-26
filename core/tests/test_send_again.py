@@ -219,7 +219,15 @@ def test_a_repeat_that_waited_does_not_get_what_was_deleted_meanwhile(
     """Only who asked first gets the answer as it was written."""
     _, token = home.pair(home.alex)
     fact = home.store.add_memory(home.alex.id, "fact", "Mag Tee", "told")
-    reply, written = home.chat.reply, asyncio.Event()
+    reply, written, waits = home.chat.reply, asyncio.Event(), asyncio.Event()
+
+    class Running(dict[Any, Any]):
+        def get(self, key: Any, default: Any = None) -> Any:
+            if (first := super().get(key, default)) is not None:
+                waits.set()  # From here to the wait nothing else runs.
+            return first
+
+    monkeypatch.setattr(home.chat, "_running", Running())
 
     async def slowly(*arguments: Any) -> Any:
         answer = await reply(*arguments)
@@ -239,7 +247,8 @@ def test_a_repeat_that_waited_does_not_get_what_was_deleted_meanwhile(
             first = post()
             await until(lambda: bool(home.chat._running))
             second = post(repeated_after=0)
-            await asyncio.sleep(0.1)
+            await asyncio.wait_for(waits.wait(), 20)
+            assert not first.done()
             written.set()
             return [await first, await second]
 

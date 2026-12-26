@@ -408,6 +408,8 @@ class RoutineEngine:
 
         def ended() -> str:
             """Why nothing more may be done, as the outcome of a step, or "". Waits for nothing."""
+            if self.registry.stopping:
+                return "stopped"  # Pebbo ends. A step that was already sent keeps its own result.
             if not self._still_here(person, teacher):
                 return "no person"
             current = self._unchanged(routine)

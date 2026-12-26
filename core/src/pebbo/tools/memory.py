@@ -626,8 +626,8 @@ _INTRODUCTIONS = {
 }
 
 
-# How long after an agreed introduction its answer comes, in seconds. Storing a request takes some
-# milliseconds that refusing one does not, and a guest could measure them.
+# How long after an agreed introduction its answer comes, in seconds. By then the request is stored
+# as a rule, but the answer neither waits for that nor says it: a guest could measure the time.
 ANSWER_AFTER = 0.2
 
 
@@ -665,30 +665,11 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         logger.info("Introduction heard, but the voice was too short, mixed or not sure")
         return _introduction(context, "ask again", heard, "waiting")
     # From here on every answer is the same. The difference is for the control centre and the log.
-    outcome, answer_at = "refused", asyncio.get_running_loop().time() + ANSWER_AFTER
-    try:
-        known = store.person_called(heard)
-        name = known.name if known else heard
-        earlier = state.claims.get(name)
-        became = store.voice_claim_state(earlier.id) if earlier is not None else "gone"
-        if earlier is not None and became == "open":
-            # One request is enough. A no right after this sentence takes it back as well.
-            state.claimed(name, earlier)
-            outcome = "pending"
-        elif became != "rejected":
-            # Saying the name once more must not put a question again to whoever just said no.
-            claim = store.add_voice_claim(
-                heard, context.voice, revision=context.people_revision, agreed_to=voice_consent.AGREED_TO
-            )
-            state.claimed(name, claim)
-            logger.info("Voice claim {} created", claim.id)
-            outcome = "claimed"
-    except (voice_consent.NameUnclear, voice_consent.ChildsVoice):
-        logger.info("Introduction heard, but no voice is kept for this name")
-    except LookupError:
-        return _introduction(context, "ask again", heard, "waiting")
-    await asyncio.sleep(answer_at - asyncio.get_running_loop().time())
-    return _introduction(context, "thanks", heard, outcome)
+    kept = state.voice_requests.keep(
+        heard, context.voice, revision=context.people_revision, turn=state.turn_count
+    )
+    await asyncio.sleep(ANSWER_AFTER)
+    return _introduction(context, "thanks", heard, kept.result() if kept.done() else "waiting")
 
 
 def _introduced_as(sentence: str, name: str) -> str | None:

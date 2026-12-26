@@ -13,7 +13,7 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
@@ -777,6 +777,7 @@ class Store:
         *,
         revision: int | None = None,
         agreed_to: str | None = None,
+        earlier: VoiceClaim | None = None,
     ) -> VoiceClaim:
         """Keep a voice that introduced itself, until someone confirms whose it is, under the name as
         it was said: whoever confirms has to see it when it is not quite the name of the profile.
@@ -785,8 +786,17 @@ class Store:
         this name must have agreed before, or it raises ``NotAgreed`` and keeps nothing. So does a name that
         fits several people (``NameUnclear``). With ``revision``
         it only proposes the introduction if the people have not changed since speech began.
+
+        ``earlier`` is what the same voice asked under this name before. While that is open, it stays the
+        only request. Once it was rejected, saying the name again must not ask the same question again.
+        All of this is decided under the write lock, so a refusal waits for the database like a request.
         """
-        with self._lock, self._db:
+        with self._writing():
+            became = self._claim_state(earlier.id) if earlier is not None else "gone"
+            if earlier is not None and became == "open":
+                return earlier
+            if became == "rejected":
+                raise LookupError("This request was rejected.")
             if revision is not None and revision != self._people_revision:
                 raise LookupError("The people this voice was proposed for have changed.")
             person = self.person_called(claimed_name, among=self._people())
@@ -845,17 +855,16 @@ class Store:
             self._rejected_claims[claim_id] = row["person_id"]
         return True
 
-    def withdraw_voice_claim(self, claim_id: int) -> None:
-        """Remove a request because the voice took its consent back. It may agree again."""
-        with self._lock, self._db:
-            self._db.execute("DELETE FROM voice_claims WHERE id = ?", (claim_id,))
+    def withdraw_voice_claims(self, claim_ids: Iterable[int]) -> None:
+        """Remove requests because the voice took its consent back. It may agree again."""
+        with self._writing():
+            self._db.executemany("DELETE FROM voice_claims WHERE id = ?", [(number,) for number in claim_ids])
 
-    def voice_claim_state(self, claim_id: int) -> ClaimState:
-        """What became of a request made since the core started."""
-        with self._lock:
-            if claim_id in self._rejected_claims:
-                return "rejected"
-            row = self._db.execute("SELECT 1 FROM voice_claims WHERE id = ?", (claim_id,)).fetchone()
+    def _claim_state(self, claim_id: int) -> ClaimState:
+        """What became of a request made since the core started. The caller holds the lock."""
+        if claim_id in self._rejected_claims:
+            return "rejected"
+        row = self._db.execute("SELECT 1 FROM voice_claims WHERE id = ?", (claim_id,)).fetchone()
         return "open" if row else "gone"
 
     def confirm_voice_claim(self, claim_id: int, person_id: int, merge: Merge) -> ClaimAnswer:

@@ -275,6 +275,22 @@ def test_external_calendar_hosts_are_off_until_the_owner_allows_them(
     assert {"-", "calendar.example.test"} in allowed, "withdrawing the permission revokes the host"
 
 
+def test_no_further_calendar_is_read_once_pebbo_stops(store: Store) -> None:
+    book, read = calendar_book(store), []
+    for name in ("Schule", "Verein"):
+        book.add_source(None, name, f"http://192.168.1.20/{name}.ics", "192.168.1.20", external=False)
+
+    def fetch(address: str) -> str:
+        read.append(address)
+        sync.stopping = True  # The signal comes while the first one is read.
+        return ICS
+
+    sync = CalendarSync(store, fetch)
+    asyncio.run(sync.sync_all())
+    asyncio.run(sync.sync_all())
+    assert len(read) == 1
+
+
 def test_calendar_tools_add_list_and_delete(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     alex = store.add_person("Alex", "owner")
     sara = store.add_person("Sara", "adult")
