@@ -1,6 +1,6 @@
 # Compute devices and the always-on box
 
-Pebbo's language model can run on several computers. The owner lists them in the control centre, section **Rechner**, in the order Pebbo should try them. Pebbo checks every 20 seconds which ones answer and starts each new conversation on the first reachable one. If the gaming PC is switched off, Pebbo carries on with the next computer, usually a smaller model with simpler answers, and switches back when the gaming PC is on again.
+Pebbo's language model can run on several computers. The owner lists them in the control centre, section **Rechner**, in the order Pebbo should try them. Use **Move up** to move any computer, including this one, one place at a time. The order survives a restart. Pebbo checks every 20 seconds which ones answer and starts each new conversation on the first reachable one. If the gaming PC is switched off, Pebbo carries on with the next computer, usually a smaller model with simpler answers, and switches back when the gaming PC is on again.
 
 ## Typical setup
 

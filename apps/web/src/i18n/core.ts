@@ -186,6 +186,7 @@ const KNOWN = new Map<string, Translation>([
   // Compute devices
   same('Die Adresse muss mit http:// beginnen.', 'The address must start with http://.'),
   same('Rechner müssen im Heimnetz oder im privaten VPN sein.', 'Computers must be on the home network or in the private VPN.'),
+  same('Diesen Rechner gibt es nicht mehr.', 'This computer is no longer listed.'),
   same(
     'Diesen Rechner gibt es nicht oder er lässt sich nicht entfernen.',
     'This computer does not exist or cannot be removed.',

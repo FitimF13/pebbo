@@ -218,6 +218,7 @@ The full control centre runs in the browser and is served by the core. It manage
 Each Pebbo has a settings page where the owner manages where thinking and speech happen:
 
 - **Add a compute device:** install a small Pebbo worker on another machine (for example a gaming PC) and pair it with a short-lived code. The worker reports what it can run and how fast.
+- **Order of computers** — Move any computer up one place, including the one running Pebbo. New conversations use the first reachable computer in the saved order.
 - **Remove a compute device:** unpair it. Its access ends immediately.
 - **Model providers:** local runtimes and optional external providers. External providers are off by default and clearly marked.
 - **Routing rules:** quick chat, private topics and everything Pebbo does stay on the computers at home. A question about the world may go to an outside provider only for a person who consented and only when they ask for it in that sentence ("Frag draussen, …"). A second switch, off by default, lets hard questions go by themselves. Word lists keep private topics at home, but cannot recognise all of them.

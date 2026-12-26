@@ -1,5 +1,9 @@
 """The model router: Pebbo thinks on the best reachable computer and falls back when it goes away."""
 
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
 import pytest
 from clients import local_client
 
@@ -32,9 +36,10 @@ def test_the_first_reachable_device_in_the_owners_order_wins(router: tuple[Model
     pebbo.move(gaming.id, 0)
     pebbo.move(THIS_PC.id, 9)
 
-    network.up = {f"{box.base_url}|{box.model}", f"{gaming.base_url}|{gaming.model}"}
+    network.up = {f"{pc.base_url}|{pc.model}" for pc in (THIS_PC, gaming, box)}
     pebbo.refresh()
-    assert pebbo.current().name in {"Gaming-PC", "Dieser Rechner"}
+    assert pebbo.current().name == "Gaming-PC"
+    assert [pc.id for pc in pebbo.devices()] == [gaming.id, box.id, 0]
 
     network.up = {f"{box.base_url}|{box.model}"}
     pebbo.refresh()
@@ -43,6 +48,43 @@ def test_the_first_reachable_device_in_the_owners_order_wins(router: tuple[Model
     network.up = set()
     pebbo.refresh()
     assert pebbo.current() == THIS_PC
+
+
+def test_the_order_including_this_computer_survives_a_restart(tmp_path: Path) -> None:
+    path = tmp_path / "compute.sqlite3"
+    with closing(Store(path)) as store:
+        router = ModelRouter(store, THIS_PC)
+        first = router.add("First", "http://127.0.0.1", "one")
+        second = router.add("Second", "http://127.0.0.1", "two")
+        router.move(second.id, 1)
+        assert [d.id for d in router.devices()] == [0, second.id, first.id]
+        router.move(0, 2)
+        third = router.add("Third", "http://127.0.0.1", "three")
+        assert third.position == 3
+    with closing(Store(path)) as store:
+        router = ModelRouter(store, THIS_PC, check=lambda *_: True)
+        router.refresh()
+        assert router.current().id == second.id
+        assert [d.id for d in router.devices()] == [second.id, first.id, 0, third.id]
+        router.move(0, 1)
+        assert router.remove(second.id)
+        assert [(d.id, d.position) for d in router.devices()] == [(0, 0), (first.id, 1), (third.id, 2)]
+        assert router.current().id == 0
+
+
+def test_an_interrupted_move_keeps_the_entire_order(router: tuple[ModelRouter, FakeNetwork]) -> None:
+    pebbo, _ = router
+    pebbo.add("First", "http://127.0.0.1", "one")
+    pebbo.add("Second", "http://127.0.0.1", "two")
+    before = pebbo.devices()
+    with pebbo.store._lock, pebbo.store._db:
+        pebbo.store._db.execute(
+            "CREATE TEMP TRIGGER stop_move BEFORE UPDATE OF position ON compute_devices "
+            "WHEN OLD.name = 'Second' BEGIN SELECT RAISE(ABORT, 'interrupted'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="interrupted"):
+        pebbo.move(0, 2)
+    assert pebbo.devices() == before
 
 
 def test_devices_must_be_on_the_home_network(router: tuple[ModelRouter, FakeNetwork]) -> None:
@@ -71,6 +113,9 @@ def test_the_control_centre_lists_adds_and_removes_devices(router: tuple[ModelRo
     listed = client.post("/api/control/compute/check").json()
     assert [d["name"] for d in listed] == ["Dieser Rechner", "Mini-PC"]
     assert listed[1]["active"] is True and listed[0]["removable"] is False
+    assert client.patch("/api/control/compute/0", json={"position": 1}).status_code == 204
+    assert [item["id"] for item in client.get("/api/control/compute").json()] == [listed[1]["id"], 0]
+    assert client.patch("/api/control/compute/99", json={"position": 0}).status_code == 404
     assert client.delete("/api/control/compute/0").status_code == 404
     assert client.delete(f"/api/control/compute/{listed[1]['id']}").status_code == 204
 

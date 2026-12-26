@@ -65,7 +65,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 ### More than one computer
 
 - A second instance for the office with its own data. Handoffs between the two instances need an approval and reach only the person who asked, as a private reminder. Update Pebbo on both sides, disconnect the old pairing at both ends and pair them again: an earlier pairing stays listed but sends and receives no handoffs. See [office](office.md#upgrading-both-cores).
-- Compute devices: Pebbo thinks on the best reachable computer and falls back to the always-on box. See [compute](compute.md).
+- Pebbo remembers the order of all computers, including the one running the core, and uses the first reachable one. See [compute](compute.md).
 - Outside providers, off by default: a person can allow Pebbo to hand questions about the world to a language model on the internet when they ask for it ("Frag draussen, warum …"), with an own address, an own key and a preview of exactly what goes out. A second switch lets hard questions go by themselves. Private questions, children, guests and everything Pebbo does stay at home, and the model at home answers when the provider does not. Each host closes when its last question ends unless a calendar or integration still needs it. Tests used local stand-ins. See [outside providers](providers.md).
 
 ### Setup
