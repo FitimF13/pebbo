@@ -11,7 +11,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 - The speech models can be set to English per core with `pebbo setup --set language=en`. This is a first step: Pebbo still thinks and answers in German, and English was not tested with real models, see [speech language](running.md#speech-language). A Whisper model from a repository of your own is now written as `https://huggingface.co/<owner>/<name>`; `owner/name` alone is no longer downloaded, and network paths are refused for speech models and voices.
 - Pebbo answers while it decides on actions and starts speaking at the first clause of its answer. In a first short series of 7 turns on the reference PC its first word came 2.21 s after the end of a sentence (median); the target of 1.5 s is not reached, and the state as released has not been measured. What it did is said right after the answer. If you say "Stopp" or something new before a device action was sent, it is not started, and Pebbo waits for words you have already begun. "Mhm" or "danke" does not cancel it. What was already sent to a device is not taken back.
 - Pebbo aims for one or two short sentences, longer when you ask for more, and leaves out closing phrases.
-- Interruptions work, "mhm" and "ja" do not stop Pebbo, "stopp" does. What you say right after "stopp" or "warte" is no longer lost.
+- Interruptions work, "mhm" and "ja" do not stop Pebbo, "stopp" does. What you say right after "stopp" or "warte" is no longer lost. "Wait" and "hold on" work like "warte", and "goodbye" and "good night" like "tschüss". A "thank you, Pebbo" no longer stops what you asked for.
 - The captions of the PC app show a sentence once Pebbo takes it up, and what Pebbo says. What the microphone hears besides that is neither shown nor sent to the page. An echo that Pebbo takes for speech is shown and can do what a guest may do, see [limits](delivery.md#limits).
 - The PC app and control centre show Pebbo's last received syllable and a nearly closed mouth during pauses.
 
@@ -76,7 +76,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - Pebbo on the PC is one figure: its light, posture, face and a text all show whether it sleeps, wakes up, waits, listens, thinks, speaks, is muted or has a problem. Every problem says what to do about it.
 - The face and the control centre are in German and English, with a switch, dates in the format of your region and light and dark colours. Pebbo itself and the texts it writes, such as routine descriptions, are German for now.
-- Made for the keyboard and screen readers, in narrow and wide windows, and without animations if you prefer less motion. Pebbo can be muted from the control centre too, and waking up can be cancelled. The control centre also works in a window of 320 pixels with text at 200 %, and each error names the area it comes from.
+- Made for the keyboard and screen readers, in narrow and wide windows, and without animations if you prefer less motion. Pebbo can be muted from the control centre too, and waking up can be cancelled. The face view and the control centre also work in a window of 320 pixels with text at 200 %, and each error names the area it comes from.
 - The control centre has an address for each section, says when something is loading, empty, not allowed or out of date, and asks before it deletes or disconnects anything. Nobody is suggested for an unknown voice, and a handoff counts as delivered only when the other instance confirmed it.
 
 ### More than one computer

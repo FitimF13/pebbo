@@ -2,7 +2,7 @@
 
 People say "mhm", "ja" or "genau" while listening. Those must not stop Pebbo. A stop word
 or real content must stop it at once. Pebbo's own voice leaking into the microphone must be
-ignored as well. "Warte mal" or "Moment" on its own stops Pebbo and lets the person go on,
+ignored as well. "Warte mal", "Moment" or "Wait" on its own stops Pebbo and lets the person go on,
 without an answer.
 
 Pebbo can have finished its answer while its tools still run or their confirmation is still to
@@ -36,7 +36,7 @@ from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnS
 from pebbo.voice.floor import Floor
 from pebbo.voice.speaker_tap import JOIN_SECONDS
 from pebbo.voice.speech_order import names_speech, speech_of
-from pebbo.voice.wake import NAME, SLEEP_WORDS, is_sleep_command, without_thanks
+from pebbo.voice.wake import SLEEP_WORDS, is_name, is_sleep_command, without_thanks
 
 BACKCHANNELS = frozenset(
     {
@@ -90,9 +90,14 @@ STOP_WORDS = frozenset(
 )
 # These stop Pebbo when nothing else is said: "Falsch!" is a stop, "Das ist nicht schlecht" is not.
 LONE_STOP_WORDS = frozenset({"nicht", "falsch", "abbrechen", "abbruch", "nee", "nö", "lass"})
-# "Warte mal", "Moment bitte": Pebbo stops and listens. "Nein" is an answer, not a hold.
-HOLD_WORDS = frozenset({"warte", "wart", "moment", "momentchen", "sekunde"})
-_HOLD_FILLERS = frozenset({"mal", "bitte", "kurz", "eine", "einen", "ganz", "doch", "noch", "pebbo"})
+# "Warte mal", "Moment bitte", "Hold on": Pebbo stops and listens. "Nein" is an answer, not a hold.
+# "Second" only goes with one of them, because "the second one" is an answer.
+_ENGLISH_HOLD_WORDS = frozenset({"wait", "hold", "hang"})
+HOLD_WORDS = _ENGLISH_HOLD_WORDS | {"warte", "wart", "moment", "momentchen", "sekunde"}
+_HOLD_FILLERS = frozenset(
+    {"mal", "bitte", "kurz", "eine", "einen", "ganz", "doch", "noch", "pebbo"}
+    | {"on", "a", "one", "just", "minute", "second", "sec", "please"}
+)
 _HOLD_MAX_WORDS = 4
 
 # How many of the words must be Pebbo's own for a transcript to count as its echo.
@@ -110,8 +115,9 @@ PRIVATE_GONE_SECONDS = 3.0
 # settles its own piece and every one before it, so only a noise that nobody ever follows with a
 # word adds to them. Speech recognition that is this far behind is of no use to anyone.
 _PIECES_AT_MOST = 256
-# Every word that can be a stop when it is heard together with a private announcement.
-_ANY_STOP = STOP_WORDS | SLEEP_WORDS | HOLD_WORDS
+# Every word that can be a stop when it is heard together with a private announcement. The English
+# ones to hold on are none: "Wait until Anna is home" is a sentence that asks for something.
+_ANY_STOP = STOP_WORDS | SLEEP_WORDS | (HOLD_WORDS - _ENGLISH_HOLD_WORDS)
 
 _WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
 
@@ -162,6 +168,13 @@ def is_hold_command(text: str) -> bool:
     )
 
 
+def _besides_thanks(tokens: list[str]) -> list[str]:
+    """What else someone says who thanks Pebbo, also by its name: "Thank you so much, Pebbo"."""
+    said = " ".join(tokens)
+    rest = without_thanks(said)
+    return tokens if rest == said else [word for word in rest.split() if not is_name(word)]
+
+
 def classify(text: str, recent_bot_words: set[str] | None = None) -> Utterance:
     """Classify a transcript that arrived while Pebbo was speaking.
 
@@ -175,7 +188,7 @@ def classify(text: str, recent_bot_words: set[str] | None = None) -> Utterance:
     if any(token in STOP_WORDS for token in tokens):
         return Utterance.STOP
     content = [token for token in tokens if token not in BACKCHANNELS]
-    if not content:
+    if not content or BACKCHANNELS.issuperset(_besides_thanks(tokens)):
         return Utterance.BACKCHANNEL
     if all(token in LONE_STOP_WORDS for token in content):
         return Utterance.STOP
@@ -521,10 +534,8 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             await self._keep_words()
         elif not self._turn_has_words:
             # "Thank you" and "Danke, Pebbo" are no beginning of a request, unlike a single "später".
-            said = " ".join(words(text))
-            rest = without_thanks(said)
-            harmless = BACKCHANNELS.union(spoken, () if rest == said else (NAME,))
-            if kind is Utterance.BACKCHANNEL and not harmless.issuperset(rest.split()):
+            harmless = BACKCHANNELS.union(spoken)
+            if kind is Utterance.BACKCHANNEL and not harmless.issuperset(_besides_thanks(words(text))):
                 self._word_dropped = True
             await self._drop()
 

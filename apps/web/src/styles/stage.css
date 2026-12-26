@@ -6,7 +6,9 @@
   display: grid;
   grid-template: 'bar' auto 'pebbo' minmax(0, 1fr) 'console' auto / minmax(0, 1fr);
   min-height: 100dvh;
-  overflow: hidden;
+  /* The desk is wider than the window. Unlike with hidden, nothing can scroll the view sideways. */
+  overflow: clip;
+  overflow-wrap: anywhere;
   isolation: isolate;
   background: linear-gradient(var(--wall-high), var(--wall));
 }
@@ -31,7 +33,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  padding: 1rem clamp(1rem, 3vw, 2rem);
+  padding: 1rem clamp(min(1rem, 4vw), 3vw, 2rem);
 }
 .wordmark {
   display: block;
@@ -76,6 +78,7 @@
   grid-area: console;
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   align-content: start;
   gap: 1.1rem;
