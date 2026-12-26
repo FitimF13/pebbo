@@ -370,6 +370,7 @@ def test_an_address_like_this_from_earlier_is_not_used_and_breaks_nothing(
     renamed = home.client.patch(path, json={"name": "Keller", "permission": "owner", "enabled": False}).json()
     assert (renamed["name"], renamed["status"]["state"]) == ("Keller", "disabled")
     store.close()
+    assert seen.take() == ([], [("revoke", [HOST])])
 
     # Doctor says how to write it and contacts nothing. Setup does not take such an address.
     items = doctor._servers(database, Report("doctor", tmp_path))

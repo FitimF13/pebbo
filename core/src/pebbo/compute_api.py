@@ -62,7 +62,8 @@ def compute_router(router: ModelRouter) -> APIRouter:
 
     @api.patch("/{device_id}", status_code=204)
     def move(device_id: int, body: Move) -> None:
-        router.move(device_id, body.position)
+        if not router.move(device_id, body.position):
+            raise HTTPException(404, "Diesen Rechner gibt es nicht mehr.")
 
     @api.put("/{device_id}/address")
     async def set_address(device_id: int, body: Address) -> dict[str, Any]:

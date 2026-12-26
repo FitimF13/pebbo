@@ -1,4 +1,5 @@
 /** Client for the routine endpoints of the control centre API. */
+import type { ApprovalTarget } from '@pebbo/contracts';
 import { request, send } from './api';
 
 export type RoutineStatus = 'draft' | 'active' | 'paused';
@@ -18,6 +19,8 @@ export interface Routine {
   status: RoutineStatus;
   waiting_for_owner: boolean;
   needs_owner: boolean;
+  needs_review?: boolean;
+  review_unavailable?: boolean;
   /** Only what is read here. Days count from Monday as 0, and none means every day. */
   trigger: { type: string; weekdays?: number[]; offset_minutes?: number };
   conditions: { type: string; days?: number[] }[];
@@ -25,6 +28,18 @@ export interface Routine {
   daily_limit: number;
   created_at: number;
   last_run_at: number | null;
+}
+
+export interface RoutinePreview {
+  preview: string | null;
+  steps: {
+    text: string;
+    tool: string;
+    targets: ApprovalTarget[];
+    blocked?: boolean;
+    unchecked_selectors?: string[];
+    asks_each_time?: boolean;
+  }[];
 }
 
 export interface RoutineStep {
@@ -58,8 +73,10 @@ export function daysOf({ trigger, conditions }: Routine): number[] | undefined {
 
 export const routinesApi = {
   routines: () => request<Routine[]>('/routines'),
-  setStatus: ({ id, version }: Routine, status: 'active' | 'paused') =>
-    request<Routine>(`/routines/${id}/status`, send('POST', { status, version })),
+  preview: ({ id, version }: Routine) =>
+    request<RoutinePreview>(`/routines/${id}/preview`, send('POST', { version })),
+  setStatus: ({ id, version }: Routine, status: 'active' | 'paused', preview?: string) =>
+    request<Routine>(`/routines/${id}/status`, send('POST', { status, version, preview })),
   test: (id: number) => request<{ say: string; run: RoutineRun }>(`/routines/${id}/test`, send('POST')),
   remove: ({ id, version }: Routine) =>
     request<void>(`/routines/${id}?version=${encodeURIComponent(version)}`, send('DELETE')),

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import count
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -164,6 +164,8 @@ class ToolContext:
     by_clock: bool = False
     # The version of the routine that runs. Its number alone could be another routine's by now.
     routine_version: str = ""
+    # For a step that reached a protected device when the owner reviewed it: the call must still match.
+    reviewed_step: str = ""
     # For a routine: the recognised voices that let it run, see ``pebbo.approvals.storage.Voices``.
     # What it asks an approval for ends with them.
     voices: list[dict[int, int]] = field(default_factory=list)
@@ -453,6 +455,7 @@ class Preview:
     problem: str = ""
     # Whether a routine with this call needs the owner, for example because it opens a lock.
     needs_owner: bool = False
+    binding: str = ""
 
 
 ToolRun = Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]
@@ -480,6 +483,8 @@ class Tool:
     prepare: Callable[[ToolContext], None] | None = None
     # What Pebbo says instead of asking for an approval, if a rule wants one for such a tool.
     not_approvable: str = "Das geht nur im Kontrollzentrum."
+    # For a routine, the exact remote operation behind the public name.
+    binding: str = ""
 
     def schema(self) -> dict[str, Any]:
         """The tool in the OpenAI function format that Ollama understands."""
@@ -527,6 +532,10 @@ class ToolRegistry:
 
     def register(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
+
+    def register_new(self, tool: Tool) -> bool:
+        """Register an externally supplied tool only if its name is still free."""
+        return self._tools.setdefault(tool.name, tool) is tool
 
     def unregister_source(self, source: str) -> None:
         self._tools = {name: tool for name, tool in self._tools.items() if tool.source != source}
@@ -592,7 +601,8 @@ class ToolRegistry:
         missing = [str(key) for key in required if arguments.get(key) in (None, "", [], {})]
         if missing:
             return Preview(problem=f"Dafür fehlt mir noch eine Angabe: {', '.join(missing)}.")
-        return tool.preview(arguments) if tool.preview is not None else Preview()
+        plan = tool.preview(arguments) if tool.preview is not None else Preview()
+        return replace(plan, binding=tool.binding) if tool.binding else plan
 
     async def _without_consent(
         self, tool: Tool, arguments: dict[str, Any], context: ToolContext

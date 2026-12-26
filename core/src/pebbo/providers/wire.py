@@ -1,7 +1,7 @@
 """The request to a provider, and the only code that connects to one.
 
 It goes to exactly the address the owner entered: over https with a checked certificate, to addresses
-that were looked up once and are all on the public internet, without a proxy from the environment.
+that were checked and are all on the public internet, without a proxy from the environment.
 A redirect is an answer like any other and is never followed. The request carries the question, a fixed
 instruction, the model's name and the person's key, and no header that says who or what is asking.
 """
@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pebbo.local_http import Address, _Connection
+from pebbo.netguard import OutboundConnectionBlocked
 from pebbo.providers.storage import Provider
 
 INSTRUCTION = (
@@ -131,11 +132,25 @@ class Call:
             raise PermissionError
         parts = urlsplit(self.provider.url)
         host, port = parts.hostname or "", parts.port or 443
-        addresses = resolve(host, port)
-        if not self._may_go():  # The look-up takes a moment. Not even a connection after a withdrawal.
-            raise PermissionError
-        connection = _Connection(host, port, addresses, timeout, True, self._may_go, tls)
-        self._connection = connection
+        # Revoking another host clears the guard's address cache. Retry only the connection,
+        # before HTTP can write any part of the question. Check every new address as usual.
+        for attempt in range(2):
+            addresses = resolve(host, port)
+            if not self._may_go():
+                raise PermissionError
+            connection = _Connection(host, port, addresses, timeout, True, self._may_go, tls)
+            self._connection = connection
+            try:
+                connection.connect()
+            except OutboundConnectionBlocked:
+                connection.close()
+                if attempt or not self._may_go():
+                    raise
+            except BaseException:
+                connection.close()
+                raise
+            else:
+                break
         try:
             body = content(self.provider, self.question)
             connection.request("POST", parts.path, body=body, headers=headers(self.key))

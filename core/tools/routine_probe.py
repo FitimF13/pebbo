@@ -107,6 +107,9 @@ class SimulatedHome:
         prefix = tool_name(SERVER, "")
         return ToolInfo(tool[len(prefix) :].lower(), SERVER, True) if tool.startswith(prefix) else None
 
+    def cached_overview(self, tool: str) -> list[dict[str, str]]:
+        return live_devices(self.live())
+
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         """The devices of this home as an approval sees them."""
         return live_devices(self.live()) if source == f"mcp:{SERVER}" else None
