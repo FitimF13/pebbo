@@ -74,11 +74,11 @@ def state_sources(store: Store) -> list[StateSource]:
         return cast(list[StateSource], store.services.setdefault(_SERVICE, []))
 
 
-async def review_state(registry: ToolRegistry, routine: Routine) -> Review | None:
+def review_state(registry: ToolRegistry, routine: Routine) -> Review | None:
     from pebbo.approvals.service import Approvals
 
     if isinstance(registry.guard, Approvals):
-        return await registry.guard.routine_review(routine)
+        return registry.guard.routine_review(routine)
     return None
 
 
@@ -300,7 +300,7 @@ class RoutineEngine:
         if calls:
             # Brings the device lists of the integrations up to date.
             await self.registry.context(ToolContext(self.store, self.runner(routine)))
-            if await review_state(self.registry, routine):
+            if review_state(self.registry, routine) == "required":
                 return CHANGED
         for call in calls:
             plan = self.registry.preview(call["tool"], call.get("arguments", {}))

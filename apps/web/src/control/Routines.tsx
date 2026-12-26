@@ -20,7 +20,6 @@ const readRoutines = async () => {
 };
 
 function statusOf(routine: Routine, t: Messages): { text: string; tone: Tone } {
-  if (routine.review_unavailable && routine.status === 'active') return { text: t.routines.unchecked, tone: 'notice' };
   if (routine.status === 'active') return { text: t.routines.status.active, tone: 'good' };
   if (routine.status === 'paused') return { text: t.routines.status.paused, tone: 'plain' };
   return routine.waiting_for_owner
@@ -103,7 +102,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
             />
           )}
           {/* One button for both, so the keyboard focus survives the change. */}
-          {(active || (routine.status === 'paused' && !routine.review_unavailable)) && !routine.needs_review && (
+          {(active || (routine.status === 'paused' && !routine.review_unavailable && !routine.needs_review)) && (
             <ActionButton
               label={active ? t.routines.pause : t.routines.resume}
               item={routine.name}

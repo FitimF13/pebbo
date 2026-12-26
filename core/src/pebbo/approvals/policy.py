@@ -230,13 +230,12 @@ def secured(target: dict[str, str]) -> bool:
 
 
 def as_target(device: dict[str, str]) -> dict[str, str]:
-    """Bind the source's identifiers too when the overview supplies them."""
+    """A device of an overview as an approval stores it: its names, domain, areas and device class."""
     return {
         "name": ", ".join(_parts(device.get("names"))),
         "domain": device.get("domain", ""),
         "area": ", ".join(_parts(device.get("areas"))),
         "kind": device.get("device_class", ""),
-        **{key: device[key] for key in ("unique_id", "device_id", "entity_id") if device.get(key)},
     }
 
 
@@ -274,15 +273,24 @@ def _matching(
 
 
 def reached(
-    intent: str, arguments: dict[str, Any], devices: Sequence[dict[str, str]]
+    intent: str, arguments: dict[str, Any], devices: Sequence[dict[str, str]], *, reviewed: bool = False
 ) -> list[dict[str, str]]:
     """The devices a device action reaches, from its arguments and the overview.
 
     Arguments Pebbo cannot check against the overview, such as a floor, are left out. That can only
     add devices, so the call is judged by more devices than it reaches, never by fewer.
     """
+    targets = []
+    for device in _matching(intent, arguments, devices):
+        target = as_target(device)
+        if reviewed:
+            # Only a new review can bind identifiers. Existing approvals keep their original form.
+            for key in ("unique_id", "device_id", "entity_id"):
+                if device.get(key):
+                    target[key] = device[key]
+        targets.append(target)
     return sorted(
-        (as_target(device) for device in _matching(intent, arguments, devices)),
+        targets,
         key=lambda target: (target["name"], target["area"], target["domain"], target["kind"]),
     )
 

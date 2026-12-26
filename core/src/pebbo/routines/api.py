@@ -96,8 +96,9 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
         # Described for the person who taught it, as they would hear it.
         return routine_text(routine, store, store.person(routine.person_id))
 
-    async def out(routine: Routine) -> RoutineOut:
-        review = await approvals.routine_review(routine)
+    def out(routine: Routine) -> RoutineOut:
+        saved = routine.status != "draft" or routine.waiting_for_owner
+        review = approvals.routine_review(routine) if saved else None
         description = read_out(routine)
         return RoutineOut(
             id=routine.id,
@@ -106,7 +107,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
             name=routine.name,
             text=routine.text,
             description=description,
-            status="paused" if review == "required" and routine.status == "active" else routine.status,
+            status=routine.status,
             waiting_for_owner=routine.waiting_for_owner,
             needs_owner=routine.needs_owner,
             needs_review=review == "required",
@@ -154,7 +155,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
 
     @router.get("/routines")
     async def routines() -> list[RoutineOut]:
-        return [await out(routine) for routine in book.routines()]
+        return [out(routine) for routine in book.routines()]
 
     @router.post("/routines/{routine_id}/preview")
     async def preview(routine_id: int, body: RoutineView) -> RoutinePreview:
@@ -180,7 +181,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
                     version=body.version,
                 )
             else:
-                if await approvals.routine_review(routine, fresh=True):
+                if not await approvals.can_resume(routine):
                     raise HTTPException(409, OUTDATED)
                 changed = book.activate(routine)
         else:
@@ -189,7 +190,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
             changed = book.set_status(routine, "paused")
         if changed is None:
             raise HTTPException(409, OUTDATED)
-        return await out(changed)
+        return out(changed)
 
     @router.delete("/routines/{routine_id}", status_code=204)
     def delete(routine_id: int, version: str = "") -> None:

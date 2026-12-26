@@ -226,7 +226,10 @@ def test_old_lock_without_owner_flag_blocks_the_whole_routine(paused: Home, sara
         "UPDATE routines SET status='active', needs_owner=0, actions=?",
         json.dumps([lamp, paused.only().actions[0]]),
     )
-    assert view(paused)["needs_review"]
+    row = view(paused)
+    assert row["status"] == "active" and row["needs_review"]
+    answer = paused.phone(sara).says("Welche Routinen habe ich?", ("list_routines", {}))
+    assert "(aktiv)" in answer and "läuft erst" in answer and "Kontrollzentrum" in answer
     assert paused.approve().status_code == 409
     paused.at("16:00")
     assert not paused.switched
@@ -243,9 +246,12 @@ def test_offline_then_online(paused: Home, sara: Person, monkeypatch: pytest.Mon
 
     with monkeypatch.context() as patch:
         patch.setattr(paused.devices, "overview", offline)
+        patch.setattr(paused.devices, "cached_overview", lambda tool: None)
         row = view(paused)
         assert row["review_unavailable"] and not row["needs_review"]
         assert paused.only().status == "active"
+        answer = paused.phone(sara).says("Welche Routinen habe ich?", ("list_routines", {}))
+        assert "(aktiv)" in answer and "Geräte noch nicht prüfbar" in answer
         assert paused.approve().status_code == 409
         paused.at("16:00")
         assert not paused.switched

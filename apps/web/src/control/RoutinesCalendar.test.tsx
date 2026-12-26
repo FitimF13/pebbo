@@ -110,8 +110,17 @@ test('shows an unavailable device list without claiming an older routine is paus
   renderPanel(<Routines people={people} />);
   await screen.findByText(/noch nicht prüfbar/i);
   expect(screen.queryByText('Pausiert')).toBeNull();
-  expect(screen.queryByText(MESSAGES.de.routines.status.active)).toBeNull();
+  expect(screen.getByText(MESSAGES.de.routines.status.active)).toBeDefined();
   expect(button('Pausieren: Abends')).toBeDefined();
+});
+
+test('keeps the pause action and the active status next to a review notice', async () => {
+  const old = { ...routine, id: 3, version: 'old', name: 'Abends', status: 'active', needs_review: true };
+  const core = mockCore({ '/routines': [old], '/routine-runs': [] });
+  renderPanel(<Routines people={people} />);
+  await screen.findByText(MESSAGES.de.routines.status.active);
+  press('Pausieren: Abends');
+  await core.received('POST', '/routines/3/status', { version: 'old', status: 'paused' });
 });
 
 test('lists routines, approves, pauses, tries and shows the run log', async () => {

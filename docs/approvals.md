@@ -124,7 +124,7 @@ A routine is not a way around this. Its tool actions pass the same check on ever
 - An approval counts for what comes after it. A time that had passed when the owner approved does not start the routine later.
 - A run that started before the routine was paused, approved again or replaced is not covered by an approval given since. Its remaining steps that need one are not carried out and ask for nothing, see [a held step](#a-held-step-of-a-routine).
 - A run is covered by that approval only while all of it is the same: the routine is active, what starts it and its conditions are what they were, the person who approved it is still the owner, the tool is defined as it was, and the step reaches exactly the same devices under the same rules. The read-back alone is not enough. "Alles im Flur ausschalten" reads the same after a new device moved into the hall, but the step then waits for a new approval.
-- The same is compared once more right before the step is sent to the integration. A step that lost its cover while Pebbo was connecting is not sent. The run log shows it as `changed`, or as `refused` if a rule that refuses the call took the cover away.
+- Before sending the step, Pebbo checks whether the routine, the owner, the tool and the rules still allow it. This check uses the device list already read for the call. A device change during connection setup may go unnoticed. A request to play something on Home Assistant has a separate check of the player in that connection.
 - A rule the owner sets later for a device or tool of an approved step makes the step wait again, also when the rule would relax it.
 - Everything else a routine calls is held like any other call. Approving a routine does not give it the owner's rights.
 - A script, a tool Pebbo does not know and a call without a current device list are never covered by a routine's approval.
@@ -133,7 +133,7 @@ A routine is not a way around this. Its tool actions pass the same check on ever
 
 ### Reviewing an older routine
 
-An earlier routine could switch a lock without recording which step did so. An update keeps saved routines as they are. Pebbo checks the current devices before running them. A light still works even if the owner approved it because of a presence condition or another person. If the service is offline, Pebbo waits until it can check again. If an unmarked step reaches a protected device, the whole routine waits for review, even if it used to need no approval. The phone chat lists it as paused and the control centre links to the waiting routines. Only the owner in the control centre can renew this approval.
+An update leaves each routine's status unchanged. The control centre and chat use the last known devices to show an extra notice, without waiting for an integration. You can still pause an active routine. If an older step reaches a protected device without a record of that check, the routine cannot run until the owner reviews it in the control centre. This applies even if it originally needed no approval. A missing device list alone does not stop the whole routine. Each step still goes through its usual checks, so a reminder or announcement can work even when a device is unavailable.
 
 1. Choose the integration that is your home's Home Assistant. In the control centre, open **Routines** and choose **Review devices** (**Geräte prüfen**).
 2. Read the schedule and each current step. Check every device, including its room and kind. The earlier wording alone can be out of date. If a step cannot be checked, check the connection and rules. If the target remains unclear, create the routine again.
@@ -143,7 +143,7 @@ Approval starts no action. The next scheduled run still has to pass the usual ch
 
 The preview includes reminders, speech and other steps without a device. A timer saved in an older routine still needs a conversation to announce its end. For switching steps use a name, room or device type. Options such as brightness or floor are part of the decision. If Home Assistant omits floor information, the list can include more devices than the call will reach. A missing selection or ambiguous name blocks approval and the preview points out the step.
 
-For all device approvals Pebbo compares the names, room, type and device class in the integration's overview, along with any `unique_id`, `device_id` and `entity_id` it supplies. If the integration provides no distinguishing identifier, a replacement with the same details looks identical. An entity name can itself be reused. A check can only reflect what the integration reported when Pebbo read the list.
+Pebbo compares the names, room, type and device class in the integration's overview. Only the new review of older steps also binds any `unique_id`, `device_id` and `entity_id` the integration supplies. Earlier grants keep their original checks. If the integration provides no distinguishing identifier, a replacement with the same details looks identical. An entity name can itself be reused. A check can only reflect what the integration reported when Pebbo read the list.
 
 ### A held step of a routine
 

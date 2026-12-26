@@ -305,7 +305,7 @@ class Approvals:
             routine is not None
             and owner is not None
             and routine.version == context.routine_version
-            and context.reviewed_step == self._step(routine, tool, arguments, verdict)
+            and context.reviewed_step == self._step(routine, tool, arguments, verdict, context.devices)
         )
 
     def _routine_covers(
@@ -333,7 +333,7 @@ class Approvals:
             # The run belongs to a routine that was changed or replaced since it started. What the
             # owner approved with the one that has this number now is not for this run.
             return None
-        step = self._step(routine, tool, arguments, verdict)
+        step = self._step(routine, tool, arguments, verdict, context.devices)
         return approver if step in self.book.granted(routine.id, approver.id) else None
 
     def _approved_routine(self, routine_id: int) -> tuple[Routine | None, Person | None]:
@@ -350,6 +350,7 @@ class Approvals:
         tool: Tool,
         arguments: dict[str, Any],
         verdict: Verdict,
+        devices: list[dict[str, str]] | None,
         rules: list[Rule] | None = None,
     ) -> str:
         """A fingerprint of one step of a routine as the owner approves it."""
@@ -367,10 +368,13 @@ class Approvals:
         }
         if routine.reviewed:
             bound["rule_ids"] = [r.id for r in rules]
+            info = self._info(tool)
+            if info is not None and by_device(info) and devices is not None:
+                bound["targets"] = reached(info.intent, arguments, devices, reviewed=True)
         text = json.dumps(bound, sort_keys=True, ensure_ascii=False, default=str)
         return hashlib.sha256(text.encode()).hexdigest()
 
-    async def _routine_tools(self, routine: Routine, *, fresh: bool) -> tuple[dict[str, Tool], Overviews]:
+    async def _routine_tools(self, routine: Routine) -> tuple[dict[str, Tool], Overviews]:
         overviews: Overviews = {}
         tools = {}
         for action in routine.actions:
@@ -380,24 +384,38 @@ class Approvals:
             if tool is not None:
                 tools[tool.name] = tool
                 if tool.source not in overviews:
-                    overviews[tool.source] = await self._devices(tool, fresh=fresh)
+                    overviews[tool.source] = await self._devices(tool, fresh=True)
         return tools, overviews
 
-    def _review(self, routine: Routine, tools: dict[str, Tool], overviews: Overviews) -> Review | None:
-        """Neither the tool name nor an old owner flag says what the call switches today."""
+    def routine_review(
+        self, routine: Routine, readings: tuple[dict[str, Tool], Overviews] | None = None
+    ) -> Review | None:
+        """Listings only consult the cache. A decision supplies its own fresh readings."""
+        if routine.reviewed and routine.status != "active":
+            return "required"
+        if not routine.unmarked:
+            return None
         result: Review | None = None
         for action in routine.actions:
             if action["type"] != "tool" or "guarded" in action:
                 continue
-            tool = tools.get(action["tool"])
-            if tool is None or self.registry.get(tool.name) is not tool:
+            tool = self.registry.get(action["tool"])
+            if tool is None or (readings is not None and readings[0].get(tool.name) is not tool):
                 result = "unavailable"
                 continue
-            info = self._info(tool)
-            if info is None or info.intent not in DEVICE_INTENTS:
+            known = self._known(tool)
+            if known is None or known[1].intent not in DEVICE_INTENTS:
                 continue
-            devices = overviews[tool.source]
-            if not info.judged or devices is None:
+            source, info = known
+            if not info.judged:
+                result = "unavailable"
+                continue
+            if readings is None:
+                cached = getattr(source, "cached_overview", None)
+                devices = cached(tool.name) if cached else None
+            else:
+                devices = readings[1][tool.source]
+            if devices is None:
                 result = "unavailable"
                 continue
             targets = reached(info.intent, action.get("arguments", {}), devices)
@@ -407,15 +425,13 @@ class Approvals:
                 result = "unavailable"
         return result
 
-    async def routine_review(self, routine: Routine, *, fresh: bool = False) -> Review | None:
-        if routine.status == "draft" and not routine.waiting_for_owner:
-            return None
-        if routine.reviewed and routine.status != "active":
-            return "required"
-        if not routine.unmarked:
-            return None
-        tools, overviews = await self._routine_tools(routine, fresh=fresh)
-        return self._review(routine, tools, overviews)
+    async def can_resume(self, routine: Routine) -> bool:
+        """Resuming without an owner decision never marks a protected step."""
+        if routine.reviewed:
+            return False
+        return (
+            not routine.unmarked or self.routine_review(routine, await self._routine_tools(routine)) is None
+        )
 
     async def preview_routine(
         self, shown: Routine, approver: Callable[[], Person | None], version: str
@@ -456,13 +472,13 @@ class Approvals:
     async def _resolve_routine(
         self, shown: Routine, approver: Callable[[], Person | None], version: str
     ) -> _Decision | None:
-        tools, overviews = await self._routine_tools(shown, fresh=True)
+        tools, overviews = await self._routine_tools(shown)
         # Nothing is awaited from here on: the approver and the tools are read again, and the
         # routine is only changed if it still is the version that was shown.
         owner = approver()
         if owner is None or owner.role != "owner":
             return None
-        state = self._review(shown, tools, overviews)
+        state = self.routine_review(shown, (tools, overviews))
         reviewing = shown.reviewed or state is not None
         actions = [
             dict(action, reviewed_step="") if reviewing and action["type"] == "tool" else action
@@ -491,7 +507,8 @@ class Approvals:
                 continue
             arguments = action.get("arguments", {})
             plan = self.registry.preview(tool.name, arguments)
-            verdict = classify(tool, self._info(tool), arguments, overviews[tool.source], rules)
+            devices = overviews[tool.source]
+            verdict = classify(tool, self._info(tool), arguments, devices, rules)
             if reviewing:
                 targets = verdict.targets
                 device = by_device(self._info(tool))
@@ -517,12 +534,15 @@ class Approvals:
                 if blocked:
                     continue
                 action.update(spoken=plan.text, guarded=plan.needs_owner)
-                action["reviewed_step"] = self._step(routine, tool, arguments, verdict, rules)
+                action["reviewed_step"] = self._step(routine, tool, arguments, verdict, devices, rules)
             spelled_out = bool(plan.text) and not plan.problem and action.get("spoken") == plan.text
             held = verdict.policy in ("confirm", "owner") and bool(verdict.targets)
             held = held and _only_by_clock(routine)
             if action.get("guarded") is True and spelled_out and held:
-                steps.add(action.get("reviewed_step") or self._step(routine, tool, arguments, verdict, rules))
+                steps.add(
+                    action.get("reviewed_step")
+                    or self._step(routine, tool, arguments, verdict, devices, rules)
+                )
         token: str | None = ""
         if reviewing:
             # The stored random version never leaves the core. The page version also binds
