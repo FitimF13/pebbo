@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -140,10 +141,16 @@ class Approvals:
         self._lifetime = lifetime
         self._loop: asyncio.AbstractEventLoop | None = None
         self._timer: asyncio.TimerHandle | None = None
+        # Each request ends at its displayed time or after its original duration, whichever
+        # comes first. Remember only numbers and deadlines, never arguments.
+        self._deadlines: dict[int, tuple[float, float]] = {}
+        self._executing: set[int] = set()
         self._end_open()
 
-    def _end_open(self) -> None:
-        for approval in self.book.end_open(self._now()):
+    def _end_open(self, *, stopping: bool = False) -> None:
+        waiting = set(self._deadlines) if stopping else None
+        executing = self._executing.copy() if stopping else None
+        for approval in self.book.end_open(self._now(), waiting=waiting, executing=executing):
             # Either the core stopped while this call ran and nobody knows whether it took effect,
             # or it was still waiting, perhaps in a backup older than its decision.
             self._log(approval.status, approval, detail=approval.outcome)
@@ -158,22 +165,39 @@ class Approvals:
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
-        self._end_open()
+        self._end_open(stopping=True)
+        self._deadlines.clear()
+        self._executing.clear()
 
-    def _schedule(self) -> None:
+    def _ticks(self) -> float:
+        return self._loop.time() if self._loop is not None else time.monotonic()
+
+    def _schedule(self, *, retry: bool = False) -> None:
         if self._loop is None:
             return
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
-        deadline = self.book.next_expiry()
-        if deadline is not None:
-            self._timer = self._loop.call_later(max(0, deadline - self._now()), self._wake)
+        deadlines = self._deadlines.copy()
+        if deadlines:
+            now, ticks = self._now(), self._ticks()
+            delay = min(min(wall - now, end - ticks) for wall, end in deadlines.values())
+            # The loop clock cannot signal a jump of the system clock. Compare the clocks
+            # once a second only while waiting, without opening the database until due.
+            self._timer = self._loop.call_later(1 if retry else min(1, max(0, delay)), self._wake)
 
     def _wake(self) -> None:
         self._timer = None
-        self._expire(self._now())
-        self._schedule()
+        retry = False
+        try:
+            now, ticks = self._now(), self._ticks()
+            if any(now >= wall or ticks >= end for wall, end in self._deadlines.copy().values()):
+                self._expire(now)
+        except sqlite3.Error:
+            retry = True
+            logger.warning("Could not expire approvals, retrying")
+        finally:
+            self._schedule(retry=retry)
 
     def add_source(self, source: ToolSource) -> None:
         """Use another source of tools that knows its tools and devices."""
@@ -250,6 +274,7 @@ class Approvals:
             return ToolResult(NO_APPROVER, ok=False, outcome="refused")
         now = self._now()
         self._expire(now)
+        end = self._ticks() + self._lifetime
         try:
             approval, new = self.book.add(
                 tool=tool.name,
@@ -279,6 +304,7 @@ class Approvals:
             return ToolResult(TOO_MANY, ok=False, outcome="refused")
         if not new:
             return ToolResult(STILL_WAITING, ok=False, outcome="held", data={"approval_id": approval.id})
+        self._deadlines[approval.id] = (approval.expires_at, end)
         if self._loop is not None:
             if self._loop is asyncio.get_running_loop():
                 self._schedule()
@@ -452,9 +478,15 @@ class Approvals:
                 raise ApprovalError("closed")
             self._log("invalid", approval, person_id=decider.id, via=via, detail=problem)
             return self._closed(approval.id)
+        deadline = self._deadlines.get(approval.id)
+        if deadline is not None and self._ticks() >= deadline[1]:
+            self._expire(self._now())
+            raise ApprovalError("closed")
         if not self.book.claim(approval.id, decider.id, via, self._now()):
             # Someone else decided in the same moment, or the time just ran out.
             raise ApprovalError("closed")
+        self._executing.add(approval.id)
+        self._deadlines.pop(approval.id, None)
         self._log("approved", approval, person_id=decider.id, via=via)
         logger.info("Approval {} given, running {}", approval.id, tool.name)
 
@@ -463,7 +495,7 @@ class Approvals:
             if self.book.approval(approval.id) is None:
                 # It went with one of its people, whose number may be someone else's by now.
                 return "person"
-            if self._now() >= approval.expires_at:
+            if self._now() >= approval.expires_at or (deadline is not None and self._ticks() >= deadline[1]):
                 # The yes came in time, but the call has to leave in time as well.
                 return "expired"
             decider = self._decider(by, pairing)
@@ -473,7 +505,10 @@ class Approvals:
             current = self.registry.get(approval.tool)
             return self._changed(approval, current, tool, devices, decider, actor, requester)
 
-        await self._run(tool, approval, actor, requester, devices, ended)
+        try:
+            await self._run(tool, approval, actor, requester, devices, ended)
+        finally:
+            self._executing.discard(approval.id)
         return self._closed(approval.id)
 
     def _changed(
@@ -810,7 +845,12 @@ class Approvals:
     def _expire(self, now: float) -> None:
         """Close what nobody can approve any more: requests whose time is up, and those of a
         routine that is no longer active as it ran."""
-        for approval in self.book.expire(now):
+        ticks = self._ticks()
+        due = {key for key, (wall, end) in self._deadlines.copy().items() if wall <= now or end <= ticks}
+        expired = self.book.expire(now, due)
+        for key in due:
+            self._deadlines.pop(key, None)
+        for approval in expired:
             self._log("expired", approval)
         for approval in self.book.pending_of_routines():
             stands = self._routine_stands(approval.origin, approval.routine)

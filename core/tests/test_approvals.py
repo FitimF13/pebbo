@@ -711,6 +711,45 @@ def restart(world: World, store: Store) -> World:
     return after
 
 
+@pytest.mark.parametrize("jump", [APPROVAL_SECONDS, -APPROVAL_SECONDS, 0])
+def test_clock_changes_and_a_failed_wake_cannot_leave_arguments(
+    world: World, sara: Person, jonas: Person, monkeypatch: pytest.MonkeyPatch, jump: int
+) -> None:
+    approvals = world.approvals
+    expire = approvals._expire
+
+    def fail_once(now: float) -> None:
+        monkeypatch.setattr(approvals, "_expire", expire)
+        raise sqlite3.OperationalError("busy")
+
+    async def run() -> None:
+        ticks = [0.0]
+        monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: ticks[0])
+        approvals.start()
+        number = held(await world.registry.call(ON, LOCK, ToolContext(world.store, jonas)))
+        if jump == 0:
+            monkeypatch.setattr(approvals, "_expire", fail_once)
+        ticks[0] += 1 if jump > 0 else APPROVAL_SECONDS
+        world.clock[0] += ticks[0] + jump
+        for _ in range(2):
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            ticks[0] += 1
+        stored = approvals.book.approval(number)
+        assert stored and (stored.status, stored.arguments) == ("expired", {})
+        approvals.stop()
+
+    asyncio.run(run())
+
+
+def test_shutdown_does_not_close_another_cores_call(world: World, sara: Person, jonas: Person) -> None:
+    other = restart(world, world.store)
+    number = held(other.call(ON, LOCK, person=jonas))
+    assert other.approvals.book.claim(number, sara.id, "control centre", world.clock[0])
+    world.approvals.stop()
+    assert other.status(number) == "executing"
+
+
 def test_idle_expiry_during_a_decision_and_shutdown(
     store: Store, sara: Person, jonas: Person, monkeypatch: pytest.MonkeyPatch
 ) -> None:

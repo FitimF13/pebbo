@@ -495,25 +495,15 @@ class ApprovalBook:
                 (status, outcome, approval_id),
             )
 
-    def next_expiry(self) -> float | None:
-        with self._lock:
-            row = self._db.execute(
-                "SELECT MIN(expires_at) FROM approvals WHERE status = 'pending'"
-            ).fetchone()
-        return float(row[0]) if row[0] is not None else None
-
-    def expire(self, now: float) -> list[Approval]:
+    def expire(self, now: float, due: set[int]) -> list[Approval]:
         """Close the approvals nobody decided in time and return them."""
         with self._lock, self._db:
             rows = self._db.execute(
-                "SELECT * FROM approvals WHERE status = 'pending' AND expires_at <= ?", (now,)
+                "UPDATE approvals SET status = 'expired', arguments = '{}', decided_at = ? "
+                "WHERE status = 'pending' AND (expires_at <= ? OR id IN (SELECT value FROM json_each(?))) "
+                "RETURNING *",
+                (now, now, json.dumps(list(due))),
             ).fetchall()
-            if rows:
-                self._db.execute(
-                    "UPDATE approvals SET status = 'expired', arguments = '{}', decided_at = ? "
-                    "WHERE status = 'pending' AND expires_at <= ?",
-                    (now, now),
-                )
             self._db.execute(
                 "DELETE FROM approvals WHERE status NOT IN ('pending', 'executing') AND seq NOT IN "
                 "(SELECT seq FROM approvals WHERE status NOT IN ('pending', 'executing') "
@@ -522,14 +512,16 @@ class ApprovalBook:
             )
         return [_approval(row) for row in rows]
 
-    def end_open(self, now: float) -> list[Approval]:
+    def end_open(
+        self, now: float, *, waiting: set[int] | None = None, executing: set[int] | None = None
+    ) -> list[Approval]:
         """Close every approval that is still open when the core starts, and return them as closed.
 
         One that was running is never run again. One that was waiting is void: the database may be
         a restored backup, and what is waiting in it may have been denied or used since.
         """
         with self._lock, self._db:
-            return end_open_in(self._db, now)
+            return end_open_in(self._db, now, waiting=waiting, executing=executing)
 
     # Audit ----------------------------------------------------------------
 
@@ -634,23 +626,26 @@ def add_log_in(
     )
 
 
-def end_open_in(db: sqlite3.Connection, now: float) -> list[Approval]:
+def end_open_in(
+    db: sqlite3.Connection, now: float, *, waiting: set[int] | None = None, executing: set[int] | None = None
+) -> list[Approval]:
     """See :meth:`ApprovalBook.end_open`. Within the caller's transaction."""
+    # Startup and restore close everything. At shutdown only close requests in the state
+    # this core owns. Another core may have claimed one that this one created.
+    running = None if executing is None else json.dumps(list(executing))
+    pending = None if waiting is None else json.dumps(list(waiting))
     rows = db.execute(
-        "SELECT id FROM approvals WHERE status IN ('pending', 'executing') ORDER BY seq"
-    ).fetchall()
-    db.execute(
         "UPDATE approvals SET status = 'failed', outcome = 'interrupted', arguments = '{}' "
-        "WHERE status = 'executing'"
-    )
-    db.execute(
+        "WHERE status = 'executing' AND (? IS NULL OR id IN (SELECT value FROM json_each(?))) RETURNING *",
+        (running, running),
+    ).fetchall()
+    rows += db.execute(
         "UPDATE approvals SET status = 'invalid', outcome = 'restart', arguments = '{}', "
-        "decided_at = ? WHERE status = 'pending'",
-        (now,),
-    )
-    return [
-        _approval(db.execute("SELECT * FROM approvals WHERE id = ?", (row["id"],)).fetchone()) for row in rows
-    ]
+        "decided_at = ? WHERE status = 'pending' "
+        "AND (? IS NULL OR id IN (SELECT value FROM json_each(?))) RETURNING *",
+        (now, pending, pending),
+    ).fetchall()
+    return [_approval(row) for row in sorted(rows, key=lambda row: row["seq"])]
 
 
 def void_in(db: sqlite3.Connection, now: float) -> int:
