@@ -1,5 +1,5 @@
 /** German texts. This file defines which texts exist, en.ts must have the same ones. */
-import type { Expression, Role, RoutineResult } from '@pebbo/contracts';
+import type { Expression, ListEntryKind, Role, RoutineResult } from '@pebbo/contracts';
 import type { ErrorCode } from '../errors';
 import { voiceDe } from './voice';
 
@@ -11,6 +11,10 @@ export const de = {
     retry: 'Nochmals versuchen',
     loading: 'Wird geladen …',
     openChat: 'Pebbo schreiben',
+    change: 'Ändern',
+    text: 'Text',
+    save: 'Speichern',
+    changed: 'Geändert',
     stale: 'Du siehst den letzten Stand.',
   },
   time: {
@@ -150,6 +154,7 @@ export const de = {
     reminders: { water: 'Ein Glas Wasser trinken', plants: 'Pflanzen giessen', parcel: 'Paket' },
     approval: { device: 'Haustür (Beispiel)', room: 'Flur', asker: 'Testkind' },
     memories: { tea: 'Mag Pfefferminztee', birds: 'Beobachtet gern Vögel', coffee: 'Trinkt Kaffee ohne Zucker' },
+    lists: { name: 'Einkauf', bread: 'Brot', apples: 'Äpfel', books: 'Bücher zurückbringen' },
     routines: {
       morning: { name: 'Guten Morgen', description: 'Montag bis Freitag um 07:00 sage ich «Guten Morgen».' },
       plants: { name: 'Pflanzen', description: 'Jeden Samstag um 10:00 erinnere ich dich: Pflanzen giessen.' },
@@ -329,6 +334,27 @@ export const de = {
       controlCentre: 'Im Kontrollzentrum eingetragen',
       told: 'Du hast es Pebbo gesagt',
     },
+  },
+  lists: {
+    areas: 'Gedächtnis oder Listen',
+    title: 'Listen',
+    intro: 'Deine Listen, Aufgaben und Pläne. Nur du siehst das hier. Neues notiert Pebbo, wenn du es ihm sagst oder schreibst.',
+    kinds: { list: 'Liste', task: 'Aufgabe', plan: 'Plan' } as Record<ListEntryKind, string>,
+    named: (kind: string, name: string) => `${kind} «${name}»`,
+    done: 'Erledigt',
+    due: (day: string) => `Fällig: ${day}`,
+    tick: 'Abhaken',
+    ticked: 'Abgehakt',
+    reopen: 'Wieder öffnen',
+    reopened: 'Wieder offen',
+    day: 'Fällig am',
+    dayHint: 'Zum Beispiel 15.01.2027. Leer heisst ohne Tag.',
+    dayWrong: 'Schreib den Tag wie 15.01.2027, oder lass das Feld leer.',
+    remove: 'Entfernen',
+    confirm: 'Diesen Eintrag entfernen?',
+    removed: 'Eintrag entfernt',
+    emptyTitle: 'Noch nichts notiert',
+    empty: 'Sag oder schreib Pebbo zum Beispiel «Setz Milch auf die Einkaufsliste».',
   },
   settings: {
     phone: 'Dieses Handy',

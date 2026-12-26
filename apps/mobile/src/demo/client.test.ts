@@ -71,6 +71,17 @@ describe('the made-up Pebbo of the demo', () => {
     expect(texts(await client.reminders())).toEqual(['Pflanzen giessen']);
   });
 
+  test('has lists that can be ticked off, changed and emptied', async () => {
+    const client = createDemoClient(() => de);
+    const [bread, , books] = await client.lists();
+    expect([bread!.list, bread!.text, books!.kind]).toEqual(['Einkauf', 'Brot', 'task']);
+    expect((await client.changeListEntry(bread!, { done: true })).done).toBe(true);
+    await client.changeListEntry(books!, { text: 'Bücher holen', due: '2027-01-15' });
+    expect((await client.lists())[2]).toMatchObject({ text: 'Bücher holen', due: '2027-01-15', done: false });
+    for (const entry of await client.lists()) await client.removeListEntry(entry);
+    expect(await client.lists()).toEqual([]);
+  });
+
   test('says what is on today, also when it is due, and not what comes tomorrow', async () => {
     const client = createDemoClient(() => en);
     const ask = async () => (await client.chat('what is on today')).answer;

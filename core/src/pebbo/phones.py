@@ -429,9 +429,11 @@ def app_router(
 
     router.include_router(voice_routes(reach, session, not_paired))
     router.include_router(delivery_routes(reach, session, not_paired))
+    from pebbo.lists_api import add_app_routes as add_list_routes
     from pebbo.routines.app_api import add_app_routes as add_routine_routes
 
     add_routine_routes(router, session, store, approvals, not_paired)
+    add_list_routes(router, session, store, not_paired)
     if approvals is not None:
         from pebbo.approvals.api import add_app_routes
 

@@ -5,7 +5,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AccessibilityInfo, Alert, Linking, type AlertButton } from 'react-native';
 import { afterEach, expect, vi } from 'vitest';
-import type { AppApproval, AppMemory, AppNotification, AppReminder, AppRoutine, DeliveryView, RelayAccess } from '@pebbo/contracts';
+import type { AppApproval, AppListEntry, AppMemory, AppNotification, AppReminder, AppRoutine, DeliveryView, ListEntryChange, RelayAccess } from '@pebbo/contracts';
 import { App, type Services } from '../App';
 import type { ValueStore } from '../storage';
 import { random } from './relay';
@@ -122,6 +122,11 @@ export function routine(id: number, changes: Partial<AppRoutine> = {}): AppRouti
   };
 }
 
+/** An entry of a list as the core lists it. */
+export function listEntry(id: number, changes: Partial<AppListEntry> = {}): AppListEntry {
+  return { id, version: `v${id}`, kind: 'list', list: 'Einkauf', text: 'Milch', due: null, done: false, source: 'voice', created_at: 0, ...changes };
+}
+
 export const CREDENTIALS = { address: ADDRESS, token: 'tok', phoneId: 7, phoneName: 'Testhandy', person: PERSON };
 
 /** A request as the core sends it: Jonas asked by voice to unlock the front door, and Sara decides. */
@@ -166,6 +171,10 @@ export class FakePebbo {
   notifications: AppNotification[] = [];
   /** `undefined` is a core from before routines reached the phone. */
   routines: AppRoutine[] | undefined = [];
+  /** `undefined` is a core from before lists. */
+  entries: AppListEntry[] | undefined = [];
+  /** The bodies of the changes to lists, without the version. */
+  entryChanges: object[] = [];
   /** A core from before the outbox. It wants a time and refuses entries. */
   beforeOutbox = false;
   /** What it calls itself. `undefined` is a core that does not say. */
@@ -293,6 +302,19 @@ export class FakePebbo {
       }
       case 'DELETE /routines':
         return this.changeRoutine(id, new URLSearchParams(path.split('?')[1]).get('version'), () => undefined);
+      case 'GET /lists':
+        return this.entries ? Response.json(this.entries) : unknownRoute();
+      case 'PUT /lists':
+      case 'DELETE /lists': {
+        const { version, ...change } = JSON.parse(String(init?.body)) as ListEntryChange;
+        const found = this.entries?.find((entry) => entry.id === id);
+        if (!found) return Response.json({ detail: 'Weg.' }, { status: 404 });
+        if (found.version !== version) return Response.json({ detail: 'Geändert.' }, { status: 409 });
+        const next = method === 'PUT' ? { ...found, ...change, version: `${version}+` } : undefined;
+        if (next) this.entryChanges.push(change);
+        this.entries = this.entries?.flatMap((entry) => (entry.id === id ? (next ?? []) : entry));
+        return next ? Response.json(next) : done;
+      }
       case 'POST /chat': {
         const reply = await this.chat(body.text ?? '');
         return reply instanceof Response ? reply : Response.json(reply);

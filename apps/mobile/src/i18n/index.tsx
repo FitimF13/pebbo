@@ -4,6 +4,7 @@ import type { ValueStore } from '../storage';
 import { de, type Strings } from './de';
 import { en } from './en';
 import {
+  formatDay,
   formatDue,
   formattingLocale,
   isLanguagePreference,
@@ -21,6 +22,8 @@ interface Localisation {
   strings: Strings;
   /** A reminder's time in the current language. */
   due(dueAt: number): string;
+  /** A day without a time, such as 2027-01-15. */
+  day(day: string): string;
 }
 
 const LocalisationContext = createContext<Localisation | undefined>(undefined);
@@ -58,6 +61,7 @@ export function LanguageProvider({ store, children }: { store: ValueStore; child
       setPreference: choose,
       strings,
       due: (dueAt) => formatDue(dueAt, locale, strings.time),
+      day: (day) => formatDay(day, locale),
     };
   }, [preference, phone, choose]);
 

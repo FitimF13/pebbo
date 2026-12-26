@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { de } from './de';
 import { en } from './en';
-import { formatDue, formattingLocale, isLanguagePreference, resolveLanguage, type PhoneLocale } from './language';
+import { formatDay, formatDue, formattingLocale, isLanguagePreference, readDay, resolveLanguage, typedDay, type PhoneLocale } from './language';
 
 const phone = (...tags: string[]): PhoneLocale[] =>
   tags.map((languageTag) => ({ languageTag, languageCode: languageTag.split('-')[0] ?? null }));
@@ -65,10 +65,12 @@ test('both languages have a text for everything, and none was left untranslated'
     [
       "Chat",
       "OK",
+      "Text",
       "A, B",
       "Pebbo A",
       "Code",
       "Routine",
+      "Plan",
       "Person",
       "Name",
       "Status",
@@ -76,4 +78,26 @@ test('both languages have a text for everything, and none was left untranslated'
       "Relay",
     ]
   `);
+});
+
+describe('a day without a time', () => {
+  test.each([
+    ['15.1.2027', '2027-01-15'],
+    [' 15.01.2027 ', '2027-01-15'],
+    ['2027-01-15', '2027-01-15'],
+    ['29.2.2028', '2028-02-29'],
+    [' ', null],
+    ['29.2.2027', undefined],
+    ['2027-13-01', undefined],
+    ['1/2/2027', undefined],
+    ['morgen', undefined],
+  ])('%j is read as %j', (typed, day) => {
+    expect(readDay(typed)).toBe(day);
+  });
+
+  test('is shown as the same day in every time zone, and typed the way it is read', () => {
+    expect(formatDay('2027-01-15', 'de-CH')).toContain('15. Januar 2027');
+    for (const language of ['de', 'en'] as const) expect(readDay(typedDay('2027-01-05', language))).toBe('2027-01-05');
+    expect(typedDay(null, 'de')).toBe('');
+  });
 });
