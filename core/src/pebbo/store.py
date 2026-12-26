@@ -1029,6 +1029,26 @@ class Store:
         with self._lock, self._db:
             return self._db.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,)).rowcount > 0
 
+    def claim_tool_names(self, server: McpServer, bindings: dict[str, str]) -> set[str]:
+        """Reserve each free name for this server until it is deleted, even between listings."""
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            row = self._db.execute("SELECT * FROM mcp_servers WHERE id = ?", (server.id,)).fetchone()
+            if row is None or self._mcp_server(row) != server:
+                raise LookupError("The integration changed during listing.")
+            self._db.executemany(
+                "INSERT INTO mcp_tool_names (name, server_id, binding) VALUES (?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET binding = excluded.binding "
+                "WHERE server_id = excluded.server_id AND binding != excluded.binding",
+                ((name, server.id, binding) for name, binding in bindings.items()),
+            )
+            return {
+                row["name"]
+                for row in self._db.execute(
+                    "SELECT name FROM mcp_tool_names WHERE server_id = ?", (server.id,)
+                )
+            }
+
     def _mcp_server(self, row: sqlite3.Row) -> McpServer:
         return mcp_server(row, *self.vault.read(row["token"]))
 
@@ -1308,6 +1328,11 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
     enabled INTEGER NOT NULL DEFAULT 1,
     allow_public INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mcp_tool_names (
+    name TEXT PRIMARY KEY,
+    server_id INTEGER NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+    binding TEXT NOT NULL
 );
 """
 

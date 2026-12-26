@@ -671,6 +671,7 @@ _REVIEWED = (
     "approval_rules",
     "approval_homes",
     "mcp_servers",
+    "mcp_tool_names",
     "calendar_sources",
     "compute_devices",
     "providers",
@@ -689,10 +690,12 @@ def _read_settings(path: Path) -> bytes | None:
 def _review(db: sqlite3.Connection, data_dir: Path, mark: str) -> _Review:
     path = data_dir / settings.FILE_NAME
     content = _read_settings(path)
+    # An instance already awaiting review at upgrade time can predate name reservations.
+    has_names = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'mcp_tool_names'").fetchone() is not None
     entries = [
         *_people(db),
         *_rules(db),
-        *_integrations(db),
+        *_integrations(db, has_names),
         *_calendars(db),
         *_computers(db),
         *_providers(db),
@@ -705,6 +708,7 @@ def _review(db: sqlite3.Connection, data_dir: Path, mark: str) -> _Review:
             for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")  # noqa: S608 (fixed names)
         ]
         for table in _REVIEWED
+        if has_names or table != "mcp_tool_names"
     }
     shown = [[entry.item.id, entry.item.status, entry.item.message] for entry in entries]
     text = json.dumps([mark, shown, rows, content.hex() if content is not None else None], default=str)
@@ -790,7 +794,7 @@ _UNCLEAR = (
 )
 
 
-def _integrations(db: sqlite3.Connection) -> list[_Entry]:
+def _integrations(db: sqlite3.Connection, has_names: bool) -> list[_Entry]:
     from pebbo.store import mcp_server
     from pebbo.tools.mcp import clear_address, every_entity, home_anchor, refused_word
 
@@ -812,9 +816,11 @@ def _integrations(db: sqlite3.Connection) -> list[_Entry]:
         elif not clear_address(server.url):
             message += f" {_UNCLEAR}"
         forget = ("DELETE FROM approval_homes WHERE server_id = ?", (server.id,))
+        names = ("DELETE FROM mcp_tool_names WHERE server_id = ?", (server.id,))
         remove = ("DELETE FROM mcp_servers WHERE id = ?", (server.id,))
         status = "warning" if server.enabled and (here or server.allow_public) else "ok"
-        entries.append(_Entry(Item(f"integration-{number}", status, message), (forget, remove)))
+        without = (forget, names, remove) if has_names else (forget, remove)
+        entries.append(_Entry(Item(f"integration-{number}", status, message), without))
         # With the address for every entity the word does not count, and leaving it out must not
         # turn the entry into a server that is asked for every entity. The whole entry can go.
         if homes.get(server.id) == home_anchor(server) and not every_entity(server.url):

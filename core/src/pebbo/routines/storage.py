@@ -207,6 +207,16 @@ class RoutineBook:
     ) -> Routine:
         with self._lock, self._db:
             self._store.check_voice_epoch_locked(person_id, epoch)
+            # The short name alone can later refer to a different MCP operation.
+            bound = []
+            for action in actions:
+                if action.get("type") == "tool" and "binding" not in action:
+                    binding = self._db.execute(
+                        "SELECT binding FROM mcp_tool_names WHERE name = ?", (action.get("tool"),)
+                    ).fetchone()
+                    if binding is not None:
+                        action = {**action, "binding": binding["binding"]}
+                bound.append(action)
             now = time.time()
             cursor = self._db.execute(
                 "INSERT INTO routines (person_id, name, text, trigger, conditions, actions, report, status, "
@@ -219,7 +229,7 @@ class RoutineBook:
                     text.strip(),
                     json.dumps(trigger, ensure_ascii=False),
                     json.dumps(conditions, ensure_ascii=False),
-                    json.dumps(actions, ensure_ascii=False),
+                    json.dumps(bound, ensure_ascii=False),
                     int(report),
                     status,
                     int(needs_owner),

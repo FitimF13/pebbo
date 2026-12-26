@@ -1030,7 +1030,7 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
     # What people told Pebbo, and what follows from it.
     kept = {"memories", "reminders", "routine_runs", "calendar_events", "delivery_settings"}
     kept |= {"delivery_steps", "briefing_offers", "handoff_ids", restored.TABLE}
-    kept |= {"provider_requests"}
+    kept |= {"provider_requests", "mcp_tool_names"}
     assert known == ended | changed | shown | kept
     assert named <= known
 
@@ -1596,8 +1596,13 @@ def test_leaving_out_the_home_assistant_forgets_that_it_was_the_home(
     held: tuple[Path, SimpleNamespace], cli: Cli
 ) -> None:
     into, _old = held
+    sql(
+        into / "pebbo.sqlite3",
+        "INSERT INTO mcp_tool_names SELECT 'light_on', id, 'original' FROM mcp_servers WHERE name = 'Licht'",
+    )
     assert release(cli, into, "--without", "integration-1")[0] == 0
     assert sql(into / "pebbo.sqlite3", "SELECT * FROM approval_homes") == []
+    assert sql(into / "pebbo.sqlite3", "SELECT * FROM mcp_tool_names") == []
 
 
 def test_setup_cannot_change_the_address_under_a_release(

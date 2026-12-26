@@ -290,6 +290,8 @@ class RoutineEngine:
             # Brings the device lists of the integrations up to date.
             await self.registry.context(ToolContext(self.store, self.runner(routine)))
         for call in calls:
+            if self._replaced(call):
+                return CHANGED
             plan = self.registry.preview(call["tool"], call.get("arguments", {}))
             # A lamp's name may now belong to a lock, or a lock may have moved into the room. Nobody
             # agreed to that, also not the owner who approved the routine as it was.
@@ -299,6 +301,11 @@ class RoutineEngine:
         # The person who approved it may no longer be the owner, or may be gone, which leaves the
         # version of the routine as it was. Their number may be someone else's.
         return "" if approved(self.store, self._unchanged(routine) or routine) else NOT_APPROVED
+
+    def _replaced(self, action: dict[str, Any]) -> bool:
+        tool = self.registry.get(action["tool"])
+        saved = action.get("binding", "")
+        return not isinstance(saved, str) or saved != (tool.binding if tool else "")
 
     def _still_here(self, *people: Person | None) -> bool:
         """Whether these are still the same people, not someone who got a number that became free.
@@ -345,6 +352,9 @@ class RoutineEngine:
                 except (LookupError, sqlite3.IntegrityError):
                     # The person was removed in this very moment.
                     entry.update(ok=False, outcome="no person")
+            elif self._replaced(action):
+                # A previous step may have waited while an integration was refreshed.
+                entry.update(ok=False, outcome="changed")
             else:
                 # The call uses the runner's permissions, but it stays the request of the person who
                 # taught the routine. A call that needs an approval is held like any other. It ends

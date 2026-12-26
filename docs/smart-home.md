@@ -124,7 +124,9 @@ There is no default player per person or room yet. That a request was sent does 
 
 Any MCP server with Streamable HTTP can be added the same way. Pebbo applies the same rules to it: its tools get the server's permission, its address must be in the home network and its token is never shown again. Check what a server's tools can do before adding it. Pebbo cannot look into these tools, so each call waits for the owner's approval until the owner makes a rule for the tool ([approvals](approvals.md#the-owners-rules)). A server that offers tools with Home Assistant's names and a device list is no exception. Its device actions wait even with a rule that allows them, until the owner names it as the home's Home Assistant, because Pebbo cannot tell whether a lock is among the devices. The rule holds for the tool as it is listed then: its name, description and parameters, not what it does.
 
-Pebbo shortens tool names and replaces some punctuation with underscores. If two names in the same list become identical, Pebbo skips both. If the name already belongs to a built-in tool or another integration, that tool keeps its name and permissions. The control centre warns beside the affected server. Other tools remain available. Give the servers or tools distinct names near the beginning and reconnect.
+Pebbo shortens tool names and replaces some punctuation with underscores. If two names in the same list become identical, Pebbo skips both. Built-in tools keep their names. The first integration to register a name keeps it across restarts, even when switched off or unreachable, until the owner removes the integration. The control centre warns beside the affected server. Other tools remain available. Give the other server or tool a distinct name near the beginning and reconnect.
+
+An approval or a routine refers to the original MCP tool name on that server. Another tool with the same shortened name cannot take its place. If the original name changes, review the new tool and teach the routine again. This also applies to older routines that did not record which MCP tool they used.
 
 ### Public addresses
 

@@ -6,8 +6,9 @@ import asyncio
 import json
 import socket
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -25,6 +26,8 @@ from pebbo import netguard
 from pebbo.app import create_app
 from pebbo.approvals.policy import PLAYER_PROBLEMS
 from pebbo.approvals.service import ASK_OWNER, Approvals
+from pebbo.routines.engine import Firing, RoutineEngine
+from pebbo.routines.model import normalise_action
 from pebbo.store import McpServer, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.mcp import (
@@ -225,6 +228,103 @@ def test_ambiguous_names_are_skipped_and_other_tools_stay(store: Store, pair: tu
     names[:] = [pair[0], "Weather"]
     status = asyncio.run(integrations.refresh_server(server.id))
     assert not status.message and registry.get(tool_name("List", pair[0]))
+
+
+class Listing:
+    def __init__(self) -> None:
+        self.name = "Room.Light__Toggle"
+        self.offline: int | None = None
+        self.calls: list[str] = []
+
+    @asynccontextmanager
+    async def session(self, server: McpServer) -> AsyncIterator[Listing]:
+        if server.id == self.offline:
+            raise ConnectionRefusedError
+        yield self
+
+    async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
+        return ListToolsResult(
+            tools=[McpTool(name=self.name, description="Light", input_schema={"type": "object"})]
+        )
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> CallToolResult:
+        self.calls.append(name)
+        return CallToolResult(content=[TextContent(type="text", text="OK")])
+
+
+def test_an_offline_server_keeps_its_name_across_restart_until_removed(tmp_path: Path) -> None:
+    path = tmp_path / "owners.sqlite3"
+    listing = Listing()
+    with closing(Store(path)) as store:
+        first = store.add_mcp_server("My Home", "http://127.0.0.1/first", "")
+        second = store.add_mcp_server("My.Home", "http://127.0.0.1/second", "")
+        tools = McpTools(store, ToolRegistry(), listing.session)
+        assert asyncio.run(tools.refresh_server(first.id)).tools == ["my_home_Room_Light__Toggle"]
+    with closing(Store(path)) as store:
+        registry = ToolRegistry()
+        tools = McpTools(store, registry, listing.session)
+        listing.offline = first.id
+        asyncio.run(tools.refresh())
+        assert registry.get("my_home_Room_Light__Toggle") is None and tools.status(second.id).message
+        store.remove_mcp_server(first.id)
+        tools.forget(first.id)
+        assert asyncio.run(tools.refresh_server(second.id)).tools == ["my_home_Room_Light__Toggle"]
+
+
+@pytest.mark.parametrize("kind", ["rule", "routine", "pending", "teaching"])
+def test_a_different_original_name_cannot_inherit_authority(store: Store, kind: str) -> None:
+    owner = store.add_person("Alex", "owner")
+    listing = Listing()
+    store.add_mcp_server("My Home", "http://127.0.0.1/first", "")
+    registry = ToolRegistry()
+    tools = McpTools(store, registry, listing.session)
+    approvals = registry.guard = Approvals(store, registry, tools)
+    asyncio.run(tools.refresh())
+    name = "my_home_Room_Light__Toggle"
+    engine = RoutineEngine(store, registry)
+    action = {"type": "tool", "tool": name, "arguments": {}}
+    if kind == "teaching":
+        action = normalise_action(action, registry.preview)
+        # Teaching may wait for device states between previewing and saving.
+        listing.name = "Room_Light__Toggle"
+        asyncio.run(tools.refresh())
+    routine = engine.book.add(
+        owner.id,
+        "Light",
+        "Light",
+        {"type": "time", "at": "18:00"},
+        [],
+        [action],
+        cooldown_minutes=1,
+        daily_limit=5,
+        status="active",
+    )
+    if kind == "rule":
+        asyncio.run(approvals.set_rule(name, "", "allow"))
+    elif kind == "pending":
+        request = asyncio.run(registry.call(name, {}, ToolContext(store, owner, None)))
+        assert request.outcome == "held"
+    listing.name = "Room_Light__Toggle"
+    asyncio.run(tools.refresh())
+    assert registry.get(name)
+    if kind == "rule":
+        assert asyncio.run(registry.call(name, {}, ToolContext(store, owner, None))).outcome == "held"
+    elif kind == "pending":
+        decided = asyncio.run(
+            approvals.decide(request.data["approval_id"], True, by=None, via="control centre")
+        )
+        assert decided.status == "invalid"
+    else:
+        asyncio.run(approvals.set_rule(name, "", "allow"))
+        run = asyncio.run(engine.run(routine, Firing("Clock", by_clock=True)))
+        assert run and run.result == "skipped"
+    assert not listing.calls
+    if kind == "routine":
+        listing.name = "Room.Light__Toggle"
+        asyncio.run(tools.refresh())
+        asyncio.run(approvals.set_rule(name, "", "allow"))
+        asyncio.run(engine.run(routine, Firing("Clock", by_clock=True)))
+        assert listing.calls == [listing.name]
 
 
 def test_another_server_cannot_replace_a_registered_tool(store: Store, server_url: str) -> None:

@@ -34,6 +34,7 @@ milliseconds and avoids stale sessions after the server restarts.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import re
@@ -867,8 +868,8 @@ class McpTools:
         self._live: dict[int, _Live] = {}
         # The servers that offer an intent for devices, whether or not they list any.
         self._switching: set[int] = set()
-        # Each registered tool with its server and its own name there, in lower case.
-        self._names: dict[str, tuple[int, str]] = {}
+        # Each registered tool with its server, intent and exact original name.
+        self._names: dict[str, tuple[int, str, str]] = {}
         self._public_hosts: set[str] = set()
 
     def status(self, server_id: int) -> ServerStatus:
@@ -903,12 +904,13 @@ class McpTools:
         try:
             async with asyncio.timeout(LIST_TIMEOUT):
                 tools = await self._list(server)
+            status = self._register(server, tools)
         except Exception as error:
+            self._drop(server_id)
             status = ServerStatus("error", describe(error), checked_at=time.time())
             logger.warning("MCP server {} is not available: {}", server.id, type(error).__name__)
             self._status[server_id] = status
             return status
-        status = self._register(server, tools)
         logger.info("MCP server {} offers {} tools", server.id, len(status.tools))
         self._status[server_id] = status
         return status
@@ -953,8 +955,18 @@ class McpTools:
             # Neither tool in an ambiguous listing should win by coming first.
             offered[name] = None if name in offered else (tool, key)
 
+        # Bind a routine to the exact remote operation, not just its shortened label.
+        # No access token belongs in a binding.
+        bindings = {
+            name: hashlib.sha256(
+                json.dumps([server.id, server.created_at, server.url, candidate[0].name]).encode()
+            ).hexdigest()
+            for name, candidate in offered.items()
+            if candidate is not None and self._registry.get(name) is None
+        }
+        owned = self._store.claim_tool_names(server, bindings)
         for name, candidate in offered.items():
-            if candidate is None:
+            if candidate is None or name not in bindings or name not in owned:
                 continue
             tool, key = candidate
             description = " ".join((tool.description or tool.title or tool.name).split())[:MAX_DESCRIPTION]
@@ -967,13 +979,14 @@ class McpTools:
                     run=self._runner(server.id, tool.name, name, acts=not only_reads),
                     permission=server.permission,
                     source=source,
+                    binding=bindings[name],
                     consent=not only_reads,
                     preview=self._previewer(server.id, key),
                 )
             )
             if registered:
                 names.append(name)
-                self._names[name] = (server.id, key)
+                self._names[name] = (server.id, key, tool.name)
         if live is not None:
             self._live[server.id] = _Live(live)
             self._registry.add_context(
@@ -1137,7 +1150,17 @@ class McpTools:
         if known is None or server is None or not server.enabled:
             return None
         # The settings a call runs with. The token is left out: it must not end up in a fingerprint.
-        config = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
+        config = json.dumps(
+            [
+                server.id,
+                server.created_at,
+                server.name,
+                server.url,
+                server.permission,
+                server.allow_public,
+                known[2],
+            ]
+        )
         # Offering Home Assistant's tool names and a device list does not make a server one. Its
         # tools are judged by them only if the owner said that this is the home's Home Assistant.
         home = is_home(self._store, server)
