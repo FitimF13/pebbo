@@ -745,9 +745,19 @@ def test_clock_changes_and_a_failed_wake_cannot_leave_arguments(
 def test_shutdown_does_not_close_another_cores_call(world: World, sara: Person, jonas: Person) -> None:
     other = restart(world, world.store)
     number = held(other.call(ON, LOCK, person=jonas))
-    assert other.approvals.book.claim(number, sara.id, "control centre", world.clock[0])
-    world.approvals.stop()
-    assert other.status(number) == "executing"
+    waiting = held(other.call(ON, {**LOCK, "note": 2}, person=jonas))
+
+    async def run() -> None:
+        other.home.gate = asyncio.Event()
+        decision = asyncio.create_task(other.approvals.decide(number, True, by=None, via="control centre"))
+        while not other.home.calls and not decision.done():
+            await asyncio.sleep(0)
+        world.approvals.stop()
+        assert (other.status(number), other.status(waiting)) == ("executing", "pending")
+        other.home.gate.set()
+        assert (await decision).status == "done"
+
+    asyncio.run(run())
 
 
 def test_idle_expiry_during_a_decision_and_shutdown(
