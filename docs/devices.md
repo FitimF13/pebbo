@@ -198,15 +198,15 @@ During Wi-Fi setup the body runs an open hotspot with a web page. Someone within
 - **For checking only:** with `--core http://127.0.0.1:8100` the image is called `pebbo-box-3-check.bin`. A body with it can reach nothing, also no core at home from older settings.
 - **Installing ESP-IDF:** Espressif's ESP-IDF Installation Manager sends usage data by default, among them the operating system and redacted error messages ([its own list](https://docs.espressif.com/projects/idf-im-ui/en/latest/general_info.html#privacy-and-data-collection)). Switch that off before installing: untick the box on the first page, or set `EIM_DO_NOT_TRACK=1` for the command line. Pebbo's build never starts the manager.
 
-**Last checked build** (2026-12-25, on Windows, for 127.0.0.1, nothing flashed): about ten minutes, the program fills 65 percent of its partition.
+**Last checked build** (2026-12-26, on Windows, for 127.0.0.1, nothing flashed): about ten minutes, the program fills 65 percent of its partition.
 
 | Part | Bytes | SHA-256 |
 | --- | --- | --- |
-| Program | 2,696,016 | `5ec57c5a85d4d65c158e74d78c344cbc6340d8e8ab6aeb01b76a48815c091050` |
+| Program | 2,697,328 | `a16c10fb317e4a9c2c83a64ebc9ee5fe80344980ea4d0e134e9e0f13f64dbf84` |
 | Faces and font | 1,430,237 | `cfc66f53b19e5a11d5f4028b19aeb4d8d4d12bef2bcbe2aad14e6ac162575853` |
-| Image | 9,818,845 | `47bebe85ca15461562c8f2c0ce74522f5bcb33659670ec0c0ce0e5111549bdaf` |
+| Image | 9,818,845 | `14b27e710d5cc358060f939a55e8e529fadebce4814cf7a8b204c23b7f777325` |
 
-This image came out the same, byte for byte, in several builds in different new folders on the same computer. The last one took its sources from a folder that `fetch_firmware.py` had filled. For that run the components came over HTTP from a stand-in on the same computer, and xiaozhi-esp32 from a local clone, by git's protocol for folders. The way from fetching to the image was used once like this, but not with the real servers. During this build the connections of all its processes were sampled, with at most 63 ms between two looks, and only connections within the computer were seen. This does not rule out short connections, the targets of UDP, or name lookups of native programs and of two short Python calls that could not be recorded. Names of GitHub's servers appeared in the computer's name cache during that time. What was recorded does not show which program asked for them. Other computers and systems were not compared. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet. It was built before the secret for [pairing](#pairing) was added to the board code. Since then only the simulator was built, so the sizes and sums of the current firmware are open.
+This image was built once, from the work folder of the build before. The image before it came out the same, byte for byte, in several builds in different new folders on the same computer. The last one of those took its sources from a folder that `fetch_firmware.py` had filled. For that run the components came over HTTP from a stand-in on the same computer, and xiaozhi-esp32 from a local clone, by git's protocol for folders. The way from fetching to the image was used once like this, but not with the real servers. During the build of the current image, as in the one before, the connections of all its processes were sampled, with at most 63 ms between two looks, and only connections within the computer were seen. This does not rule out short connections, the targets of UDP, or name lookups of native programs and of short Python calls that were not recorded. The name of a GitHub server appeared in the computer's name cache during that time. What was recorded does not show which program asked for it. Other computers and systems were not compared. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.
 
 ## The simulator
 
