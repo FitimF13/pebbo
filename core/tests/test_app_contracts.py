@@ -49,7 +49,8 @@ class Contract:
     @staticmethod
     def _fields(body: str) -> dict[str, str]:
         found = [line.strip().removesuffix(";").split(": ", 1) for line in body.splitlines() if line.strip()]
-        return {name: kind for name, kind in found}
+        # Even a field optional for older cores must be present in this core's answers.
+        return {name.removesuffix("?"): kind for name, kind in found}
 
     def literals(self, alias: str) -> set[str]:
         return set(re.findall(r"'([^']*)'", self.aliases[alias]))
@@ -106,10 +107,13 @@ class Home:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.ok = True
+        self.gate: asyncio.Event | None = None
 
     def tool(self, name: str) -> Tool:
         async def run(_context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             self.calls.append((name, arguments))
+            if self.gate is not None:
+                await self.gate.wait()
             return ToolResult(ok=self.ok, outcome="" if self.ok else "failed")
 
         return Tool(name, "Acts on the home.", {"type": "object"}, run, "household", "mcp:zuhause")
@@ -235,6 +239,28 @@ def test_a_refused_decision_has_the_status_the_app_reads(app: App) -> None:
     assert len(app.home.calls) == 1
 
 
+def test_the_arguments_remain_visible_while_the_target_is_slow(app: App) -> None:
+    sara = app.store.add_person("Sara", "owner")
+    phone = app.phone(sara)
+    number = app.ask(sara)
+
+    async def run() -> None:
+        app.home.gate = asyncio.Event()
+        decision = asyncio.create_task(app.approvals.decide(number, True, by=None, via="control centre"))
+        while not app.home.calls and not decision.done():
+            await asyncio.sleep(0)
+        [mobile] = listed(app, phone)
+        [control] = app.control.get("/api/control/approvals").json()
+        app.home.gate.set()
+        assert (await decision).status == "done"
+        for entry in (mobile, control):
+            assert (entry["status"], entry["arguments"]) == ("executing", DOOR)
+
+    asyncio.run(run())
+    assert listed(app, phone)[0]["arguments"] == {}
+    assert app.control.get("/api/control/approvals").json()[0]["arguments"] == {}
+
+
 def test_a_restart_ends_what_waited_and_says_so(store: Store) -> None:
     sara = store.add_person("Sara", "owner")
     before = App(store)
@@ -243,7 +269,9 @@ def test_a_restart_ends_what_waited_and_says_so(store: Store) -> None:
 
     [entry] = listed(App(store), phone)
 
-    assert (entry["id"], entry["status"], entry["outcome"]) == (number, "invalid", "restart")
+    # An older phone only knows the status. It promises nothing ran for every invalid request.
+    assert (entry["id"], entry["status"], entry["outcome"]) == (number, "failed", "restart")
+    assert entry["dispatch"] == "unknown"
 
 
 def test_what_someone_told_a_tool_of_pebbos_own_is_null_for_the_owner(app: App) -> None:

@@ -5,8 +5,8 @@ statement that names the state it expects, so two decisions at the same moment c
 and an approval that was used, withdrawn or has expired can never run.
 
 A decision names an approval by its number, and a client may send one long after it showed the
-request. So a number is never given out again, neither after a person or a rule was removed nor
-after a backup was restored that does not know it: numbers are drawn at random (:func:`new_id`).
+request. Keep issued numbers even after removal. For numbers a restored backup has never seen
+there is only the protection of a fresh random draw (:func:`new_id`).
 """
 
 from __future__ import annotations
@@ -33,7 +33,8 @@ POLICIES: tuple[Policy, ...] = ("allow", "confirm", "owner", "refuse")
 # pending: waits for the approver. executing: approved and running, which uses the approval up.
 # done and failed: it ran. denied: the approver or the owner said no. revoked: the person who
 # asked withdrew it. expired: nobody decided in time. invalid: something it was bound to changed
-# before the call was sent, so nothing ran.
+# before the call was sent, so nothing ran. Only after a restart may it have: the database can be a
+# backup from before the decision (``outcome`` is then ``restart``).
 Status = Literal["pending", "executing", "done", "failed", "denied", "revoked", "expired", "invalid"]
 CLOSED: tuple[Status, ...] = ("done", "failed", "denied", "revoked", "expired", "invalid")
 
@@ -41,6 +42,9 @@ KEEP_CLOSED = 500
 KEEP_AUDIT = 5000
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS approval_ids (
+    id INTEGER PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS approval_rules (
     -- The order in the table. Only ``id`` leaves the core, see new_id().
     seq INTEGER PRIMARY KEY,
@@ -142,14 +146,26 @@ def _voices(text: str) -> Voices:
     return [{}]
 
 
-def new_id() -> int:
-    """A number no earlier request or rule had, also none that a restored database forgot.
+class NumberUnavailable(ValueError):
+    """No fresh request or rule number could be reserved."""
 
-    Counting on would repeat numbers: SQLite gives the highest one out again once its row is
-    gone, and a restored backup counts on from an older state. One of 2^53 is drawn instead,
-    which JavaScript still reads exactly.
-    """
+
+def new_id() -> int:
+    """A random positive integer that JavaScript still reads exactly."""
     return secrets.randbelow(2**53 - 1) + 1
+
+
+def _reserve(db: sqlite3.Connection) -> int:
+    """Reserve a number within the same transaction as the request or rule, or fail closed."""
+    try:
+        number = new_id()
+    except Exception:
+        raise NumberUnavailable from None
+    if type(number) is not int or not 0 < number < 2**53:
+        raise NumberUnavailable
+    if not db.execute("INSERT OR IGNORE INTO approval_ids (id) VALUES (?)", (number,)).rowcount:
+        raise NumberUnavailable
+    return number
 
 
 @dataclass(frozen=True)
@@ -280,11 +296,12 @@ class ApprovalBook:
         A replaced rule gets a new number, so removing the old one cannot take the new one away.
         """
         with self._lock, self._db:
+            number = _reserve(self._db)
             self._db.execute("DELETE FROM approval_rules WHERE tool = ? AND device = ?", (tool, device))
             self._db.execute(
                 "INSERT INTO approval_rules (id, tool, device, policy, domain, definition, source, "
                 "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (new_id(), tool, device, policy, domain, definition, source, time.time()),
+                (number, tool, device, policy, domain, definition, source, time.time()),
             )
             row = self._db.execute(
                 "SELECT * FROM approval_rules WHERE tool = ? AND device = ?", (tool, device)
@@ -415,7 +432,7 @@ class ApprovalBook:
             ).fetchone()
             if int(waiting[0]) >= max_open:
                 return None, False
-            number = new_id()
+            number = _reserve(self._db)
             self._db.execute(
                 "INSERT INTO approvals (id, tool, source, arguments, targets, policy, reason, origin, "
                 "pairing, routine, voices, actor_id, requester_id, approver_id, digest, status, created_at, "
@@ -519,6 +536,16 @@ class ApprovalBook:
             ).fetchall()
         return [_approval(row) for row in rows]
 
+    def end_with_routine(self, approval: Approval, now: float) -> None:
+        """Close and log a waiting request whose routine is no longer active as it ran.
+
+        In one step, so a log entry that cannot be written is made up for with the request.
+        """
+        with self._lock, self._db:
+            if self._close(approval.id, "invalid", now, None, "", "routine"):
+                names = "; ".join(target["name"] for target in approval.targets)
+                add_log_in(self._db, (now, "invalid", approval.id, approval.tool, names, None, "", "routine"))
+
     def finish(self, approval_id: int, status: Status, outcome: str) -> None:
         """Record how an approved call went, or why it was not sent after all (``invalid``).
         Its arguments are no longer needed."""
@@ -529,17 +556,22 @@ class ApprovalBook:
                 (status, outcome, approval_id),
             )
 
-    def expire(self, now: float) -> list[Approval]:
-        """Close the approvals nobody decided in time and return them."""
+    def expire(self, now: float, due: set[int]) -> None:
+        """Close and log each expired request together so a failed write can be retried."""
         with self._lock, self._db:
             rows = self._db.execute(
-                "SELECT * FROM approvals WHERE status = 'pending' AND expires_at <= ?", (now,)
+                "UPDATE approvals SET status = 'expired', arguments = '{}', decided_at = ? "
+                "WHERE status = 'pending' AND (expires_at <= ? OR id IN (SELECT value FROM json_each(?))) "
+                "RETURNING id, tool, targets",
+                (now, now, json.dumps(list(due))),
             ).fetchall()
-            if rows:
-                self._db.execute(
-                    "UPDATE approvals SET status = 'expired', arguments = '{}', decided_at = ? "
-                    "WHERE status = 'pending' AND expires_at <= ?",
-                    (now, now),
+            for row in rows:
+                self._add_log(
+                    "expired",
+                    approval_id=row["id"],
+                    tool=row["tool"],
+                    targets="; ".join(target["name"] for target in json.loads(row["targets"])),
+                    now=now,
                 )
             self._db.execute(
                 "DELETE FROM approvals WHERE status NOT IN ('pending', 'executing') AND seq NOT IN "
@@ -547,10 +579,9 @@ class ApprovalBook:
                 "ORDER BY seq DESC LIMIT ?)",
                 (KEEP_CLOSED,),
             )
-        return [_approval(row) for row in rows]
 
     def end_open(self, now: float) -> list[Approval]:
-        """Close every approval that is still open when the core starts, and return them as closed.
+        """Close every approval that is still open when the core starts or stops, and return them as closed.
 
         One that was running is never run again. One that was waiting is void: the database may be
         a restored backup, and what is waiting in it may have been denied or used since.
@@ -623,7 +654,7 @@ class ApprovalBook:
 
 
 def add_missing_columns(db: sqlite3.Connection) -> None:
-    """Upgrade requests that predate routine versions or voice checks, and older tool rules.
+    """Upgrade requests that predate routine versions or voice checks, their numbers and older tool rules.
 
     Within the caller's transaction. What waits in such a database names no version, so a request
     of a routine in it stays void. Any other ends when the core starts.
@@ -633,6 +664,17 @@ def add_missing_columns(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE approvals ADD COLUMN routine TEXT NOT NULL DEFAULT ''")
     if "voices" not in columns:
         db.execute("ALTER TABLE approvals ADD COLUMN voices TEXT NOT NULL DEFAULT '[]'")
+    # Older installations still know the current numbers and some earlier ones in the log.
+    db.execute(
+        "INSERT OR IGNORE INTO approval_ids SELECT id FROM approvals UNION ALL "
+        "SELECT id FROM approval_rules UNION ALL "
+        "SELECT approval_id FROM approval_audit WHERE approval_id IS NOT NULL"
+    )
+    # Earlier releases left the number of a removed person in the log. The next profile can get it.
+    db.execute(
+        "UPDATE approval_audit SET person_id = NULL "
+        "WHERE person_id IS NOT NULL AND person_id NOT IN (SELECT id FROM people)"
+    )
     rules = [row["name"] for row in db.execute("PRAGMA table_info(approval_rules)")]
     if rules and "previous_definition" not in rules:
         db.execute("ALTER TABLE approval_rules ADD COLUMN previous_definition TEXT")
@@ -642,10 +684,14 @@ def add_log_in(
     db: sqlite3.Connection, entry: tuple[float, str, int | None, str, str, int | None, str, str]
 ) -> None:
     """Add a log entry, as the columns of the table after its number, within the caller's transaction."""
+    # If the request disappeared with a participant after dispatch, the person number
+    # may already name someone else. Check in the insert that records the outcome.
+    at, event, request, tool, targets, person, via, detail = entry
     db.execute(
         "INSERT INTO approval_audit (at, event, approval_id, tool, targets, person_id, via, detail) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        entry,
+        "VALUES (?, ?, ?, ?, ?, "
+        "CASE WHEN ? IS NULL OR EXISTS (SELECT 1 FROM approvals WHERE id = ?) THEN ? END, ?, ?)",
+        (at, event, request, tool, targets, request, request, person, via, detail),
     )
     db.execute(
         "DELETE FROM approval_audit WHERE id NOT IN (SELECT id FROM approval_audit ORDER BY id DESC LIMIT ?)",
@@ -656,20 +702,15 @@ def add_log_in(
 def end_open_in(db: sqlite3.Connection, now: float) -> list[Approval]:
     """See :meth:`ApprovalBook.end_open`. Within the caller's transaction."""
     rows = db.execute(
-        "SELECT id FROM approvals WHERE status IN ('pending', 'executing') ORDER BY seq"
-    ).fetchall()
-    db.execute(
         "UPDATE approvals SET status = 'failed', outcome = 'interrupted', arguments = '{}' "
-        "WHERE status = 'executing'"
-    )
-    db.execute(
+        "WHERE status = 'executing' RETURNING *"
+    ).fetchall()
+    rows += db.execute(
         "UPDATE approvals SET status = 'invalid', outcome = 'restart', arguments = '{}', "
-        "decided_at = ? WHERE status = 'pending'",
+        "decided_at = ? WHERE status = 'pending' RETURNING *",
         (now,),
-    )
-    return [
-        _approval(db.execute("SELECT * FROM approvals WHERE id = ?", (row["id"],)).fetchone()) for row in rows
-    ]
+    ).fetchall()
+    return [_approval(row) for row in sorted(rows, key=lambda row: row["seq"])]
 
 
 def void_in(db: sqlite3.Connection, now: float) -> int:
@@ -687,7 +728,7 @@ def void_in(db: sqlite3.Connection, now: float) -> int:
     db.execute("DELETE FROM approval_grants")
     rules = db.execute("SELECT seq FROM approval_rules").fetchall()
     db.executemany(
-        "UPDATE approval_rules SET id = ? WHERE seq = ?", [(new_id(), row["seq"]) for row in rules]
+        "UPDATE approval_rules SET id = ? WHERE seq = ?", [(_reserve(db), row["seq"]) for row in rules]
     )
     return len(ended)
 

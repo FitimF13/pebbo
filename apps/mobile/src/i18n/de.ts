@@ -263,15 +263,18 @@ export const de = {
       pending: 'Wartet auf eine Entscheidung.',
       executing: 'Freigegeben, wird gerade ausgeführt.',
       done: 'Freigegeben und ausgeführt.',
-      failed: 'Freigegeben, aber Pebbo hat keine Bestätigung bekommen. Schau nach, ob es trotzdem passiert ist. Pebbo versucht es nicht nochmals.',
+      notSent: 'Freigegeben, aber Pebbo hat den Auftrag nicht gesendet. Pebbo versucht es nicht nochmals.',
+      rejected: 'Das Werkzeug hat einen Fehler gemeldet. Prüfe, ob trotzdem etwas passiert ist. Pebbo versucht es nicht nochmals.',
+      failed: 'Ergebnis unbekannt. Schau nach, ob es passiert ist. Pebbo versucht es nicht nochmals.',
       denied: 'Abgelehnt. Es ist nichts passiert.',
       revoked: 'Zurückgezogen. Es ist nichts passiert.',
       expired: 'Abgelaufen, bevor jemand entschieden hat. Es ist nichts passiert.',
       other: 'Nicht mehr offen.',
     },
-    /** Why a request became invalid. In all of these nothing ran. */
+    /** Why the request ended. After a restart an older backup may hide a completed action. */
     invalid: {
-      restart: 'Pebbo wurde neu gestartet, darum gilt die Anfrage nicht mehr. Es ist nichts passiert. Frag Pebbo nochmals.',
+      restart: 'Pebbo wurde neu gestartet. Die Anfrage gilt nicht mehr. Ob die Aktion schon ausgeführt wurde, ist unklar. Prüfe das bitte, bevor du erneut fragst.',
+      'no overview': 'Pebbo konnte die Geräte gerade nicht lesen. Es ist nichts passiert. Versuch es später erneut.',
       pairing: 'Das Handy, von dem die Anfrage kam, ist nicht mehr gekoppelt. Es ist nichts passiert.',
       body: 'Der Pebbo-Körper, von dem die Anfrage kam, ist nicht mehr gekoppelt. Es ist nichts passiert.',
       approver: 'Wer freigegeben hat, darf das nicht mehr, oder das Handy dieser Person ist nicht mehr gekoppelt. Es ist nichts passiert.',

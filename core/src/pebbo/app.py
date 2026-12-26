@@ -84,9 +84,20 @@ def create_app(
             calendars.start()
         # Connect to the MCP servers in the background, so a slow one never delays the start.
         connecting = asyncio.create_task(integrations.refresh()) if integrations is not None else None
-        if relay is not None:
-            await relay.start()  # Connects only if the owner switched it on.
-        yield
+        if approvals is not None:
+            approvals.start()
+        try:
+            if relay is not None:
+                await relay.start()  # Connects only if the owner switched it on.
+            yield
+        finally:
+            try:
+                await shutdown(connecting)
+            finally:
+                if approvals is not None:
+                    approvals.stop()
+
+    async def shutdown(connecting: asyncio.Task[None] | None) -> None:
         if relay is not None:
             await relay.stop()
         if connecting is not None:

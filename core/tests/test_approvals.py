@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -51,6 +52,7 @@ from pebbo.routines.engine import Firing, RoutineScheduler, StateChange
 from pebbo.routines.storage import Routine, RoutineRun, routine_book
 from pebbo.store import Person, Store, hash_of_token
 from pebbo.tools.mcp import device_preview
+from pebbo.tools.memory import register_memory_tools
 from pebbo.tools.registry import (
     OWNER_ONLY,
     TOOL_CHANGED,
@@ -247,7 +249,13 @@ class World:
         with lock:
             rows = [
                 tuple(row)
-                for table in ("approvals", "approval_audit", "approval_rules", "approval_grants")
+                for table in (
+                    "approvals",
+                    "approval_audit",
+                    "approval_rules",
+                    "approval_grants",
+                    "approval_ids",
+                )
                 for row in db.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608 - fixed names
             ]
         return repr(rows)
@@ -430,9 +438,10 @@ def test_without_a_current_overview_even_a_lamp_needs_the_owner(
         "no overview",
         [],
     )
-    # The owner decides knowing that nobody could check the target, and it runs as asked.
-    assert world.decide(approval.id, by=sara).status == "done"
-    assert world.home.calls == [(ON, {"name": "Küchenlicht"})]
+    # Even an owner's yes cannot establish the target while the list is unreadable.
+    after = world.decide(approval.id, by=sara)
+    assert (after.status, after.outcome) == ("invalid", "no overview")
+    assert world.home.calls == []
 
 
 def test_a_device_that_is_not_in_the_overview_is_refused(world: World, sara: Person) -> None:
@@ -617,7 +626,7 @@ def hand_on_ownership(world: World, people: dict[str, Person]) -> None:
         (swap_device, "changed"),
         (add_device, "changed"),
         (drop_device, "changed"),
-        (lose_overview, "changed"),
+        (lose_overview, "no overview"),
         (change_tool, "changed"),
         (change_source, "changed"),
         (remove_tool, "tool"),
@@ -704,6 +713,123 @@ def restart(world: World, store: Store) -> World:
         store, world.registry, world.home, now=lambda: world.clock[0]
     )
     return after
+
+
+@pytest.mark.parametrize("jump", [APPROVAL_SECONDS, -APPROVAL_SECONDS, 0])
+def test_clock_changes_and_a_failed_wake_cannot_leave_arguments(
+    world: World, sara: Person, jonas: Person, monkeypatch: pytest.MonkeyPatch, jump: int
+) -> None:
+    approvals = world.approvals
+    expire = approvals._expire
+
+    def fail_once(now: float) -> None:
+        monkeypatch.setattr(approvals, "_expire", expire)
+        raise sqlite3.OperationalError("busy")
+
+    async def run() -> None:
+        ticks = [0.0]
+        monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: ticks[0])
+        approvals.start()
+        number = held(await world.registry.call(ON, LOCK, ToolContext(world.store, jonas)))
+        if jump == 0:
+            monkeypatch.setattr(approvals, "_expire", fail_once)
+        ticks[0] += 1 if jump > 0 else APPROVAL_SECONDS
+        world.clock[0] += ticks[0] + jump
+        for _ in range(2):
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            ticks[0] += 1
+        stored = approvals.book.approval(number)
+        assert stored and (stored.status, stored.arguments) == ("expired", {})
+        approvals.stop()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stage", ["expire", "_add_log", "pending_of_routines"])
+def test_expiry_retries_every_failed_step(
+    world: World, sara: Person, jonas: Person, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    approvals = world.approvals
+    book = approvals.book
+    original = getattr(book, stage)
+
+    def fail_once(*args: Any, **kwargs: Any) -> None:
+        monkeypatch.setattr(book, stage, original)
+        raise sqlite3.OperationalError("busy")
+
+    async def run() -> None:
+        monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: world.clock[0])
+        approvals.start()
+        number = held(await world.registry.call(ON, LOCK, ToolContext(world.store, jonas)))
+        monkeypatch.setattr(book, stage, fail_once)
+        world.clock[0] += APPROVAL_SECONDS
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert approvals._timer is not None and not approvals._timer.cancelled()
+        world.clock[0] += 1
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        entry = book.approval(number)
+        assert entry and entry.status == "expired" and not entry.arguments
+        assert [e.approval_id for e in book.audit() if e.event == "expired"] == [number]
+        assert approvals._timer is None
+        approvals.stop()
+
+    asyncio.run(run())
+
+
+def test_idle_expiry_during_a_decision_and_shutdown(
+    store: Store, sara: Person, jonas: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_app(store=store)
+    approvals: Approvals = app.state.approvals
+    home = FakeHome(approvals.registry)
+    approvals.add_source(home)
+    now = [1_000_000.0]
+    monkeypatch.setattr(approvals, "_now", lambda: now[0])
+
+    async def ask(note: int) -> int:
+        context = ToolContext(store, jonas)
+        return held(await approvals.registry.call(ON, {**LOCK, "code": SECRET, "note": note}, context))
+
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "time", lambda: now[0])
+        async with app.router.lifespan_context(app):
+            first, running = await ask(1), await ask(2)
+            home.gate = asyncio.Event()
+            decision = asyncio.create_task(approvals.decide(running, True, by=None, via="control centre"))
+            while not home.calls:
+                if decision.done():
+                    await decision
+                    pytest.fail("The call did not reach the home.")
+                await asyncio.sleep(0)
+            now[0] += 1
+            later = await ask(3)
+            now[0] += APPROVAL_SECONDS - 1
+            # Give timers due at this instant a turn. No list, decision or new call wakes Pebbo.
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            rows = {entry.id: entry for entry in approvals.book.approvals()}
+            assert (rows[first].status, rows[first].arguments) == ("expired", {})
+            assert rows[running].status == "executing" and rows[running].arguments["code"] == SECRET
+            assert rows[later].status == "pending" and rows[later].arguments["code"] == SECRET
+            home.gate.set()
+            assert (await decision).status == "done" and len(home.calls) == 1
+            now[0] += 1
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert [entry.approval_id for entry in approvals.book.audit() if entry.event == "expired"] == [
+                later,
+                first,
+            ]
+            last = await ask(4)
+        stopped = approvals.book.approval(last)
+        assert stopped is not None and (stopped.status, stopped.arguments) == ("invalid", {})
+        assert SECRET not in repr(approvals.book.audit())
+
+    asyncio.run(run())
 
 
 def test_no_request_outlives_the_core_that_made_it(world: World, sara: Person, jonas: Person) -> None:
@@ -893,6 +1019,51 @@ def test_a_reminder_is_never_cancelled_through_an_approval(
     assert result.say == "Diese Erinnerung kannst du nur in der App oder im Kontrollzentrum absagen."
     assert not world.waiting() and world.store.reminders() == [reminder]
     assert world.log()[-1] == ("refused", "not approvable")
+
+
+@pytest.mark.parametrize("policy", ["confirm", "owner"])
+@pytest.mark.parametrize("sentence", ["Lösch die Erinnerung an den Zahnarzt.", "Vergiss den Zahnarzt.", ""])
+def test_forgetting_cannot_be_deferred_to_another_turn_or_person(
+    world: World, sara: Person, jonas: Person, policy: Policy, sentence: str
+) -> None:
+    register_memory_tools(world.registry)
+    world.rule(policy, tool="forget")
+    world.pairing(jonas)
+    fact = world.store.add_memory(jonas.id, "fact", "Mein Zahnarzt ist in Bern.")
+    other = world.store.add_memory(sara.id, "fact", "Mein Zahnarzt ist in Basel.")
+    context = ToolContext(world.store, jonas, utterance=sentence)
+    result = asyncio.run(world.registry.call("forget", {"what": "Zahnarzt"}, context))
+    assert (result.ok, result.outcome) == (False, "refused")
+    assert "in der App" in result.say
+    assert world.log()[-1] == ("refused", "not approvable")
+    assert not world.waiting() and "Zahnarzt" not in world.stored()
+    assert world.store.facts(jonas.id) == [fact] and world.store.facts(sara.id) == [other]
+
+
+def test_refusing_to_defer_forget_uses_the_chat_language(world: World, sara: Person) -> None:
+    register_memory_tools(world.registry)
+    world.rule("owner", tool="forget")
+    context = ToolContext(world.store, sara, state=SimpleNamespace(language="en"))
+    result = asyncio.run(world.registry.call("forget", {"what": "dentist"}, context))
+    assert result.outcome == "refused" and "in the app" in result.say
+
+
+def test_a_late_yes_cannot_forget_a_changed_fact(world: World, sara: Person, jonas: Person) -> None:
+    register_memory_tools(world.registry)
+    tool = world.registry.get("forget")
+    assert tool is not None
+    world.rule("owner", tool="forget")
+    fact = world.store.add_memory(jonas.id, "fact", "Mein Zahnarzt ist in Bern.")
+    # A pending request from a definition that did allow deferral.
+    world.registry.register(replace(tool, requires_turn=False))
+    request = held(world.call("forget", {"what": fact.text}, person=jonas))
+    world.registry.register(tool)
+    world.store.update_memory(fact.id, "Mein Zahnarzt ist in Basel.")
+    other = world.store.add_memory(sara.id, "fact", fact.text)
+    assert world.decide(request, by=sara).status == "invalid"
+    assert world.log()[-1] == ("invalid", "not approvable")
+    assert [entry.text for entry in world.store.facts(jonas.id)] == ["Mein Zahnarzt ist in Basel."]
+    assert world.store.facts(sara.id) == [other] and "Zahnarzt" not in world.stored()
 
 
 @pytest.mark.parametrize("change", ["confirm", "refuse", "removed", "unpaired"])
@@ -2147,6 +2318,105 @@ def test_the_control_centre_decides_for_the_owner(served: Served, sara: Person, 
     ]
     assert log[1]["via"] == "control centre" and log[1]["person_id"] == sara.id
     assert all("arguments" not in entry for entry in log)
+
+
+def test_an_upgrade_clears_only_orphaned_audit_numbers(world: World, sara: Person, jonas: Person) -> None:
+    book = world.approvals.book
+    world.store.remove_person(jonas.id)
+    book.log("rule", person_id=sara.id)
+    book.log("rule", person_id=jonas.id)  # An earlier release kept this number.
+    db, lock = world.store.extension("")
+    with lock, db:
+        storage.add_missing_columns(db)
+        storage.add_missing_columns(db)
+    assert world.store.add_person("Mia", "adult").id == jonas.id
+    assert [entry.person_id for entry in book.audit()] == [None, sara.id]
+
+
+def test_a_routine_closure_retries_a_failed_audit(
+    world: World, sara: Person, mia: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    routine = routine_with(world, mia, sara)
+    number = held(
+        world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia, by_clock=False)
+    )
+    pause(world, routine, sara)
+
+    def busy(*args: Any, **kwargs: Any) -> None:
+        raise sqlite3.OperationalError("busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "add_log_in", busy)
+        with pytest.raises(sqlite3.OperationalError):
+            world.waiting()
+    assert not world.waiting()
+    assert world.status(number) == "invalid"
+    assert world.log().count(("invalid", "routine")) == 1
+
+
+def test_an_upgrade_keeps_the_rule_number_it_found(
+    world: World, sara: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.rule("refuse", tool=ON)
+    [before] = world.approvals.book.rules()
+    db, lock = world.store.extension("")
+    with lock, db:
+        db.execute("DROP TABLE approval_ids")  # An installation from before numbers were kept.
+    upgraded = storage.ApprovalBook(world.store)
+    monkeypatch.setattr(storage, "new_id", lambda: before.id)
+    with pytest.raises(storage.NumberUnavailable):
+        upgraded.set_rule(ON, "", "allow", "", "", "")
+    assert upgraded.rules() == [before]
+
+
+@pytest.mark.parametrize("failure", ["same rule", "other rule", "retired", "generator"])
+def test_an_unavailable_number_cannot_replace_a_rule(
+    served: Served, sara: Person, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    world = served.world
+    world.rule("owner", tool=ON)
+    retired = world.approvals.book.rules()[0].id
+    world.rule("refuse", tool=ON)
+    world.rule("owner", tool=OFF)
+    first, other = world.approvals.book.rules()
+    waiting = held(world.call(OFF, LOCK, person=sara))
+    before = world.stored()
+
+    def number() -> int:
+        if failure == "generator":
+            raise OSError(SECRET)
+        return {"same rule": first.id, "other rule": other.id, "retired": retired}[failure]
+
+    monkeypatch.setattr(storage, "new_id", number)
+    answer = served.control.put("/api/control/approvals/rules", json={"tool": ON, "policy": "allow"})
+    assert answer.status_code == 503 and SECRET not in answer.text
+    assert world.stored() == before
+    assert world.call(ON, {"name": "Küchenlicht"}, person=sara).say == REFUSED
+    assert world.decide(waiting, by=sara).status == "done"
+
+
+@pytest.mark.parametrize("failure", ["pending", "closed", "removed", "generator"])
+def test_an_unavailable_number_cannot_replace_a_request(
+    world: World, sara: Person, jonas: Person, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    removed = held(world.call(ON, LOCK, person=jonas))
+    world.store.remove_person(jonas.id)
+    closed = held(world.call(ON, LOCK, person=sara))
+    world.decide(closed, approve=False, by=sara)
+    waiting = held(world.call(ON, LOCK, person=sara))
+    before = world.stored()
+
+    def number() -> int:
+        if failure == "generator":
+            raise OSError(SECRET)
+        return {"pending": waiting, "closed": closed, "removed": removed}[failure]
+
+    monkeypatch.setattr(storage, "new_id", number)
+    result = world.call(OFF, LOCK, person=sara)
+    assert (result.ok, result.outcome, result.data) == (False, "failed", {})
+    assert world.stored() == before and world.home.calls == []
+    assert world.decide(waiting, by=sara).status == "done"
+    assert world.home.calls == [(ON, LOCK)]
 
 
 def test_the_owner_sets_rules_in_the_control_centre(served: Served, sara: Person) -> None:

@@ -45,6 +45,8 @@ export interface AppApproval {
   requester: ApprovalPerson;
   approver: ApprovalPerson;
   status: ApprovalStatus;
+  /** Null while open. For a failed call, a missing or unrecognised value leaves the effect unknown. */
+  dispatch?: 'not_sent' | 'rejected' | 'completed' | 'unknown' | null;
   /** How it ended, as a code. Later versions of the core can send others, and it can be empty. */
   outcome: string;
   created_at: number;
