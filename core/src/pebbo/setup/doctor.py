@@ -586,6 +586,15 @@ async def _server(server: McpServer, word: str = "") -> Item:
     name = f"integration_{server.id}"
     if not server.enabled:
         return Item(name, "skipped", "This integration is switched off.")
+    if mcp.hidden_part(server.url):
+        return Item(
+            name,
+            "error",
+            "This integration is blocked: its stored address has a part before the @ or after ? or # that "
+            "can be a key. Pebbo sends nothing there and does not show that part.",
+            "In the control centre, enter its https:// address without that part and a new key as the "
+            "access token, then delete the old key on the server. See docs/smart-home.md.",
+        )
     if mcp.refused_word(word, server):
         # The core does not connect to it either, so doctor does not.
         return Item(
@@ -607,15 +616,6 @@ async def _server(server: McpServer, word: str = "") -> Item:
     where = models.address(server.url)
     if mcp.blocked(server):
         # Nothing is asked either: without the token the answer would say little.
-        if mcp.hidden_part(server.url):
-            return Item(
-                name,
-                "error",
-                f"{where} is blocked: its stored address has a part before the @ or after ? or "
-                "# that can be a key. Pebbo sends nothing there and does not show that part.",
-                "In the control centre, enter its https:// address without that part and a new key as the "
-                "access token, then delete the old key on the server. See docs/smart-home.md.",
-            )
         return Item(
             name,
             "error",

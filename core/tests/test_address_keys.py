@@ -42,7 +42,7 @@ ROUTE = "/api/control/integrations"
 PARTS = [f"?token={KEY}", f"?api_key={KEY}", f"?view={KEY}", f"?{KEY}", f"#{KEY}", f"?set=1#{KEY}"]
 # A user name or a password, also one with a character that cuts the address short.
 LOGINS = [f"{KEY}@", f"alex:{KEY}@", f":{KEY}@", f"alex:x@{KEY}@"]
-LOGINS += [f"alex:{KEY}{cut}x@" for cut in "/?#"] + [f"alex:1{cut}{KEY}@" for cut in "?#"]
+LOGINS += [f"alex:{KEY}{cut}x@" for cut in "/?#\\"] + [f"alex:1{cut}{KEY}@" for cut in "?#"]
 ONE_OF_EACH = [f"?token={KEY}", f"alex:{KEY}@"]
 
 
@@ -277,7 +277,7 @@ def test_an_earlier_entry_can_be_changed_without_its_hidden_part(part: str, sche
 
 
 @pytest.mark.parametrize("scheme", ["http", "https"])
-@pytest.mark.parametrize("part", ONE_OF_EACH)
+@pytest.mark.parametrize("part", [*ONE_OF_EACH, f"alex:{KEY}/x@"])
 def test_reports_and_a_restore_do_not_repeat_it(
     server: Server,
     database: Path,

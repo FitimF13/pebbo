@@ -33,13 +33,13 @@ from pebbo.app import create_app
 from pebbo.approvals.policy import definition
 from pebbo.approvals.service import ApprovalError, Approvals
 from pebbo.approvals.storage import approval_book
-from pebbo.integrations_api import CLEARTEXT_NOT_STORED, TOKEN_NOT_NEW, TOKEN_STAYS
+from pebbo.integrations_api import CLEARTEXT_NOT_STORED, PART_NOT_STORED, TOKEN_NOT_NEW, TOKEN_STAYS
 from pebbo.routines.engine import Firing, RoutineEngine
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.setup import doctor
 from pebbo.store import McpServer, Store
 from pebbo.tools import mcp
-from pebbo.tools.mcp import CLEARTEXT, PUBLIC_CLEARTEXT, McpTools, in_clear, is_home, set_home
+from pebbo.tools.mcp import CLEARTEXT, PART_BLOCKED, PUBLIC_CLEARTEXT, McpTools, in_clear, is_home, set_home
 from pebbo.tools.registry import ToolContext, ToolRegistry
 
 __all__ = ["clean_process", "cli", "data_dir", "database", "elsewhere", "home", "house", "into"]
@@ -70,18 +70,23 @@ def test_only_https_carries_credentials(url: str, token: bool, refused: bool) ->
 # An entry from an earlier version ----------------------------------------------
 
 
+def refusal(house: House) -> tuple[str, str]:
+    return "error", PART_BLOCKED if "@" in house.stored().url else CLEARTEXT
+
+
 def start(house: House) -> None:
     app = create_app(store=house.store)
     with local_client(app) as client:
         [entry] = wait_for_status(client)
-    assert (entry["status"]["state"], entry["status"]["message"]) == ("error", CLEARTEXT)
+    assert (entry["status"]["state"], entry["status"]["message"]) == refusal(house)
 
 
 def connect_again(house: House) -> None:
     client = local_client(create_app(store=house.store))
     entry = client.post(f"{ROUTE}/{house.server.id}/refresh").json()
-    assert (entry["status"]["state"], entry["status"]["message"]) == ("error", CLEARTEXT)
-    assert entry["url"] == house.stored().url and TOKEN not in json.dumps(entry)
+    assert (entry["status"]["state"], entry["status"]["message"]) == refusal(house)
+    assert entry["url"] == house.stored().url.replace("alex:synthetic@", "…@")
+    assert TOKEN not in json.dumps(entry)
 
 
 def check_with_doctor(house: House) -> None:
@@ -190,7 +195,8 @@ def test_the_control_centre_stores_no_credentials_for_http(earlier: tuple[Store,
         {"name": "Neu", "url": "http://alex:synthetic@127.0.0.1:9/mcp"},
     ):
         reply = client.post(ROUTE, json=new)
-        assert (reply.status_code, reply.json()["detail"]) == (400, CLEARTEXT_NOT_STORED)
+        why = PART_NOT_STORED if "@" in str(new["url"]) else CLEARTEXT_NOT_STORED
+        assert (reply.status_code, reply.json()["detail"]) == (400, why)
     path = f"{ROUTE}/{server.id}"
     for change in (
         {"token": NEW_TOKEN},
@@ -199,7 +205,8 @@ def test_the_control_centre_stores_no_credentials_for_http(earlier: tuple[Store,
         {"url": "http://alex:synthetic@192.168.1.20:8123/api/mcp/assist", "token": ""},
     ):
         reply = change_shown(client, path, change)
-        assert (reply.status_code, reply.json()["detail"]) == (400, CLEARTEXT_NOT_STORED), change
+        why = PART_NOT_STORED if "@" in str(change.get("url")) else CLEARTEXT_NOT_STORED
+        assert (reply.status_code, reply.json()["detail"]) == (400, why), change
     assert store.mcp_servers() == [server] and is_home(store, server)
 
     # What sends nothing stays the owner's to change.

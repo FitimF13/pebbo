@@ -609,7 +609,7 @@ class RoutineScheduler:
         for event, versions in events:
             for routine in active:
                 firing = self._matches(routine, event) if routine.version in versions else None
-                if firing is not None:
+                if firing is not None and not self.engine.registry.stopping:
                     runs.append(await self._fire(routine, firing, now))
         previous, self._last_tick = self._last_tick, now
         if previous is not None:
@@ -619,6 +619,8 @@ class RoutineScheduler:
             failed = False
             for routine in active:
                 try:
+                    if self.engine.registry.stopping:
+                        break
                     due = occurrence(routine, now, previous=since, backup_at=self.book.backup_at)
                     # Reserved before the routine can do anything. Whatever becomes of this start, no
                     # later or overlapping check and no restart gives the same planned time another.

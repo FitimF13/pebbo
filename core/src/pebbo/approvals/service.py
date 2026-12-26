@@ -87,7 +87,16 @@ from pebbo.languages import Phrase, within
 from pebbo.routines.model import CLOCK_CONDITIONS, CLOCK_TRIGGERS, describe_action, keep_spoken
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import Person, Store
-from pebbo.tools.registry import REVOKED, TOOL_CHANGED, Tool, ToolContext, ToolRegistry, ToolResult, passive
+from pebbo.tools.registry import (
+    NOT_DONE,
+    REVOKED,
+    TOOL_CHANGED,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+    passive,
+)
 
 # How long an approval can be given. After that the request is gone and must be made again.
 APPROVAL_SECONDS = 5 * 60
@@ -299,6 +308,9 @@ class Approvals:
         cached: bool = False,
     ) -> ToolResult | None:
         context.devices = devices
+        if self.registry.stopping:
+            # Nothing begins any more, so nobody is asked for a yes either.
+            return ToolResult(NOT_DONE, ok=False, outcome="failed")
         # Reading the devices took a moment. Nothing is awaited from here until the call runs or
         # is held, so the tool, the people and their roles are judged as they are now.
         if self.registry.get(tool.name) is not tool:

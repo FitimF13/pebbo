@@ -242,7 +242,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
     @router.post("", status_code=201)
     async def add_integration(body: IntegrationIn) -> IntegrationOut:
         if not clear_address(body.url):
-            raise HTTPException(400, UNCLEAR)
+            raise HTTPException(400, PART_NOT_STORED if hidden_part(body.url) else UNCLEAR)
         if body.home_assistant and every_entity(body.url):
             raise HTTPException(400, EVERY_ENTITY)
         if hidden_part(body.url):
@@ -277,7 +277,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             body = body.model_copy(update={"url": None})  # The page's own text, not a new address.
         if body.url is not None and body.url.strip() != server.url and not clear_address(body.url):
             # An address stored earlier stays for correction. A new one has to be clear.
-            raise HTTPException(400, UNCLEAR)
+            raise HTTPException(400, PART_NOT_STORED if hidden_part(body.url) else UNCLEAR)
         book = approval_book(store)
         word = check_address(body, server)
         check_token(body, server)

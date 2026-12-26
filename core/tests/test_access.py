@@ -1,6 +1,7 @@
 """Where a request may come from: the real address, the Host, the Origin and WebSockets."""
 
 import asyncio
+import signal
 import socket
 import time
 from contextlib import asynccontextmanager
@@ -18,6 +19,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from pebbo.access import RELAY_HEADERS, SERVER_OPTIONS, allowed
 from pebbo.app import create_app
+from pebbo.delivery import delivery_for
 from pebbo.serving import Server
 from pebbo.store import Store
 from pebbo.tools.registry import Guard, Tool, ToolContext, ToolRegistry, ToolResult
@@ -257,7 +259,9 @@ def test_pebbo_stops_although_a_conversation_is_open(
         told.append("core stopped")
 
     async def stop_planned() -> None:
+        """A tool that takes long to end keeps no page waiting."""
         told.append("nothing planned begins")
+        await asyncio.sleep(1.5 if answers else 0)
 
     app = FastAPI(lifespan=lifespan)
 
@@ -319,9 +323,11 @@ def test_no_tool_begins_once_pebbo_stops_and_a_running_one_acts_once(monkeypatch
         running = asyncio.create_task(registry.call("switch", {"lamp": "before"}, context))
         while not began:
             await asyncio.sleep(0)
-        await app.state.stop_planned()
-        await app.state.stop_planned()
+        # What the signal handler does, before the server even notices the signal.
+        app.state.begin_nothing()
         after = await registry.call("switch", {"lamp": "after"}, context)
+        await app.state.stop_planned()
+        await app.state.stop_planned()
         return await running, after
 
     for start in (1, 2):
@@ -372,3 +378,40 @@ def test_a_relay_that_does_not_answer_keeps_no_planned_work_alive(monkeypatch: p
         # The server only now begins to wait for open pages, for two and three seconds.
         assert told == ["planned"]
     assert told == ["planned", "relay"]
+
+
+def test_the_signal_itself_ends_all_that_begins_by_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server looks for the signal a moment later, and a tool or a reminder could begin until then."""
+    registry = ToolRegistry()
+    monkeypatch.setattr("pebbo.app._registry", lambda: registry)
+    store = Store(":memory:")
+    app = create_app(store=store)
+    router = delivery_for(store).router
+    server = Server(app, **SERVER_OPTIONS)
+    assert not registry.stopping and not router.stopping
+    server.handle_exit(signal.SIGINT, None)
+    assert registry.stopping and router.stopping and server.should_exit
+    with local_client(app):  # The next start.
+        assert not registry.stopping and not router.stopping
+
+
+def test_all_that_is_planned_ends_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A routine whose tool takes long to end must not leave the reminders running meanwhile. The core
+    still waits for it before it closes, and an error in one of them stops none of the others."""
+    told: list[str] = []
+    store = Store(":memory:")
+    router = delivery_for(store).router
+
+    async def slow(_scheduler: object) -> None:
+        for _ in range(20):
+            await asyncio.sleep(0)
+        told.append("reminders ended" if router._task is None else "reminders go on")
+
+    async def broken(_calendars: object) -> None:
+        raise OSError("synthetic")
+
+    monkeypatch.setattr("pebbo.routines.engine.RoutineScheduler.stop", slow)
+    monkeypatch.setattr("pebbo.calendars.sync.CalendarSync.stop", broken)
+    with local_client(create_app(store=store)) as page:
+        assert page.portal is not None and router._task is not None
+    assert told == ["reminders ended"]

@@ -425,8 +425,9 @@ def test_the_running_core_connects_again_and_ends_cleanly(monkeypatch: pytest.Mo
         assert len(service.opened) == after
 
 
-def test_no_attempt_begins_once_pebbo_stops(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The server only then begins to wait for open pages. Until they are gone, no attempt is made."""
+@pytest.mark.parametrize("stop", ["begin_nothing", "stop_planned"])
+def test_no_attempt_begins_once_pebbo_stops(monkeypatch: pytest.MonkeyPatch, stop: str) -> None:
+    """Not from the signal on, and not while the server waits for open pages."""
     clock, service, store = Clock(), Service(), Store(":memory:")
     monkeypatch.setattr(McpTools.__init__, "__defaults__", (service.session, clock.sleep))
     server = store.add_mcp_server("Home Assistant", URL, TOKEN)
@@ -437,7 +438,7 @@ def test_no_attempt_begins_once_pebbo_stops(monkeypatch: pytest.MonkeyPatch) -> 
         client.portal.call(settle)
         client.portal.call(clock.passes)
         assert len(service.opened) == 2 and clock.waiting == 1
-        client.portal.call(app.state.stop_planned)
+        client.portal.call(getattr(app.state, stop))
         service.down.clear()
         client.portal.call(clock.passes)
         client.portal.call(settle)

@@ -308,7 +308,10 @@ class TextChat:
                 self._once(phone_id, person, text, pairing, message_id), name="chat message"
             )
         if (running := self._running.get(key)) is not None:
-            return await asyncio.shield(running)
+            reply = await asyncio.shield(running)
+            if new:
+                return reply
+            # What the answer names may be gone since it was written, so a repeat gets only what is kept.
         kept = self._sent.answer(pairing, message_id)
         return kept or ChatReply(ALREADY_ANSWERED[self._language], "neutral", [])
 

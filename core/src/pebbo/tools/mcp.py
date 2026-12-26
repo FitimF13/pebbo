@@ -254,6 +254,7 @@ def clear_address(url: str) -> bool:
     A browser, Python and the system do not read every address alike: a backslash, a host
     that is a number in an unusual notation, letters outside ASCII or an escaped character
     in the host, a dot at its end, an address in an IPv6 address, a zone or an empty port.
+    Nor does everyone find the same one if an ``@`` follows a ``?`` or ``#`` without a path.
     What the owner sees in the control centre, what Pebbo compares and where a request goes
     could then be three different things. So the host is a name of letters, digits, hyphens,
     underscores and dots or an IP address as it is usually written, and the port a number.
@@ -261,6 +262,8 @@ def clear_address(url: str) -> bool:
     """
     url = url.strip()
     if "\\" in url or " " in url or not url.isprintable():
+        return False
+    if re.match(r"[^:/?#]*://[^/?#]*[?#].*@", url):
         return False
     try:
         parts = urlsplit(url)
@@ -298,12 +301,12 @@ def clear_address(url: str) -> bool:
 def _login(url: str) -> str:
     """The user name and password in an address, everything before its ``@``, or "".
 
-    An ``@`` in the path is the owner's own, as in ``https://host/@scope/mcp``. A ``/``, ``?`` or ``#``
-    in a password cuts the address short. So everything up to the last ``@`` counts in an address
-    nobody can read, and in one where a ``?`` or ``#`` follows without a path.
+    An ``@`` in the path is the owner's own, as in ``https://host/@scope/mcp``. In an address that
+    can be read as more than one server a password may be the reason, for example one with a ``/``.
+    There everything up to the last ``@`` counts.
     """
     address = re.sub(r"^\s*[A-Za-z][A-Za-z0-9+.-]*://", "", url)
-    if not clear_address(url) or re.match(r"[^/?#]*[?#]", address):
+    if not clear_address(url):
         return address.rpartition("@")[0]
     return re.split(r"[/?#]", address, maxsplit=1)[0].rpartition("@")[0]
 
@@ -1171,7 +1174,9 @@ class McpTools:
     def _comes_back(self, server_id: int) -> bool:
         """Whether Pebbo connects again by itself: to a server that is away and has to prove who it is."""
         server = self._store.mcp_server(server_id)
-        return server is not None and server.enabled and self.status(server_id).away and encrypted(server.url)
+        if server is None or not server.enabled or self._registry.stopping:
+            return False
+        return self.status(server_id).away and encrypted(server.url)
 
     def _retry_later(self, server_id: int) -> None:
         task = self._retries.get(server_id)
@@ -1339,6 +1344,8 @@ class McpTools:
 
     def _open(self, server: McpServer) -> Any:
         """A session with the server, unless its address is one Pebbo does not connect to."""
+        if hidden_part(server.url):
+            raise HostNotAllowed(PART_BLOCKED)  # First, because the old key has to be deleted too.
         if beyond_assist(self._store, server):
             raise HostNotAllowed(EVERY_ENTITY)
         if not clear_address(server.url):
