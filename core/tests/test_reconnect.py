@@ -16,9 +16,8 @@ import pytest
 from clients import local_client
 from loguru import logger
 from mcp.shared.exceptions import MCPError
-from mcp.types import CallToolResult, ListToolsResult, TextContent
+from mcp.types import INVALID_PARAMS, CallToolResult, ListToolsResult, TextContent
 from mcp.types import Tool as McpTool
-from mcp_types import INVALID_PARAMS
 from test_https_integrations import Home, running
 from test_https_integrations import home as real_home
 from test_mcp import LIVE, TOKEN, context

@@ -6,6 +6,7 @@ Each stand-in runs on 127.0.0.1 with a certificate from an authority that exists
 from __future__ import annotations
 
 import asyncio
+import json
 import ssl
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -15,6 +16,7 @@ from typing import Any
 import pytest
 import truststore
 from clients import change_entry
+from mcp.types import INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND
 from mcp_server import mcp_url
 from starlette.types import ASGIApp, Receive, Scope, Send
 from test_mcp import TOKEN, context, fake_home_assistant
@@ -45,6 +47,7 @@ class StandIn:
         self.tokens: list[str] = []
         self.status = 0
         self.location = ""
+        self.error = 0  # The code of the JSON-RPC error that comes with the status.
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
@@ -52,8 +55,14 @@ class StandIn:
             self.tokens.append(headers.get(b"authorization", b"").decode())
             if self.status:
                 location = [(b"location", self.location.encode())] if self.location else []
-                await send({"type": "http.response.start", "status": self.status, "headers": location})
-                await send({"type": "http.response.body", "body": b""})
+                answer, kind = b"", []
+                if self.error:
+                    asked = json.loads((await receive())["body"])
+                    refusal = {"code": self.error, "message": "refused"}
+                    answer = json.dumps({"jsonrpc": "2.0", "id": asked.get("id"), "error": refusal}).encode()
+                    kind = [(b"content-type", b"application/json")]
+                await send({"type": "http.response.start", "status": self.status, "headers": location + kind})
+                await send({"type": "http.response.body", "body": answer})
                 return
             scope = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
         await self._app(scope, receive, send)
@@ -193,11 +202,16 @@ def test_no_redirect_is_followed(home: Home, status: int, target: str) -> None:
         assert len(home.stand_in.tokens) == 2 and other.tokens == []
 
 
-def test_a_token_refused_during_a_call_shows_at_once_and_is_not_sent_again(home: Home) -> None:
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("error", [0, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS])
+def test_a_token_refused_during_a_call_shows_at_once_and_is_not_sent_again(
+    home: Home, status: int, error: int
+) -> None:
+    """Whether or not the server explains it with an error like the one for a single request."""
     with running(home) as url:
         server = home.connect(url)
         home.stand_in.tokens.clear()
-        home.stand_in.status = 401
+        home.stand_in.status, home.stand_in.error = status, error
 
         asked = home.ask()
         assert (asked.ok, asked.say) == (False, LOST["de"].format(name="Home Assistant"))

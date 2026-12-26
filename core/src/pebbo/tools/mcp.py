@@ -64,9 +64,15 @@ from loguru import logger
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
-from mcp.types import CallToolResult, Implementation, TextContent
+from mcp.types import (
+    INVALID_PARAMS,
+    INVALID_REQUEST,
+    METHOD_NOT_FOUND,
+    CallToolResult,
+    Implementation,
+    TextContent,
+)
 from mcp.types import Tool as McpTool
-from mcp_types import INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND
 
 from pebbo import __version__, netguard
 from pebbo.approvals.policy import OPENING, ToolInfo, away, definition, secured
@@ -1044,8 +1050,11 @@ def not_reached(error: BaseException) -> bool:
 
 
 def answered(error: BaseException) -> bool:
-    """Whether a server turned down one request, which shows that it is there."""
-    return any(
+    """Whether a server turned down one request, which shows that it is there.
+
+    A refused token is no such answer, also if the server explains it in the same form.
+    """
+    return not_reached(error) and any(
         isinstance(cause, MCPError) and cause.code in (INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS)
         for cause in _causes(error)
     )
