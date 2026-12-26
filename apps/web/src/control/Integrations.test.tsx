@@ -39,10 +39,10 @@ const broken: Integration = {
 };
 
 test('a connected server shows its tool name warning alongside usable tools', async () => {
-  const status = { ...homeAssistant.status, message: 'Werkzeuge mit mehrdeutigen Namen wurden übersprungen.' };
+  const status = { ...homeAssistant.status, message: 'Werkzeuge mit mehrdeutigen Namen wurden übersprungen. Gib Servern oder Werkzeugen am Anfang unterschiedliche Namen und verbinde sie erneut.' };
   mockCore({ '/integrations': [{ ...homeAssistant, status }] });
   renderPanel(<Integrations />, 'en');
-  expect(await screen.findByText('Tools with ambiguous names were skipped.')).toBeDefined();
+  expect(await screen.findByText(/Give servers or tools distinct names near the beginning and reconnect/)).toBeDefined();
   expect(screen.getByText(/2 tools/)).toBeDefined();
 });
 

@@ -947,6 +947,30 @@ def test_a_backup_of_a_newer_pebbo_is_not_restored(
         assert (into / "pebbo.sqlite3").exists() and not (into / "keys").exists()
 
 
+def test_an_older_unbound_routine_survives_backup_and_restore(
+    database: Path, data_dir: Path, target: Path, into: Path, cli: Cli
+) -> None:
+    from test_mcp import Listing, older_routine
+
+    from pebbo.tools.registry import ToolRegistry
+
+    with closing(Store(database)) as store:
+        store.add_mcp_server("My Home", "http://127.0.0.1/first", "")
+        old = older_routine(store)
+    sql(database, "DROP TABLE mcp_tool_names")
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+    assert cli("restore", target, "--into", into)[0] == 0
+    assert release(cli, into)[0] == 0
+    listing = Listing()
+    for _ in range(2):
+        with closing(Store(into / "pebbo.sqlite3")) as store:
+            asyncio.run(mcp.McpTools(store, ToolRegistry(), listing.session).refresh())
+            [saved] = routine_book(store).routines()
+            assert saved.actions[0].get("binding") and saved.actions[0]["tool"] == old.actions[0]["tool"]
+            assert saved.status == "paused" and not saved.needs_owner and saved.approved_by is None
+    assert not listing.calls
+
+
 def test_the_database_of_an_earlier_pebbo_is_brought_up_to_date(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli
 ) -> None:

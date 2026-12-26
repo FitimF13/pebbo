@@ -123,6 +123,22 @@ test('pausing, resuming and approving keep the keyboard focus', async () => {
   await waitFor(() => expect(document.activeElement).toBe(screen.getByText(/^Alex kommt/).closest('li')));
 });
 
+test('explains how to distinguish the possible servers of an older routine', async () => {
+  const run = (responses['/routine-runs'] as object[])[0]!;
+  const text = 'Der Server ist nicht eindeutig. Gib den anderen Servern unterschiedliche Namen und verbinde den gewünschten Server erneut.';
+  mockCore({
+    ...responses,
+    '/routine-runs': [{ ...run, result: 'skipped', conditions: [{ text, ok: false }], actions: [] }],
+  });
+  renderPanel(<Routines people={people} />, 'en');
+  const { common, routines } = MESSAGES.en;
+  await screen.findByText(routines.status.waiting);
+  fireEvent.click(button(common.actionOn(routines.log, 'Guten Morgen')));
+  expect(screen.getByRole('list', { name: routines.log }).textContent).toContain(
+    'Give the other servers distinct names and reconnect the intended server',
+  );
+});
+
 test.each([
   ['de', 'Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.', /gekoppelten Handy/],
   ['en', 'Only an owner can approve this routine, and there is none.', /paired phone/],

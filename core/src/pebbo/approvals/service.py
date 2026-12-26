@@ -293,8 +293,27 @@ class Approvals:
             # The run belongs to a routine that was changed or replaced since it started. What the
             # owner approved with the one that has this number now is not for this run.
             return None
-        step = self._step(routine, tool, arguments, verdict)
-        return approver if step in self.book.granted(routine.id, approver.id) else None
+        granted = self.book.granted(routine.id, approver.id)
+        if self._step(routine, tool, arguments, verdict) in granted:
+            return approver
+        # An earlier grant used the same settings but did not yet include the original MCP
+        # name. Only try that fingerprint for the exact operation identified at migration.
+        if (
+            granted
+            and tool.binding
+            and any(
+                action.get("tool") == tool.name
+                and action.get("binding") == tool.binding
+                and action.get("arguments", {}) == arguments
+                for action in routine.actions
+            )
+        ):
+            info = self._info(tool)
+            if info and info.previous_config:
+                previous = replace(info, config=info.previous_config)
+                if self._step(routine, tool, arguments, verdict, previous) in granted:
+                    return approver
+        return None
 
     def _approved_routine(self, routine_id: int) -> tuple[Routine | None, Person | None]:
         """An active routine that needs the owner, with the person who approved it if still the owner."""
@@ -304,7 +323,14 @@ class Approvals:
         approver = self.store.person(routine.approved_by) if routine.approved_by is not None else None
         return routine, approver if approver is not None and approver.role == "owner" else None
 
-    def _step(self, routine: Routine, tool: Tool, arguments: dict[str, Any], verdict: Verdict) -> str:
+    def _step(
+        self,
+        routine: Routine,
+        tool: Tool,
+        arguments: dict[str, Any],
+        verdict: Verdict,
+        previous: ToolInfo | None = None,
+    ) -> str:
         """A fingerprint of one step of a routine as the owner approves it."""
         rules = applying(tool.name, verdict.targets, self.book.rules())
         bound = {
@@ -312,7 +338,7 @@ class Approvals:
             "starts": [routine.trigger, routine.conditions],
             "tool": tool.name,
             "source": tool.source,
-            "definition": definition(tool, self._info(tool)),
+            "definition": definition(tool, previous or self._info(tool)),
             "arguments": arguments,
             "targets": verdict.targets,
             "policy": verdict.policy,

@@ -22,6 +22,7 @@ from typing import Literal
 import numpy as np
 
 from pebbo import restored
+from pebbo.mcp_names import bind_older_steps
 from pebbo.public_hosts import PublicHosts
 from pebbo.vault import Vault, default_key_dir
 
@@ -1042,12 +1043,19 @@ class Store:
                 "WHERE server_id = excluded.server_id AND binding != excluded.binding",
                 ((name, server.id, binding) for name, binding in bindings.items()),
             )
-            return {
+            owned = {
                 row["name"]
                 for row in self._db.execute(
                     "SELECT name FROM mcp_tool_names WHERE server_id = ?", (server.id,)
                 )
             }
+            bind_older_steps(
+                self._db,
+                server.id,
+                server.created_at,
+                {name: binding for name, binding in bindings.items() if name in owned},
+            )
+            return owned
 
     def _mcp_server(self, row: sqlite3.Row) -> McpServer:
         return mcp_server(row, *self.vault.read(row["token"]))

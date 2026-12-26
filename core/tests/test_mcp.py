@@ -28,6 +28,7 @@ from pebbo.approvals.policy import PLAYER_PROBLEMS
 from pebbo.approvals.service import ASK_OWNER, Approvals
 from pebbo.routines.engine import Firing, RoutineEngine
 from pebbo.routines.model import normalise_action
+from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import McpServer, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.mcp import (
@@ -325,6 +326,193 @@ def test_a_different_original_name_cannot_inherit_authority(store: Store, kind: 
         asyncio.run(approvals.set_rule(name, "", "allow"))
         asyncio.run(engine.run(routine, Firing("Clock", by_clock=True)))
         assert listing.calls == [listing.name]
+
+
+def older_routine(store: Store, name: str = "my_home_Room_Light__Toggle") -> Routine:
+    owner = store.add_person("Alex", "owner")
+    return routine_book(store).add(
+        owner.id,
+        "Light",
+        "Light",
+        {"type": "time", "at": "18:00"},
+        [],
+        [{"type": "tool", "tool": name, "arguments": {}}],
+        cooldown_minutes=1,
+        daily_limit=5,
+        status="active",
+    )
+
+
+def test_an_older_routine_waits_for_its_first_listing_then_remembers_it(tmp_path: Path) -> None:
+    path = tmp_path / "old.sqlite3"
+    listing = Listing()
+    with closing(Store(path)) as store:
+        server = store.add_mcp_server("My Home", "http://127.0.0.1/first", "")
+        original = older_routine(store)
+        listing.offline = server.id
+        registry = ToolRegistry()
+        tools = McpTools(store, registry, listing.session)
+        engine = RoutineEngine(store, registry)
+        asyncio.run(tools.refresh())
+        run = asyncio.run(engine.run(original, Firing("Clock", by_clock=True)))
+        assert run and run.actions[0]["outcome"] == "unknown"
+        offline = engine.book.routine(original.id)
+        assert offline and replace(offline, last_run_at=None) == original
+        listing.offline = None
+        asyncio.run(tools.refresh())
+        bound = engine.book.routine(original.id)
+        assert bound and bound.actions[0].get("binding")
+        assert replace(bound, actions=original.actions) == offline
+        run = asyncio.run(engine.run(original, Firing("Clock", by_clock=True)))
+        assert run and run.result == "done"
+    for remote, expected in [("Room.Light__Toggle", "done"), ("Room_Light__Toggle", "skipped")]:
+        with closing(Store(path)) as store:
+            listing.name = remote
+            registry = ToolRegistry()
+            tools = McpTools(store, registry, listing.session)
+            asyncio.run(tools.refresh())
+            engine = RoutineEngine(store, registry)
+            current = engine.book.routine(original.id)
+            assert current and current.actions == bound.actions
+            run = asyncio.run(engine.run(current, Firing("Clock", by_clock=True)))
+            assert run and run.result == expected
+    assert listing.calls == ["Room.Light__Toggle"] * 2
+
+
+@pytest.mark.parametrize("conflict", ["disabled", "offline", "prefix", "younger"])
+def test_a_legacy_step_does_not_guess_its_server(store: Store, conflict: str) -> None:
+    listing = Listing()
+    if conflict != "younger":
+        other = store.add_mcp_server(
+            "My" if conflict == "prefix" else "My.Home",
+            "http://127.0.0.1/other",
+            "",
+            enabled=conflict != "disabled",
+        )
+        listing.offline = other.id
+        store.add_mcp_server("My Home", "http://127.0.0.1/main", "")
+    old = older_routine(store)
+    if conflict == "younger":
+        # Independent of the resolution of the platform clock.
+        with store._lock, store._db:
+            store._db.execute("UPDATE routines SET created_at = created_at - 10")
+        saved = routine_book(store).routine(old.id)
+        assert saved
+        old = saved
+        store.add_mcp_server("My Home", "http://127.0.0.1/new", "")
+    registry = ToolRegistry()
+    tools = McpTools(store, registry, listing.session)
+    asyncio.run(tools.refresh())
+    engine = RoutineEngine(store, registry)
+    run = asyncio.run(engine.run(old, Firing("Clock", by_clock=True)))
+    assert run and run.result == "skipped" and not listing.calls
+    assert ("neuer" if conflict == "younger" else "eindeutig") in run.conditions[-1]["text"]
+    assert engine.book.routine(old.id) == old
+
+
+def test_routine_identity_survives_an_edit_but_a_missing_name_is_unavailable(store: Store) -> None:
+    listing = Listing()
+    server = store.add_mcp_server("My Home", "http://127.0.0.1/first", "")
+    registry = ToolRegistry()
+    tools = McpTools(store, registry, listing.session)
+    asyncio.run(tools.refresh())
+    routine = older_routine(store)
+    assert routine.actions[0].get("binding")
+    engine = RoutineEngine(store, registry)
+    store.update_mcp_server(
+        server.id, url="http://127.0.0.1/moved", name="My.Home", token=TOKEN, permission="owner"
+    )
+    asyncio.run(tools.refresh())
+    run = asyncio.run(engine.run(routine, Firing("Clock", by_clock=True)))
+    assert run and run.result == "done" and listing.calls == [listing.name]
+    store.update_mcp_server(server.id, name="Workshop")
+    asyncio.run(tools.refresh())
+    run = asyncio.run(engine.run(routine, Firing("Clock", by_clock=True)))
+    assert run and run.actions[0]["outcome"] == "unknown"
+    assert listing.calls == [listing.name]
+
+
+class House(Listing):
+    async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
+        return ListToolsResult(
+            tools=[
+                McpTool(name=name, description="House", input_schema={"type": "object"})
+                for name in ("GetLiveContext", "HassTurnOn")
+            ]
+        )
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> CallToolResult:
+        if name == "GetLiveContext":
+            text = LIVE + "- names: Haustür\n  domain: lock\n  state: locked\n  areas: Flur\n"
+            return CallToolResult(content=[TextContent(type="text", text=text)])
+        return await super().call_tool(name, arguments)
+
+
+@pytest.mark.parametrize("granted", [False, True])
+def test_binding_preserves_exactly_the_previous_routine_approval(tmp_path: Path, granted: bool) -> None:
+    path = tmp_path / "house.sqlite3"
+    house = House()
+    name, arguments = "house_HassTurnOn", {"name": "Haustür"}
+    with closing(Store(path)) as store:
+        owner = store.add_person("Alex", "owner")
+        server = store.add_mcp_server("House", "http://127.0.0.1/house", "")
+        set_home(store, server, True)
+        registry = ToolRegistry()
+        tools = McpTools(store, registry, house.session)
+        approvals = registry.guard = Approvals(store, registry, tools)
+        asyncio.run(tools.refresh())
+        asyncio.run(tools.overview("mcp:House"))
+        plan = registry.preview(name, arguments)
+        assert plan.needs_owner and plan.text
+        action = {"type": "tool", "tool": name, "arguments": arguments, "guarded": True, "spoken": plan.text}
+        book = routine_book(store)
+        routine = book.add(
+            owner.id,
+            "Door",
+            "",
+            {"type": "time", "at": "18:00"},
+            [],
+            [action],
+            cooldown_minutes=1,
+            daily_limit=5,
+            needs_owner=True,
+        )
+        # Reproduce the previous release's config and stored action.
+        info = tools.describe(name)
+        assert info
+        previous = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(tools, "describe", lambda _: replace(info, config=previous))
+            active = (
+                asyncio.run(approvals.approve_routine(routine, lambda: owner))
+                if granted
+                else book.activate(routine)
+            )
+        assert active
+        digests = approvals.book.granted(routine.id, owner.id)
+        assert bool(digests) == granted
+        with store._lock, store._db:
+            store._db.execute("UPDATE routines SET actions = ?", (json.dumps([action]),))
+            store._db.execute("DROP TABLE mcp_tool_names")
+    for _ in range(2):
+        with closing(Store(path)) as store:
+            registry = ToolRegistry()
+            tools = McpTools(store, registry, house.session)
+            approvals = registry.guard = Approvals(store, registry, tools)
+            engine = RoutineEngine(store, registry)
+            # Opening the book invalidates old displays. A listing in this session must not.
+            before = engine.book.routine(routine.id)
+            assert before and before.uid == active.uid
+            asyncio.run(tools.refresh())
+            current = engine.book.routine(routine.id)
+            assert current and current.actions[0].get("binding")
+            assert current.needs_owner and current.approved_by == active.approved_by
+            assert (
+                current.version == before.version and approvals.book.granted(routine.id, owner.id) == digests
+            )
+            run = asyncio.run(engine.run(before, Firing("Clock", by_clock=True)))
+            assert run and run.result == ("done" if granted else "skipped")
+    assert house.calls == (["HassTurnOn"] * 2 if granted else [])
 
 
 def test_another_server_cannot_replace_a_registered_tool(store: Store, server_url: str) -> None:

@@ -126,7 +126,9 @@ Any MCP server with Streamable HTTP can be added the same way. Pebbo applies the
 
 Pebbo shortens tool names and replaces some punctuation with underscores. If two names in the same list become identical, Pebbo skips both. Built-in tools keep their names. The first integration to register a name keeps it across restarts, even when switched off or unreachable, until the owner removes the integration. The control centre warns beside the affected server. Other tools remain available. Give the other server or tool a distinct name near the beginning and reconnect.
 
-An approval or a routine refers to the original MCP tool name on that server. Another tool with the same shortened name cannot take its place. If the original name changes, review the new tool and teach the routine again. This also applies to older routines that did not record which MCP tool they used.
+An approval or a routine refers to the original MCP tool name on that server. Another tool with the same shortened name cannot take its place. If the original name changes, review the new tool and teach the routine again. Changing the address, token or permission of the same entry does not change the tool's identity. Permissions and approvals still apply. As before, renaming a server can change the prefix of the tool name. A routine that uses the old prefix then reports the tool as unavailable.
+
+Older routines keep their approvals. The first time Pebbo can list the tool, it records its original name and server if exactly one saved server could have supplied that name and the entry already existed when the routine was created. Switched-off and unreachable servers count too. If the only matching server is offline, try again when it reconnects. If several names fit, give the other servers distinct prefixes and reconnect the intended server. A newer entry cannot inherit the step. Review the intended device before teaching a replacement.
 
 ### Public addresses
 

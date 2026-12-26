@@ -57,12 +57,17 @@ from mcp.types import Tool as McpTool
 from pebbo import __version__, netguard
 from pebbo.approvals.policy import OPENING, ToolInfo, secured
 from pebbo.approvals.storage import approval_book
+from pebbo.mcp_names import slug as slug
+from pebbo.mcp_names import tool_name as tool_name
 from pebbo.store import McpServer, Store
 from pebbo.tools.registry import ContextSource, Preview, Tool, ToolContext, ToolRegistry, ToolResult
 
 DONE = "Erledigt."
 FAILED = "Das hat nicht geklappt."
-AMBIGUOUS_NAMES = "Werkzeuge mit mehrdeutigen Namen wurden übersprungen."
+AMBIGUOUS_NAMES = (
+    "Werkzeuge mit mehrdeutigen Namen wurden übersprungen. "
+    "Gib Servern oder Werkzeugen am Anfang unterschiedliche Namen und verbinde sie erneut."
+)
 NOT_LOCAL = (
     "Diese Adresse liegt nicht im Heimnetz. Erlaube die öffentliche Adresse ausdrücklich, "
     "wenn du ihr vertraust."
@@ -144,20 +149,6 @@ class _Live:
     overview: list[dict[str, str]] | None = None
     fetched_at: float = -LIVE_SECONDS
     task: asyncio.Task[None] | None = None
-
-
-def slug(name: str) -> str:
-    """A short ASCII prefix for tool names, for example ``home_assistant`` for "Home Assistant"."""
-    text = name.lower()
-    for umlaut, plain in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
-        text = text.replace(umlaut, plain)
-    text = re.sub(r"[^a-z0-9]+", "_", text).strip("_")
-    return text[:24].rstrip("_") or "mcp"
-
-
-def tool_name(server_name: str, name: str) -> str:
-    """The name the action agent sees. Check for collisions after shortening it."""
-    return re.sub(r"[^a-zA-Z0-9_-]", "_", f"{slug(server_name)}_{name}")[:64]
 
 
 def source_of(server: McpServer) -> str:
@@ -956,10 +947,10 @@ class McpTools:
             offered[name] = None if name in offered else (tool, key)
 
         # Bind a routine to the exact remote operation, not just its shortened label.
-        # No access token belongs in a binding.
+        # Editing the entry does not replace it. Approval requests also check the full config.
         bindings = {
             name: hashlib.sha256(
-                json.dumps([server.id, server.created_at, server.url, candidate[0].name]).encode()
+                json.dumps([server.id, server.created_at, candidate[0].name]).encode()
             ).hexdigest()
             for name, candidate in offered.items()
             if candidate is not None and self._registry.get(name) is None
@@ -1164,7 +1155,14 @@ class McpTools:
         # Offering Home Assistant's tool names and a device list does not make a server one. Its
         # tools are judged by them only if the owner said that this is the home's Home Assistant.
         home = is_home(self._store, server)
-        return ToolInfo(intent=known[1], config=config, judged=home and server.id in self._live, home=home)
+        previous = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
+        return ToolInfo(
+            intent=known[1],
+            config=config,
+            judged=home and server.id in self._live,
+            home=home,
+            previous_config=previous,
+        )
 
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         """The devices of a tool source, or ``None`` without a current overview. Never raises.

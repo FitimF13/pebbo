@@ -22,6 +22,7 @@ from typing import Any, Protocol, cast
 from loguru import logger
 
 from pebbo import clock
+from pebbo.mcp_names import possible
 from pebbo.presence import PresenceEvent, PresenceService, presence_for
 from pebbo.routines.model import Names, describe_action, describe_condition, describe_trigger
 from pebbo.routines.schedule import occurrence
@@ -290,8 +291,8 @@ class RoutineEngine:
             # Brings the device lists of the integrations up to date.
             await self.registry.context(ToolContext(self.store, self.runner(routine)))
         for call in calls:
-            if self._replaced(call):
-                return CHANGED
+            if problem := self._binding_problem(routine, call):
+                return problem
             plan = self.registry.preview(call["tool"], call.get("arguments", {}))
             # A lamp's name may now belong to a lock, or a lock may have moved into the room. Nobody
             # agreed to that, also not the owner who approved the routine as it was.
@@ -302,10 +303,26 @@ class RoutineEngine:
         # version of the routine as it was. Their number may be someone else's.
         return "" if approved(self.store, self._unchanged(routine) or routine) else NOT_APPROVED
 
-    def _replaced(self, action: dict[str, Any]) -> bool:
-        tool = self.registry.get(action["tool"])
-        saved = action.get("binding", "")
-        return not isinstance(saved, str) or saved != (tool.binding if tool else "")
+    def _binding_problem(self, routine: Routine, action: dict[str, Any]) -> str:
+        name = action["tool"]
+        tool = self.registry.get(name)
+        if tool is None:
+            return ""  # The registry reports an unavailable tool as usual.
+        saved = action.get("binding")
+        if "binding" not in action and tool.binding:
+            # A listing can bind this step after the scheduler read it, without a new version.
+            current = self._unchanged(routine)
+            if current:
+                saved = next((a.get("binding") for a in current.actions if a.get("tool") == name), None)
+            if not saved:
+                matches = [s for s in self.store.mcp_servers() if possible(s.name, name)]
+                if len(matches) == 1 and matches[0].created_at > routine.created_at:
+                    return "Der Server ist neuer als die Routine. Prüfe das Gerät und den Schritt."
+                return (
+                    "Der Server ist nicht eindeutig. Gib den anderen Servern unterschiedliche Namen "
+                    "und verbinde den gewünschten Server erneut."
+                )
+        return CHANGED if (saved or "") != tool.binding else ""
 
     def _still_here(self, *people: Person | None) -> bool:
         """Whether these are still the same people, not someone who got a number that became free.
@@ -352,9 +369,12 @@ class RoutineEngine:
                 except (LookupError, sqlite3.IntegrityError):
                     # The person was removed in this very moment.
                     entry.update(ok=False, outcome="no person")
-            elif self._replaced(action):
+            elif problem := self._binding_problem(routine, action):
                 # A previous step may have waited while an integration was refreshed.
-                entry.update(ok=False, outcome="changed")
+                if problem == CHANGED:
+                    entry.update(ok=False, outcome="changed")
+                else:
+                    entry.update(ok=False, outcome="unknown", text=problem)
             else:
                 # The call uses the runner's permissions, but it stays the request of the person who
                 # taught the routine. A call that needs an approval is held like any other. It ends

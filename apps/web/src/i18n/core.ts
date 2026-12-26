@@ -97,6 +97,14 @@ const KNOWN = new Map<string, Translation>([
   ),
   same('Diese Routine gibt es nicht mehr.', 'This routine no longer exists.'),
   same(
+    'Der Server ist nicht eindeutig. Gib den anderen Servern unterschiedliche Namen und verbinde den gewünschten Server erneut.',
+    'More than one server could match. Give the other servers distinct names and reconnect the intended server.',
+  ),
+  same(
+    'Der Server ist neuer als die Routine. Prüfe das Gerät und den Schritt.',
+    'The server was added after the routine. Check the device and the step.',
+  ),
+  same(
     'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.',
     'This view of the routine is out of date. Read it again and then decide.',
   ),
@@ -184,6 +192,10 @@ const KNOWN = new Map<string, Translation>([
   same('Ausgeschaltet.', 'Turned off.'),
   same('Noch nicht verbunden.', 'Not connected yet.'),
   same('Werkzeuge mit mehrdeutigen Namen wurden übersprungen.', 'Tools with ambiguous names were skipped.'),
+  same(
+    'Werkzeuge mit mehrdeutigen Namen wurden übersprungen. Gib Servern oder Werkzeugen am Anfang unterschiedliche Namen und verbinde sie erneut.',
+    'Tools with ambiguous names were skipped. Give servers or tools distinct names near the beginning and reconnect.',
+  ),
   // Compute devices
   same('Die Adresse muss mit http:// beginnen.', 'The address must start with http://.'),
   same('Rechner müssen im Heimnetz oder im privaten VPN sein.', 'Computers must be on the home network or in the private VPN.'),

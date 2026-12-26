@@ -144,6 +144,8 @@ class ToolInfo:
     # Whether the owner named the source as the home's Home Assistant, also if it offers no
     # overview of its devices. Then it is not ``judged``, but nothing is played through it either.
     home: bool = False
+    # For comparing existing routine grants made before MCP recorded original tool names.
+    previous_config: str = ""
 
     @property
     def plays_at_home(self) -> bool:
