@@ -299,6 +299,8 @@ export const de = {
       'no person': 'nicht ausgeführt, eine Person der Routine oder ihre Stimme wurde entfernt',
       'quiet hours': 'Ruhezeit, nichts gesagt',
       'no Pebbo connected': 'kein Pebbo verbunden',
+      saying: 'wird gerade gesagt',
+      'not heard': 'nicht oder nicht ganz zu hören',
     } as Record<string, string>,
     /** Shown only where the interface is not German. */
     germanNote: '',

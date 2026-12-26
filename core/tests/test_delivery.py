@@ -847,22 +847,23 @@ def test_a_conversation_without_a_source_only_hears_announcements() -> None:
     scheduler = ReminderScheduler(home.store)
     said: list[str] = []
 
-    async def speak(text: str) -> None:
+    async def speak(text: str) -> bool:
         said.append(text)
+        return True
 
     scheduler.connect(speak)
     home.hear(home.desk("elsewhere"), home.sara)
     scene(lambda: home.desk("elsewhere").hang_up())
     home.remind(home.sara)
 
-    async def play() -> int:
+    async def play() -> bool:
         await scheduler.deliver_due()
         return await scheduler.announce("Die Waschmaschine ist fertig.")
 
-    assert scene(play) == 1
+    assert scene(play) is True
     assert said == ["Die Waschmaschine ist fertig."]
     scheduler.disconnect(speak)
-    assert scene(lambda: scheduler.announce("Niemand da.")) == 0
+    assert scene(lambda: scheduler.announce("Niemand da.")) is False
 
 
 def test_quiet_hours_send_reminders_to_the_phone_unless_they_are_urgent() -> None:
