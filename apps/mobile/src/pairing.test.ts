@@ -3,7 +3,7 @@ import { pairingLink, parsePairingLink } from '@pebbo/contracts';
 import type { Fetch } from './api/client';
 import { appendMessages, markFailed, myMessage, pebboMessage, VISIBLE_MESSAGES, withoutMessage } from './chat';
 import { AppError, errorCode } from './errors';
-import { forgetCredentials, isAttemptWith, loadCredentials, pairPhone, unpairPhone } from './pairing';
+import { forgetCredentials, isAttemptWith, loadCredentials, pairPhone, rememberName, unpairPhone } from './pairing';
 import type { ValueStore } from './storage';
 
 function memoryStore(initial: string | null = null): ValueStore & { value: string | null } {
@@ -106,6 +106,21 @@ describe('stored credentials', () => {
     expect(await loadCredentials(store)).toMatchObject({ token: 'tok' });
     await forgetCredentials(store, 'tok');
     expect(store.value).toBeNull();
+  });
+
+  test('a name that Pebbo gives itself is kept, but brings no access back', async () => {
+    const store = memoryStore();
+    const access = await pairPhone({ address: '192.168.1.20', code: '042817', name: 'x' }, { fetch: paired, store });
+    // A core that does not say its name, or something else than a name.
+    for (const none of [undefined, '  ', 7]) expect(await rememberName(store, access, none)).toBe(access);
+    const named = await rememberName(store, access, ' Büro ');
+    expect(await loadCredentials(store)).toEqual({ ...access, instance: 'Büro' });
+    await forgetCredentials(store, access.token);
+    await rememberName(store, named, 'Werkstatt');
+    expect(store.value).toBeNull();
+    await store.save(JSON.stringify({ ...access, token: 'newer' }));
+    await rememberName(store, named, 'Werkstatt');
+    expect(await loadCredentials(store)).toEqual({ ...access, token: 'newer' });
   });
 
   test('credentials that cannot be read are forgotten too', async () => {

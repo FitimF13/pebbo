@@ -12,10 +12,10 @@ export interface Pairing {
   /** Ask the core for its version, which also shows that it can be reached. */
   version(): Promise<string>;
   /**
-   * Unpair on purpose. Returns whether the core knows. If the session has ended already, this does
-   * nothing and returns false.
+   * Unpair on purpose. The app then says what became of it. If the session has ended already, this
+   * does nothing.
    */
-  unpair(): Promise<boolean>;
+  unpair(): Promise<void>;
 }
 
 /** The Pebbo the screens talk to: the paired one, or the made-up one of the demo. */
@@ -25,7 +25,7 @@ export type Session = SharedSession &
 interface SharedSession {
   person: Pick<PersonInfo, 'id' | 'name'>;
   client: DataClient;
-  /** Whether the session still holds. False once this phone was removed, and while it is being unpaired. */
+  /** Whether the session still holds. False once this phone was removed or shows another Pebbo, and while it is being unpaired. */
   active(): boolean;
   /**
    * Which error it was, for `strings.errors`. If the core removed this phone, the app returns to

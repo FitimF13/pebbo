@@ -53,6 +53,9 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 - If the connection breaks off while pairing, the app says whether the phone is paired, and Pebbo removes a phone that never got its access. Update the phone app together with the core. A phone that was paired before the update and has never reached Pebbo since has to be paired again.
 - The app has a tab for approvals: what waits for a yes, with the exact action, its devices, who asked and until when. Approving, turning down and withdrawing ask once more. If an answer is lost, the app says that it does not know the outcome and never sends a decision twice. Update Pebbo first, then the app: with an older Pebbo the tab says so. See [approving on the phone](phone.md#approving-on-the-phone).
 - The settings of the app hold how Pebbo reaches you: "I am away", whether it says your reminders out loud, when they also come to the phone, and quiet hours.
+- One phone can be paired with several Pebbos, for example at home and at the office. The name of the one you see is always there, and a tap changes to another. An existing pairing stays. See [several Pebbos on one phone](phone.md#several-pebbos-on-one-phone).
+- The app lists your routines with their last run. You can pause, resume and delete them there. New ones and changes are still made in the chat.
+- If Pebbo is older than the app, **Gesehen** (**Got it**) keeps the reminders on the screen and says that Pebbo has to be updated, instead of failing silently. Update every Pebbo first, then the app.
 - The app can be tried without a Pebbo: a demo with made-up data that sends nothing, asks for no permission and is gone when you leave it. Its chat has a few prepared answers and no language model. See [trying the app without a Pebbo](phone.md#trying-the-app-without-a-pebbo).
 - The app no longer declares permissions it does not use: Face ID on iOS, and biometrics, drawing over other apps and shared storage on Android.
 

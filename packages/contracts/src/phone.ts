@@ -36,6 +36,8 @@ export interface MeResponse {
   person: PersonInfo;
   phone: PhoneInfo;
   version: string;
+  /** What the owner called this Pebbo. A core from before decision 170 does not say. */
+  instance?: string;
 }
 
 export interface AppReminder {

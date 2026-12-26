@@ -25,10 +25,10 @@ import time
 import weakref
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from pebbo import restored
-from pebbo.store import Store
+from pebbo.store import Role, Store
 
 RoutineStatus = Literal["draft", "active", "paused"]
 # done: all actions ran. partial or failed: some or all actions failed. skipped: a condition
@@ -161,6 +161,20 @@ class RoutineRun:
     dry_run: bool
 
 
+class PairedPerson(NamedTuple):
+    """Who decided on a phone, as it was checked: the pairing by the hash of its token, and the role."""
+
+    token_hash: str
+    role: Role
+
+
+# A change by a phone counts only while its pairing stands and its person still has that role.
+_STILL_PAIRED = (
+    " AND EXISTS (SELECT 1 FROM phones JOIN people ON people.id = phones.person_id "
+    "WHERE phones.token_hash = ? AND people.role = ?)"
+)
+
+
 class RoutineBook:
     """Thread-safe access to the routine tables.
 
@@ -290,15 +304,18 @@ class RoutineBook:
         with self._lock, self._db:
             return activate_in(self._db, shown, approved_by)
 
-    def set_status(self, shown: Routine, status: RoutineStatus) -> Routine | None:
+    def set_status(
+        self, shown: Routine, status: RoutineStatus, by: PairedPerson | None = None
+    ) -> Routine | None:
         with self._lock, self._db:
-            return _change(self._db, shown, "status = ?", status)
+            return _change(self._db, shown, "status = ?", status, by=by)
 
-    def delete(self, shown: Routine) -> bool:
+    def delete(self, shown: Routine, by: PairedPerson | None = None) -> bool:
         with self._lock, self._db:
             return (
                 self._db.execute(
-                    "DELETE FROM routines WHERE id = ? AND version = ?", (shown.id, shown.version)
+                    f"DELETE FROM routines WHERE id = ? AND version = ?{_STILL_PAIRED if by else ''}",  # noqa: S608
+                    (shown.id, shown.version, *(by or ())),
                 ).rowcount
                 > 0
             )
@@ -360,6 +377,16 @@ class RoutineBook:
         with self._lock:
             rows = self._db.execute(query, values).fetchall()
         return [_run(row) for row in rows]
+
+    def last_run(self, routine: Routine) -> RoutineRun | None:
+        """What became of its last start. A dry run is none."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM routine_runs WHERE routine_id = ? AND dry_run = 0 "
+                "ORDER BY started_at DESC, id DESC LIMIT 1",
+                (routine.id,),
+            ).fetchone()
+        return _run(row) if row else None
 
     def reserve(self, routine: Routine, start: str) -> bool:
         """Take the one start of a planned time for this routine, before it does anything.
@@ -457,12 +484,18 @@ def stop_all_in(db: sqlite3.Connection, now: float) -> int:
     return int(stopped)
 
 
-def _change(db: sqlite3.Connection, shown: Routine, assignments: str, *values: object) -> Routine | None:
+def _change(
+    db: sqlite3.Connection,
+    shown: Routine,
+    assignments: str,
+    *values: object,
+    by: PairedPerson | None = None,
+) -> Routine | None:
     """Change exactly the version ``shown`` and return the routine as it is then."""
     rows = db.execute(
         f"UPDATE routines SET {assignments}, version = ?, changed_at = ? "  # noqa: S608
-        "WHERE id = ? AND version = ? RETURNING *",
-        (*values, _random(), time.time(), shown.id, shown.version),
+        f"WHERE id = ? AND version = ?{_STILL_PAIRED if by else ''} RETURNING *",
+        (*values, _random(), time.time(), shown.id, shown.version, *(by or ())),
     ).fetchall()
     return _routine(rows[0]) if rows else None
 

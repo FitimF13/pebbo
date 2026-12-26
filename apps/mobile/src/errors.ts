@@ -16,6 +16,12 @@ export type ErrorCode =
   | 'unavailable'
   /** The core is older than this app and does not have what was asked for. */
   | 'outdated'
+  /** Someone changed or deleted the entry since this phone read it. Nothing was done. */
+  | 'changed'
+  /** The core does not let this person do that. */
+  | 'notAllowed'
+  /** Another Pebbo answers at this address: two paired ones have the same one, in different networks. */
+  | 'stranger'
   | 'failed'
   /** The core did not take the code. It does not say why, so that nobody can find out about codes. */
   | 'code'

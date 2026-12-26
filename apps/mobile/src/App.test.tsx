@@ -132,12 +132,14 @@ describe('pairing', () => {
   });
 
   test.each([
-    ['', 'http://192.168.1.30:8100'],
-    [', also for an unusable code', 'https://pebbo.example.org'],
-  ])('a paired phone has to be unpaired before it pairs again%s', async (_, address) => {
+    ['asks first', 'http://192.168.1.30:8100', /Die bestehende Kopplung bleibt/, ['Abbrechen', 'Weiter']],
+    ['explains an unusable code', 'https://pebbo.example.org', /liegt nicht in deinem Heimnetz/, ['OK']],
+  ])('a paired phone %s, and stays where it is', async (_, address, message, buttons) => {
     await startApp();
     openUrl(`pebbo://pair?address=${address}&code=042817`);
-    expect(dialog.title).toBe('Schon gekoppelt');
+    expect(dialog.title).toBe('Weiteres Pebbo koppeln');
+    expect(dialog.text).toMatch(message);
+    expect(dialog.buttons.map(({ text }) => text)).toEqual(buttons);
     expect(screen.getByText('Hoi Sara!')).toBeDefined();
   });
 });

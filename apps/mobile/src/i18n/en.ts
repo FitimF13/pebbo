@@ -22,6 +22,10 @@ export const en: Strings = {
     unpaired: 'This phone is no longer paired with Pebbo.',
     unavailable: 'Pebbo cannot think right now. Check on the computer whether its language model is running.',
     outdated: 'Your Pebbo is older than this app and does not know this yet. Update Pebbo on the computer it runs on.',
+    changed: 'This has been changed or deleted in the meantime. Nothing happened. Have a look at how it is now.',
+    notAllowed: 'You may not do this. Nothing happened.',
+    stranger:
+      'The Pebbo that answers at this address does not know this phone. You may be on the Wi-Fi of your other Pebbo. The pairing stays. If the phone was removed in the control centre, unpair it here too.',
     failed: 'That did not work.',
     code: 'This code is wrong or no longer valid. Create a new one in the control centre.',
     pairingLost:
@@ -82,8 +86,29 @@ export const en: Strings = {
     busy: 'Pairing …',
     done: (person) => `Paired. Hi ${person}!`,
     privacy: 'Pebbo runs in your home. The phone only talks to your Pebbo, never to anyone else’s server.',
-    alreadyTitle: 'Already paired',
-    alreadyText: 'Unpair this phone in the settings first to pair it again.',
+  },
+  pebbos: {
+    shown: 'Pebbo shown',
+    now: (name) => `You now see “${name}”.`,
+    title: 'Several Pebbos',
+    hint: 'Pair the Pebbo at the office too, for example. Each keeps its own access. You switch at the bottom of every page. The app asks only the one shown for reminders and approvals.',
+    add: 'Pair another Pebbo',
+    scanned: 'The QR code has been read. The existing pairing stays.',
+    next: 'Continue',
+    full: 'This phone is already paired with four Pebbos. Unpair one first.',
+    unreadable: 'The access to one Pebbo could not be read. Restart the app. If that does not help, pair it again.',
+    back: (name) => `Back to “${name}”`,
+    sameTitle: 'Same address',
+    same: (name) =>
+      `“${name}” is already paired at this address. Only go on if another Pebbo answers here, for example on another Wi-Fi. To pair the same Pebbo again, unpair it first.`,
+    unpairTitle: (name) => `Unpair “${name}”?`,
+    unpairText: 'This phone then shows nothing of it any more until you pair it again. Your other Pebbos stay paired.',
+    ended: {
+      unpaired: (name) => `“${name}” is unpaired.`,
+      unpairedHereOnly: (name) =>
+        `The phone has deleted its access to “${name}”, but Pebbo could not be reached. Also remove it there in the control centre under “Geräte” (devices).`,
+      removed: (name) => `This phone is no longer paired with “${name}”.`,
+    },
   },
   demo: {
     offerTitle: 'No Pebbo yet?',
@@ -104,6 +129,10 @@ export const en: Strings = {
     reminders: { water: 'Drink a glass of water', plants: 'Water the plants', parcel: 'Parcel' },
     approval: { device: 'Front door (example)', room: 'Hall', asker: 'Test child' },
     memories: { tea: 'Likes peppermint tea', birds: 'Enjoys watching birds', coffee: 'Takes coffee without sugar' },
+    routines: {
+      morning: { name: 'Good morning', description: 'Monday to Friday at 07:00 I say “Good morning”.' },
+      plants: { name: 'Plants', description: 'Every Saturday at 10:00 I remind you: water the plants.' },
+    },
     answers: {
       example: (answer) => `Example answer: ${answer}`,
       today: (tasks) => `On today: ${tasks}.`,
@@ -140,6 +169,34 @@ export const en: Strings = {
     removed: 'Reminder cancelled',
     emptyTitle: 'Nothing open',
     empty: 'Write to Pebbo, for example “Remind me of the parcel tomorrow at eight”.',
+  },
+  routines: {
+    areas: 'Reminders or routines',
+    title: 'Routines',
+    hint: 'Talk to Pebbo in the chat about new routines and changes.',
+    actions: { pause: 'Pause', resume: 'Resume', remove: 'Delete' },
+    done: { pause: 'Routine paused', resume: 'Routine runs again', remove: 'Routine deleted' },
+    confirm: 'Delete this routine?',
+    emptyTitle: 'No routines yet',
+    empty: 'Teach Pebbo one in the chat, for example “Say good morning to me every weekday at seven”.',
+    states: { active: 'Active', paused: 'Paused', waiting: 'Waiting for the owner’s approval in the control centre.' },
+    needs: {
+      approval: 'Runs only once the owner approves it in the control centre.',
+      owner: 'Only the owner can let it run again.',
+    },
+    taughtBy: (person) => `Taught by ${person}`,
+    never: 'Has never run',
+    lastRun: (when, result) => `Last run: ${when}, ${result}`,
+    results: {
+      done: 'carried out',
+      partial: 'carried out only in part',
+      failed: 'failed',
+      skipped: 'skipped, because a condition was not met',
+      cooldown: 'skipped, because it had just run',
+      limit: 'skipped, because it had run often enough that day',
+      test: 'only tried out',
+    },
+    otherResult: 'see the control centre for the result',
   },
   approvals: {
     title: (count) => (count === 1 ? 'One approval is waiting for you' : `${count} approvals are waiting for you`),

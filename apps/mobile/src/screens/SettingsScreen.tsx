@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
-import { announce } from '../accessibility';
 import { Choice } from '../components/Choice';
 import { NativeButton } from '../components/NativeButton';
 import { Screen } from '../components/Screen';
@@ -9,6 +8,7 @@ import { Card, Muted, Notice, Row, SectionTitle } from '../components/ui';
 import type { ErrorCode } from '../errors';
 import { useLatestStrings, useLocalisation, useStrings } from '../i18n';
 import { LANGUAGE_PREFERENCES } from '../i18n/language';
+import { usePebbos } from '../pebbos';
 import { useReport, useSession, type Pairing } from '../session';
 import { useSingleRun } from '../singleRun';
 import { column, useTheme } from '../theme';
@@ -31,6 +31,7 @@ export function SettingsScreen() {
         {demo ? <AboutDemo leave={demo.leave} /> : <PhoneAndConnection pairing={pairing} />}
         <DeliverySection />
         <LanguageChoice />
+        {pairing && <OtherPebbos />}
         {pairing && <Unpair pairing={pairing} />}
       </ScrollView>
     </Screen>
@@ -60,6 +61,7 @@ function PhoneAndConnection({ pairing }: { pairing: Pairing }) {
   const report = useReport();
   const [connection, setConnection] = useState<Connection>({ state: 'connecting' });
   const texts = strings.settings;
+  const pebbos = usePebbos();
 
   const ask = useCallback(async (): Promise<boolean> => {
     try {
@@ -96,6 +98,7 @@ function PhoneAndConnection({ pairing }: { pairing: Pairing }) {
 
       <SectionTitle>{texts.connection}</SectionTitle>
       <Card>
+        <Row label="Pebbo" value={pebbos?.names[pebbos.shown] ?? ''} />
         <Row label={texts.status} value={status} dot={connection.state === 'connected' ? theme.success : theme.muted} />
         <Row label={texts.address} value={pairing.address} />
         {connection.state === 'connected' && <Row label={texts.version} value={connection.version} />}
@@ -130,10 +133,27 @@ function LanguageChoice() {
   );
 }
 
+/** Pair this phone with one more Pebbo. The bar at the bottom changes between them. */
+function OtherPebbos() {
+  const { pebbos: texts } = useStrings();
+  const pebbos = usePebbos();
+  if (!pebbos) return null;
+  return (
+    <>
+      <SectionTitle>{texts.title}</SectionTitle>
+      <Card>
+        <Muted>{pebbos.add ? texts.hint : texts.full}</Muted>
+        {pebbos.unreadable && <Notice>{texts.unreadable}</Notice>}
+        {pebbos.add && <NativeButton kind="quiet" wide label={texts.add} onPress={pebbos.add} />}
+      </Card>
+    </>
+  );
+}
+
 function Unpair({ pairing }: { pairing: Pairing }) {
   const strings = useStrings();
-  const latest = useLatestStrings();
   const report = useReport();
+  const pebbos = usePebbos();
   const [unpairing, setUnpairing] = useState(false);
   const [error, setError] = useState<ErrorCode>();
   const texts = strings.settings;
@@ -142,8 +162,7 @@ function Unpair({ pairing }: { pairing: Pairing }) {
     setUnpairing(true);
     setError(undefined);
     try {
-      // If the core does not know, the pairing screen says what is left to do.
-      if (await pairing.unpair()) announce(latest.current.settings.unpaired);
+      await pairing.unpair();
     } catch (cause) {
       setError(report(cause));
       setUnpairing(false);
@@ -151,7 +170,9 @@ function Unpair({ pairing }: { pairing: Pairing }) {
   }
 
   function confirmUnpair() {
-    Alert.alert(texts.unpairTitle, texts.unpairText, [
+    const several = pebbos && pebbos.names.length > 1 ? pebbos.names[pebbos.shown] : undefined;
+    const title = several ? strings.pebbos.unpairTitle(several) : texts.unpairTitle;
+    Alert.alert(title, several ? strings.pebbos.unpairText : texts.unpairText, [
       { text: strings.common.cancel, style: 'cancel' },
       { text: texts.unpair, style: 'destructive', onPress: () => void unpairNow() },
     ]);

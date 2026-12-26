@@ -7,6 +7,7 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as Haptics from 'expo-haptics';
 import type { AppNotification } from '@pebbo/contracts';
+import type { ErrorCode } from './errors';
 import { useLatestStrings } from './i18n';
 import { useNewestAnswer, usePolling } from './polling';
 import { useSession } from './session';
@@ -15,11 +16,13 @@ interface Notifications {
   /** Due and not yet acknowledged. */
   pending: AppNotification[];
   acknowledge(): void;
+  /** Why the last acknowledgement did not count. The reminders stay. */
+  problem: ErrorCode | undefined;
   /** Whether the last question reached the core. `true` until one failed. */
   reachable: boolean;
 }
 
-const NotificationsContext = createContext<Notifications>({ pending: [], acknowledge: () => undefined, reachable: true });
+const NotificationsContext = createContext<Notifications>({ pending: [], acknowledge: () => undefined, problem: undefined, reachable: true });
 
 export const useNotifications = () => useContext(NotificationsContext);
 
@@ -28,6 +31,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   const strings = useLatestStrings();
   const [pending, setPending] = useState<AppNotification[]>([]);
   const [reachable, setReachable] = useState(true);
+  const [problem, setProblem] = useState<ErrorCode>();
   const known = useRef(new Set<number>());
   const connected = useRef(true);
   const { question } = useNewestAnswer(active);
@@ -49,7 +53,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       const code = handle(error);
       if (!counts()) return;
-      const lost = code === 'offline' || code === 'timeout';
+      const lost = code === 'offline' || code === 'timeout' || code === 'stranger';
       // Said once, not every few seconds.
       if (lost && connected.current) announce(strings.current.errors[code]);
       connected.current = !lost;
@@ -62,13 +66,19 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   const acknowledge = useCallback(() => {
     // Only what the person saw: an entry that arrived since, or whose answer got lost on
     // the way here, stays in the outbox.
-    const shown = pending.map((notification) => notification.id);
-    if (shown.length === 0) return;
+    if (pending.length === 0) return;
     setPending([]);
-    // If the core does not hear it, the next question brings the reminders back.
-    client.acknowledge(shown).catch(handle);
-  }, [client, pending, handle]);
+    setProblem(undefined);
+    client.acknowledge(pending.map((notification) => notification.id)).catch((error: unknown) => {
+      const code = handle(error);
+      if (!active()) return;
+      // Nobody knows that the core heard it, so they are back at once. The next question tells.
+      setPending((now) => [...pending.filter(({ id }) => !now.some((other) => other.id === id)), ...now]);
+      setProblem(code);
+      announce(strings.current.errors[code]);
+    });
+  }, [client, pending, active, handle, announce, strings]);
 
-  const value = useMemo(() => ({ pending, acknowledge, reachable }), [pending, acknowledge, reachable]);
+  const value = useMemo(() => ({ pending, acknowledge, problem, reachable }), [pending, acknowledge, problem, reachable]);
   return <NotificationsContext.Provider value={value}>{children}</NotificationsContext.Provider>;
 }

@@ -112,6 +112,9 @@ describe('looking around', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Absagen: Paket' }));
     await answerDialog('Absagen');
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Absagen: Paket' })).toBeNull());
+    fireEvent.click(button('Routinen'));
+    await tapOnceFree('Pausieren: Guten Morgen');
+    expect(await screen.findByRole('button', { name: 'Fortsetzen: Guten Morgen' })).toBeDefined();
     openTab('Gedächtnis');
     fireEvent.click(await screen.findByRole('button', { name: 'Löschen: Trinkt Kaffee ohne Zucker' }));
     await answerDialog('Löschen');

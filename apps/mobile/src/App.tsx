@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Linking, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -7,26 +7,30 @@ import { announce } from './accessibility';
 import { createClient, type Fetch } from './api/client';
 import { ApprovalsProvider } from './approvals';
 import { DemoMode } from './demo/DemoMode';
-import { errorCode } from './errors';
+import { AppError, errorCode } from './errors';
 import { LanguageProvider, useLatestStrings, useStrings } from './i18n';
 import { Navigation } from './navigation';
 import { NotificationsProvider } from './notifications';
-import { forgetCredentials, loadCredentials, unpairPhone, type Credentials } from './pairing';
+import { forgetCredentials, rememberName, unpairPhone, type Credentials } from './pairing';
+import { freePlace, indexAt, loadPebbos, namesOf, PebbosContext, type PairedPebbo, type Pebbos } from './pebbos';
 import { PairingScreen, type NoticeReason, type PairingNotice } from './screens/PairingScreen';
 import { SessionContext, type Session } from './session';
-import { languageStore, secureCredentials, type ValueStore } from './storage';
+import { languageStore, securePairings, selectionStore, type ValueStore } from './storage';
 import { useTheme } from './theme';
 
 /** Everything the app needs from outside. Tests pass their own, and the demo mode gets none of it. */
 export interface Services {
   fetch: Fetch;
-  credentials: ValueStore;
+  /** One place for the access to each Pebbo. */
+  pairings: ValueStore[];
+  selection: ValueStore;
   language: ValueStore;
 }
 
 const PHONE: Services = {
   fetch: (input, init) => fetch(input, init),
-  credentials: secureCredentials,
+  pairings: securePairings,
+  selection: selectionStore,
   language: languageStore,
 };
 
@@ -35,12 +39,17 @@ const PAIRING_LINK = /^\s*pebbo:(\/\/)?pair\b/i;
 
 type Scan = { target: PairingTarget } | { problem: NoticeReason };
 
+/** How a pairing ended. `unpairedHereOnly`: the core could not be told. `removed`: the core ended it. */
+type End = 'unpaired' | 'unpairedHereOnly' | 'removed';
+
 function readScan(url: string | null | undefined): Scan | undefined {
   if (!url || !PAIRING_LINK.test(url)) return undefined;
   const target = parsePairingLink(url);
   if (target) return { target };
   return { problem: isPublicPairingLink(url) ? 'linkPublic' : 'link' };
 }
+
+const sameToken = (one: Credentials, other: Credentials) => one.token === other.token;
 
 export function App({ services = PHONE }: { services?: Services }) {
   const theme = useTheme();
@@ -58,23 +67,43 @@ function Main({ services }: { services: Services }) {
   const theme = useTheme();
   const strings = useStrings();
   const latest = useLatestStrings();
-  // undefined while loading, null when this phone is not paired.
-  const [credentials, setCredentials] = useState<Credentials | null>();
+  // undefined while loading, empty when this phone is not paired.
+  const [pebbos, setPebbos] = useState<PairedPebbo[]>();
+  const [selected, setSelected] = useState<number>();
+  const [unreadable, setUnreadable] = useState<number[]>([]);
+  // The pairing screen, although there is a Pebbo already.
+  const [adding, setAdding] = useState(false);
   const [scan, setScan] = useState<Scan>();
   const [target, setTarget] = useState<PairingTarget>();
   const [notice, setNotice] = useState<PairingNotice>();
   // Kept nowhere, so the app always starts with the phone's own pairing.
   const [demo, setDemo] = useState(false);
+  /** The same as the state, for answers that arrive later. */
+  const now = useRef<{ pebbos: PairedPebbo[]; selected: number | undefined }>({ pebbos: [], selected: undefined });
+
+  const keep = useCallback((next: PairedPebbo[], shown: number | undefined) => {
+    now.current = { pebbos: next, selected: shown };
+    setPebbos(next);
+    setSelected(shown);
+  }, []);
+
+  const show = useCallback(
+    (next: PairedPebbo[], slot: number) => {
+      keep(next, slot);
+      // If it cannot be stored, the app opens with another one next time.
+      services.selection.save(String(slot)).catch(() => undefined);
+    },
+    [keep, services],
+  );
 
   useEffect(() => {
-    loadCredentials(services.credentials).then(
-      (stored) => setCredentials(stored ?? null),
-      () => {
-        setNotice({ reason: 'storage' });
-        setCredentials(null);
-      },
-    );
-  }, [services]);
+    void loadPebbos(services.pairings, services.selection).then((stored) => {
+      if (stored.pebbos.length === 0 && stored.unreadable.length > 0) setNotice({ reason: 'storage' });
+      setUnreadable(stored.unreadable);
+      const found = stored.pebbos.find(({ slot }) => slot === stored.selected) ?? stored.pebbos[0];
+      keep(stored.pebbos, found?.slot);
+    });
+  }, [services, keep]);
 
   // The QR code in the control centre is a pebbo://pair link that the camera opens here.
   useEffect(() => {
@@ -87,12 +116,31 @@ function Main({ services }: { services: Services }) {
     return () => subscription.remove();
   }, []);
 
+  const place = freePlace(services.pairings, pebbos ?? [], unreadable);
+  const full = place === undefined;
+
   useEffect(() => {
     // A link can arrive before the app knows whether this phone is paired.
-    if (!scan || credentials === undefined) return;
+    if (!scan || pebbos === undefined) return;
     setScan(undefined);
-    if (credentials) {
-      Alert.alert(strings.pairing.alreadyTitle, strings.pairing.alreadyText, [{ text: strings.common.ok }]);
+    if (pebbos.length > 0 && !adding) {
+      const { pebbos: texts, notices, common } = latest.current;
+      if ('problem' in scan || full) {
+        Alert.alert(texts.add, 'problem' in scan ? notices[scan.problem] : texts.full, [{ text: common.ok }]);
+        return;
+      }
+      // Any app can open such a link, so it does not take the person away from what they are doing.
+      Alert.alert(texts.add, texts.scanned, [
+        { text: common.cancel, style: 'cancel' },
+        {
+          text: texts.next,
+          onPress: () => {
+            setNotice(undefined);
+            setTarget(scan.target);
+            setAdding(true);
+          },
+        },
+      ]);
       return;
     }
     // Whoever scans a code wants to pair, so it ends the demo.
@@ -103,12 +151,51 @@ function Main({ services }: { services: Services }) {
     } else {
       setNotice({ reason: scan.problem });
     }
-  }, [scan, credentials, strings]);
+  }, [scan, pebbos, adding, full, latest]);
 
-  const leave = useCallback((reason?: NoticeReason) => {
-    setNotice(reason && { reason });
-    setCredentials(null);
-  }, []);
+  /** One pairing is over. The others stay as they are. */
+  const leave = useCallback(
+    (gone: Credentials, end: End) => {
+      const { pebbos: before, selected: shown } = now.current;
+      const index = before.findIndex(({ credentials }) => sameToken(credentials, gone));
+      const ended = before[index];
+      if (!ended) return;
+      const rest = before.filter((pebbo) => pebbo !== ended);
+      const next = rest.find(({ slot }) => slot === shown) ?? rest[0];
+      const texts = latest.current;
+      if (!next) {
+        keep(rest, undefined);
+        setNotice(end === 'unpaired' ? undefined : { reason: end });
+        if (end === 'unpaired') announce(texts.settings.unpaired);
+        return;
+      }
+      const name = namesOf(before)[index] ?? '';
+      const lines = [texts.pebbos.ended[end](name)];
+      if (next.slot === shown) {
+        keep(rest, shown);
+      } else {
+        show(rest, next.slot);
+        lines.push(texts.pebbos.now(namesOf(rest)[rest.indexOf(next)] ?? ''));
+      }
+      Alert.alert(name, lines.join(' '), [{ text: texts.common.ok }]);
+    },
+    [keep, show, latest],
+  );
+
+  const rename = useCallback((renamed: Credentials) => {
+    const { pebbos: before, selected: shown } = now.current;
+    keep(
+      before.map((pebbo) => (sameToken(pebbo.credentials, renamed) ? { ...pebbo, credentials: renamed } : pebbo)),
+      shown,
+    );
+  }, [keep]);
+
+  /** Whether another pairing has this address too, as in two networks that number their devices alike. */
+  const shared = useCallback(
+    (one: Credentials) =>
+      now.current.pebbos.some(({ credentials }) => !sameToken(credentials, one) && credentials.address === one.address),
+    [],
+  );
 
   const startDemo = useCallback(() => {
     // It is still true afterwards, but has been said by now.
@@ -121,64 +208,135 @@ function Main({ services }: { services: Services }) {
     announce(latest.current.demo.left);
   }, [latest]);
 
-  if (credentials === undefined) {
+  const current = pebbos?.find(({ slot }) => slot === selected);
+  const choice = useMemo<Pebbos>(() => {
+    const list = pebbos ?? [];
+    const names = namesOf(list);
+    return {
+      names,
+      shown: list.findIndex(({ slot }) => slot === selected),
+      select: (index) => {
+        const chosen = list[index];
+        if (!chosen || chosen.slot === selected) return;
+        show(now.current.pebbos, chosen.slot);
+        announce(latest.current.pebbos.now(names[index] ?? ''));
+      },
+      add: full
+        ? undefined
+        : () => {
+            setNotice(undefined);
+            setTarget(undefined);
+            setAdding(true);
+          },
+      unreadable: unreadable.length > 0,
+    };
+  }, [pebbos, selected, full, unreadable, show, latest]);
+
+  if (pebbos === undefined) {
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.background }}>
         <ActivityIndicator accessibilityLabel={strings.common.loading} color={theme.accent} />
       </View>
     );
   }
-  if (credentials === null && demo) return <DemoMode leave={leaveDemo} />;
-  if (credentials === null) {
+  if (!current && demo) return <DemoMode leave={leaveDemo} />;
+  if (place && (!current || adding)) {
     return (
       <PairingScreen
         target={target}
         notice={notice}
         fetch={services.fetch}
-        store={services.credentials}
+        place={place}
+        nameAt={(address) => choice.names[indexAt(pebbos, address)]}
         onDemo={startDemo}
-        onPaired={(paired) => {
+        back={
+          current && {
+            name: choice.names[choice.shown] ?? '',
+            // The access of a pairing that is not confirmed yet is stored. It is looked at when it is opened.
+            leave: (unconfirmed) => {
+              if (unconfirmed) keep(inOrder([...now.current.pebbos, unconfirmed]), now.current.selected);
+              setTarget(undefined);
+              setAdding(false);
+            },
+          }
+        }
+        onPaired={(added) => {
           setTarget(undefined);
           setNotice(undefined);
+          setAdding(false);
           // Someone can tap both in the same moment. The pairing counts.
           setDemo(false);
-          setCredentials(paired);
+          setUnreadable((slots) => slots.filter((other) => other !== added.slot));
+          show(inOrder([...now.current.pebbos, added]), added.slot);
         }}
       />
     );
   }
-  return <Paired credentials={credentials} services={services} leave={leave} />;
+  if (!current) return null; // Without a Pebbo there is a free place.
+  return (
+    <PebbosContext.Provider value={choice}>
+      {/* Another Pebbo gets screens of its own, so nothing of the one before is left on them. */}
+      <Paired
+        key={current.credentials.token}
+        initial={current}
+        services={services}
+        shared={shared}
+        rename={rename}
+        leave={leave}
+      />
+    </PebbosContext.Provider>
+  );
 }
 
+const inOrder = (pebbos: PairedPebbo[]) => pebbos.sort((one, other) => one.slot - other.slot);
+
 function Paired({
-  credentials,
+  initial,
   services,
+  shared,
+  rename,
   leave,
 }: {
-  credentials: Credentials;
+  initial: PairedPebbo;
   services: Services;
-  leave(reason?: NoticeReason): void;
+  shared(credentials: Credentials): boolean;
+  rename(credentials: Credentials): void;
+  leave(credentials: Credentials, end: End): void;
 }) {
-  const session = useMemo<Session>(() => {
+  // A new name for the same pairing must not begin another session.
+  const [{ store, credentials }] = useState(initial);
+  const { session, close } = useMemo(() => {
     const { address, token } = credentials;
     const client = createClient({ address, token, fetch: services.fetch });
     // Requests can outlive the session: an answer in the chat takes up to 90 seconds. By then the
-    // phone may be paired again, so a late answer must not touch the new pairing.
+    // phone may show another Pebbo or be paired again, so a late answer must not touch that.
     let ended = false;
-    return {
+    let closed = false;
+    const active = () => !ended && !closed;
+    let known = credentials;
+    /** The name is written before the access is deleted, or not at all. */
+    let naming = Promise.resolve();
+
+    /** A refusal says that this pairing is over only if it surely comes from this Pebbo. */
+    const codeOf = (error: unknown) => {
+      const code = errorCode(error);
+      return code === 'unpaired' && shared(credentials) ? 'stranger' : code;
+    };
+
+    const opened: Session = {
       person: credentials.person,
       client,
-      active: () => !ended,
+      active,
       announce: (text) => {
-        if (!ended) announce(text);
+        if (active()) announce(text);
       },
       handle: (error) => {
-        const code = errorCode(error);
-        if (code === 'unpaired' && !ended) {
+        const code = codeOf(error);
+        if (code === 'unpaired' && active()) {
           ended = true;
           // The token is worthless now. If it cannot be deleted, the next start ends up here again.
-          forgetCredentials(services.credentials, token).catch(() => undefined);
-          leave('removed');
+          void naming.then(() => forgetCredentials(store, token)).catch(() => undefined);
+          leave(credentials, 'removed');
         }
         return code;
       },
@@ -186,15 +344,30 @@ function Paired({
         address,
         role: credentials.person.role,
         phoneName: credentials.phoneName,
-        version: async () => (await client.me()).version,
+        version: async () => {
+          const { version, instance } = await client.me();
+          naming = naming
+            .then(async () => {
+              const next = active() ? await rememberName(store, known, instance) : known;
+              if (next === known) return;
+              known = next;
+              rename(next);
+            })
+            .catch(() => undefined);
+          return version;
+        },
         unpair: async () => {
           // The question about it can still be open when the session ends another way.
-          if (ended) return false;
+          if (!active()) return;
           ended = true;
+          const unpair = () =>
+            client.unpair().catch((error: unknown) => {
+              throw new AppError(codeOf(error));
+            });
           try {
-            const told = await unpairPhone(client.unpair, services.credentials, token);
-            leave(told ? undefined : 'unpairedHereOnly');
-            return told;
+            await naming;
+            const told = await unpairPhone(unpair, store, token);
+            leave(credentials, told ? 'unpaired' : 'unpairedHereOnly');
           } catch (error) {
             ended = false;
             throw error;
@@ -202,7 +375,15 @@ function Paired({
         },
       },
     };
-  }, [credentials, services, leave]);
+    return {
+      session: opened,
+      close: () => {
+        closed = true;
+      },
+    };
+  }, [credentials, store, services, shared, rename, leave]);
+
+  useEffect(() => close, [close]);
 
   return (
     <SessionContext.Provider value={session}>

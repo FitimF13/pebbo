@@ -1,5 +1,5 @@
 /** German texts. This file defines which texts exist, en.ts must have the same ones. */
-import type { Expression, Role } from '@pebbo/contracts';
+import type { Expression, Role, RoutineResult } from '@pebbo/contracts';
 import type { ErrorCode } from '../errors';
 
 export const de = {
@@ -24,6 +24,10 @@ export const de = {
     unpaired: 'Dieses Handy ist nicht mehr mit Pebbo gekoppelt.',
     unavailable: 'Pebbo kann gerade nicht nachdenken. Prüf am Computer, ob sein Sprachmodell läuft.',
     outdated: 'Dein Pebbo ist älter als diese App und kennt das noch nicht. Aktualisiere Pebbo auf dem Computer, auf dem es läuft.',
+    changed: 'Das wurde inzwischen geändert oder gelöscht. Es ist nichts passiert. Schau dir den neuen Stand an.',
+    notAllowed: 'Das darfst du nicht. Es ist nichts passiert.',
+    stranger:
+      'Unter dieser Adresse antwortet ein Pebbo, das dieses Handy nicht kennt. Vielleicht bist du im WLAN deines anderen Pebbos. Die Kopplung bleibt. Wurde das Handy im Kontrollzentrum entfernt, entkopple es auch hier.',
     failed: 'Das hat nicht geklappt.',
     code: 'Dieser Code stimmt nicht oder gilt nicht mehr. Erstelle im Kontrollzentrum einen neuen.',
     pairingLost:
@@ -85,8 +89,30 @@ export const de = {
     busy: 'Wird gekoppelt …',
     done: (person: string) => `Gekoppelt. Hoi ${person}!`,
     privacy: 'Pebbo läuft bei dir zu Hause. Das Handy spricht nur mit deinem Pebbo, nie mit einem fremden Server.',
-    alreadyTitle: 'Schon gekoppelt',
-    alreadyText: 'Entkopple dieses Handy zuerst in den Einstellungen, um es neu zu koppeln.',
+  },
+  /** Several Pebbos on one phone, such as home and office. */
+  pebbos: {
+    shown: 'Angezeigtes Pebbo',
+    now: (name: string) => `Du siehst jetzt «${name}».`,
+    title: 'Mehrere Pebbos',
+    hint: 'Kopple zum Beispiel auch das Pebbo im Büro. Jedes behält seinen eigenen Zugang. Unten auf jeder Seite wechselst du. Die App fragt nur das angezeigte nach Erinnerungen und Freigaben.',
+    add: 'Weiteres Pebbo koppeln',
+    scanned: 'Der QR-Code ist gelesen. Die bestehende Kopplung bleibt.',
+    next: 'Weiter',
+    full: 'Dieses Handy ist schon mit vier Pebbos gekoppelt. Entkopple zuerst eines.',
+    unreadable: 'Der Zugang zu einem Pebbo liess sich nicht lesen. Starte die App neu. Hilft das nicht, kopple es neu.',
+    back: (name: string) => `Zurück zu «${name}»`,
+    sameTitle: 'Gleiche Adresse',
+    same: (name: string) =>
+      `Unter dieser Adresse ist schon «${name}» gekoppelt. Kopple nur weiter, wenn hier ein anderes Pebbo antwortet, zum Beispiel in einem anderen WLAN. Um dasselbe Pebbo neu zu koppeln, entkopple es zuerst.`,
+    unpairTitle: (name: string) => `«${name}» entkoppeln?`,
+    unpairText: 'Danach zeigt dieses Handy nichts mehr davon, bis du es neu koppelst. Deine anderen Pebbos bleiben gekoppelt.',
+    ended: {
+      unpaired: (name: string) => `«${name}» ist entkoppelt.`,
+      unpairedHereOnly: (name: string) =>
+        `Das Handy hat seinen Zugang zu «${name}» gelöscht, aber Pebbo war nicht erreichbar. Entferne es auch dort im Kontrollzentrum unter «Geräte».`,
+      removed: (name: string) => `Dieses Handy ist nicht mehr mit «${name}» gekoppelt.`,
+    },
   },
   demo: {
     offerTitle: 'Noch kein Pebbo?',
@@ -107,6 +133,10 @@ export const de = {
     reminders: { water: 'Ein Glas Wasser trinken', plants: 'Pflanzen giessen', parcel: 'Paket' },
     approval: { device: 'Haustür (Beispiel)', room: 'Flur', asker: 'Testkind' },
     memories: { tea: 'Mag Pfefferminztee', birds: 'Beobachtet gern Vögel', coffee: 'Trinkt Kaffee ohne Zucker' },
+    routines: {
+      morning: { name: 'Guten Morgen', description: 'Montag bis Freitag um 07:00 sage ich «Guten Morgen».' },
+      plants: { name: 'Pflanzen', description: 'Jeden Samstag um 10:00 erinnere ich dich: Pflanzen giessen.' },
+    },
     answers: {
       example: (answer: string) => `Beispielantwort: ${answer}`,
       today: (tasks: string) => `Heute steht an: ${tasks}.`,
@@ -148,6 +178,35 @@ export const de = {
     removed: 'Erinnerung abgesagt',
     emptyTitle: 'Nichts offen',
     empty: 'Schreib Pebbo zum Beispiel «Erinnere mich morgen um acht ans Paket».',
+  },
+  routines: {
+    areas: 'Erinnerungen oder Routinen',
+    title: 'Routinen',
+    hint: 'Neue Routinen und Änderungen besprichst du mit Pebbo im Chat.',
+    actions: { pause: 'Pausieren', resume: 'Fortsetzen', remove: 'Löschen' },
+    done: { pause: 'Routine pausiert', resume: 'Routine läuft wieder', remove: 'Routine gelöscht' },
+    confirm: 'Diese Routine löschen?',
+    emptyTitle: 'Noch keine Routinen',
+    empty: 'Bring Pebbo im Chat eine bei, zum Beispiel «Sag mir jeden Werktag um sieben guten Morgen».',
+    states: { active: 'Aktiv', paused: 'Pausiert', waiting: 'Wartet auf die Freigabe des Besitzers im Kontrollzentrum.' },
+    needs: {
+      approval: 'Läuft erst, wenn der Besitzer sie im Kontrollzentrum freigibt.',
+      owner: 'Nur der Besitzer kann sie wieder laufen lassen.',
+    },
+    taughtBy: (person: string) => `Beigebracht von ${person}`,
+    never: 'Noch nie gelaufen',
+    lastRun: (when: string, result: string) => `Letzter Lauf: ${when}, ${result}`,
+    results: {
+      done: 'ausgeführt',
+      partial: 'nur teilweise ausgeführt',
+      failed: 'fehlgeschlagen',
+      skipped: 'übersprungen, weil eine Bedingung nicht erfüllt war',
+      cooldown: 'übersprungen, weil sie kurz vorher lief',
+      limit: 'übersprungen, weil sie an dem Tag oft genug lief',
+      test: 'nur geprobt',
+    } as Record<RoutineResult, string>,
+    /** For a result that a newer core sends. */
+    otherResult: 'Ergebnis im Kontrollzentrum',
   },
   approvals: {
     title: (count: number) => (count === 1 ? 'Eine Freigabe wartet auf dich' : `${count} Freigaben warten auf dich`),
