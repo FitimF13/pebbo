@@ -182,6 +182,10 @@ const KNOWN = new Map<string, Translation>([
   ['An event needs a title.', { de: 'Der Termin braucht einen Titel.', en: 'The appointment needs a title.' }],
   // Integrations
   same('Diese Integration gibt es nicht.', 'This integration does not exist.'),
+  same(
+    'Die Adresse dieser Integration ist nicht mehr die, die diese Seite zeigt. Es wurde nichts geändert. Lade die Seite neu, prüfe die Adresse und mach die Eingabe noch einmal.',
+    'The address of this integration is no longer the one this page shows. Nothing was changed. Reload the page, check the address and enter it again.',
+  ),
   same('Eine Integration mit diesem Namen gibt es schon.', 'There is already an integration with this name.'),
   same('Der Server hat den Zugangstoken abgelehnt.', 'The server rejected the access token.'),
   same(

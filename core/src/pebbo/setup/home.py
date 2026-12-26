@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 from pebbo import vault
 from pebbo.settings import local_url
 from pebbo.setup.report import Item
-from pebbo.store import McpServer, Store, mcp_server
+from pebbo.store import AddressChanged, McpServer, Store, mcp_server
 
 NAME = "Home Assistant"
 # The same path as ``pebbo.tools.mcp.ASSIST_PATH``.
@@ -192,6 +192,10 @@ USE_HTTPS = (
     "Set up HTTPS in Home Assistant, then give its https:// address and a new access token. "
     "See docs/smart-home.md."
 )
+MOVED = (
+    "The Home Assistant entry was changed or removed while setup ran. Nothing was sent to it. Check its "
+    "address in the control centre and run setup again."
+)
 NOT_ENCRYPTED = f"Pebbo sends no credentials over http://. Nothing was stored. {USE_HTTPS}"
 
 
@@ -250,30 +254,36 @@ def connect(
         return (
             "changed",
             f"Name the entry for {url} as the home's {NAME}, so its devices are judged one by one.",
-            lambda store: _name_home(store, entry.id),
+            lambda store: _name_home(store, entry.id, entry.url),
         )
     what = f"Use {url} for the existing entry" if moved else f"Replace the access token for {url}"
 
     def change(store: Store) -> None:
-        store.update_mcp_server(
-            entry.id,
-            url=url if moved else None,
-            token=token,
-            allow_public=False if moved else None,
-            same_server=corrected(entry.url, url),
-        )
-        _name_home(store, entry.id)
+        try:
+            store.update_mcp_server(
+                entry.id,
+                url=url if moved else None,
+                token=token,
+                allow_public=False if moved else None,
+                same_server=corrected(entry.url, url),
+                shown=entry.url,
+            )
+        except AddressChanged:
+            raise SetupError(MOVED) from None
+        _name_home(store, entry.id, url if moved else entry.url)
 
     return "changed", f"{what}. Its name, permission and on/off switch stay.", change
 
 
 def _add(store: Store, url: str, token: str) -> None:
-    _name_home(store, store.add_mcp_server(NAME, url, token).id)
+    _name_home(store, store.add_mcp_server(NAME, url, token).id, url)
 
 
-def _name_home(store: Store, server_id: int) -> None:
+def _name_home(store: Store, server_id: int, url: str) -> None:
+    """Name the entry at this address. The word is tied to it, so it never counts for another one."""
     from pebbo.tools.mcp import set_home
 
     server = store.mcp_server(server_id)
-    if server is not None:
-        set_home(store, server, True)
+    if server is None or server.url != url:
+        raise SetupError(MOVED)
+    set_home(store, server, True)

@@ -636,6 +636,7 @@ export const en: Messages = {
     addressTokenExample: 'Token for the new address',
     addressPublicHint: 'Applies only to the host of this address. For another host it is off until you allow it again.',
     changeToken: 'Change token',
+    moved: 'The address has changed in the meantime. What you typed was discarded. Check the address and open the field again.',
     newToken: 'New token for this integration',
     removeQuestion: (name) => `Really remove this integration: ${name}? Its tools and the stored token are lost.`,
     addTitle: 'Add an integration',

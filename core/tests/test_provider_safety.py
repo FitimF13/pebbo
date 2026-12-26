@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+from clients import change_entry
 from fake_ollama import Call
 from fake_provider import FakeProvider, says
 from mcp.types import CallToolResult, ListToolsResult, TextContent
@@ -127,7 +128,7 @@ def test_the_devices_are_known_only_if_every_integration_that_is_on_answers(assi
     # Another one that was never connected, until the owner switches it off.
     other = store.add_mcp_server("Rezepte", "https://127.0.0.1:1/mcp", "synthetic")
     assert known() is None
-    store.update_mcp_server(other.id, enabled=False)
+    change_entry(store, other.id, enabled=False)
     assert known() is not None
     store.close()
 

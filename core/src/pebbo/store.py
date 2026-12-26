@@ -165,6 +165,10 @@ class Memory:
         return (self.id, self.person_id, self.generation) == (other.id, other.person_id, other.generation)
 
 
+class AddressChanged(LookupError):
+    """The integration has another address than the owner saw, or is gone."""
+
+
 class MemoryChanged(LookupError):
     """The fact selected for replacement no longer exists in that form."""
 
@@ -1438,13 +1442,18 @@ class Store:
         enabled: bool | None = None,
         allow_public: bool | None = None,
         same_server: bool = False,
+        shown: str,
     ) -> None:
         """Change the given fields. A ``token`` of ``None`` keeps the stored one.
+
+        ``shown`` is the address the owner saw when they decided. The entry keeps its number when
+        its address changes, so what was meant for one server must not reach the next one.
 
         With another address the routines that use the server wait for the owner, in the same
         write. ``same_server`` says that only the path was corrected, see ``mcp.corrected``.
 
-        Raises ``VaultError`` if a new token cannot be stored safely. Nothing is changed then.
+        Raises ``AddressChanged`` if the entry has another address by now or is gone, and
+        ``VaultError`` if a new token cannot be stored safely. Nothing is changed then.
         """
         changes: dict[str, object] = {
             "name": name.strip() if name is not None else None,
@@ -1455,14 +1464,16 @@ class Store:
             "allow_public": int(allow_public) if allow_public is not None else None,
         }
         changes = {column: value for column, value in changes.items() if value is not None}
-        if not changes:
-            return
         assignments = ", ".join(f"{column} = ?" for column in changes)
         with self.vault.writing() as seal:
+            row = self._db.execute("SELECT url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
+            if row is None or row["url"] != shown:
+                raise AddressChanged("The integration has another address by now.")
+            if not changes:
+                return
             if token is not None:
                 changes["token"] = seal(token)
-            row = self._db.execute("SELECT url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
-            moved = url is not None and row is not None and row["url"].rstrip("/") != url.strip().rstrip("/")
+            moved = url is not None and shown.rstrip("/") != url.strip().rstrip("/")
             if moved and not same_server:
                 mcp_names.ask_owner_again(self._db, server_id, time.time())
             self._db.execute(

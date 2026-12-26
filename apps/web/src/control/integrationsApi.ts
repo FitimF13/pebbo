@@ -38,7 +38,8 @@ export interface IntegrationInput {
   home_assistant: boolean;
 }
 
-export type IntegrationPatch = Partial<IntegrationInput> & { enabled?: boolean };
+/** What the owner changes, and the address they saw then: the core refuses it for another server. */
+export type IntegrationPatch = Partial<IntegrationInput> & { enabled?: boolean; shown: string };
 
 export const integrationsApi = {
   list: () => request<Integration[]>('/integrations'),

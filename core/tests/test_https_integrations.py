@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 import truststore
+from clients import change_entry
 from mcp_server import mcp_url
 from starlette.types import ASGIApp, Receive, Scope, Send
 from test_mcp import TOKEN, context, fake_home_assistant
@@ -147,7 +148,7 @@ def test_a_name_does_not_vouch_for_the_ip_address_behind_it(home: Home) -> None:
     with running(home) as url:
         server = home.connect(url)
         assert home.state(server) == ("error", UNTRUSTED) and home.stand_in.tokens == []
-        home.store.update_mcp_server(server.id, url=url.replace("127.0.0.1", "localhost"))
+        change_entry(home.store, server.id, url=url.replace("127.0.0.1", "localhost"))
         asyncio.run(home.integrations.refresh_server(server.id))
         assert home.state(server) == ("connected", "")
 

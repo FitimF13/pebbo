@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from clients import local_client
+from clients import change_entry, change_shown, local_client
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from test_assist_address import ALL, ASSIST, OTHER_TOKEN, ROUTE, refused, stored
@@ -80,7 +80,7 @@ class Home:
         return entry
 
     def change(self, entry: dict[str, Any], **body: Any) -> Any:
-        return self.client.patch(f"{ROUTE}/{entry['id']}", json=body)
+        return change_shown(self.client, f"{ROUTE}/{entry['id']}", body)
 
 
 @pytest.fixture
@@ -185,7 +185,7 @@ def test_an_entry_that_is_switched_off_does_not_keep_it_for_later(at_home: Home)
         moved = at_home.change(entry, url=THERE, **change)
         assert moved.status_code == 200 and moved.json()["status"]["state"] == "disabled"
         assert allowed(at_home, entry) == (False, None, set())
-        at_home.store.update_mcp_server(entry["id"], url=HERE, token=TOKEN, allow_public=True)
+        change_entry(at_home.store, entry["id"], url=HERE, token=TOKEN, allow_public=True)
     at_home.change(entry, url=THERE, token=OTHER_TOKEN)
     on = at_home.change(entry, enabled=True)
     assert on.json()["status"]["message"] == NOT_LOCAL and allowed(at_home, entry) == (False, None, set())
@@ -386,7 +386,7 @@ def test_an_address_like_this_from_earlier_is_not_used_and_breaks_nothing(
     items = doctor._servers(database, Report("doctor", tmp_path))
     assert [item.status for item in items] == ["skipped", "skipped"]
     store = Store(database)
-    store.update_mcp_server(old.id, enabled=True, allow_public=False)
+    change_entry(store, old.id, enabled=True, allow_public=False)
     store.close()
     _usual, item = doctor._servers(database, Report("doctor", tmp_path))
     assert item.status == "error" and "http://host:port/path" in item.fix
@@ -448,7 +448,7 @@ def test_what_was_allowed_for_an_unclear_address_ends_with_it(
     assert seen.take() == ([], [])
 
     # Only the owner's word for the corrected address allows it.
-    store.update_mcp_server(old.id, url=earlier, allow_public=True)
+    change_entry(store, old.id, url=earlier, allow_public=True)
     again = home.change(entry, url=corrected, allow_public=True, **more)
     assert again.status_code == 200
     if enabled:

@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 import test_mcp
+from clients import change_entry
 from httpcore2._async.http11 import AsyncHTTP11Connection
 from mcp_server import mcp_url
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -231,7 +232,7 @@ def register_again(house: House) -> None:
 
 
 def switch_off(house: House) -> None:
-    house.store.update_mcp_server(house.server.id, enabled=False)
+    change_entry(house.store, house.server.id, enabled=False)
 
 
 def let_the_time_run_out(house: House) -> None:
@@ -886,7 +887,7 @@ def test_a_step_that_needs_no_approval_ends_with_the_people_of_its_routine(
     house: House, moment: str, everyone: bool, change: Callable[[House], None], approved: bool
 ) -> None:
     if everyone:
-        house.store.update_mcp_server(house.server.id, permission="everyone")
+        change_entry(house.store, house.server.id, permission="everyone")
         asyncio.run(house.integrations.refresh_server(house.server.id))
         assert asyncio.run(house.integrations.overview("mcp:Home Assistant"))
     book = routine_book(house.store)

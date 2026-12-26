@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from pebbo.approvals.storage import approval_book
-from pebbo.store import IntegrationPermission, McpServer, Store
+from pebbo.store import AddressChanged, IntegrationPermission, McpServer, Store
 from pebbo.tools.mcp import (
     EVERY_ENTITY,
     UNCLEAR,
@@ -53,6 +53,11 @@ CLEARTEXT_NOT_STORED = (
 TOKEN_NOT_NEW = (
     "Das ist der bisherige Zugangstoken. Erstelle auf dem Server einen neuen für die https://-Adresse "  # noqa: S105
     "und lösche dort den alten."
+)
+
+MOVED = (
+    "Die Adresse dieser Integration ist nicht mehr die, die diese Seite zeigt. Es wurde nichts "
+    "geändert. Lade die Seite neu, prüfe die Adresse und mach die Eingabe noch einmal."
 )
 
 
@@ -94,6 +99,9 @@ class IntegrationIn(BaseModel):
 
 
 class IntegrationPatch(BaseModel):
+    # The address the owner saw when they decided. Every change needs it, a page from before
+    # this rule sends none.
+    shown: str | None = Field(default=None, max_length=2000)
     name: str | None = Field(default=None, min_length=1, max_length=40)
     url: str | None = Field(default=None, min_length=8, max_length=300, pattern=_URL)
     # None keeps the stored token, an empty string removes it.
@@ -249,6 +257,8 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
     @router.patch("/{server_id}")
     async def update_integration(server_id: int, body: IntegrationPatch) -> IntegrationOut:
         server = require(server_id)
+        if body.shown != server.url:
+            raise HTTPException(409, MOVED)
         if body.url is not None and body.url.strip() != server.url and not clear_address(body.url):
             # An address stored earlier stays for correction. A new one has to be clear.
             raise HTTPException(400, UNCLEAR)
@@ -268,7 +278,10 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
                 enabled=body.enabled,
                 allow_public=public_after(body, server),
                 same_server=body.url is not None and corrected(server.url, body.url),
+                shown=server.url,
             )
+        except AddressChanged as error:
+            raise HTTPException(409, MOVED) from error
         except sqlite3.IntegrityError as error:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.") from error
         except VaultError as error:

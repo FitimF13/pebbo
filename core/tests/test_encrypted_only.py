@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 import test_held_steps
-from clients import local_client
+from clients import change_entry, change_shown, local_client
 from mcp_server import https_url, mcp_url, trusted
 from test_assist_address import elsewhere, home, stand_ins, wait_for_status
 from test_backup import clean_process, data_dir, database, items, password_file, target
@@ -128,7 +128,7 @@ def test_nothing_reaches_the_server_of_an_earlier_entry(
     elif way is run_the_routine:
         approved_routine(house)
     if credentials == "token":
-        house.store.update_mcp_server(house.server.id, token=TOKEN)
+        change_entry(house.store, house.server.id, token=TOKEN)
     else:
         url = house.server.url.replace("http://", "http://alex:synthetic@")
         with house.store._db as db:  # As it was stored earlier: changing it now would move the entry.
@@ -143,7 +143,7 @@ def test_nothing_reaches_the_server_of_an_earlier_entry(
 
 def test_the_last_look_is_at_the_request_itself(house: House, monkeypatch: pytest.MonkeyPatch) -> None:
     """Also if whoever opens the session missed that it would carry credentials."""
-    house.store.update_mcp_server(house.server.id, token=TOKEN)
+    change_entry(house.store, house.server.id, token=TOKEN)
     house.watched.requests = 0
     monkeypatch.setattr(mcp, "blocked", lambda _server: False)
 
@@ -195,21 +195,21 @@ def test_the_control_centre_stores_no_credentials_for_http(earlier: tuple[Store,
         {"url": OLD, "enabled": True},
         {"url": "http://alex:synthetic@192.168.1.20:8123/api/mcp/assist", "token": ""},
     ):
-        reply = client.patch(path, json=change)
+        reply = change_shown(client, path, change)
         assert (reply.status_code, reply.json()["detail"]) == (400, CLEARTEXT_NOT_STORED), change
     assert store.mcp_servers() == [server] and is_home(store, server)
 
     # What sends nothing stays the owner's to change.
-    assert client.patch(path, json={"name": "Altes Haus", "enabled": False}).is_success
+    assert change_shown(client, path, {"name": "Altes Haus", "enabled": False}).is_success
     [kept] = store.mcp_servers()
     assert (kept.name, kept.url, kept.token) == ("Altes Haus", OLD, TOKEN)
-    assert client.patch(path, json={"token": ""}).is_success
+    assert change_shown(client, path, {"token": ""}).is_success
 
 
 def test_an_earlier_entry_moves_to_https_only_with_a_new_token(house: House) -> None:
     """Neither the old token nor what the owner had decided for the old address goes along."""
     house.rule("allow")
-    house.store.update_mcp_server(house.server.id, token=TOKEN)
+    change_entry(house.store, house.server.id, token=TOKEN)
     house.watched.requests = 0
     app = create_app(store=house.store)
     client = local_client(app)
@@ -224,18 +224,18 @@ def test_an_earlier_entry_moves_to_https_only_with_a_new_token(house: House) -> 
 
     with https_url(noted) as url:
         before = house.stored()
-        reply = client.patch(path, json={"url": url})
+        reply = change_shown(client, path, {"url": url})
         assert (reply.status_code, reply.json()["detail"]) == (400, TOKEN_STAYS)
-        reply = client.patch(path, json={"url": url, "token": TOKEN})
+        reply = change_shown(client, path, {"url": url, "token": TOKEN})
         assert (reply.status_code, reply.json()["detail"]) == (400, TOKEN_NOT_NEW)
         assert house.stored() == before and received == []
 
-        moved = client.patch(path, json={"url": url, "token": NEW_TOKEN}).json()
+        moved = change_shown(client, path, {"url": url, "token": NEW_TOKEN}).json()
         assert moved["status"]["state"] == "connected" and not moved["home_assistant"]
         assert set(received) == {f"Bearer {NEW_TOKEN}"}
 
         # The rule was made for the old address. It allows nothing here, not even when named again.
-        assert client.patch(path, json={"home_assistant": True}).json()["home_assistant"]
+        assert change_shown(client, path, {"home_assistant": True}).json()["home_assistant"]
         listed = {tool["name"]: tool for tool in client.get("/api/control/approvals/rules").json()["tools"]}
         assert TURN_ON in listed
         [rule] = app.state.approvals.book.rules()
@@ -279,7 +279,7 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
     trigger = {"type": "time", "at": "19:00"}
     limits: Any = {"cooldown_minutes": 0, "daily_limit": 9, "status": "active"}
     apart = [book.add(here.jonas.id, "Gruss", "", trigger, [], [step], **limits) for step in (say, other)]
-    store.update_mcp_server(house.server.id, token=TOKEN)
+    change_entry(store, house.server.id, token=TOKEN)
 
     def shown(number: int) -> Any:
         [found] = [one for one in client.get("/api/control/routines").json() if one["id"] == number]
@@ -303,7 +303,7 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
 
     with https_url(arrived) as url:
         given = {"url": url, "token": NEW_TOKEN, "home_assistant": named}
-        moved = client.patch(path, json=given).json()
+        moved = change_shown(client, path, given).json()
         assert (moved["status"]["state"], moved["home_assistant"]) == ("connected", named)
         assert approvals.registry.get(TURN_ON) is not None  # The tool has the same name there.
         assert [book.routine(one.id) for one in apart] == apart
@@ -343,7 +343,7 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
                 fake_home_assistant().streamable_http_app(stateless_http=True, json_response=True)
             )
             with https_url(next_one) as other_url:
-                again = client.patch(path, json={**given, "url": other_url}).json()
+                again = change_shown(client, path, {**given, "url": other_url}).json()
                 assert (again["status"]["state"], again["home_assistant"]) == ("connected", True)
                 try_all(approvals.registry)
                 assert next_one.sent == [] and arrived.sent == ["HassTurnOn"]
@@ -354,13 +354,13 @@ def test_a_routine_stays_when_its_server_stays(house: House) -> None:
     """Another name, a new token, or the address for Assist on the same server is no other server."""
     routine, store = lamp_routine(house), house.store
     every = house.server.url.removesuffix("/mcp") + "/api/mcp"
-    store.update_mcp_server(house.server.id, name="Haus", token=NEW_TOKEN, url=house.server.url)
+    change_entry(store, house.server.id, name="Haus", token=NEW_TOKEN, url=house.server.url)
     assert routine_book(store).routine(routine.id) == routine
-    store.update_mcp_server(house.server.id, url=every)
+    change_entry(store, house.server.id, url=every)
     waits = routine_book(store).routine(routine.id)
     assert waits is not None and waits.waiting_for_owner
     active = routine_book(store).activate(waits, house.sara.id)
-    store.update_mcp_server(house.server.id, url=f"{every}/assist", same_server=True)
+    change_entry(store, house.server.id, url=f"{every}/assist", same_server=True)
     assert active is not None and routine_book(store).routine(routine.id) == active
 
 

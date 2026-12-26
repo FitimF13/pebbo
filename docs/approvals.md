@@ -214,7 +214,7 @@ The types for the app and the control centre are in [`packages/contracts/src/app
 
 Both routes include `dispatch`. It is `null` while waiting or running, `completed` on success, `not_sent` if the action was stopped before dispatch, `rejected` on a tool error and `unknown` if the result cannot be established. A request voided on restart stays `invalid` in the log. Both routes report `status: "failed"`, `outcome: "restart"` and `dispatch: "unknown"` because older clients promise that an invalid request never ran. For a failed call, a missing or unrecognised value also means unknown. Earlier clients can still read `status` and `outcome`.
 
-Whether a server is the home's Home Assistant is the field `home_assistant` of `/api/control/integrations`.
+Whether a server is the home's Home Assistant is the field `home_assistant` of `/api/control/integrations`. A change of an entry names the address it was shown with in `shown`. If the entry has another one by now, the answer is 409 and nothing changes.
 
 The implementation is in [`core/src/pebbo/approvals`](../core/src/pebbo/approvals): `policy.py` judges a call, `service.py` holds and decides, `storage.py` keeps requests, rules and the log, `api.py` serves the routes. The service only acts when it is set as the registry's guard, which the core does at start. A registry built without it, as in some tests and tools, runs every call.
 

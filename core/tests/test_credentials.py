@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from clients import local_client
+from clients import change_entry, change_shown, local_client
 from folders import move_folder
 from loguru import logger
 
@@ -361,11 +361,11 @@ def test_changing_and_removing_a_token(database: Path) -> None:
     store = Store(database)
     server = store.add_mcp_server("Home Assistant", SERVER_URL, TOKEN)
 
-    store.update_mcp_server(server.id, name="Zuhause")
+    change_entry(store, server.id, name="Zuhause")
     assert store.mcp_servers()[0].token == TOKEN
-    store.update_mcp_server(server.id, token=OTHER_TOKEN)
+    change_entry(store, server.id, token=OTHER_TOKEN)
     assert store.mcp_servers()[0].token == OTHER_TOKEN and vault.is_sealed(stored(database)[0])
-    store.update_mcp_server(server.id, token="")
+    change_entry(store, server.id, token="")
     assert store.mcp_servers()[0].token == "" and stored(database) == []
     store.close()
 
@@ -553,7 +553,7 @@ def test_a_running_core_follows_a_migration_and_a_new_key(database: Path, run: R
 
     run("secrets", "rotate")
     assert [server.token for server in store.mcp_servers()] == [TOKEN, "", OTHER_TOKEN]
-    store.update_mcp_server(store.mcp_servers()[0].id, token=OTHER_TOKEN)
+    change_entry(store, store.mcp_servers()[0].id, token=OTHER_TOKEN)
     assert vault.inspect(database) == vault.Protection("ready", current=4)
     store.close()
 
@@ -597,7 +597,7 @@ def test_without_its_key_an_instance_runs_but_uses_and_stores_no_credential(
     with pytest.raises(vault.KeyMissing):
         store.add_mcp_server("Musik", "https://127.0.0.1:9/music", OTHER_TOKEN)
     with pytest.raises(vault.KeyMissing):
-        store.update_mcp_server(server.id, token=OTHER_TOKEN)
+        change_entry(store, server.id, token=OTHER_TOKEN)
 
     client = local_client(create_app(store=store))
     listed = {entry["name"]: entry for entry in client.get("/api/control/integrations").json()}
@@ -606,7 +606,7 @@ def test_without_its_key_an_instance_runs_but_uses_and_stores_no_credential(
     assert refreshed["status"] == {**refreshed["status"], "state": "error", "message": TOKEN_LOCKED}
     body = {"name": "Musik", "url": "https://127.0.0.1:9/music", "token": OTHER_TOKEN}
     assert client.post("/api/control/integrations", json=body).status_code == 409
-    patched = client.patch(f"/api/control/integrations/{server.id}", json={"token": OTHER_TOKEN})
+    patched = change_shown(client, f"/api/control/integrations/{server.id}", {"token": OTHER_TOKEN})
     assert patched.status_code == 409
     feed = {"person_id": None, "name": "Arbeit", "url": "https://calendar.test/other.ics"}
     assert client.post("/api/control/calendar/sources", json=feed).status_code == 409
@@ -665,18 +665,20 @@ def test_without_its_key_nothing_is_named_the_homes_home_assistant_by_halves(
     new = {"name": "Neu", "url": "https://127.0.0.1:9/new", "token": OTHER_TOKEN, "home_assistant": True}
     refused = [
         client.post(route, json=new),
-        client.patch(f"{route}/{plain.id}", json={"token": OTHER_TOKEN, "home_assistant": True}),
-        client.patch(f"{route}/{named.id}", json={"token": OTHER_TOKEN, "home_assistant": False}),
-        client.patch(f"{route}/{named.id}", json={"token": OTHER_TOKEN, "url": "https://127.0.0.1:9/moved"}),
+        change_shown(client, f"{route}/{plain.id}", {"token": OTHER_TOKEN, "home_assistant": True}),
+        change_shown(client, f"{route}/{named.id}", {"token": OTHER_TOKEN, "home_assistant": False}),
+        change_shown(
+            client, f"{route}/{named.id}", {"token": OTHER_TOKEN, "url": "https://127.0.0.1:9/moved"}
+        ),
     ]
     assert [answer.status_code for answer in refused] == [409] * 4
     assert {answer.json()["detail"] for answer in refused} == {vault.NOT_STORED}
     assert listed() == before
 
     # What needs no key still works, and only the server that was meant changes.
-    taken = client.patch(f"{route}/{named.id}", json={"home_assistant": False})
+    taken = change_shown(client, f"{route}/{named.id}", {"home_assistant": False})
     assert taken.status_code == 200 and taken.json()["has_token"] and not taken.json()["home_assistant"]
-    given = client.patch(f"{route}/{named.id}", json={"home_assistant": True}).json()
+    given = change_shown(client, f"{route}/{named.id}", {"home_assistant": True}).json()
     assert given["home_assistant"] and given["status"]["message"] == TOKEN_LOCKED
     assert listed() == before
     store.close()
@@ -1122,7 +1124,7 @@ def test_a_changed_or_removed_credential_does_not_stay_in_the_database_file(
     gone = store.add_mcp_server("Musik", "https://127.0.0.1:9/music", f"{GONE_MARK}-token")
     assert GONE_MARK.encode() in instance_bytes(data_dir)
 
-    store.update_mcp_server(gone.id, token=OTHER_TOKEN)
+    change_entry(store, gone.id, token=OTHER_TOKEN)
     assert GONE_MARK.encode() not in instance_bytes(data_dir)
     store.remove_mcp_server(gone.id)
     assert OTHER_TOKEN.encode() not in instance_bytes(data_dir)

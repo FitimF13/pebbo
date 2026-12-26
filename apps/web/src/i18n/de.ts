@@ -652,6 +652,7 @@ export const de = {
     addressTokenExample: 'Token für die neue Adresse',
     addressPublicHint: 'Gilt nur für den Host dieser Adresse. Bei einem anderen Host ist sie aus, bis du sie neu erlaubst.',
     changeToken: 'Token ändern',
+    moved: 'Die Adresse hat sich inzwischen geändert. Deine Eingabe wurde verworfen. Prüfe die Adresse und öffne das Feld neu.',
     newToken: 'Neuer Token für diese Integration',
     removeQuestion: (name: string) =>
       `Diese Integration wirklich entfernen: ${name}? Die Werkzeuge und der gespeicherte Token gehen dabei verloren.`,

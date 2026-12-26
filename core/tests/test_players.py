@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clients import change_entry
 from mcp.types import CallToolResult, TextContent
 from test_approvals import give_phone, pairing_of, set_role
 
@@ -321,7 +322,7 @@ def test_the_player_is_looked_up_again_right_before_the_request(
 def test_a_permission_withdrawn_in_the_last_moment_is_not_answered_with_the_state_of_a_player(
     home: Home, owner: Person, revoked: str, say: str
 ) -> None:
-    home.store.update_mcp_server(home.server.id, permission="owner")
+    change_entry(home.store, home.server.id, permission="owner")
     asyncio.run(home.tools.refresh_server(home.server.id))
     paired = [True]
 
@@ -338,7 +339,7 @@ def test_a_permission_withdrawn_in_the_last_moment_is_not_answered_with_the_stat
         elif revoked == "home":
             set_home(home.store, home.server, False)
         elif revoked == "disabled":
-            home.store.update_mcp_server(home.server.id, enabled=False)
+            change_entry(home.store, home.server.id, enabled=False)
         else:
             home.store.remove_mcp_server(home.server.id)
 

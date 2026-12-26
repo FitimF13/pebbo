@@ -76,10 +76,15 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
   const { t } = useI18n();
   const [token, setToken] = useState<string>();
   const [address, setAddress] = useState<string>();
+  /** The address the entry had when its form was opened. What is typed is meant for that server only. */
+  const [tokenShown, setTokenShown] = useState('');
+  const [addressShown, setAddressShown] = useState('');
   const [addressToken, setAddressToken] = useState('');
   /** What the owner chose in the address form for the host that is typed there, if anything. */
   const [addressPublic, setAddressPublic] = useState<boolean>();
-  const { id, name, status } = integration;
+  const { id, name, status, url: shown } = integration;
+  if (token && tokenShown !== shown) setToken('');
+  if (addressToken && addressShown !== shown) setAddressToken('');
   // A public address is allowed for one host: the one the core says it is stored for, also
   // while the entry is switched off or one the core does not connect to. Another host starts
   // without it, and so does an entry whose address names no host clearly.
@@ -111,6 +116,7 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
     if (!next || !isAddress(next)) return;
     const given = addressToken.trim();
     const change = {
+      shown: addressShown,
       url: next,
       ...(addressPublic === undefined && allowPublic === integration.allow_public ? {} : { allow_public: allowPublic }),
       ...(given ? { token: given } : {}),
@@ -122,7 +128,7 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
     event.preventDefault();
     const next = token?.trim();
     if (!next) return;
-    if (await run(() => integrationsApi.update(id, { token: next }), t.common.saved)) setToken(undefined);
+    if (await run(() => integrationsApi.update(id, { shown: tokenShown, token: next }), t.common.saved)) setToken(undefined);
   }
 
   return (
@@ -134,7 +140,7 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
           <PermissionSelect
             label={t.integrations.whoMayUse(name)}
             value={integration.permission}
-            onChange={(permission) => void run(() => integrationsApi.update(id, { permission }), t.common.saved)}
+            onChange={(permission) => void run(() => integrationsApi.update(id, { shown, permission }), t.common.saved)}
           />
           <ActionButton
             label={t.integrations.reconnect}
@@ -149,24 +155,31 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
           <ActionButton
             label={integration.enabled ? t.integrations.turnOff : t.integrations.turnOn}
             item={name}
-            onClick={() => void run(() => integrationsApi.update(id, { enabled: !integration.enabled }), t.common.saved)}
+            onClick={() => void run(() => integrationsApi.update(id, { shown, enabled: !integration.enabled }), t.common.saved)}
           />
           <ActionButton
             label={integration.home_assistant ? t.integrations.notHome : t.integrations.nameHome}
             item={name}
-            onClick={() => void run(() => integrationsApi.update(id, { home_assistant: !integration.home_assistant }), t.common.saved)}
+            onClick={() => void run(() => integrationsApi.update(id, { shown, home_assistant: !integration.home_assistant }), t.common.saved)}
           />
           <ActionButton
             label={address === undefined ? t.integrations.changeAddress : t.common.cancel}
             item={name}
             expanded={address !== undefined}
-            onClick={() => (address === undefined ? setAddress(integration.url) : closeAddress())}
+            onClick={() => {
+              if (address !== undefined) return closeAddress();
+              setAddressShown(shown);
+              setAddress(shown);
+            }}
           />
           <ActionButton
             label={token === undefined ? t.integrations.changeToken : t.common.cancel}
             item={name}
             expanded={token !== undefined}
-            onClick={() => setToken(token === undefined ? '' : undefined)}
+            onClick={() => {
+              setTokenShown(shown);
+              setToken(token === undefined ? '' : undefined);
+            }}
           />
           <RemoveButton
             label={t.common.remove}
@@ -186,7 +199,10 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
       </p>
       {integration.public_host && <p className="entry-meta">{t.integrations.publicHost(integration.public_host)}</p>}
       <p className="entry-meta">{integration.home_assistant ? t.integrations.isHome : t.integrations.isNotHome}</p>
-      {address !== undefined && (
+      {((address !== undefined && addressShown !== shown) || (token !== undefined && tokenShown !== shown)) && (
+        <p className="entry-problem" role="alert">{t.integrations.moved}</p>
+      )}
+      {address !== undefined && addressShown === shown && (
         <form className="inline-form" onSubmit={(event) => void saveAddress(event)}>
           <input
             aria-label={t.integrations.newAddress}
@@ -223,7 +239,7 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
           </button>
         </form>
       )}
-      {token !== undefined && (
+      {token !== undefined && tokenShown === shown && (
         <form className="inline-form" onSubmit={(event) => void saveToken(event)}>
           <input
             type="password"
