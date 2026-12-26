@@ -15,8 +15,10 @@ from typing import Any
 
 import pytest
 import test_held_steps
+import test_mcp
 from clients import change_entry, change_shown, local_client
 from mcp_server import https_url, mcp_url, trusted
+from test_approvals import pairing_of
 from test_assist_address import elsewhere, home, stand_ins, wait_for_status
 from test_backup import clean_process, data_dir, database, items, password_file, target
 from test_held_steps import House as WholeHouse
@@ -29,7 +31,8 @@ from test_restore import Cli, cli, into, message, release
 from pebbo.__main__ import main
 from pebbo.app import create_app
 from pebbo.approvals.policy import definition
-from pebbo.approvals.service import ApprovalError
+from pebbo.approvals.service import ApprovalError, Approvals
+from pebbo.approvals.storage import approval_book
 from pebbo.integrations_api import CLEARTEXT_NOT_STORED, TOKEN_NOT_NEW, TOKEN_STAYS
 from pebbo.routines.engine import Firing, RoutineEngine
 from pebbo.routines.storage import Routine, routine_book
@@ -37,7 +40,7 @@ from pebbo.setup import doctor
 from pebbo.store import McpServer, Store
 from pebbo.tools import mcp
 from pebbo.tools.mcp import CLEARTEXT, PUBLIC_CLEARTEXT, McpTools, in_clear, is_home, set_home
-from pebbo.tools.registry import ToolRegistry
+from pebbo.tools.registry import ToolContext, ToolRegistry
 
 __all__ = ["clean_process", "cli", "data_dir", "database", "elsewhere", "home", "house", "into"]
 __all__ += ["password_file", "running", "stand_ins", "target", "whole_home"]
@@ -257,6 +260,102 @@ def test_an_earlier_entry_moves_to_https_only_with_a_new_token(house: House) -> 
         found = app.state.approvals.registry.get(TURN_ON)
         assert rule.definition != definition(found, app.state.approvals._info(found))
     assert house.watched.requests == 0
+
+
+@pytest.mark.parametrize("change", ["address", "removed and entered again", "renamed", "Assist's address"])
+def test_what_was_allowed_for_a_device_holds_only_for_its_home(change: str) -> None:
+    """A rule for a device names no tool, so nothing in it shows that another server answers now."""
+    before, after = "https://home.test/api/mcp/assist", "https://new-home.test/api/mcp/assist"
+    if change == "Assist's address":
+        before = before.removesuffix("/assist")
+    store = Store(":memory:")
+    server = store.add_mcp_server("Home Assistant", before, TOKEN)
+    book = approval_book(store)
+    lamp = book.set_rule("", "stehlampe", "allow", "light|wohnzimmer", "", "mcp:Home Assistant")
+    lock = book.set_rule("", "haustür", "confirm", "lock|flur", "", "mcp:Home Assistant")
+    apart = book.set_rule("", "werkbank", "allow", "switch|werkstatt", "", "mcp:Werkstatt")
+
+    if change == "address":
+        change_entry(store, server.id, url=after, token=NEW_TOKEN)
+    elif change == "Assist's address":
+        store.update_mcp_server(server.id, url=f"{before}/assist", same_server=True, shown=before)
+    elif change == "renamed":
+        change_entry(store, server.id, name="Altes Haus")
+        store.add_mcp_server("Home Assistant", after, NEW_TOKEN)
+    else:
+        assert store.remove_mcp_server(server.id)
+        store.add_mcp_server("Home Assistant", after, NEW_TOKEN)
+
+    if change == "Assist's address":
+        assert book.rules() == [lamp, lock, apart]
+    else:
+        # They stay in the list and can still make something stricter, but relax nothing.
+        assert book.rules() == [replace(lamp, source=""), replace(lock, source=""), apart]
+
+
+def test_a_rule_stored_while_the_address_changes_relaxes_nothing(
+    house: House, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    devices = house.approvals.devices
+    sources: list[str] = []
+
+    async def read_before_the_change() -> list[dict[str, str]]:
+        found = await devices()
+        if sources:  # The second time.
+            change_entry(house.store, house.server.id, url="https://new-home.test/api/mcp/assist")
+        return found
+
+    monkeypatch.setattr(house.approvals, "devices", read_before_the_change)
+    for _ in range(2):
+        sources.append(asyncio.run(house.approvals.set_rule("", "Stehlampe", "allow")).source)
+    assert sources == ["mcp:Home Assistant", ""]
+
+
+def test_a_lock_and_a_siren_need_the_owner_again_at_the_new_address(
+    house: House, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    more = """
+- names: Haustür
+  domain: lock
+  state: 'locked'
+  areas: Flur
+- names: Sirene
+  domain: siren
+  state: 'off'
+  areas: Flur"""
+    monkeypatch.setattr(test_mcp, "LIVE", test_mcp.LIVE.rstrip() + more + "\n")
+    asyncio.run(house.integrations.overview("mcp:Home Assistant", fresh=True))
+    asyncio.run(house.approvals.set_rule("", "Haustür", "confirm"))
+    asyncio.run(house.approvals.set_rule("", "Sirene", "allow"))
+
+    def needs(registry: ToolRegistry, approvals: Approvals, device: str) -> str:
+        pairing = pairing_of(house.jonas)
+        context = ToolContext(
+            house.store, house.jonas, origin=f"phone:{house.phones['Jonas']}", pairing=pairing
+        )
+        result = asyncio.run(registry.call(TURN_ON, {"name": device}, context))
+        if result.outcome != "held":
+            return "nothing" if result.ok else result.outcome
+        found = approvals.book.approval(int(result.data["approval_id"]))
+        return found.policy if found is not None else "gone"
+
+    assert [needs(house.registry, house.approvals, name) for name in ("Haustür", "Sirene")] == [
+        "confirm",
+        "nothing",
+    ]
+    app = create_app(store=house.store)
+    client, path = local_client(app), f"{ROUTE}/{house.server.id}"
+    new_home = fake_home_assistant()
+    with https_url(new_home.streamable_http_app(stateless_http=True, json_response=True)) as url:
+        assert change_shown(client, path, {"url": url, "token": NEW_TOKEN}).is_success
+        # Not even naming it as the home's again brings the rules back.
+        assert change_shown(client, path, {"home_assistant": True}).json()["home_assistant"]
+        approvals = app.state.approvals
+        for name in ("Haustür", "Sirene"):
+            assert needs(approvals.registry, approvals, name) == "owner"
+        shown = client.get("/api/control/approvals/rules").json()["rules"]
+        assert len(shown) == 2 and not any(rule["current"] for rule in shown)
+        assert new_home.calls == []  # type: ignore[attr-defined]
 
 
 def lamp_routine(house: House) -> Routine:

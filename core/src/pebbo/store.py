@@ -1449,8 +1449,9 @@ class Store:
         ``shown`` is the address the owner saw when they decided. The entry keeps its number when
         its address changes, so what was meant for one server must not reach the next one.
 
-        With another address the routines that use the server wait for the owner, in the same
-        write. ``same_server`` says that only the path was corrected, see ``mcp.corrected``.
+        With another address the routines that use the server wait for the owner and the rules for
+        its devices relax nothing any more, in the same write. ``same_server`` says that only the
+        path was corrected, see ``mcp.corrected``. With another name the rules relax nothing either.
 
         Raises ``AddressChanged`` if the entry has another address by now or is gone, and
         ``VaultError`` if a new token cannot be stored safely. Nothing is changed then.
@@ -1466,7 +1467,7 @@ class Store:
         changes = {column: value for column, value in changes.items() if value is not None}
         assignments = ", ".join(f"{column} = ?" for column in changes)
         with self.vault.writing() as seal:
-            row = self._db.execute("SELECT url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
+            row = self._db.execute("SELECT name, url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
             if row is None or row["url"] != shown:
                 raise AddressChanged("The integration has another address by now.")
             if not changes:
@@ -1476,6 +1477,9 @@ class Store:
             moved = url is not None and shown.rstrip("/") != url.strip().rstrip("/")
             if moved and not same_server:
                 mcp_names.ask_owner_again(self._db, server_id, time.time())
+                mcp_names.only_tighten(self._db, row["name"])
+            elif changes.get("name", row["name"]) != row["name"]:
+                mcp_names.only_tighten(self._db, row["name"])
             self._db.execute(
                 f"UPDATE mcp_servers SET {assignments} WHERE id = ?",  # noqa: S608 (fixed column names)
                 (*changes.values(), server_id),
@@ -1485,9 +1489,12 @@ class Store:
         """Remove an entry. With ``shown``, raises ``AddressChanged`` like :meth:`update_mcp_server`."""
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            row = self._db.execute("SELECT url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
-            if shown is not None and row is not None and row["url"] != shown:
+            row = self._db.execute("SELECT name, url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
+            if row is None:
+                return False
+            if shown is not None and row["url"] != shown:
                 raise AddressChanged("The integration has another address by now.")
+            mcp_names.only_tighten(self._db, row["name"])
             return self._db.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,)).rowcount > 0
 
     def claim_tool_names(self, server: McpServer, bindings: dict[str, str], offered: set[str]) -> set[str]:

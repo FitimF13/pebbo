@@ -1018,13 +1018,15 @@ class Approvals:
         found = self.registry.get(tool) if tool else None
         if tool and found is None:
             raise LookupError(tool)
+        servers = self.book.servers()
         meant = [target for target in await self.devices() if device and device in names(target)]
         if found is not None:
             meant = [target for target in meant if target["source"] == found.source]
         only = meant[0] if len(meant) == 1 else None
         current = definition(found, self._info(found)) if found is not None else ""
         source = only["source"] if only is not None else found.source if found is not None else ""
-        rule = self.book.set_rule(tool, device, policy, made_for(only) if only else "", current, source)
+        domain = made_for(only) if only else ""
+        rule = self.book.set_rule(tool, device, policy, domain, current, source, servers)
         self.book.log("rule", tool=tool, targets=device, detail=policy, now=self._now())
         return rule
 

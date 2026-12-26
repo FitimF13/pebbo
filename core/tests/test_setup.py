@@ -504,6 +504,16 @@ def test_setup_names_an_entry_the_owner_had_not_named(setup: Run, data_dir: Path
     assert statuses(setup(*arguments)[1])["home_assistant"] == "unchanged"
 
 
+@pytest.mark.parametrize("path", ["/b/api/mcp/assist", "/a/api/mcp/assist?home=b", "/a/api/mcp"])
+def test_setup_takes_no_token_along_to_another_address_on_the_same_host(path: str) -> None:
+    """Behind one proxy, another path can be another server."""
+    store = Store(":memory:")
+    server = store.add_mcp_server("Home Assistant", "https://proxy.test/a/api/mcp/assist", TOKEN)
+    with pytest.raises(home.SetupError, match="needs its own"):
+        home.connect(store.mcp_servers(), f"https://proxy.test{path}", None)
+    assert store.mcp_servers() == [server]
+
+
 def test_setup_corrects_an_entry_stored_with_the_address_for_every_entity(setup: Run, data_dir: Path) -> None:
     """An earlier version accepted /api/mcp for the home's Home Assistant in the control centre."""
     setup()

@@ -232,8 +232,9 @@ def connect(
             lambda store: _add(store, url, new_token),
         )
     moved = entry.url.rstrip("/") != url
-    if moved and token is None and _origin(entry.url) != _origin(url):
-        # Never send a stored token to a different host.
+    other_host = _origin(entry.url) != _origin(url)
+    if moved and token is None and (other_host or (entry.token and not corrected(entry.url, url))):
+        # Another path can be another server too. Only the correction to Assist's keeps the token.
         raise SetupError("A different Home Assistant address needs its own --home-assistant-token-file.")
     if not moved and token is None and blocked(entry):
         return (

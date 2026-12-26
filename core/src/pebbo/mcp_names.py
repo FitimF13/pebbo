@@ -107,6 +107,24 @@ def ask_owner_again(db: sqlite3.Connection, server_id: int, now: float) -> None:
     )
 
 
+def addresses(db: sqlite3.Connection) -> list[tuple[int, str, str]]:
+    """Which server each entry stands for, to see whether one changed while its devices were read."""
+    return [tuple(row) for row in db.execute("SELECT id, name, url FROM mcp_servers ORDER BY id")]
+
+
+def only_tighten(db: sqlite3.Connection, server: str) -> None:
+    """Let the rules for the devices of the server with this name make things only stricter.
+
+    Such a rule knows its server by the name alone. Another address, or an entry that gets the name
+    later, is another server, where a device can have the same name, kind and room. A rule without a
+    source stays in the list as not current and relaxes nothing, see ``pebbo.approvals.policy``.
+    """
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'approval_rules'").fetchone():
+        db.execute(
+            "UPDATE approval_rules SET source = '' WHERE device != '' AND source = ?", (f"mcp:{server}",)
+        )
+
+
 def bind_older_steps(db: sqlite3.Connection, unique: dict[str, tuple[str, float]]) -> None:
     if not unique or not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'routines'").fetchone():
         return
