@@ -460,6 +460,7 @@ def test_an_unchanged_request_runs_its_step_exactly_once(house: House, via: str)
     reply = house.decide(number, via)
 
     assert reply.status_code == 200 and reply.json()["status"] == "done"
+    assert reply.json()["dispatch"] == "completed"
     assert house.stand_in.locked == ["Haustür"]
     assert house.log(number) == [("requested", "guarded device"), ("approved", ""), ("executed", "done")]
     # Neither a second yes nor the scheduler's next looks send it again.
@@ -492,8 +493,8 @@ def test_a_lost_answer_is_neither_a_call_that_was_not_sent_nor_sent_again(house:
     # The home did it, but the core never heard so. Nobody may take that for "nothing happened".
     assert house.stand_in.locked == ["Haustür"]
     assert reply.status_code == 200
-    assert (reply.json()["status"], reply.json()["outcome"]) == ("failed", "failed")
-    assert house.log(number)[-1] == ("failed", "failed")
+    assert (reply.json()["status"], reply.json()["dispatch"]) == ("failed", "unknown")
+    assert house.log(number)[-1] == ("failed", "unknown")
     house.moments.lose_answer = False
     assert house.decide(number, via).status_code == 409
     house.four_o_clock(minutes=5)
@@ -1005,10 +1006,10 @@ def answer_nobody_can_read(house: House) -> None:
 
 ENDINGS: list[tuple[Change, tuple[str, str], list[str]]] = [
     (goes_through, ("done", "done"), ["Haustür"]),
-    (connection_refused, ("failed", "failed"), []),
+    (connection_refused, ("failed", "not_sent"), []),
     (stopped_before_sending, ("invalid", "routine"), []),
-    (error_from_the_home, ("failed", "failed"), []),
-    (answer_nobody_can_read, ("failed", "failed"), []),
+    (error_from_the_home, ("failed", "rejected"), []),
+    (answer_nobody_can_read, ("failed", "unknown"), []),
 ]
 
 
@@ -1024,6 +1025,10 @@ def test_details_for_troubleshooting_never_repeat_what_a_call_was_given_or_answe
     reply = house.decide(number, via)
 
     assert reply.status_code == 200 and (reply.json()["status"], reply.json()["outcome"]) == ends
+    if ends[0] == "failed":
+        assert reply.json()["dispatch"] == house.request(number)["dispatch"] == ends[1]
+        assert house.log(number)[-1] == ends
+        assert house.decide(number, via).status_code == 409
     assert house.stand_in.locked == locked
     written = "".join(details)
     # The call has its line at DEBUG, which says that it was made and nothing else.

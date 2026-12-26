@@ -745,7 +745,7 @@ def wanted_public_hosts(store: Store) -> set[str]:
 
 
 # Asked before a tool call leaves in the session that is being opened, see ``McpTools.call``.
-_MAY_SEND: ContextVar[Callable[[], bool] | None] = ContextVar("may_send", default=None)
+_MAY_SEND: ContextVar[Callable[[bool], bool] | None] = ContextVar("may_send", default=None)
 
 
 # The moments of a request right before its head and its content go out.
@@ -794,7 +794,8 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     may_send = _MAY_SEND.get()
 
     async def last_check(event: str, _info: dict[str, Any]) -> None:
-        if event.endswith(_BEFORE_SENDING) and may_send is not None and not may_send():
+        body = event.endswith("send_request_body.started")
+        if event.endswith(_BEFORE_SENDING) and may_send is not None and not may_send(body):
             raise PermissionError("The call is no longer authorised.")
 
     async def watch(request: httpx2.Request) -> None:
@@ -1000,6 +1001,7 @@ class McpTools:
         arguments: dict[str, Any],
         withdrawn: Callable[[], ToolResult | None] | None = None,
         judge_by: Callable[[list[dict[str, str]] | None], None] | None = None,
+        sending: Callable[[], None] | None = None,
     ) -> CallToolResult | ToolResult:
         """Call a tool on a server. Raises if the server is gone or does not answer.
 
@@ -1010,9 +1012,13 @@ class McpTools:
         """
         stopped: ToolResult | None = None
 
-        def may_send() -> bool:
+        def may_send(body: bool = False) -> bool:
             nonlocal stopped
             stopped = withdrawn() if withdrawn is not None else None
+            # Headers alone cannot trigger the action. Once its body starts, even a write
+            # failure cannot prove the home did nothing. A device lookup is not the action.
+            if stopped is None and body and not reading and sending is not None:
+                sending()
             return stopped is None
 
         server = self._store.mcp_server(server_id)
@@ -1054,6 +1060,12 @@ class McpTools:
         self, server_id: int, name: str, registered: str, *, acts: bool = True
     ) -> Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]:
         async def run(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+            dispatched = False
+
+            def sending() -> None:
+                nonlocal dispatched
+                dispatched = True
+
             def judge_by(devices: list[dict[str, str]] | None) -> None:
                 context.devices = devices
 
@@ -1066,17 +1078,22 @@ class McpTools:
                 # While Pebbo connects, a player can go away or its name can come to mean another one.
                 info = self.describe(registered)
                 again = judge_by if info is not None and info.plays_at_home else None
-                result = await self.call(server_id, name, arguments, withdrawn, again)
+                result = await self.call(server_id, name, arguments, withdrawn, again, sending)
             except Exception as error:
                 # No traceback: it could carry the arguments or the request headers.
                 logger.warning("MCP tool {} on server {} failed: {}", name, server_id, type(error).__name__)
+                if context.origin.startswith("approval:"):
+                    return ToolResult(FAILED, ok=False, outcome="unknown" if dispatched else "not_sent")
                 return ToolResult(FAILED, ok=False, outcome="failed")
             if isinstance(result, ToolResult):
                 return result
             live = self._live.get(server_id)
             if live is not None:
                 live.fetched_at = -LIVE_SECONDS  # The devices just changed.
-            return spoken_result(result)
+            answer = spoken_result(result)
+            if not answer.ok and context.origin.startswith("approval:"):
+                answer.outcome = "rejected"
+            return answer
 
         return run
 

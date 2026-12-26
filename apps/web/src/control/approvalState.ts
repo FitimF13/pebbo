@@ -1,8 +1,8 @@
 import type { AppApproval, ApprovalStatus } from '@pebbo/contracts';
 import type { Messages } from '../i18n';
 
-/** What to show for a request. `unknown`: it ran, but nobody knows with what result. */
-export type ShownState = ApprovalStatus | 'unknown' | 'other';
+/** A failed call can still have taken effect. Only the core can tell us more. */
+export type ShownState = ApprovalStatus | 'notSent' | 'unknown' | 'other';
 
 const KNOWN: Record<ApprovalStatus, true> = {
   pending: true,
@@ -15,9 +15,11 @@ const KNOWN: Record<ApprovalStatus, true> = {
   invalid: true,
 };
 
-export function stateOf({ status, outcome }: AppApproval): ShownState {
+export function stateOf({ status, dispatch }: AppApproval): ShownState {
   if (!Object.hasOwn(KNOWN, status)) return 'other';
-  return status === 'failed' && outcome === 'interrupted' ? 'unknown' : status;
+  if (status !== 'failed') return status;
+  if (dispatch === 'not_sent') return 'notSent';
+  return dispatch === 'rejected' ? 'failed' : 'unknown';
 }
 
 /** The text for a code of the core, if there is one. A later core can send others. */

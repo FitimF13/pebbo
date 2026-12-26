@@ -40,6 +40,20 @@ class TargetOut(BaseModel):
     kind: str
 
 
+Dispatch = Literal["not_sent", "rejected", "completed", "unknown"]
+
+
+def _dispatch(approval: Approval) -> Dispatch | None:
+    """Only an explicit result can settle a failed call, including on earlier cores."""
+    if approval.status in ("pending", "executing"):
+        return None
+    if approval.status == "done":
+        return "completed"
+    if approval.status != "failed" or approval.outcome == "not_sent":
+        return "not_sent"
+    return "rejected" if approval.outcome == "rejected" else "unknown"
+
+
 class ApprovalOut(BaseModel):
     id: int
     tool: str
@@ -55,6 +69,7 @@ class ApprovalOut(BaseModel):
     requester: PersonRef
     approver: PersonRef
     status: Status
+    dispatch: Dispatch | None
     outcome: str
     created_at: float
     expires_at: float
@@ -159,6 +174,7 @@ def _out(store: Store, approvals: Approvals, approval: Approval, viewer: Person 
         requester=ref(approval.requester_id),
         approver=ref(approval.approver_id),
         status=approval.status,
+        dispatch=_dispatch(approval),
         outcome=approval.outcome,
         created_at=approval.created_at,
         expires_at=approval.expires_at,

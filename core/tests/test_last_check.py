@@ -607,6 +607,24 @@ def test_a_redirect_to_another_host_is_refused(house: House, status: int, redire
 # Between the head and the content of the request -------------------------------------------
 
 
+def test_a_broken_connection_before_the_action_body_is_not_a_lost_reply(
+    house: House, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approval = house.held()
+    send_head = AsyncHTTP11Connection._send_request_headers
+
+    async def break_after_head(connection: AsyncHTTP11Connection, request: Any) -> None:
+        await send_head(connection, request)
+        found = house.approvals.book.approval(approval)
+        if "trace" in request.extensions and found is not None and found.status == "executing":
+            raise ConnectionError("Connection closed before sending the body")
+
+    monkeypatch.setattr(AsyncHTTP11Connection, "_send_request_headers", break_after_head)
+    after = house.approve(approval)
+    assert (after.status, after.outcome) == ("failed", "not_sent")
+    assert house.log()[-1] == ("failed", "not_sent") and not house.watched.sent
+
+
 @pytest.mark.parametrize("status", [0, 307, 308], ids=["direct", "307", "308"])
 @pytest.mark.parametrize("change", [nothing, lose_the_asking_phone])
 def test_an_approved_call_can_still_be_stopped_before_its_content_is_sent(

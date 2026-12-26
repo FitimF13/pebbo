@@ -44,6 +44,7 @@ const door: AppApproval = {
   requester: { id: 2, name: 'Jonas' },
   approver: { id: 1, name: 'Sara' },
   status: 'pending',
+  dispatch: null,
   outcome: '',
   created_at: seconds - 60,
   expires_at: seconds + 240,
@@ -280,7 +281,10 @@ test.each([
 
 test.each([
   [closed(door, 'done', 'done'), 'done'],
-  [closed(door, 'failed', 'failed'), 'failed'],
+  [closed(door, 'failed', 'failed'), 'unknown'],
+  [{ ...closed(door, 'failed'), dispatch: 'rejected' }, 'failed'],
+  [{ ...closed(door, 'failed'), dispatch: 'not_sent' }, 'notSent'],
+  [{ ...closed(door, 'failed'), dispatch: 'unknown' }, 'unknown'],
   [closed(door, 'failed', 'interrupted'), 'unknown'],
   [closed(door, 'invalid'), 'invalid'],
 ] as const)('a yes is not a success by itself (%#: %s)', async (answer, state) => {
@@ -295,12 +299,22 @@ test.each([
   expect(screen.getByText(texts.states[state])).toBeDefined();
 });
 
+test.each(['de', 'en'] as const)('keeps a lost reply distinct from an unsent call in %s', async (language) => {
+  const legacy = closed(door, 'failed', 'failed');
+  delete legacy.dispatch;
+  coreWith(legacy, { ...closed(script, 'failed'), dispatch: 'not_sent' }, { ...closed(door, 'failed'), id: 33, dispatch: 'rejected' });
+  await open('approvals', language);
+  const { results } = MESSAGES[language].approvals;
+  for (const text of [results.unknown, results.notSent, results.failed]) expect(screen.getByText(text)).toBeDefined();
+  expect(yes()).toBeNull();
+});
+
 test('tells every end state apart, and none of them can be decided', async () => {
   const ends = APPROVAL_STATUSES.filter((status) => status !== 'pending' && status !== 'executing');
   coreWith(...ends.map((status, index) => closed({ ...door, id: index + 1 }, status)), { ...closed(door, 'done'), id: 99, status: 'new' as AppApproval['status'] });
   await open();
   const list = within(screen.getByRole('region', { name: texts.recent }));
-  for (const state of [...ends, 'other'] as const) expect(list.getByText(texts.states[state])).toBeDefined();
+  for (const state of [...ends, 'other'] as const) expect(list.getByText(texts.states[state === 'failed' ? 'unknown' : state])).toBeDefined();
   expect(list.queryAllByRole('button')).toEqual([]);
   expect(screen.getByText(texts.emptyTitle)).toBeDefined();
 });

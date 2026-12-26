@@ -48,7 +48,8 @@ class Contract:
     @staticmethod
     def _fields(body: str) -> dict[str, str]:
         found = [line.strip().removesuffix(";").split(": ", 1) for line in body.splitlines() if line.strip()]
-        return {name: kind for name, kind in found}
+        # Even a field optional for older cores must be present in this core's answers.
+        return {name.removesuffix("?"): kind for name, kind in found}
 
     def literals(self, alias: str) -> set[str]:
         return set(re.findall(r"'([^']*)'", self.aliases[alias]))

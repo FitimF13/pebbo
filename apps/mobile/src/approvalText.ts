@@ -100,7 +100,11 @@ export function originOf({ origin }: AppApproval, texts: Texts): string | undefi
 }
 
 /** Where the request stands, or how it ended. */
-export function stateOf({ status, outcome, origin }: AppApproval, texts: Texts): string {
+export function stateOf({ status, outcome, origin, dispatch }: AppApproval, texts: Texts): string {
+  if (status === 'failed') {
+    if (dispatch === 'not_sent') return texts.states.notSent;
+    return dispatch === 'rejected' ? texts.states.rejected : texts.states.failed;
+  }
   if (status === 'invalid') {
     // Only a phone or a body has a pairing, and a spoken request with one came from a body.
     if (outcome === 'pairing' && origin === 'voice') return texts.invalid.body;
