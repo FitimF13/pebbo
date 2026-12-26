@@ -1600,6 +1600,10 @@ class HomeStack(ClosedStack):
             checks.append(Check("home_stack_release", "warning", NOT_RELEASED))
         return checks
 
+    def _failure(self, docker: engine.Docker, message: str, advice: str = "") -> HomeStackError:
+        """Only say what went wrong. Of the commands that are left, ``stop`` alone stops a service."""
+        return HomeStackError(_possible(" ".join([message, *([advice] if advice else [])])))
+
     def _halt(self, docker: engine.Docker, *, replacing: bool) -> list[str]:
         """Stop nothing for a snapshot, because nothing may be started again afterwards."""
         docker.identify()
