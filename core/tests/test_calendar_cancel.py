@@ -1047,6 +1047,28 @@ def test_control_centre_can_select_one_of_two_identical_later_events(store: Stor
     assert book.events() == [first, replacement]
 
 
+def test_a_late_deletion_without_a_version_leaves_the_new_appointment(store: Store) -> None:
+    """A page from before the versions sends the number alone, once more or late."""
+    book = calendar_book(store)
+    old = book.add_event(None, "Training", TOMORROW)
+    client = local_client(create_app(store=store))
+    route = f"/api/control/calendar/events/{old.id}"
+    assert client.delete(route).status_code == 409
+    assert book.events() == [old]
+    assert client.delete(f"{route}?version={old.version}").status_code == 204
+    replacement = book.add_event(None, "Zahnarzt", TOMORROW)
+    assert replacement.id == old.id
+    assert client.delete(route).status_code == 409
+    assert client.delete(f"{route}?entire_series=true").status_code == 409
+    assert book.events() == [replacement]
+    assert book.delete_event(replacement.id, version=replacement.version)
+    series = book.add_event(None, "Yoga", TOMORROW, rrule="FREQ=WEEKLY")
+    assert series.id == old.id
+    assert client.delete(route).status_code == 400
+    assert client.delete(f"{route}?entire_series=true").status_code == 409
+    assert book.events() == [series]
+
+
 def test_control_centre_needs_an_explicit_whole_series_confirmation(store: Store) -> None:
     person = store.add_person("Kai", "adult")
     book = calendar_book(store)
