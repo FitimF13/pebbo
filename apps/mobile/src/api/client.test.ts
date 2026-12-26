@@ -53,14 +53,15 @@ describe('createClient', () => {
 
     expect(reply.actions).toEqual(['Hab ich mir gemerkt: Mag Tee.']);
     expect(core.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      `GET ${ADDRESS}/api/app/me`,
       `POST ${ADDRESS}/api/app/chat`,
       `GET ${ADDRESS}/api/app/reminders`,
       `DELETE ${ADDRESS}/api/app/memories/5`,
       `POST ${ADDRESS}/api/app/notifications/ack`,
     ]);
     expect(core.calls.every((call) => call.headers.Authorization === 'Bearer geheim')).toBe(true);
-    expect(core.calls[0]?.body).toEqual({ text: 'Merk dir, ich mag Tee', message_id: expect.stringMatching(/^[A-Za-z0-9-]{36}$/) });
-    expect(core.calls[3]?.body).toEqual({ ids: [4, 9] });
+    expect(core.calls[1]?.body).toEqual({ text: 'Merk dir, ich mag Tee', message_id: expect.stringMatching(/^[A-Za-z0-9-]{36}$/) });
+    expect(core.calls[4]?.body).toEqual({ ids: [4, 9] });
   });
 
   test('acknowledges a long outbox in parts the core accepts', async () => {
@@ -103,8 +104,10 @@ describe('createClient', () => {
 
   test('gives up when Pebbo takes too long, later for an answer in the chat', async () => {
     vi.useFakeTimers();
-    const silent = clientFor(
-      (_, init) => new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')))),
+    const silent = clientFor((url, init) =>
+      url.endsWith('/me')
+        ? Promise.resolve(Response.json({}))
+        : new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')))),
     );
     const settled: string[] = [];
     const chat = silent.chat(myMessage('Hoi')).catch((error: ApiError) => settled.push(`chat ${error.code}`));

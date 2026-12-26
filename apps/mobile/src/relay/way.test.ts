@@ -176,6 +176,7 @@ describe('away from home', () => {
     there = 'home';
     way.unsure();
     await client.reminders();
+    await client.chat(myMessage('Hoi')); // Only the first one asks for the count before.
     there = 'nobody';
     expect(await code(client.chat(myMessage('Hoi')))).toBe('offline');
     expect(pebbo.calls).toEqual(['GET /reminders']);
@@ -192,7 +193,7 @@ describe('away from home', () => {
   });
 
   test('is not taken for home because something else answers a message, which is sent only once', async () => {
-    await client.reminders();
+    await client.chat(myMessage('Hoi'));
     there = 'router';
     expect(await code(client.chat(myMessage('Hallo')))).toBe('failed');
     expect(way.state.place).toBeUndefined();
@@ -220,7 +221,7 @@ describe('another Pebbo at the same address', () => {
     await client.reminders();
     // The token went there once, as without the relay, and not again.
     expect(direct.filter((call) => call.endsWith('with token'))).toHaveLength(1);
-    expect(pebbo.calls).toHaveLength(4);
+    expect(pebbo.calls).toEqual(['GET /reminders', 'GET /me', 'POST /chat', 'GET /reminders', 'GET /reminders']);
   });
 
   test('is forgotten when this network is left', async () => {

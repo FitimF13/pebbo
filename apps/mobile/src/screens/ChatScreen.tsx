@@ -74,8 +74,14 @@ export function ChatScreen() {
     void send(sentAgain(message));
   }
 
+  function suggest(suggestion: string) {
+    setText(suggestion);
+    input.current?.focus();
+  }
+
+  /** What the person has begun to write stays, below the message. */
   function rewrite(message: string) {
-    setText(message);
+    setText((draft) => (draft.trim() ? `${message}\n${draft}` : message));
     input.current?.focus();
   }
 
@@ -87,7 +93,7 @@ export function ChatScreen() {
           kind="quiet"
           wide
           label={suggestion}
-          onPress={() => rewrite(suggestion)}
+          onPress={() => suggest(suggestion)}
         />
       ))}
     </View>

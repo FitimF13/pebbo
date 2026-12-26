@@ -216,6 +216,8 @@ export class FakePebbo {
   private readonly revoked = new Set<string>();
   /** Whether it carries out a message once. `false` is a core from before the ids. */
   chatOnce = true;
+  /** How many messages this phone sent. */
+  chatCount = 3;
   /** The body of every chat message that arrived. */
   messages: ChatRequest[] = [];
   chat: (text: string) => object | Promise<object> = (text) => ({ answer: `Echo: ${text}`, emotion: 'happy', actions: [] });
@@ -245,7 +247,7 @@ export class FakePebbo {
         this.revoked.add(token);
         return done;
       case 'GET /me':
-        return Response.json({ person: PERSON, phone: { id: 7, name: 'Testhandy' }, version: '9.8.7', instance: this.instance, ...(this.chatOnce && { chat_once: true }) });
+        return Response.json({ person: PERSON, phone: { id: 7, name: 'Testhandy' }, version: '9.8.7', instance: this.instance, ...this.count() });
       case 'GET /relay':
         return Response.json(this.relay);
       case 'GET /reminders':
@@ -298,14 +300,20 @@ export class FakePebbo {
       case 'DELETE /routines':
         return this.changeRoutine(id, new URLSearchParams(path.split('?')[1]).get('version'), () => undefined);
       case 'POST /chat': {
-        this.messages.push(JSON.parse(String(init?.body)) as ChatRequest);
+        const message = JSON.parse(String(init?.body)) as ChatRequest;
+        if (!this.messages.some((known) => known.message_id === message.message_id)) this.chatCount += 1;
+        this.messages.push(message);
         const reply = await this.chat(body.text ?? '');
-        return reply instanceof Response ? reply : Response.json(reply);
+        return reply instanceof Response ? reply : Response.json({ ...reply, ...this.count() });
       }
       default:
         return done;
     }
   };
+
+  private count() {
+    return this.chatOnce ? { chat_count: this.chatCount } : {};
+  }
 
   /** Like the core: only the version that was shown is changed or deleted. */
   private changeRoutine(id: number, version: string | null, change: (found: AppRoutine) => AppRoutine | undefined): Response {

@@ -278,6 +278,7 @@ def test_chat_answers_as_pebbo_and_acts_through_the_tools(
         "answer": "Gern!",
         "emotion": "happy",
         "actions": ["Hab ich mir gemerkt: Trinkt gern Pfefferminztee."],
+        "chat_count": 0,
     }
     assert store.memories(sara.id)[0].text == "Trinkt gern Pfefferminztee"
     system = model.prompts[0][0]
@@ -334,7 +335,12 @@ def test_a_tool_that_answers_the_question_replaces_the_guessed_answer(
     model.answers.append("[curious] Ich weiss es nicht. Soll ich nachschauen?")
     model.actions.append([("list_events", {"day": "morgen"})])
     reply = client.post("/api/app/chat", json={"text": "Was habe ich morgen?"}, headers=bearer(token)).json()
-    assert reply == {"answer": "Morgen hast du keine Termine.", "emotion": "curious", "actions": []}
+    assert reply == {
+        "answer": "Morgen hast du keine Termine.",
+        "emotion": "curious",
+        "actions": [],
+        "chat_count": 0,
+    }
 
 
 def test_chat_answers_lose_only_closing_pleasantries(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:

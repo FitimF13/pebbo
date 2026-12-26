@@ -143,17 +143,9 @@ describe('chat messages', () => {
     expect(pebboMessage({ ...reply, emotion: 'ignore' }).emotion).toBe('neutral');
   });
 
-  test('a message sent again is the same one, and once nobody knows what became of it, that stays so', () => {
+  test('a message sent again is the same one', () => {
     const first = myMessage('Licht an');
-    const after = (message: typeof first, code: Parameters<typeof markFailed>[2]) => {
-      const failed = markFailed([message], message.id, code)[0];
-      if (!failed) throw new Error('The message is gone');
-      return sentAgain(failed);
-    };
-    expect(after(first, 'relayDown')).toEqual({ ...first, unsure: false });
-    const unsure = after(first, 'timeout');
-    expect(unsure).toEqual({ ...first, unsure: true });
-    expect(after(unsure, 'relayUntrusted')).toEqual(unsure);
+    expect(markFailed([first], first.id, 'timeout').map(sentAgain)).toEqual([first]);
     expect(myMessage('Licht an').id).not.toBe(first.id);
   });
 

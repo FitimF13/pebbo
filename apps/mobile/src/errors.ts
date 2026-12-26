@@ -55,11 +55,11 @@ export const isLost = (code: ErrorCode) => LOST.includes(code);
 const LOST: ErrorCode[] = ['offline', 'timeout', 'relayDown', 'relayVersion', 'relayUntrusted'];
 
 /**
- * The message can be sent again without asking: Pebbo said that it was not available, or the request never
- * left the phone. A core that knows the id of a message still refuses one that may have had an effect.
+ * The request never left the phone, so it certainly had no effect. `unavailable` is not among them: a
+ * core from before decision 200 also says it if only the answer failed after a light was switched.
  */
-export const didNothing = (code: ErrorCode) => NOTHING_DONE.includes(code);
-const NOTHING_DONE: ErrorCode[] = ['unavailable', 'onlyAtHome', 'relayDown', 'relayVersion', 'relayUntrusted'];
+export const neverSent = (code: ErrorCode) => NEVER_SENT.includes(code);
+const NEVER_SENT: ErrorCode[] = ['onlyAtHome', 'relayDown', 'relayVersion', 'relayUntrusted'];
 
 export class AppError extends Error {
   constructor(readonly code: ErrorCode) {

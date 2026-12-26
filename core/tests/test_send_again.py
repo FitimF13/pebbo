@@ -9,6 +9,7 @@ import time
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -23,7 +24,7 @@ from test_relay_channel import opened, reachable
 from pebbo import phones
 from pebbo.app import create_app
 from pebbo.chat import ALREADY_ANSWERED, ChatModel, TextChat
-from pebbo.sent_messages import KEPT_ANSWERS, KEPT_IDS, KEPT_SECONDS, TRANSIT_SECONDS, sent_messages_for
+from pebbo.sent_messages import KEPT_ANSWERS, KEPT_IDS, KEPT_SECONDS, sent_messages_for
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import Tool, ToolContext, ToolResult
@@ -81,7 +82,7 @@ class Stage(Home):
         text: str,
         actions: Actions | None = None,
         message_id: str | None = FIRST,
-        again: float | None = None,
+        again: int | None = None,
     ) -> httpx2.Response:
         self.model.actions = list(actions or [])
         body: dict[str, Any] = {"text": text}
@@ -90,6 +91,10 @@ class Stage(Home):
         if again is not None:
             body["repeated_after"] = again
         return self.client.post("/api/app/chat", json=body, headers=bearer(token))
+
+    def count(self, token: str) -> int:
+        """What the phone hears about its messages."""
+        return int(self.client.get("/api/app/me", headers=bearer(token)).json()["chat_count"])
 
     def restart(self) -> None:
         """The core starts anew with the same database."""
@@ -129,7 +134,7 @@ def test_a_lost_answer_does_not_repeat_the_effect_at_home(home: Stage, text: str
     assert lost.status_code == 200 and home.effects.count(home.alex) == 1
     home.effects.time_passes()
 
-    again = home.send(token, text, actions, again=95)
+    again = home.send(token, text, actions, again=0)
 
     assert home.effects.count(home.alex) == 1
     assert again.status_code == 200 and again.json() == lost.json(), "the same answer"
@@ -158,12 +163,12 @@ def test_a_lost_answer_does_not_repeat_the_effect_over_the_relay(
             effects.time_passes()
             model.actions = list(actions)
             async with opened(household, token) as mine:
-                status, answer = await mine.get("POST", "/api/app/chat", {**body, "repeated_after": 20})
+                status, answer = await mine.get("POST", "/api/app/chat", {**body, "repeated_after": 0})
             assert status == 200 and effects.count(household.owner) == 1
             # And at home it is the same message too.
             model.actions = list(actions)
             headers = bearer(token)
-            repeated = {**body, "repeated_after": 40}
+            repeated = {**body, "repeated_after": 0}
             at_home = await there.client.post("/api/app/chat", json=repeated, headers=headers)
             assert at_home.json() == answer and effects.count(household.owner) == 1
 
@@ -190,13 +195,13 @@ def test_a_repeat_waits_for_the_message_that_still_runs(home: Stage) -> None:
 
             first = post()
             await until(thinks.is_set)
-            second = post(repeated_after=90)
+            second = post(repeated_after=0)
             await asyncio.sleep(0.1)
             assert not second.done()
             # The phone gave up on the first one. What it asked for goes on all the same.
             first.cancel()
             await asyncio.sleep(0.05)
-            third = post(repeated_after=91)
+            third = post(repeated_after=0)
             go_on.set()
             return [await second, await third]
 
@@ -223,7 +228,7 @@ def test_after_a_restart_nothing_runs_again(home: Stage) -> None:
     home.restart()
 
     for _ in range(2):
-        answer = home.send(token, "Licht an", LAMP, again=30)
+        answer = home.send(token, "Licht an", LAMP, again=0)
         assert answer.status_code == 409
         assert "nachsehen" in answer.json()["detail"] or "Schau nach" in answer.json()["detail"]
     assert len(home.effects.home.calls) == 1
@@ -241,7 +246,7 @@ def test_an_unexpected_failure_leaves_it_unclear(home: Stage, monkeypatch: pytes
     with monkeypatch.context() as patched:
         patched.setattr("pebbo.chat.shorten", broken)  # After the tools ran.
         assert home.send(token, "Licht an", LAMP).status_code == 500
-    assert home.send(token, "Licht an", LAMP, again=1).status_code == 409
+    assert home.send(token, "Licht an", LAMP, again=0).status_code == 409
     assert len(home.effects.home.calls) == 1
 
 
@@ -260,8 +265,8 @@ def test_a_message_that_did_nothing_can_be_sent_again(home: Stage) -> None:
     assert len(home.effects.home.calls) == 1
 
 
-def test_a_silent_effect_without_an_answer_is_not_repeated(home: Stage) -> None:
-    """The answer model is down and the tool says nothing, so the phone hears only that it failed."""
+def test_a_silent_effect_without_an_answer_is_unclear_at_once(home: Stage) -> None:
+    """The answer model is down and the tool says nothing. A 503 would sound as if nothing had happened."""
     _, token = home.pair(home.alex)
     home.effects.home.result = ToolResult()
 
@@ -269,52 +274,107 @@ def test_a_silent_effect_without_an_answer_is_not_repeated(home: Stage) -> None:
         raise ConnectionRefusedError
 
     home.model.answering = down
-    assert home.send(token, "Licht an", LAMP).status_code == 503
     assert home.send(token, "Licht an", LAMP).status_code == 409
+    assert home.send(token, "Licht an", LAMP, again=0).status_code == 409
     assert len(home.effects.home.calls) == 1
 
 
 # Forgotten ids (addendum a) --------------------------------------------------------------------------
 
 
-def test_a_repeat_the_core_never_got_is_carried_out(home: Stage) -> None:
+def clock_of_the_core(monkeypatch: pytest.MonkeyPatch, shows: list[float]) -> None:
+    """What the clock says when a message is noted. Its first entry may change later."""
+    monkeypatch.setattr("pebbo.sent_messages.time", SimpleNamespace(time=lambda: shows[0]))
+
+
+def later_messages(home: Stage, phone: int, token: str, number: int) -> None:
+    sent = sent_messages_for(home.store)
+    for which in range(number):
+        name = f"later-message-{which:04d}"
+        assert sent.take(phone, home.alex.id, phones.token_hash(token), name, "Hoi", None)
+
+
+def test_the_phone_hears_how_many_messages_it_sent(home: Stage) -> None:
     _, token = home.pair(home.alex)
-    assert home.send(token, "Licht an", LAMP, again=300).status_code == 200, "nothing was ever forgotten"
-    db, lock = home.store.extension("")
-    with lock, db:
-        db.execute("UPDATE sent_messages SET sent_at = ?", (time.time() - 3600,))
-    assert home.send(token, "Licht an", LAMP, SECOND, again=300).status_code == 200
+    _, other = home.pair(home.alex)
+    assert home.count(token) == 0
+    assert home.send(token, "Hallo").json()["chat_count"] == 1
+    assert home.send(token, "Hallo", again=0).json()["chat_count"] == 1, "the same message"
+    assert home.send(token, "Hallo", message_id=SECOND).json()["chat_count"] == 2
+    assert (home.count(token), home.count(other)) == (2, 0)
+
+
+def test_a_repeat_the_core_never_got_is_carried_out(home: Stage) -> None:
+    """Also after so many messages that earlier ones were dropped."""
+    phone, token = home.pair(home.alex)
+    assert home.send(token, "Licht an", LAMP, again=0).status_code == 200
+    later_messages(home, phone, token, KEPT_IDS * 2)
+    known = home.count(token)
+    assert known == KEPT_IDS * 2 + 1 and len(home.rows()) == KEPT_IDS
+    assert home.send(token, "Licht an", LAMP, SECOND, again=known).status_code == 200
     assert len(home.effects.home.calls) == 2
 
 
 @pytest.mark.parametrize("how", ["many", "old"])
-def test_a_forgotten_id_is_never_taken_for_a_new_message(home: Stage, how: str) -> None:
+@pytest.mark.parametrize("restarted", [False, True])
+def test_a_forgotten_id_is_never_taken_for_a_new_message(
+    home: Stage, monkeypatch: pytest.MonkeyPatch, how: str, restarted: bool
+) -> None:
     phone, token = home.pair(home.alex)
     home.send(token, "Licht an", LAMP)
-    sent = sent_messages_for(home.store)
-    pairing = phones.token_hash(token)
-    db, lock = home.store.extension("")
-    age = 60.0 if how == "many" else KEPT_SECONDS + 60
-    with lock, db:
-        db.execute("UPDATE sent_messages SET sent_at = ?", (time.time() - age,))
-    for number in range(KEPT_IDS if how == "many" else 1):
-        assert sent.take(phone, home.alex.id, pairing, f"later-message-{number:04d}", "Hoi", None)
+    if how == "old":
+        clock_of_the_core(monkeypatch, [time.time() + KEPT_SECONDS + 60])
+    later_messages(home, phone, token, KEPT_IDS if how == "many" else 1)
+    assert len(home.rows()) == (KEPT_IDS if how == "many" else 1), "bounded in number and time"
+    if restarted:
+        home.restart()
     rows = home.rows()
-    assert len(rows) == (KEPT_IDS if how == "many" else 1), "bounded in number and time"
 
-    assert home.send(token, "Licht an", LAMP, again=age).status_code == 409
+    assert home.send(token, "Licht an", LAMP, again=0).status_code == 409
     assert len(home.effects.home.calls) == 1 and home.rows() == rows
 
 
-def test_the_way_of_the_repeat_does_not_make_a_message_look_later(home: Stage) -> None:
-    """The phone counts from its first attempt, the core from the moment the repeat arrives."""
+@pytest.mark.parametrize("days", [-400, -1, 1, 400])
+@pytest.mark.parametrize("back", [False, True])
+def test_a_clock_that_jumps_brings_no_message_back(
+    home: Stage, monkeypatch: pytest.MonkeyPatch, days: int, back: bool
+) -> None:
+    """The clock of the core jumps after the effect, and perhaps back again before the repeat."""
     phone, token = home.pair(home.alex)
-    pairing = phones.token_hash(token)
-    sent_messages_for(home.store).take(phone, home.alex.id, pairing, SECOND, "Hoi", None)
-    db, lock = home.store.extension("")
-    with lock, db:
-        db.execute("UPDATE sent_messages SET sent_at = ?", (time.time() - 100,))
-    assert home.send(token, "Licht an", LAMP, again=100 - TRANSIT_SECONDS / 2).status_code == 409
+    later_messages(home, phone, token, 3)
+    known = home.count(token)
+    home.send(token, "Licht an", LAMP)
+    clock = [time.time() + days * 86400]
+    clock_of_the_core(monkeypatch, clock)
+    counted = home.count(token)
+    for number in range(3):
+        name = f"message-with-another-clock-{number}"
+        assert home.send(token, "Hallo", message_id=name).json()["chat_count"] == counted + number + 1
+        if back:
+            clock[0] -= days * 86400
+    numbers = [row["number"] for row in home.rows()]
+    assert numbers == list(range(numbers[0], counted + 4)), "no gap, and never back"
+
+    # Known or dropped: either way it does not count again.
+    assert home.send(token, "Licht an", LAMP, again=known).status_code in (200, 409)
+    assert len(home.effects.home.calls) == 1
+
+
+def test_the_count_goes_on_when_all_ids_are_old(home: Stage, monkeypatch: pytest.MonkeyPatch) -> None:
+    phone, token = home.pair(home.alex)
+    assert home.count(token) == 0  # The first request confirms the pairing, so it survives a restart.
+    later_messages(home, phone, token, 4)
+    clock_of_the_core(monkeypatch, [time.time() + 2 * KEPT_SECONDS])
+    home.restart()
+    assert home.count(token) == 4
+    assert home.send(token, "Hallo").json()["chat_count"] == 5
+    assert [row["number"] for row in home.rows()] == [5]
+
+
+def test_a_phone_that_knows_of_more_messages_than_the_core_is_not_believed(home: Stage) -> None:
+    _, token = home.pair(home.alex)
+    home.send(token, "Hallo", message_id=SECOND)
+    assert home.send(token, "Licht an", LAMP, again=7).status_code == 409
     assert home.effects.home.calls == []
 
 
@@ -327,9 +387,10 @@ def test_a_message_from_before_the_update_counts_as_unknown(home: Stage) -> None
         db.execute("DROP TABLE sent_messages")
     home.restart()
 
-    assert home.send(token, "Licht an", LAMP, again=30).status_code == 409
+    assert home.send(token, "Licht an", LAMP, again=0).status_code == 409
     assert len(home.effects.home.calls) == 1
-    assert home.send(token, "Licht an", LAMP, SECOND).status_code == 200
+    known = home.count(token)
+    assert home.send(token, "Licht an", LAMP, SECOND, again=known).status_code == 200, "never arrived"
 
 
 # What an id is good for ------------------------------------------------------------------------------
@@ -361,7 +422,7 @@ def test_another_pairing_neither_learns_nor_prevents_anything(home: Stage, who: 
     home.model.answering = None
     first = home.send(mine, "Merk dir, dass ich Tee mag", FACT)
     assert first.json()["actions"]
-    theirs = home.send(other, "Hallo", [], again=5)
+    theirs = home.send(other, "Hallo", [], again=0)
     assert theirs.status_code == 200 and theirs.json()["actions"] == []
     assert len(home.model.prompts) == 2
 
@@ -382,8 +443,9 @@ def test_unpairing_ends_the_ids_and_the_kept_answers(home: Stage) -> None:
     phone, token = home.pair(home.alex)
     home.send(token, "Merk dir, dass ich Tee mag", FACT)
     home.client.delete(f"/api/control/phones/{phone}")
-    assert home.rows() == [] and kept(home) == []
-    assert home.send(token, "Merk dir, dass ich Tee mag", FACT, again=5).status_code == 401
+    sent = sent_messages_for(home.store)
+    assert home.rows() == [] and sent.answers == {} and sent._people == {}, "not even the empty places"
+    assert home.send(token, "Merk dir, dass ich Tee mag", FACT, again=0).status_code == 401
     new_phone, new_token = home.pair(home.alex)
     assert new_phone == phone, "the database gave the number away again"
     assert home.send(new_token, "Hallo").json()["actions"] == []
@@ -393,12 +455,18 @@ def test_no_words_are_stored(home: Stage) -> None:
     _, token = home.pair(home.alex)
     home.send(token, "Nadelbaum", LAMP)
     [row] = home.rows()
-    assert set(row) == {"phone_id", "name", "words", "sent_at", "nothing_done"}
+    assert set(row) == {"phone_id", "name", "words", "number", "sent_at", "nothing_done"}
     assert "Nadelbaum" not in str(row) and FIRST not in str(row)
     assert FIRST.encode() not in home.path.read_bytes()
 
 
 # A kept answer that must not be shown any more (addendum c) ------------------------------------------
+
+
+def without_count(answer: httpx2.Response) -> dict[str, Any]:
+    body: dict[str, Any] = answer.json()
+    del body["chat_count"]
+    return body
 
 
 def kept(home: Stage) -> list[str]:
@@ -455,10 +523,57 @@ def test_an_answer_goes_with_what_it_may_be_about(home: Stage, change: str) -> N
 
     if change != "forgot":
         assert kept(home) == [], "gone at once, not only when someone asks"
-    again = home.send(token, "Was weisst du?", LAMP, again=30)
+    again = home.send(token, "Was weisst du?", LAMP, again=0)
     assert again.status_code == 200
-    assert again.json() == {"answer": ALREADY_ANSWERED["de"], "emotion": "neutral", "actions": []}
+    assert without_count(again) == {"answer": ALREADY_ANSWERED["de"], "emotion": "neutral", "actions": []}
     assert len(home.effects.home.calls) == 1
+
+
+@pytest.mark.parametrize("change", ["fact", "role", "role and back", "integration", "unpaired"])
+def test_what_changes_while_the_answer_is_written_is_not_repeated(
+    home: Stage, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """The answer was already written with it, but is not kept yet."""
+    sara = home.store.add_person("Sara", "adult")
+    phone, token = home.pair(sara)
+    memory = home.store.add_memory(sara.id, "fact", "Mag Tee", "told")
+    server = home.store.add_mcp_server("Zuhause", "http://192.168.1.50:8123/api/mcp/assist", "")
+    reply = home.chat.reply
+
+    async def written(*arguments: Any) -> Any:
+        answer = await reply(*arguments)
+        if change == "fact":
+            home.store.delete_memory(memory.id)
+        elif change == "integration":
+            home.store.remove_mcp_server(server.id)
+        elif change == "unpaired":
+            home.store.remove_phone(phone)
+        else:
+            set_role(home.store, sara, "child")
+            if change == "role and back":
+                set_role(home.store, sara, "adult")
+        return answer
+
+    monkeypatch.setattr(home.chat, "reply", written)
+    home.send(token, "Was weisst du?", LAMP)
+    sent = sent_messages_for(home.store)
+    if change == "unpaired":
+        assert sent.answers == {} and sent._people == {}
+        return
+    assert kept(home) == []
+    again = home.send(token, "Was weisst du?", LAMP, again=0)
+    assert again.status_code == 200 and again.json()["answer"] == ALREADY_ANSWERED["de"]
+    assert len(home.effects.home.calls) == 1
+
+
+def test_the_answers_of_another_phone_stay_when_one_is_unpaired(home: Stage) -> None:
+    lost, first = home.pair(home.alex)
+    _, second = home.pair(home.alex)
+    for token in (first, second):
+        home.send(token, "Hallo")
+    home.store.remove_phone(lost)
+    assert len(kept(home)) == 1
+    assert home.send(second, "Hallo", again=0).json()["answer"] == kept(home)[0]
 
 
 def test_what_someone_else_deletes_leaves_my_answer(home: Stage) -> None:
@@ -467,17 +582,17 @@ def test_what_someone_else_deletes_leaves_my_answer(home: Stage) -> None:
     memory = home.store.add_memory(sara.id, "fact", "Mag Tee", "told")
     first = home.send(token, "Hallo")
     home.store.delete_memory(memory.id)
-    assert home.send(token, "Hallo", again=3).json() == first.json()
+    assert home.send(token, "Hallo", again=0).json() == first.json()
 
 
 def test_no_more_answers_are_kept_than_the_chat_remembers(home: Stage) -> None:
     _, token = home.pair(home.alex)
     for number in range(KEPT_ANSWERS):
         home.send(token, f"Hallo {number}", message_id=f"message-number-{number:04d}")
-    assert home.send(token, "Hallo 0", message_id="message-number-0000", again=9).status_code == 200
+    assert home.send(token, "Hallo 0", message_id="message-number-0000", again=0).status_code == 200
     home.send(token, "Hallo 5", message_id="message-number-0005")
     assert len(kept(home)) == KEPT_ANSWERS == 5
-    assert home.send(token, "Hallo 0", message_id="message-number-0000", again=9).status_code == 409
+    assert home.send(token, "Hallo 0", message_id="message-number-0000", again=0).status_code == 409
 
 
 # Older apps ------------------------------------------------------------------------------------------
@@ -488,11 +603,6 @@ def test_an_app_without_ids_works_as_before(home: Stage) -> None:
     for _ in range(2):
         assert home.send(token, "Licht an", LAMP, message_id=None).status_code == 200
     assert len(home.effects.home.calls) == 2 and home.rows() == []
-
-
-def test_the_core_tells_that_it_carries_out_a_message_once(home: Stage) -> None:
-    _, token = home.pair(home.alex)
-    assert home.client.get("/api/app/me", headers=bearer(token)).json()["chat_once"] is True
 
 
 @pytest.mark.parametrize("message_id", ["", "short", "x" * 65, "with spaces in the id"])

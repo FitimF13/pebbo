@@ -1,7 +1,7 @@
 /** The chat on the phone: messages as shown, built from the core's replies. */
 import { isEmotion, type ChatResponse, type Emotion } from '@pebbo/contracts';
 import { uuid } from 'expo';
-import { didNothing, type ErrorCode } from './errors';
+import type { ErrorCode } from './errors';
 
 export interface ChatMessage {
   /** Random. The core knows a message by it when it is sent again (decision 200). */
@@ -12,10 +12,6 @@ export interface ChatMessage {
   actions: string[];
   /** Why Pebbo did not answer this message. */
   failed?: ErrorCode;
-  /** When it was first sent, in milliseconds. */
-  sentAt: number;
-  /** After one of the attempts nobody knew whether Pebbo got the message. */
-  unsure?: boolean;
 }
 
 /**
@@ -25,13 +21,13 @@ export interface ChatMessage {
 export const VISIBLE_MESSAGES = 50;
 
 export function myMessage(text: string): ChatMessage {
-  return { id: uuid.v4(), from: 'me', text: text.trim(), actions: [], sentAt: Date.now() };
+  return { id: uuid.v4(), from: 'me', text: text.trim(), actions: [] };
 }
 
 /** Pebbo's answer as a message, and the feeling its face shows with it. */
 export function pebboMessage(reply: ChatResponse): { message: ChatMessage; emotion: Emotion } {
   return {
-    message: { id: uuid.v4(), from: 'pebbo', text: reply.answer, actions: reply.actions, sentAt: Date.now() },
+    message: { id: uuid.v4(), from: 'pebbo', text: reply.answer, actions: reply.actions },
     emotion: isEmotion(reply.emotion) ? reply.emotion : 'neutral',
   };
 }
@@ -41,9 +37,7 @@ export function appendMessages(messages: ChatMessage[], ...added: ChatMessage[])
 }
 
 export function markFailed(messages: ChatMessage[], id: string, code: ErrorCode): ChatMessage[] {
-  return messages.map((message) =>
-    message.id === id ? { ...message, failed: code, unsure: message.unsure || !didNothing(code) } : message,
-  );
+  return messages.map((message) => (message.id === id ? { ...message, failed: code } : message));
 }
 
 /** A failed message as it is sent again: the same one, without the error. */

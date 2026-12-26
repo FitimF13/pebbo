@@ -36,7 +36,7 @@ from pebbo.local_http import fetch
 from pebbo.providers.foreign import Foreign
 from pebbo.providers.service import providers_for
 from pebbo.routines.model import ROUTINE_TOOLS
-from pebbo.sent_messages import sent_messages_for
+from pebbo.sent_messages import OutcomeUnknown, sent_messages_for
 from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolRegistry, ToolResult
 from pebbo.voice.assistant import (
@@ -249,7 +249,7 @@ class TextChat:
         text: str,
         pairing: str,
         message_id: str | None = None,
-        repeated_after: float | None = None,
+        repeated_after: int | None = None,
     ) -> ChatReply:
         """Like :meth:`reply`, but a message with an id is carried out at most once per pairing.
 
@@ -257,7 +257,8 @@ class TextChat:
         ``repeated_after``: see :meth:`pebbo.sent_messages.SentMessages.take`.
 
         Raises:
-            OtherWords, OutcomeUnknown: It was not carried out (again).
+            OtherWords: It was not carried out.
+            OutcomeUnknown: Nobody knows what became of it, now or when it was here before.
         """
         if message_id is None:  # An app from before the ids.
             return await self.reply(phone_id, person, text, pairing)
@@ -279,13 +280,15 @@ class TextChat:
     async def _once(
         self, phone_id: int, person: Person, text: str, pairing: str, message_id: str
     ) -> ChatReply:
+        before = self._sent.changes(person.id)
         try:
             reply = await self.reply(phone_id, person, text, pairing)
-            self._sent.keep(pairing, message_id, person.id, reply)
+            self._sent.keep(pairing, message_id, person.id, reply, before)
             return reply
         except ChatUnavailable as error:
-            if error.nothing_done:
-                self._sent.had_no_effect(phone_id, message_id)
+            if not error.nothing_done:
+                raise OutcomeUnknown from error
+            self._sent.had_no_effect(phone_id, message_id)
             raise
         finally:
             del self._running[pairing, message_id]

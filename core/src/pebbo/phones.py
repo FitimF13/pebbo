@@ -33,7 +33,7 @@ from pebbo.config import ServerConfig
 from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
 from pebbo.delivery import NotPaired, delivery_for
 from pebbo.delivery.api import OutboxItemOut, ReminderNumber, delivery_routes, outbox_item
-from pebbo.sent_messages import OtherWords, OutcomeUnknown
+from pebbo.sent_messages import OtherWords, OutcomeUnknown, sent_messages_for
 from pebbo.store import PairingEnd, Person, Phone, PhonePairing, Role, Store, hash_of_token
 from pebbo.voice_api import voice_routes
 
@@ -270,8 +270,8 @@ class MeOut(BaseModel):
     version: str
     # What the owner called this Pebbo, so a phone with several can tell them apart.
     instance: str
-    # Whether a chat message with an id is carried out at most once. An earlier core does not say.
-    chat_once: bool = True
+    # How many chat messages with an id this phone has sent. An earlier core does not know the ids.
+    chat_count: int
 
 
 class RelayAccessOut(BaseModel):
@@ -286,14 +286,16 @@ class ChatIn(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
     # Made up at random by the app, and the same when the message is sent again (decision 200).
     message_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{16,64}$")
-    # The seconds since the first attempt, if the phone does not know what became of it.
-    repeated_after: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    # The ``chat_count`` the phone knew before the first attempt, if it does not know what became of it.
+    repeated_after: int | None = Field(default=None, ge=0, le=2**53)
 
 
 class ChatOut(BaseModel):
     answer: str
     emotion: str
     actions: list[str]
+    # As in ``MeOut``, with this message.
+    chat_count: int
 
 
 class AcknowledgeIn(BaseModel):
@@ -319,6 +321,7 @@ def app_router(
     """The API of the phone app. Everything except pairing acts for the phone's person only."""
     router = APIRouter(prefix="/api/app")
     reach = delivery_for(store)
+    sent = sent_messages_for(store)
 
     def not_paired() -> HTTPException:
         return HTTPException(401, NOT_PAIRED, headers={"WWW-Authenticate": "Bearer"})
@@ -367,6 +370,7 @@ def app_router(
             phone=PhoneInfo(id=current.phone.id, name=current.phone.name),
             version=__version__,
             instance=ServerConfig().instance_name,
+            chat_count=sent.count(current.phone.id),
         )
 
     @router.delete("/me", status_code=204)
@@ -430,7 +434,12 @@ def app_router(
             raise not_paired() from error
         except ChatUnavailable as error:
             raise HTTPException(503, "Pebbo kann gerade nicht nachdenken. Läuft Ollama?") from error
-        return ChatOut(answer=reply.answer, emotion=reply.emotion, actions=reply.actions)
+        return ChatOut(
+            answer=reply.answer,
+            emotion=reply.emotion,
+            actions=reply.actions,
+            chat_count=sent.count(current.phone.id),
+        )
 
     @router.get("/notifications")
     def notifications(current: Session) -> list[OutboxItemOut]:
