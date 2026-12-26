@@ -1,6 +1,6 @@
 # Delivering reminders
 
-When a reminder becomes due, Pebbo decides whether to say it out loud or to hand it to the person's phone. This page describes the rules, the signals behind them, the phone outbox and the settings each person has (decision 108). The code is in `core/src/pebbo/delivery/`. The sentences of a [short timer](features.md#timers) use the same path to the loudspeaker (`pebbo.voice.announce`), but none of these rules about people: a timer is nobody's, and its end never goes to a phone.
+When a reminder becomes due, Pebbo decides whether to say it out loud or to hand it to the person's phone. This page describes the rules, the signals behind them, the phone outbox and the settings each person has (decision 108). The code is in `core/src/pebbo/delivery/`. The sentences of a [short timer](features.md#timers) and what a [routine](routines.md) says use the same path to the loudspeaker (`pebbo.voice.announce`), one after the other, but none of these rules about people: they are nobody's and never go to a phone.
 
 ## When a reminder is due
 
@@ -97,7 +97,7 @@ While a reminder is being synthesised, waits or plays, it is stopped when
 - the conversation is interrupted or ends, or
 - the router stops waiting, 60 seconds after it asked for the reminder.
 
-Stopping a reminder is not cutting Pebbo off. Someone at another Pebbo is enough for it, or a "mhm", so an action the person asked for right before goes on, and what it did is said afterwards. A "Stopp" still stops the action, once it is understood ([speaking again before it is done](smart-home.md)). A cough at the same Pebbo may have been a "Stopp" too: if speech recognition makes nothing of it, an action that was not sent yet waits up to 4 seconds and is then given up, and Pebbo says so. A reminder never counts as the sound of a question or confirmation around it, and after one Pebbo reads an open question about a routine out again before a bare "ja" counts.
+Stopping a reminder is not cutting Pebbo off. Someone at another Pebbo is enough for it, or a "mhm", so an action the person asked for right before goes on, and what it did is said afterwards. A "Stopp" still stops the action, once it is understood ([speaking again before it is done](smart-home.md)). A cough at the same Pebbo may have been a "Stopp" too: if speech recognition makes nothing of it, an action that was not sent yet waits up to 4 seconds and is then given up, and Pebbo says so. A reminder never counts as the sound of a question or confirmation around it, and after one Pebbo reads an open question about a routine out again before a bare "ja" counts. What Pebbo says about the action is heard once, whether it was ready before the stop, while the stop was still on its way through the conversation or after it. What a routine tells everyone is said once more if such a stop removed it before anyone heard any of it. If some of it was heard, it stays stopped, and the [run log](routines.md) does not call it spoken.
 
 A reminder that is stopped before its first sound goes to the phone and may be said once later. A reminder that is stopped after its first sound goes to the phone and is not said again.
 
@@ -176,7 +176,7 @@ The earlier form `{until}`, which acknowledged everything due up to a time, is g
 
 ## The relay's part
 
-No relay exists yet, so every request reaches the core's own listener, and such a request never means "away from home". How a request arrived is answered by one function, `ReachOf` in `core/src/pebbo/delivery/reach.py`, which the delivery service takes when it is built (`Delivery(..., reach_of=...)`). The default, `local_reach`, knows the home network only. The relay (decision 38) will pass its own function, which answers "remote" for the requests it authenticated and carried in. Nothing else in the delivery code changes for it. The tests use a local stand-in for the relay.
+How a request arrived is answered by one function, `app_reach` in `core/src/pebbo/delivery/reach.py`. A request over the [relay](relay.md) is marked by the core itself, in a place no request can write to, and means "away from home". Everything else reached the core's own listener, for which `local_reach` knows the home network only. Tests can hand in a function of their own (`Delivery(..., reach_of=...)`).
 
 ## Contract for push
 
@@ -185,7 +185,7 @@ Push notifications are not built yet. The router reports every change of an outb
 ## Limits
 
 - The phone gets due reminders only while the app is open, until push is built. The app shows the outbox and acknowledges what it shows, and has the settings and the away switch, but no way to mark a reminder urgent yet.
-- No relay exists yet, so nothing reports "away from home" except the away switch.
+- The app does not use the relay yet, so in practice only the away switch says "away from home".
 - Urgency cannot be set by voice yet, and Pebbo's spoken confirmation of a new reminder does not say how it will be delivered.
 - A reminder cannot be acknowledged by voice. Every spoken reminder therefore also appears on the phone after the waiting time.
 - Caution costs spoken reminders. The person's own short "ok" or "ja", a cough, or a sentence Pebbo is not sure about silence personal speech for the near window just like a guest does, and so do a television, a radio or Pebbo's own voice from a loudspeaker. Any speech Pebbo notices while a reminder plays stops it, also the person's own and, where the microphone hears the loudspeaker, Pebbo's own voice. In a lively room most reminders arrive on the phone.

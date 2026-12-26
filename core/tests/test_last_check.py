@@ -505,7 +505,7 @@ def test_a_reviewed_step_is_judged_by_the_devices_read_in_the_sending_connection
         "Schliess abends die Haustür ab",
         {"type": "time", "at": "18:00"},
         [],
-        [{"type": "tool", "tool": TURN_ON, "arguments": arguments, "guarded": True}],
+        [{"type": "tool", "tool": TURN_ON, "arguments": arguments, "guarded": True, "reviewed_step": ""}],
         needs_owner=True,
         cooldown_minutes=1,
         daily_limit=5,

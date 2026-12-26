@@ -2,7 +2,7 @@
 
 The phone app is the daily companion to Pebbo (decision 42): chat with Pebbo, see and cancel your reminders, approve or turn down what Pebbo may only do after a yes, see and delete what Pebbo knows about you, set how Pebbo reaches you, and get due reminders while the app is open. It is a native iOS and Android app built with Expo and React Native (decision 29) in [`apps/mobile`](../apps/mobile). Everything else stays in the web control centre.
 
-This is the first part of phase 4 of the [roadmap](roadmap.md). The app speaks German and English and uses the platforms' own tab bar, headers and buttons (decision 102). It works on the home network without any external account. Push notifications, the relay for use away from home and the App Store release are still open, see [what is still open](#what-is-still-open). Without a Pebbo, the app can be tried in a [demo](#trying-the-app-without-a-pebbo).
+This is the first part of phase 4 of the [roadmap](roadmap.md). The app speaks German and English and uses the platforms' own tab bar, headers and buttons (decision 102). It works on the home network without any external account. Push notifications, using the app away from home over the [relay](relay.md) and the App Store release are still open, see [what is still open](#what-is-still-open). Without a Pebbo, the app can be tried in a [demo](#trying-the-app-without-a-pebbo).
 
 ## Pairing a phone
 
@@ -188,6 +188,7 @@ All routes are under `/api/app/` and, except pairing, need `Authorization: Beare
 | `POST /pair` `{code, name}` | Exchange a pairing code for a token. Returns `{token, phone, person}`. The first request with the token completes the pairing. `404` for every code that cannot be used, without the reason. |
 | `GET /me` | The phone's person, the phone and the core's version |
 | `DELETE /me` | Unpair this phone |
+| `GET /relay` | What the phone needs to reach this Pebbo over the [relay](relay.md), only on the home network |
 | `GET /reminders`, `DELETE /reminders/{id}` | The person's open reminders, cancel one |
 | `GET /memories`, `DELETE /memories/{id}` | The person's memories, delete one |
 | `POST /chat` `{text}` | Pebbo's answer `{answer, emotion, actions}`. `actions` are the confirmations of what Pebbo did. `text` has 1 to 1000 characters after trimming. |
@@ -211,7 +212,7 @@ On the home network the app talks to the core over plain HTTP. The Wi-Fi encrypt
 
 ### Identity for encrypted connections (prepared)
 
-Not in use yet: the app and the core still talk as described above, and nothing listens with what follows. The core already contains the part by which a phone will recognise its own instance before it sends a code or a token, also in a foreign Wi-Fi where another device has the same address, and behind a relay that only passes bytes on (`pebbo.identity`, decision 143).
+At home it is not in use yet: the app and the core still talk as described above. The [relay](relay.md) is its first use: a phone gets the fingerprint with the QR code (`identity=` in the pairing link, as soon as the instance has an identity) and accepts only a session that this identity signed (decision 169). By it a phone can recognise its own instance before it sends a code or a token, also in a foreign Wi-Fi where another device has the same address, and behind a relay that only passes bytes on (`pebbo.identity`, decision 143).
 
 An instance's identity is a certificate of its own, the anchor. A paired phone trusts exactly this certificate, for this instance only. Below it the core issues the certificates its servers answer with. Connections are standard TLS 1.3, and the usual check of the chain, the validity and the name stays in force.
 
@@ -232,7 +233,9 @@ An instance's identity is a certificate of its own, the anchor. A paired phone t
 - **Withdrawing.** There is no list of withdrawn certificates and no service to ask, because checking a certificate must not send a request anywhere. To withdraw an identity, change it. A copied server certificate is accepted by phones for 31 days at most, and by no phone that was paired after the change.
 - **Addresses and names.** A server certificate is issued for addresses a computer at home can have, by the same list as requests to services at home (decision 152): this computer, the private and link-local ranges and the range of private VPNs. No other address gets one, and host names only without wildcards.
 
-Still to come, each as a step of its own: the command for the owner, a listener, the anchor in the pairing link, the check in the app on iOS and Android, which has to be proved on devices, and the relay.
+The control centre has a button that creates a missing identity, with a request and its confirmation in one step (see [relay](relay.md#switching-it-on)). It never replaces one that is there.
+
+Still to come, each as a step of its own: the command for the owner to change an identity, a listener, the check in the app on iOS and Android, which has to be proved on devices, and the app's side of the relay.
 
 ## Building the app
 
@@ -316,7 +319,7 @@ Later parts of phase 4 connect here: push notifications feed `NotificationsProvi
 These parts of phase 4 need external accounts or services and are not built yet:
 
 - **Push notifications while the app is closed:** the push gateway for the App Store app, Apple Push Notification service, UnifiedPush or Firebase Cloud Messaging, and the end-to-end encryption of notifications (see [architecture](architecture.md#network-and-outbound-policy)). The gateway's own rules exist as a separate package that is checked against stand-in providers only and is not used by the core or the app (see [push gateway](push-gateway.md)). Until then, due reminders reach the phone only while the app is open.
-- **Away from home:** the relay on the VPS (decision 38). The app works only on the home network.
+- **Away from home:** the relay (decision 38). The app works only on the home network. The [relay](relay.md) and the core's side exist, the app's side is open.
 - **App Store release** and signed builds, also through Codemagic (decision 29). The texts, the notes for the review and the list of what is missing are in [store listing and release checklist](store.md).
 - **Urgent reminders:** the core has a route to mark a reminder urgent, but the app does not offer it yet.
 

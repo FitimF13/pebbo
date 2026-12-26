@@ -190,6 +190,24 @@ test('pausing, resuming and approving keep the keyboard focus', async () => {
   await waitFor(() => expect(document.activeElement).toBe(screen.getByText(/^Alex kommt/).closest('li')));
 });
 
+test('words that are still being said are neither done nor failed', async () => {
+  const { common, routines: texts } = MESSAGES.de;
+  const run = (responses['/routine-runs'] as object[])[0]!;
+  const actions = [
+    { text: 'sage ich «Hallo»', ok: false, outcome: 'saying' },
+    { text: 'sage ich «Bis bald»', ok: false, outcome: 'not heard' },
+  ];
+  mockCore({ ...responses, '/routine-runs': [{ ...run, conditions: [], actions }] });
+  renderPanel(<Routines people={people} />);
+  await screen.findByText('Wartet auf Freigabe');
+  press(common.actionOn(texts.log, 'Guten Morgen'));
+  const [saying, unheard] = [...screen.getByRole('list', { name: texts.log }).querySelectorAll('.step')];
+  expect(saying!.textContent).toBe(`${texts.action}: sage ich «Hallo» (${texts.outcomes.saying})`);
+  expect(saying!.hasAttribute('data-ok')).toBe(false);
+  expect(unheard!.textContent).toContain(`${texts.notOk}, ${texts.action}: sage ich «Bis bald»`);
+  expect(unheard!.getAttribute('data-ok')).toBe('false');
+});
+
 test('explains how to distinguish the possible servers of an older routine', async () => {
   const run = (responses['/routine-runs'] as object[])[0]!;
   const text = 'Der Server ist nicht eindeutig. Verbinde die passenden Server erneut, um ihre Werkzeuge zu prüfen. Bleibt der Name mehrdeutig, gib den Servern unterschiedliche Namen.';

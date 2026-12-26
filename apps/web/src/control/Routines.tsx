@@ -266,12 +266,14 @@ function Step({ kind, step }: { kind: string; step: RoutineStep }) {
   const { t } = useI18n();
   // "would" is the outcome of a test run, which the result above already says.
   const outcome = step.outcome && step.outcome !== 'would' ? (t.routines.outcomes[step.outcome] ?? step.outcome) : undefined;
+  // Nobody knows yet what becomes of words that are still being said.
+  const open = step.outcome === 'saying';
   return (
-    <li className="step" data-ok={step.ok}>
-      <Icon name={step.ok ? 'check' : 'close'} />
+    <li className="step" data-ok={open ? undefined : step.ok}>
+      <Icon name={open ? 'routines' : step.ok ? 'check' : 'close'} />
       <span>
-        <span className="visually-hidden">{step.ok ? t.routines.ok : t.routines.notOk}, </span>
-        {kind}: {step.ok ? <CoreText>{step.text}</CoreText> : <CoreMessage text={step.text} />}
+        {!open && <span className="visually-hidden">{step.ok ? t.routines.ok : t.routines.notOk}, </span>}
+        {kind}: {step.ok || open ? <CoreText>{step.text}</CoreText> : <CoreMessage text={step.text} />}
         {outcome && ` (${outcome})`}
       </span>
     </li>

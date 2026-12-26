@@ -197,8 +197,9 @@ def test_scheduler_says_a_reminder_only_to_a_recognised_voice(
     desk = object()
     spoken: list[str] = []
 
-    async def speak(text: str) -> None:
+    async def speak(text: str) -> bool:
         spoken.append(text)
+        return True
 
     async def private(text: str, allowed: Callable[[], bool]) -> Said:
         if not allowed():

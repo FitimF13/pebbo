@@ -153,6 +153,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
     from pebbo.delivery import book as delivery
     from pebbo.instances import peers
     from pebbo.providers import storage as providers
+    from pebbo.remote import storage as remote
     from pebbo.routines import storage as routines
 
     for schema in (
@@ -166,6 +167,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
         peers.SCHEMA,
         models_router.SCHEMA,
         providers.SCHEMA,
+        remote.SCHEMA,
         briefing.SCHEMA,
         restored.SCHEMA,
     ):
@@ -263,6 +265,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     voices, questions = forget_voices_in(db)
     homes = _forget_moved_homes(db)
     switched, consents = end_all_in(db)
+    relays = ended("DELETE FROM relay")  # Two instances with one place at a relay would push each other out.
     requests = void_in(db, now)
     routines = stop_all_in(db, now)
     if restored.found_in(db) is not None:
@@ -303,6 +306,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
         ),
         *([Item("homes", "ok", _MOVED.format(homes))] if homes else []),
         *([Item("providers", "ok", _PROVIDERS.format(switched, consents))] if switched or consents else []),
+        *([Item("relay", "ok", _RELAY)] if relays else []),
     ]
 
 
@@ -338,6 +342,10 @@ _HANDOFFS = (
 _MOVED = (
     "Removed: the word that {} server(s) are the home's Home Assistant. It was said for another address or "
     "for a server that is gone, and must not count again if that address comes back."
+)
+_RELAY = (
+    "Removed: the relay for phones away from home, with its key. Enter its address again in the control "
+    "centre and have the operator admit this instance."
 )
 _PROVIDERS = (
     "Switched off: {} provider(s) outside the home. Removed: {} consent(s) with their keys. A backup does "
