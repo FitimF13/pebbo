@@ -769,7 +769,7 @@ class ToolRegistry:
             return context.not_heard()
         if any(s.text and s.speaker is None for s in said) and not passive(arguments):
             dropped.data["unsure"] = True
-        if words != context.settled_words and context.second_thoughts is not None:
+        if words != context.settled_words:
             meant = await context.second_thoughts(self._plan(tool, arguments), words)
             doubtful = meant == "failed" and (careful or any(s.stop for s in said))
             if doubtful:

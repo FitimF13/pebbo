@@ -22,7 +22,7 @@ from test_doubtful_words import UNDONE, next_answer
 from test_floor import LONGEST_PAUSE, Play
 from test_overlapping_turns import begin, say
 from test_routine_chat import Home, home, store
-from test_taken_back import COFFEE, FORGET, KEEP, REMIND, Weighing, asked, slow, stored
+from test_taken_back import COFFEE, FORGET, KEEP, REMIND, Weighing, asked, patient, slow, stored
 from test_turn_speakers import GUEST, Room
 from test_turn_speakers import scene as in_room
 from test_turns_on_stage import play
@@ -32,24 +32,16 @@ from pebbo.routines import talk
 from pebbo.store import Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext
-from pebbo.voice import assistant
 from pebbo.voice.assistant import FORGOT_TOO_LATE
 from pebbo.voice.session import ConversationState
 from pebbo.voice.untold import untold_for
 
-__all__ = ["home", "play", "slow", "store"]  # Fixtures.
+__all__ = ["home", "patient", "play", "slow", "store"]  # Fixtures.
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
 TIME = "Und wie spät ist es eigentlich?"
 CALLS = pytest.mark.parametrize("call", [FORGET, REMIND, KEEP], ids=lambda call: call[0])
-
-
-@pytest.fixture(autouse=True)
-def patient(monkeypatch: pytest.MonkeyPatch) -> None:
-    """On a busy computer a scene can outlast the time a decision has."""
-    monkeypatch.setattr(assistant, "_DECISION_TIMEOUT_SECONDS", 60.0)
-    monkeypatch.setattr(assistant, "_CONSENT_TIMEOUT_SECONDS", 60.0)
 
 
 def only_a_no_counts(stage: Stage, otherwise: str = "anderes") -> None:

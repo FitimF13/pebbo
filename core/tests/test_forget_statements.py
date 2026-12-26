@@ -94,7 +94,6 @@ def remember(text: str, replaces: str = "") -> tuple[str, dict[str, Any]]:
     return ("remember", {"text": text, "explicit": True, "replaces": replaces})
 
 
-# (what was stored first, what it was corrected to, the request to forget the first)
 # How somebody says of themselves what takes the place of the old fact below. Nothing less replaces it.
 SAID_FOR = {
     PLAIN: "Ich trinke Kaffee ohne Zucker.",
@@ -115,6 +114,7 @@ SAID_FOR = {
     "Eats meat": "I eat meat now.",
     "Drinks no coffee": "I drink no coffee.",
 }
+# (what was stored first, what it was corrected to, the request to forget the first)
 CORRECTED = [
     (SWEET, PLAIN, "Vergiss, dass ich Kaffee mit Zucker trinke"),
     (SWEET, PLAIN, "Kannst du bitte vergessen, dass ich meinen Kaffee mit Zucker trinke?"),
