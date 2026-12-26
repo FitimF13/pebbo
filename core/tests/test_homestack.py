@@ -27,6 +27,7 @@ from urllib.parse import parse_qs
 
 import pytest
 from folders import move_folder
+from opened_stack import OpenedStack as HomeStack
 
 from pebbo import netguard, restored
 from pebbo.homestack import HomeStackError, Settings, helper, images, layout, lock
@@ -36,7 +37,6 @@ from pebbo.homestack import stack as stack_module
 from pebbo.homestack.container import snapshot
 from pebbo.homestack.docker import Completed, NotLocal, Service
 from pebbo.homestack.homeassistant import Client, HomeAssistantError, responds
-from pebbo.homestack.stack import UnreleasedStack as HomeStack
 from pebbo.setup import doctor
 from pebbo.setup.home import HomeStack as SetupStack
 from pebbo.setup.home import SetupError

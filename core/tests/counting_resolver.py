@@ -32,6 +32,15 @@ def _is_name(host: Any) -> bool:
     return False
 
 
+def _is_here(host: Any) -> bool:
+    """Whether an address stays on this computer, so a broken guard still sends nothing out."""
+    text = bytes(host).decode() if isinstance(host, bytes | bytearray) else host
+    if text in (None, ""):
+        return True  # Any address of this computer, for bind.
+    address = ipaddress.ip_address(text)
+    return address.is_loopback or address.is_unspecified
+
+
 class Resolver:
     """``answers`` says where names lead. ``asked`` are the look-ups that would have left."""
 
@@ -76,13 +85,15 @@ class Resolver:
         return "synthetic.example", str(address[1])
 
     def _below(self, method: Callable[..., Any]) -> Callable[..., Any]:
-        """A socket method that only gets addresses."""
+        """A socket method that only gets addresses, and of those only the ones of this computer."""
 
         def stand_in(own: socket.socket, *arguments: Any) -> Any:
             address = arguments[-1]
             if isinstance(address, tuple) and _is_name(address[0]):
                 self._find(address[0])
                 raise AssertionError("a name was given to a socket")
+            if isinstance(address, tuple) and not _is_here(address[0]):
+                raise AssertionError("an address of another computer was given to a socket")
             return method(own, *arguments)
 
         return stand_in

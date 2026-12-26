@@ -6,7 +6,8 @@ restore are there for the owner and for the core.
 
 The home stack is not released (decision 202). :class:`HomeStack`, the only one that Pebbo uses,
 therefore refuses everything that would download, install or start something, before it touches
-anything. What it will do once it is released is :class:`UnreleasedStack`. Only tests make one.
+anything. What it will do once it is released is in :class:`ClosedStack`, which refuses every command
+that changes a stack. Only a class of the tests opens it.
 
 Whatever changes a stack takes its lock first (:mod:`pebbo.homestack.lock`), so one command after
 the other works on it, also from different processes. ``plan``, ``check``, ``status`` and
@@ -156,9 +157,32 @@ NOT_RELEASED = (
 )
 _STOP_FIRST = (
     f"{_BOTH} still run. This version of Pebbo does not start them again after a snapshot, so it does not "
-    "stop them for one either. Nothing was changed. If you want the snapshot, stop the stack first: "
-    "uv run python -m pebbo.homestack stop"
+    "stop them for one either. Nothing was stopped and no data was touched. If you want the snapshot, "
+    "stop the stack first: uv run python -m pebbo.homestack stop\n"
+    f"{_BOTH} laufen noch. Diese Version von Pebbo startet sie nach einer Sicherung nicht wieder und hält "
+    "sie darum auch nicht dafür an. Es wurde nichts angehalten und keine Daten wurden berührt. Willst du "
+    "die Sicherung, dann halte den Stack zuerst an: uv run python -m pebbo.homestack stop"
 )
+_START = "Start the stack: uv run python -m pebbo.homestack start"
+_RESTORE = (
+    "Use the restore command with a known good snapshot. It first checks that no other helper can write."
+)
+_RESTORE_AGAIN = "After the helper ends, retry the restore."
+_TRY_AGAIN = "After the helper ends, retry the interrupted command."
+_ADD_OR_REPEAT = "Add the integration Model Context Protocol Server in Home Assistant, or run setup again."
+_NO_REPAIR = (
+    "This version of Pebbo cannot repair this. Leave the data of the stack as it is. You can stop it with "
+    "uv run python -m pebbo.homestack stop. / Diese Version von Pebbo kann das nicht beheben. Lass die "
+    "Daten des Stacks, wie sie sind. Anhalten kannst du ihn mit uv run python -m pebbo.homestack stop."
+)
+# Advice that needs a command which is not available, and what a check says instead.
+_CLOSED_ADVICE = {
+    **dict.fromkeys(
+        (_REPEAT, _FINISH, _START, _RESTORE, _RESTORE_AGAIN, "Restore a complete snapshot."), _NO_REPAIR
+    ),
+    _TRY_AGAIN: "After the helper ends, make a snapshot. It first checks that no other helper can write.",
+    _ADD_OR_REPEAT: _ADD_OR_REPEAT.removesuffix(", or run setup again.") + ".",
+}
 
 
 class HomeStackError(Exception):
@@ -355,8 +379,8 @@ def _held_ports(found: list[engine.Service]) -> set[int]:
     }
 
 
-class UnreleasedStack:
-    """A Home Assistant with Music Assistant that Pebbo installs and runs.
+class ClosedStack:
+    """A Home Assistant with Music Assistant that Pebbo installs and runs, once it is released.
 
     ``url`` is the MCP address the stack answers on, known before it is installed.
     """
@@ -740,7 +764,8 @@ class UnreleasedStack:
     # --- parts ---
 
     def _require_released(self, command: str) -> None:
-        """Asked first by every command that changes a stack. :class:`HomeStack` refuses most."""
+        """Asked first by every command that changes a stack. Here none is released."""
+        raise NotReleased
 
     @contextmanager
     def _alone(self, data_dir: Path, command: str) -> Iterator[int]:
@@ -872,9 +897,7 @@ class UnreleasedStack:
             checks.append(Check(name, "error", message, advice))
         elif interrupted:
             advice = (
-                "After the helper ends, retry the restore."
-                if left
-                else "After the helper ends, retry the interrupted command."
+                _RESTORE_AGAIN if left else _TRY_AGAIN
             ) + f" Pebbo checks again under the lock. {_HANDS_OFF}"
             message = "A snapshot or a restore was interrupted. Its helper may still run or begin later."
             checks.append(Check(name, "warning", message, advice))
@@ -885,10 +908,7 @@ class UnreleasedStack:
             _missing_pair(directory) and not (found == [] and layout.between_data_folders(directory))
         ):
             message = _unfinished(left) if left else _MISSING_PAIR
-            advice = advice or (
-                "Use the restore command with a known good snapshot. It first checks that no other "
-                f"helper can write. {_HANDS_OFF}"
-            )
+            advice = advice or (f"{_RESTORE} {_HANDS_OFF}")
             checks.append(Check("home_stack_data", "error", message, advice))
         return checks, advice
 
@@ -936,7 +956,7 @@ class UnreleasedStack:
         return docker
 
     def _start_fix(self) -> str:
-        return "Start the stack: uv run python -m pebbo.homestack start"
+        return _START
 
     def _is_there(self, directory: Path) -> bool:
         """Whether a stack is installed, or was and may still run without its compose file."""
@@ -1525,13 +1545,13 @@ class UnreleasedStack:
                     name,
                     "error",
                     "Pebbo has no valid access token for Home Assistant.",
-                    "Run setup with the managed home stack again.",
+                    _REPEAT,
                 )
             configuration = client.configuration(token)
         except HomeAssistantError as error:
             return Check(name, "error", str(error), self._start_fix())
         if "mcp_server" not in (configuration.get("components") or []):
-            fix = "Add the integration Model Context Protocol Server in Home Assistant, or run setup again."
+            fix = _ADD_OR_REPEAT
             return Check(name, "error", "Home Assistant's MCP server is switched off.", fix)
         version = configuration.get("version", "")
         if version != images.HOME_ASSISTANT.version:
@@ -1550,7 +1570,14 @@ class UnreleasedStack:
         )
 
 
-class HomeStack(UnreleasedStack):
+def _possible(advice: str) -> str:
+    """The same advice without steps that this version of Pebbo refuses."""
+    for step, instead in _CLOSED_ADVICE.items():
+        advice = advice.replace(step, "" if instead in advice else instead)
+    return advice.strip()
+
+
+class HomeStack(ClosedStack):
     """What is available of the home stack: reading, stopping, and a snapshot of a stopped one.
 
     There is no setting that changes this. Every command that changes a stack begins with
@@ -1559,23 +1586,32 @@ class HomeStack(UnreleasedStack):
 
     def _require_released(self, command: str) -> None:
         if command not in RELEASED:
-            raise NotReleased
+            super()._require_released(command)
 
     def plan(self, data_dir: Path) -> list[str]:
         return [NOT_RELEASED]
 
     def check(self, data_dir: Path) -> list[Check]:
-        checks = super().check(data_dir)
-        if checks:  # The advice of the others can name commands that are not available.
+        checks = [
+            replace(check, message=_possible(check.message), fix=_possible(check.fix))
+            for check in super().check(data_dir)
+        ]
+        if checks:
             checks.append(Check("home_stack_release", "warning", NOT_RELEASED))
         return checks
 
     def _halt(self, docker: engine.Docker, *, replacing: bool) -> list[str]:
         """Stop nothing for a snapshot, because nothing may be started again afterwards."""
+        docker.identify()
+        self._require_stopped(docker)  # Before anything is changed.
         self._require_no_tool(docker)
+        self._require_complete_data(docker)
+        self._require_stopped(docker)  # Somebody may have started one in the meantime.
+        return []
+
+    def _require_stopped(self, docker: engine.Docker) -> None:
         if _active(self._services(docker)):
             raise HomeStackError(_STOP_FIRST)
-        return super()._halt(docker, replacing=replacing)
 
     def _resume(self, docker: engine.Docker, names: list[str]) -> list[str]:
         return [f"{_names(names)} {_verb(names, 'was', 'were')} not started again."] if names else []

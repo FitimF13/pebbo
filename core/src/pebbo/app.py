@@ -172,6 +172,8 @@ def create_app(
             # Their phones are gone with them, and so is what they wrote or were asking a provider.
             text_chat.drop_unpaired()
             providers.stop_ended()
+            # So are their calendars, whose hosts nobody may reach or look up any more.
+            calendars.refresh_guard()
 
         app.include_router(control_router(store, on_person_removed=person_removed))
         app.include_router(provider_router(providers))

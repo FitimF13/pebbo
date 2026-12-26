@@ -13,12 +13,13 @@ from typing import Any
 
 import httpx2
 import pytest
-from clients import change_entry
+from clients import change_entry, local_client
 from counting_resolver import STRANGER, WAYS, Resolver, with_socket
 from mcp.server.mcpserver import MCPServer
 from mcp_server import mcp_url
 
 from pebbo import local_http, netguard, runtime
+from pebbo.app import create_app
 from pebbo.calendars import sync as calendars
 from pebbo.calendars.storage import calendar_book
 from pebbo.instances.peers import http_transport
@@ -304,6 +305,28 @@ def test_a_calendar_at_home_is_looked_up_while_it_is_entered(
     assert resolver.asked == ["radicale.lan"]
 
 
+def test_the_calendars_of_a_removed_person_are_not_looked_up_any_more(
+    resolver: Resolver, port: int, store: Store
+) -> None:
+    resolver.answers = {"radicale.lan": "127.0.0.1", "calendar.example": PUBLIC}
+    mia = store.add_person("Mia", "adult")
+    with local_client(create_app(store=store)) as client:
+        for address in (f"http://radicale.lan:{port}/mia.ics", "https://calendar.example/mia.ics"):
+            url, host, external = calendars.check_address(address)
+            source = calendar_book(store).add_source(mia.id, "Mia", url, host, external=external)
+            calendar_book(store).allow_external(source.id, external)
+        calendars.CalendarSync(store).refresh_guard()
+        assert "radicale.lan" in netguard._home_names and "calendar.example" in netguard._allowed_hosts
+        resolver.asked.clear()
+
+        assert client.delete(f"/api/control/people/{mia.id}").status_code == 204
+
+        for host in ("radicale.lan", "calendar.example"):
+            with pytest.raises(OutboundConnectionBlocked):
+                socket.getaddrinfo(host, 443)
+        assert resolver.asked == []
+
+
 def test_a_calendar_outside_is_not_looked_up_without_permission(resolver: Resolver, store: Store) -> None:
     alex = store.add_person("Alex", "owner")
     book, sync = calendar_book(store), calendars.CalendarSync(store)
@@ -477,6 +500,19 @@ def test_doctor_reaches_an_integration_by_its_name(resolver: Resolver, hub: int)
     entry = McpServer(1, "Hub", f"http://hub.lan:{hub}/mcp", "", "household", True, False, 0.0)
     assert asyncio.run(doctor._server(entry)).status == "ok"
     assert set(resolver.asked) == {"hub.lan"} and netguard._home_names == set()
+
+
+@pytest.mark.parametrize("public", [False, True])
+def test_doctor_looks_nothing_up_for_an_entry_that_would_send_its_token_over_http(
+    resolver: Resolver, hub: int, public: bool
+) -> None:
+    resolver.answers = {"hub.lan": "127.0.0.1"}
+    entry = McpServer(
+        1, "Hub", f"http://hub.lan:{hub}/mcp", "synthetic-token", "household", True, public, 0.0
+    )
+    item = asyncio.run(doctor._server(entry))
+    assert item.status == "error" and "is blocked" in item.message and "Set up HTTPS" in item.fix
+    assert resolver.asked == [] and netguard._home_names == set()
 
 
 def test_a_download_follows_a_redirect_only_to_allowed_names(resolver: Resolver, tmp_path: Path) -> None:
