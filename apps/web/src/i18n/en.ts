@@ -235,7 +235,7 @@ export const en: Messages = {
     onDays: (days) => `on ${days}`,
     approve: 'Approve',
     reviewNeeded: 'This routine cannot run until the owner reviews the devices here and approves the steps again.',
-    reviewUnavailable: 'Pebbo cannot check the devices yet. Under integrations, check the connection and that your Home Assistant is selected. Until then Pebbo may skip this routine.',
+    reviewUnavailable: 'Pebbo cannot check the devices yet. Under integrations, check the connection and that your Home Assistant is selected. A device may also be missing. Until then Pebbo may skip this routine.',
     blockedStep: 'Cannot be approved.',
     asksEachTime: 'Pebbo asks every time before running this step.',
     uncheckedSelectors: (fields) => `The device list does not provide enough information to check the selection by “${fields}”.`,

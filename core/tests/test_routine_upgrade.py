@@ -454,6 +454,21 @@ def test_a_reviewed_routine_keeps_its_harmless_steps(paused: Home, sara: Person,
     assert paused.switched == [("Haustür", "locked"), ("HassTurnOff", "done")]
 
 
+@pytest.mark.parametrize("intent", ["HassOpenCover", "HassToggle"])
+def test_a_garage_the_owner_saw_never_runs_freely_later(paused: Home, sara: Person, intent: str) -> None:
+    garage = extra_step(paused, intent, {"name": "Garage"})
+    sql(paused.store, "UPDATE routines SET actions=?", json.dumps([paused.only().actions[0], garage]))
+    review = preview(paused)
+    assert review["steps"][1]["asks_each_time"]
+    decide(paused, review["preview"], 200)
+    paused.at("16:00")
+    assert [step["outcome"] for step in paused.book.runs()[0].actions] == ["done", "held"]
+    paused.devices.devices["Garage"]["device_class"] = "shutter"
+    paused.at("16:00", 2)
+    assert [step["outcome"] for step in paused.book.runs()[0].actions] == ["done", "changed"]
+    assert paused.switched == [("Haustür", "locked")] * 2
+
+
 def test_a_blind_beside_a_garage_door_gets_a_way_back(paused: Home, sara: Person) -> None:
     # The read-back names the garage door of the area, although the step only reaches the blind.
     step = extra_step(paused, "HassTurnOff", {"area": "Hof", "device_class": ["blind"]})

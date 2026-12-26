@@ -542,9 +542,10 @@ class Approvals:
                 if blocked:
                     continue
                 action.update(spoken=plan.text or action.get("spoken", ""), guarded=plan.needs_owner)
+                # A step the owner saw reach a lock stays bound to it, also one that asks each time.
                 # Any other step follows the usual checks when it runs: a new lamp in the room or a
                 # changed description must not stop it. If it reaches a lock by then, the run stops.
-                if plan.needs_owner:
+                if plan.needs_owner or any(secured(target) for target in targets):
                     step = self._step(routine, tool, arguments, verdict, devices, rules)
                     action["reviewed_step"] = step
             if can_cover and action.get("guarded") is True and action.get("spoken") == plan.text:
