@@ -139,7 +139,7 @@ It fills every section of the control centre with synthetic names of 60 characte
 
 Two more runs, 700 and 840 pixels wide, press the first button below the open menu with a real mouse and touch sequence and check that this button gets the click. Then the Tab key must close the menu exactly when it leaves it. If the menu closed as soon as the focus moved, the button would jump up by more than 400 pixels between pressing and letting go, and something else would get the click.
 
-Measured on 2026-12-24, and again with the approvals on 2026-12-25, with Chromium 159 on Windows, in German and English, without a finding:
+Measured on 2026-12-24, again with the approvals on 2026-12-25 and with the face view on 2026-12-26, with Chromium 159 on Windows, in German and English, without a finding:
 
 | Window in CSS pixels | Text | Colours |
 | --- | --- | --- |
