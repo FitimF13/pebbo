@@ -93,7 +93,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
       badge={<Badge tone={status.tone}>{status.text}</Badge>}
       actions={
         <>
-          {routine.waiting_for_owner && !routine.needs_review && !routine.review_unavailable && (
+          {routine.waiting_for_owner && !routine.needs_review && (
             <ActionButton
               kind="primary"
               label={t.routines.approve}
@@ -102,7 +102,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
             />
           )}
           {/* One button for both, so the keyboard focus survives the change. */}
-          {(active || (routine.status === 'paused' && !routine.review_unavailable && !routine.needs_review)) && (
+          {(active || (routine.status === 'paused' && !routine.needs_review)) && (
             <ActionButton
               label={active ? t.routines.pause : t.routines.resume}
               item={routine.name}
@@ -183,10 +183,11 @@ function DeviceReview({ routine, run }: Pick<RoutineProps, 'routine' | 'run'>) {
         <>
           <p>{t.routines.currentSteps}</p>
           <ol className="run-log">
-            {review.steps.map(({ text, tool, targets, blocked }, index) => (
+            {review.steps.map(({ text, tool, targets, blocked, unchecked_selectors }, index) => (
               <li key={index}>
                 {blocked && <strong>{t.routines.blockedStep} </strong>}
                 <CoreText>{text}</CoreText>
+                {unchecked_selectors?.length ? <p>{t.routines.uncheckedSelectors(unchecked_selectors.join(', '))}</p> : null}
                 {tool && <p className="entry-meta">{tool}</p>}
                 {targets.map(({ name, area, domain, kind }, i) => (
                   <p key={i}>{[name, area, domain, kind].filter(Boolean).join(' · ')}</p>

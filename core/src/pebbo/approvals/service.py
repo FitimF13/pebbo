@@ -67,6 +67,7 @@ from pebbo.approvals.policy import (
     reached,
     secured,
     tool_default,
+    unchecked_selectors,
 )
 from pebbo.approvals.storage import (
     Approval,
@@ -427,11 +428,8 @@ class Approvals:
 
     async def can_resume(self, routine: Routine) -> bool:
         """Resuming without an owner decision never marks a protected step."""
-        if routine.reviewed:
-            return False
-        return (
-            not routine.unmarked or self.routine_review(routine, await self._routine_tools(routine)) is None
-        )
+        readings = await self._routine_tools(routine) if routine.unmarked else None
+        return self.routine_review(routine, readings) != "required"
 
     async def preview_routine(
         self, shown: Routine, approver: Callable[[], Person | None], version: str
@@ -479,7 +477,7 @@ class Approvals:
         if owner is None or owner.role != "owner":
             return None
         state = self.routine_review(shown, (tools, overviews))
-        reviewing = shown.reviewed or state is not None
+        reviewing = shown.reviewed or state == "required"
         actions = [
             dict(action, reviewed_step="") if reviewing and action["type"] == "tool" else action
             for action in shown.actions
@@ -508,10 +506,11 @@ class Approvals:
             arguments = action.get("arguments", {})
             plan = self.registry.preview(tool.name, arguments)
             devices = overviews[tool.source]
-            verdict = classify(tool, self._info(tool), arguments, devices, rules)
+            info = self._info(tool)
+            verdict = classify(tool, info, arguments, devices, rules)
             if reviewing:
                 targets = verdict.targets
-                device = by_device(self._info(tool))
+                device = by_device(info)
                 # A timer, for instance, has no device and needs no device grant. Show its
                 # actual arguments even when a new routine could no longer be taught this step.
                 text = plan.text or describe_action(
@@ -520,17 +519,30 @@ class Approvals:
                 if plan.problem:
                     text = f"{text}. {plan.problem}"
                 blocked = verdict.policy == "refuse" or (not device and verdict.policy != "allow")
-                if device:
+                unchecked: list[str] = []
+                if device and info is not None:
+                    protected = any(secured(t) for t in targets)
+                    if protected:
+                        unchecked = unchecked_selectors(info.intent, arguments)
                     blocked |= (
                         not targets
                         or bool(plan.problem)
-                        or (any(secured(t) for t in targets) and not (plan.text and plan.needs_owner))
+                        or bool(unchecked)
+                        or (protected and not (plan.text and plan.needs_owner))
                         or not any(arguments.get(key) for key in ("name", "area", "domain"))
                         or (bool(arguments.get("name")) and len(targets) != 1)
                         or any(not target["name"] or not target["domain"] for target in targets)
                         or len({tuple(sorted(t.items())) for t in targets}) != len(targets)
                     )
-                details.append({"text": text, "tool": tool.name, "targets": targets, "blocked": blocked})
+                details.append(
+                    {
+                        "text": text,
+                        "tool": tool.name,
+                        "targets": targets,
+                        "blocked": blocked,
+                        "unchecked_selectors": unchecked,
+                    }
+                )
                 if blocked:
                     continue
                 action.update(spoken=plan.text, guarded=plan.needs_owner)
@@ -549,7 +561,7 @@ class Approvals:
             # names in the description, and the epoch distinguishes a reused owner number.
             bound = [shown.version, version, owner.id, owner.voice_epoch, actions, details]
             token = hashlib.sha256(json.dumps(bound, sort_keys=True).encode()).hexdigest()
-            if state == "unavailable" or any(step.get("blocked") for step in details):
+            if any(step.get("blocked") for step in details):
                 token = None
         return _Decision(routine, owner, steps, rules, RoutinePreview(details, token))
 

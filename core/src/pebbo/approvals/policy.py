@@ -250,6 +250,15 @@ def single_names(devices: Sequence[dict[str, str]]) -> frozenset[str]:
     return frozenset(name for name, count in counts.items() if count == 1)
 
 
+def unchecked_selectors(intent: str, arguments: dict[str, Any]) -> list[str]:
+    """Extra fields that could narrow the selection beyond what _matching can verify."""
+    unchecked = arguments.keys() - {"name", "area", "domain", "device_class"}
+    if intent == "hasssetposition":
+        # How far to move a cover, not a choice of which cover to move.
+        unchecked.discard("position")
+    return sorted(unchecked)
+
+
 def _matching(
     intent: str, arguments: dict[str, Any], devices: Sequence[dict[str, str]]
 ) -> list[dict[str, str]]:

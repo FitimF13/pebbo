@@ -245,6 +245,7 @@ export const de = {
     reviewNeeded: 'Diese Routine läuft erst, wenn der Besitzer die Geräte hier geprüft und die Schritte neu freigegeben hat.',
     reviewUnavailable: 'Geräte noch nicht prüfbar. Prüfe die Verbindung. Unabhängige Schritte können weiterhin laufen.',
     blockedStep: 'Nicht freigebbar.',
+    uncheckedSelectors: (fields: string) => `Die Geräteliste reicht nicht aus, um die Auswahl nach «${fields}» zu prüfen.`,
     waitingNotice: 'Routinen warten auf deine Freigabe.',
     review: 'Geräte prüfen',
     approveReview: 'Diese Schritte freigeben',

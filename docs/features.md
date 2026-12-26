@@ -106,7 +106,7 @@ Safety rules:
 
 - Routines keep working when no language model is available.
 - Routines affecting shared devices are visible to the whole household. Routines that unlock doors, disable alarms or affect someone else need the owner's approval.
-- The control centre points out [older routines that need a new device review](approvals.md#reviewing-an-older-routine). A notice appears alongside the saved status. Independent steps can still run when a device list is unavailable.
+- The control centre points out [older routines that need a new device review](approvals.md#reviewing-an-older-routine). A notice appears alongside the saved status. An unavailable device list alone does not prevent resuming a routine or running independent steps.
 - Pebbo points out contradicting routines while teaching and asks which one wins.
 - "Probier es jetzt" (try it now) runs a routine once, or shows what it would do without acting.
 - Every run is logged with its trigger, the checked conditions and the actions taken.

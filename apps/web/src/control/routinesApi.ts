@@ -32,7 +32,7 @@ export interface Routine {
 
 export interface RoutinePreview {
   preview: string | null;
-  steps: { text: string; tool: string; targets: ApprovalTarget[]; blocked?: boolean }[];
+  steps: { text: string; tool: string; targets: ApprovalTarget[]; blocked?: boolean; unchecked_selectors?: string[] }[];
 }
 
 export interface RoutineStep {

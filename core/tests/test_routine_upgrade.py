@@ -18,6 +18,7 @@ from test_restore import HEADER, Cli, cli, home_network, into, restored_from
 from test_routine_chat import Home, home, mia, sara, store
 from test_routine_versions import BEFORE_VERSIONS, while_reading
 
+from pebbo.approvals.policy import ToolInfo
 from pebbo.routines.storage import RoutineBook
 from pebbo.store import Person, Store
 
@@ -154,6 +155,26 @@ def test_upgrade_restart_and_restore(
         assert len(stand_in.locked) == 3 and not house.requests()
 
 
+@pytest.mark.parametrize("device", ["Haustür", "Flurlicht"])
+def test_stale_overview_blocks_only_a_known_lock(
+    database: Path, stand_in: StandIn, monkeypatch: pytest.MonkeyPatch, device: str
+) -> None:
+    earlier(database, stand_in, monkeypatch)
+    with closing(Store(database)) as store:
+        house = House(store, stand_in, monkeypatch)
+        step = {"type": "tool", "tool": LOCK_UP, "arguments": {"name": device}}
+        actions = [step, {"type": "remind", "text": "Tee"}]
+        sql(store, "UPDATE routines SET actions = ?", json.dumps(actions))
+        assert house.client.patch("/api/control/integrations/1", json={"home_assistant": True}).is_success
+        house.connect()
+        monkeypatch.setattr("test_held_steps.LIVE", "Not available")
+        monkeypatch.setattr("pebbo.tools.mcp.LIVE_SECONDS", 0)
+        house.four_o_clock()
+        assert not stand_in.locked
+        assert bool(store.reminders(1)) == (device == "Flurlicht")
+        assert view(house)["needs_review"] == (device == "Haustür")
+
+
 def test_restart_after_a_reviewed_step_does_not_repeat_it(
     database: Path, stand_in: StandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -252,10 +273,54 @@ def test_offline_then_online(paused: Home, sara: Person, monkeypatch: pytest.Mon
         assert paused.only().status == "active"
         answer = paused.phone(sara).says("Welche Routinen habe ich?", ("list_routines", {}))
         assert "(aktiv)" in answer and "Geräte noch nicht prüfbar" in answer
-        assert paused.approve().status_code == 409
+        assert paused.approve().status_code == 200
+        assert "guarded" not in paused.only().actions[0]
         paused.at("16:00")
         assert not paused.switched
     assert view(paused)["needs_review"]
+
+
+@pytest.mark.parametrize("case", ["missing tool", "missing target", "other server"])
+@pytest.mark.parametrize("via", ["control", "owner", "chat"])
+def test_resume_before_the_lock_is_known_does_not_approve_it(
+    paused: Home, sara: Person, monkeypatch: pytest.MonkeyPatch, case: str, via: str
+) -> None:
+    sql(paused.store, "UPDATE routines SET needs_owner=?", via == "owner")
+    with monkeypatch.context() as patch:
+        if case == "missing tool":
+            original = paused.registry.get
+            patch.setattr(paused.registry, "get", lambda name: None if name == LOCK_UP else original(name))
+        elif case == "missing target":
+            patch.delitem(paused.devices.devices, "Haustür")
+        else:
+            patch.setattr(paused.devices, "describe", lambda tool: ToolInfo("hassturnon", "other", False))
+        assert view(paused)["review_unavailable"]
+        if via == "chat":
+            resume = ("pause_routine", {"name": "Abends", "resume": True})
+            paused.phone(sara).says("Lass Abends wieder laufen", resume, consent="bitte")
+        else:
+            assert paused.approve().status_code == 200
+        assert paused.only().status == "active"
+        assert "guarded" not in paused.only().actions[0]
+        assert not paused.approvals.book.granted(1, sara.id)
+    assert view(paused)["needs_review"]
+    paused.at("16:00")
+    assert not paused.switched and not paused.spoken
+
+
+@pytest.mark.parametrize("selection", [{"name": "Haustür"}, {"area": "Flur"}, {"domain": "lock"}])
+@pytest.mark.parametrize("extra", ["floor", "label"])
+def test_protected_target_with_unverifiable_selector_is_blocked(
+    paused: Home, sara: Person, selection: dict[str, str], extra: str
+) -> None:
+    actions = paused.only().actions
+    actions[0]["arguments"] = {**selection, extra: "oben"}
+    sql(paused.store, "UPDATE routines SET actions=?", json.dumps(actions))
+    review = preview(paused)
+    assert review["preview"] is None
+    assert review["steps"][0]["blocked"] and review["steps"][0]["unchecked_selectors"] == [extra]
+    decide(paused, "invented", 409)
+    assert not paused.approvals.book.granted(1, sara.id)
 
 
 def test_mixed_preview_includes_timer_reminder_and_extra_options(paused: Home, sara: Person) -> None:

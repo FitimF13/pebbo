@@ -78,7 +78,7 @@ test.each(['de', 'en'] as const)('requires a new look at each device before appr
   const core = mockCore({
     '/routines': [old],
     '/routine-runs': [],
-    [review]: { preview: null, steps: [{ ...step, text: 'Garage öffnen', blocked: true }] },
+    [review]: { preview: null, steps: [{ ...step, text: 'Garage öffnen', blocked: true, unchecked_selectors: ['floor'] }] },
     'POST /routines/3/status': refuse(409, 'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.'),
   });
   renderPanel(<Routines people={people} />, language);
@@ -89,6 +89,7 @@ test.each(['de', 'en'] as const)('requires a new look at each device before appr
   press(common.actionOn(t.review, old.name));
   await screen.findByText(t.recreate);
   expect(screen.getByText('Garage öffnen')).toBeDefined();
+  expect(screen.getByText(/floor/).textContent).toMatch(language === 'de' ? /prüfen/ : /check/);
   expect(screen.queryByRole('button', { name: approve })).toBeNull();
   core.answers[review] = { preview: 'first', steps: [step] };
   press(common.actionOn(t.review, old.name));
@@ -112,6 +113,17 @@ test('shows an unavailable device list without claiming an older routine is paus
   expect(screen.queryByText('Pausiert')).toBeNull();
   expect(screen.getByText(MESSAGES.de.routines.status.active)).toBeDefined();
   expect(button('Pausieren: Abends')).toBeDefined();
+});
+
+test.each(['paused', 'draft'])('an unavailable overview does not prevent activating a %s routine', async (status) => {
+  const waiting = status === 'draft';
+  const old = { ...routine, id: 3, version: 'old', name: 'Abends', status, waiting_for_owner: waiting, review_unavailable: true };
+  const core = mockCore({ '/routines': [old], '/routine-runs': [] });
+  renderPanel(<Routines people={people} />);
+  await screen.findByText(/noch nicht prüfbar/i);
+  const { common, routines: t } = MESSAGES.de;
+  press(common.actionOn(waiting ? t.approve : t.resume, old.name));
+  await core.received('POST', '/routines/3/status', { version: 'old', status: 'active' });
 });
 
 test('keeps the pause action and the active status next to a review notice', async () => {
