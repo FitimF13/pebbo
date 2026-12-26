@@ -901,7 +901,8 @@ class McpTools:
             return status
         try:
             async with asyncio.timeout(LIST_TIMEOUT):
-                tools = await self._list(server)
+                async with self._open(server) as client:
+                    tools = await self._list(client)
         except Exception as error:
             status = ServerStatus("error", describe(error), checked_at=time.time())
             logger.warning("MCP server {} is not available: {}", server.id, type(error).__name__)
@@ -920,16 +921,16 @@ class McpTools:
             raise HostNotAllowed(UNCLEAR)
         return self._session(server)
 
-    async def _list(self, server: McpServer) -> list[McpTool]:
+    @staticmethod
+    async def _list(client: Client, *, needed: set[str] | None = None) -> list[McpTool]:
         tools: list[McpTool] = []
-        async with self._open(server) as client:
-            cursor: str | None = None
-            for _page in range(20):
-                page = await client.list_tools(cursor=cursor)
-                tools += page.tools
-                cursor = page.next_cursor
-                if not cursor:
-                    break
+        cursor: str | None = None
+        for _page in range(20):
+            page = await client.list_tools(cursor=cursor)
+            tools += page.tools
+            cursor = page.next_cursor
+            if not cursor or (needed and needed.issubset(tool.name for tool in tools)):
+                break
         return tools
 
     def _register(self, server: McpServer, tools: list[McpTool]) -> ServerStatus:
@@ -1030,7 +1031,7 @@ class McpTools:
             async with asyncio.timeout(CALL_TIMEOUT), self._open(server) as client:
                 if judge_by is not None:
                     reading = True
-                    devices = await self._read_devices(server_id, client)
+                    devices = await self._read_devices(server_id, client, name)
                     reading = False
                     stopped = judge_by(devices)
                 if stopped is None and may_send():
@@ -1049,13 +1050,19 @@ class McpTools:
         assert stopped is not None  # noqa: S101 - otherwise the call was made or raised
         return stopped
 
-    async def _read_devices(self, server_id: int, client: Client) -> list[dict[str, str]] | None:
+    async def _read_devices(self, server_id: int, client: Client, action: str) -> list[dict[str, str]] | None:
         """The devices as the server lists them now, or ``None`` if it does not."""
         live = self._live.get(server_id)
         if live is None:
             return None
         # Even a failed or changed reading supersedes a cached list for the next call.
         live.fetched_at = -LIVE_SECONDS
+        # The SDK otherwise lists tools while validating the first successful result,
+        # between GetLiveContext and the action. Load both schemas before that last reading.
+        needed = {live.tool, action}
+        tools = await self._list(client, needed=needed)
+        if not needed.issubset(tool.name for tool in tools):
+            return None
         result: CallToolResult = await client.call_tool(live.tool, {})
         return None if result.is_error else readable_devices(_text(result))
 

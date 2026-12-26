@@ -71,7 +71,8 @@ class Watched:
                 return  # The message never came to its end.
             body, more = body + part.get("body", b""), part.get("more_body", False)
         request = json.loads(body)
-        self.messages.append(request["method"])
+        method = request["method"]
+        self.messages.append(request["params"]["name"] if method == "tools/call" else method)
         action = request["method"] == "tools/call" and request["params"]["name"] != "GetLiveContext"
         redirect = self.redirected in ("", request["method"]) or (self.redirected == "action" and action)
         away = self.redirect and scope["path"] == "/mcp" and redirect
@@ -444,18 +445,22 @@ def test_one_inventory_at_most_for_a_lamp(house: House, stale: bool) -> None:
         house.integrations._live[house.server.id].fetched_at = -LIVE_SECONDS
     house.watched.messages.clear()
     assert house.ask().ok
-    assert house.watched.messages.count("tools/call") == (2 if stale else 1)
-    assert house.watched.messages.count("initialize") == 1
-    if not stale:
-        assert house.watched.messages[2] == "tools/call"
+    expected = ["tools/list", "GetLiveContext", "HassTurnOn"] if stale else ["HassTurnOn", "tools/list"]
+    assert house.watched.messages == ["initialize", "notifications/initialized", *expected]
 
 
 def test_one_inventory_for_an_approved_lamp(house: House) -> None:
     number = house.held()
     house.watched.messages.clear()
     assert house.approve(number).status == "done"
-    assert house.watched.messages.count("tools/call") == 2
-    assert house.watched.messages.count("initialize") == 1
+    assert house.watched.messages == [
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+        "GetLiveContext",
+        "HassTurnOn",
+    ]
+    assert house.watched.sent == ["HassTurnOn"]
 
 
 def test_unreadable_inventory_does_not_mean_a_device_changed(
@@ -479,7 +484,9 @@ def lose_the_player(house: House) -> None:
 
 
 # The first call of the session that sends the request is the one that reads the devices.
-SESSION = pytest.mark.parametrize("moment", ["initialize", "notifications/initialized", "tools/call"])
+SESSION = pytest.mark.parametrize(
+    "moment", ["initialize", "notifications/initialized", "tools/list", "tools/call"]
+)
 
 
 @SESSION
@@ -613,11 +620,12 @@ def test_a_call_without_an_approval_follows_a_redirect_as_well(
 def carried_out(house: House, *, cached: bool = False) -> None:
     """The lamp's call arrived once and its answer was used, whatever ended while it ran."""
     assert house.watched.happens is None and house.watched.sent == ["HassTurnOn"]
-    # The SDK learns the output schemas after the first call. With a current list that
-    # first call is the action itself.
-    messages = ["tools/call"] * 2 + ["tools/list"] * 2
-    if not cached:
-        messages.extend(["tools/call"] * 2)
+    # No schema request between the inventory and action, even with redirects.
+    messages = (
+        ["HassTurnOn"] * 2 + ["tools/list"] * 2
+        if cached
+        else ["tools/list"] * 2 + ["GetLiveContext"] * 2 + ["HassTurnOn"] * 2
+    )
     assert house.watched.messages[-len(messages) :] == messages
     assert house.integrations._live[house.server.id].fetched_at == -LIVE_SECONDS
 
