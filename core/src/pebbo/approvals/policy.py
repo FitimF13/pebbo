@@ -230,12 +230,13 @@ def secured(target: dict[str, str]) -> bool:
 
 
 def as_target(device: dict[str, str]) -> dict[str, str]:
-    """A device of an overview as an approval stores it: its names, domain, areas and device class."""
+    """Bind the source's identifiers too when the overview supplies them."""
     return {
         "name": ", ".join(_parts(device.get("names"))),
         "domain": device.get("domain", ""),
         "area": ", ".join(_parts(device.get("areas"))),
         "kind": device.get("device_class", ""),
+        **{key: device[key] for key in ("unique_id", "device_id", "entity_id") if device.get(key)},
     }
 
 

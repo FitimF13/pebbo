@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from contextlib import closing
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from routine_probe import TURN_OFF
 from test_backup import clean_process, data_dir, database, password_file, target
 from test_held_steps import LIVE, LOCK_UP, House, StandIn, running, sql, stand_in
 from test_mcp import TOKEN
@@ -16,6 +18,7 @@ from test_restore import HEADER, Cli, cli, home_network, into, restored_from
 from test_routine_chat import Home, home, mia, sara, store
 from test_routine_versions import BEFORE_VERSIONS, while_reading
 
+from pebbo.routines.storage import RoutineBook
 from pebbo.store import Person, Store
 
 __all__ = [
@@ -97,10 +100,11 @@ def test_upgrade_restart_and_restore(
         for token in tokens:
             assert house.client.get("/api/app/me", headers={"Authorization": f"Bearer {token}"}).is_success
         row = view(house)
-        assert row["status"] == "paused" and row["needs_review"]
+        assert row["status"] == "active" and row["review_unavailable"]
         assert "guarded" not in row["actions"][0]
         assert house.client.patch("/api/control/integrations/1", json={"home_assistant": True}).is_success
         house.connect()
+        assert view(house)["needs_review"]
         assert house.decide_routine("active").status_code == 409
         house.four_o_clock()
         assert not house.requests() and not stand_in.locked
@@ -108,7 +112,7 @@ def test_upgrade_restart_and_restore(
         [step] = first["steps"]
         assert step["text"] == "Haustür abschliessen" and step["tool"] == LOCK_UP
         assert step["targets"] == [{"name": "Haustür", "area": "Flur", "domain": "lock", "kind": ""}]
-        assert first["preview"] and house.routine().approved_by is None
+        assert first["preview"] and house.routine().approved_by == 1
 
         # The words still fit after the lock has moved, but the yes no longer does.
         monkeypatch.setattr("test_held_steps.LIVE", LIVE.replace("Flur", "Eingang"))
@@ -150,6 +154,35 @@ def test_upgrade_restart_and_restore(
         assert len(stand_in.locked) == 3 and not house.requests()
 
 
+def test_restart_after_a_reviewed_step_does_not_repeat_it(
+    database: Path, stand_in: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier(database, stand_in, monkeypatch)
+    with closing(Store(database)) as store:
+        house = House(store, stand_in, monkeypatch)
+        actions = [*house.routine().actions, {"type": "say", "text": "Gute Nacht"}]
+        sql(store, "UPDATE routines SET actions = ?", json.dumps(actions))
+        assert house.client.patch("/api/control/integrations/1", json={"home_assistant": True}).is_success
+        house.connect()
+        decide(house, preview(house)["preview"], 200)
+
+        async def interrupt(*args: Any) -> int:
+            raise asyncio.CancelledError
+
+        house.scheduler.engine.speak = interrupt
+        monkeypatch.setattr("pebbo.clock.in_quiet_hours", lambda moment: False)
+        with pytest.raises(asyncio.CancelledError):
+            house.four_o_clock()
+        assert stand_in.locked == ["Haustür"]
+    with closing(Store(database)) as store:
+        house = House(store, stand_in, monkeypatch)
+        house.connect()
+        house.four_o_clock()
+        assert stand_in.locked == ["Haustür"]
+        house.four_o_clock(2)
+        assert stand_in.locked == ["Haustür", "Haustür"]
+
+
 @pytest.fixture
 def paused(home: Home, mia: Person) -> Home:
     step = {"type": "tool", "tool": LOCK_UP, "arguments": {"name": "Haustür"}}
@@ -166,6 +199,91 @@ def paused(home: Home, mia: Person) -> Home:
         status="paused",
     )
     return home
+
+
+@pytest.mark.parametrize("presence", [True, False])
+def test_an_approved_light_keeps_running_after_upgrade(paused: Home, sara: Person, presence: bool) -> None:
+    lamp = {"type": "tool", "tool": TURN_OFF, "arguments": {"name": "Küchenlicht"}}
+    conditions = [{"type": "nobody_home"}] if presence else []
+    sql(
+        paused.store,
+        "UPDATE routines SET status='active', approved_by=?, actions=?, conditions=?",
+        sara.id,
+        json.dumps([lamp]),
+        json.dumps(conditions),
+    )
+    [saved] = RoutineBook(paused.store).routines()
+    assert saved.status == "active" and saved.approved_by == sara.id
+    assert not view(paused)["needs_review"]
+    paused.at("16:00")
+    assert paused.switched == [("Küchenlicht", "off")]
+
+
+def test_old_lock_without_owner_flag_blocks_the_whole_routine(paused: Home, sara: Person) -> None:
+    lamp = {"type": "tool", "tool": TURN_OFF, "arguments": {"name": "Küchenlicht"}, "guarded": False}
+    sql(
+        paused.store,
+        "UPDATE routines SET status='active', needs_owner=0, actions=?",
+        json.dumps([lamp, paused.only().actions[0]]),
+    )
+    assert view(paused)["needs_review"]
+    assert paused.approve().status_code == 409
+    paused.at("16:00")
+    assert not paused.switched
+    decide(paused, preview(paused)["preview"], 200)
+    paused.at("16:00", 2)
+    assert paused.switched == [("Küchenlicht", "off"), ("Haustür", "locked")]
+
+
+def test_offline_then_online(paused: Home, sara: Person, monkeypatch: pytest.MonkeyPatch) -> None:
+    sql(paused.store, "UPDATE routines SET status='active', approved_by=?", sara.id)
+
+    async def offline(source: str, *, fresh: bool = False) -> None:
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(paused.devices, "overview", offline)
+        row = view(paused)
+        assert row["review_unavailable"] and not row["needs_review"]
+        assert paused.only().status == "active"
+        assert paused.approve().status_code == 409
+        paused.at("16:00")
+        assert not paused.switched
+    assert view(paused)["needs_review"]
+
+
+def test_mixed_preview_includes_timer_reminder_and_extra_options(paused: Home, sara: Person) -> None:
+    actions = [
+        *paused.only().actions,
+        {"type": "tool", "tool": "start_timer", "arguments": {"minutes": 5}},
+        {"type": "remind", "text": "Tee"},
+        {
+            "type": "tool",
+            "tool": LOCK_UP,
+            "arguments": {"name": "Küchenlicht", "brightness": 50, "floor": "oben"},
+        },
+    ]
+    sql(paused.store, "UPDATE routines SET actions=?", json.dumps(actions))
+    review = preview(paused)
+    assert review["preview"]
+    assert [step["tool"] for step in review["steps"]] == [LOCK_UP, "", "start_timer", "", LOCK_UP]
+    assert "nur im Gespräch" in review["steps"][2]["text"]
+    assert "Tee" in review["steps"][3]["text"] and "oben" in review["steps"][4]["text"]
+    decide(paused, review["preview"], 200)
+    assert len(paused.approvals.book.granted(1, sara.id)) == 1
+
+
+@pytest.mark.parametrize("key", ["unique_id", "device_id", "entity_id"])
+def test_replacement_device_invalidates_the_preview(paused: Home, sara: Person, key: str) -> None:
+    lock = paused.devices.devices["Haustür"]
+    lock[key] = "first"
+    review = preview(paused)
+    lock[key] = "second"
+    decide(paused, review["preview"], 409)
+    decide(paused, preview(paused)["preview"], 200)
+    lock[key] = "third"
+    paused.at("16:00")
+    assert not paused.switched
 
 
 @pytest.mark.parametrize("change", ["rule", "tool", "version", "owner", "during reading"])
@@ -225,7 +343,9 @@ def test_an_unresolved_second_step_blocks_the_whole_review(
 ) -> None:
     actions = [*paused.only().actions, {"type": "tool", "tool": LOCK_UP, "arguments": arguments}]
     sql(paused.store, "UPDATE routines SET actions = ?", json.dumps(actions))
-    assert preview(paused)["preview"] is None
+    review = preview(paused)
+    assert review["preview"] is None
+    assert review["steps"][-1]["blocked"] and review["steps"][-1]["tool"] == LOCK_UP
     assert not paused.approvals.book.granted(1, sara.id)
 
 

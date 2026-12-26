@@ -20,6 +20,7 @@ export interface Routine {
   waiting_for_owner: boolean;
   needs_owner: boolean;
   needs_review?: boolean;
+  review_unavailable?: boolean;
   /** Only what is read here. Days count from Monday as 0, and none means every day. */
   trigger: { type: string; weekdays?: number[]; offset_minutes?: number };
   conditions: { type: string; days?: number[] }[];
@@ -31,7 +32,7 @@ export interface Routine {
 
 export interface RoutinePreview {
   preview: string | null;
-  steps: { text: string; tool: string; targets: ApprovalTarget[] }[];
+  steps: { text: string; tool: string; targets: ApprovalTarget[]; blocked?: boolean }[];
 }
 
 export interface RoutineStep {

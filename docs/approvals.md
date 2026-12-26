@@ -133,7 +133,7 @@ A routine is not a way around this. Its tool actions pass the same check on ever
 
 ### Reviewing an older routine
 
-An earlier approval could say who agreed without saying which steps reached a lock. Pebbo pauses these routines on opening the database. The phone chat lists them as paused and directs you to the control centre. Neither a spoken yes nor a phone can renew this approval. The old format left no mark on harmless steps either. As a precaution, this can also pause an older routine that needed the owner for another reason and uses the same switching tools.
+An earlier routine could switch a lock without recording which step did so. An update keeps saved routines as they are. Pebbo checks the current devices before running them. A light still works even if the owner approved it because of a presence condition or another person. If the service is offline, Pebbo waits until it can check again. If an unmarked step reaches a protected device, the whole routine waits for review, even if it used to need no approval. The phone chat lists it as paused and the control centre links to the waiting routines. Only the owner in the control centre can renew this approval.
 
 1. Choose the integration that is your home's Home Assistant. In the control centre, open **Routines** and choose **Review devices** (**Geräte prüfen**).
 2. Read the schedule and each current step. Check every device, including its room and kind. The earlier wording alone can be out of date. If a step cannot be checked, check the connection and rules. If the target remains unclear, create the routine again.
@@ -141,7 +141,9 @@ An earlier approval could say who agreed without saying which steps reached a lo
 
 Approval starts no action. The next scheduled run still has to pass the usual checks. A routine that depends on presence or a device still asks separately for each protected call. After a pause or a restore the same review is required again.
 
-Pebbo can check the devices that Home Assistant lists by name, room and type. It cannot tell two devices apart if one replaces the other with all the same details. For older switching steps, use a device name, room or device type. A position can be given if the tool accepts it. A missing selection, an ambiguous name, a script, an unavailable list or another argument such as a floor leaves the routine blocked.
+The preview includes reminders, speech and other steps without a device. A timer saved in an older routine still needs a conversation to announce its end. For switching steps use a name, room or device type. Options such as brightness or floor are part of the decision. If Home Assistant omits floor information, the list can include more devices than the call will reach. A missing selection or ambiguous name blocks approval and the preview points out the step.
+
+For all device approvals Pebbo compares the names, room, type and device class in the integration's overview, along with any `unique_id`, `device_id` and `entity_id` it supplies. If the integration provides no distinguishing identifier, a replacement with the same details looks identical. An entity name can itself be reused. A check can only reflect what the integration reported when Pebbo read the list.
 
 ### A held step of a routine
 

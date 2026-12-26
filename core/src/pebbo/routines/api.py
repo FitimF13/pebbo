@@ -39,6 +39,7 @@ class RoutineOut(BaseModel):
     waiting_for_owner: bool
     needs_owner: bool
     needs_review: bool
+    review_unavailable: bool
     trigger: dict[str, Any]
     conditions: list[dict[str, Any]]
     actions: list[dict[str, Any]]
@@ -95,7 +96,8 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
         # Described for the person who taught it, as they would hear it.
         return routine_text(routine, store, store.person(routine.person_id))
 
-    def out(routine: Routine) -> RoutineOut:
+    async def out(routine: Routine) -> RoutineOut:
+        review = await approvals.routine_review(routine)
         description = read_out(routine)
         return RoutineOut(
             id=routine.id,
@@ -104,10 +106,11 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
             name=routine.name,
             text=routine.text,
             description=description,
-            status=routine.status,
+            status="paused" if review == "required" and routine.status == "active" else routine.status,
             waiting_for_owner=routine.waiting_for_owner,
             needs_owner=routine.needs_owner,
-            needs_review=routine.needs_review,
+            needs_review=review == "required",
+            review_unavailable=review == "unavailable",
             trigger=routine.trigger,
             conditions=routine.conditions,
             actions=routine.actions,
@@ -150,13 +153,15 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
         return approver
 
     @router.get("/routines")
-    def routines() -> list[RoutineOut]:
-        return [out(routine) for routine in book.routines()]
+    async def routines() -> list[RoutineOut]:
+        return [await out(routine) for routine in book.routines()]
 
     @router.post("/routines/{routine_id}/preview")
     async def preview(routine_id: int, body: RoutineView) -> RoutinePreview:
         routine = shown(routine_id, body.version)
-        if not routine.needs_review:
+        if (routine.status == "draft" and not routine.waiting_for_owner) or not (
+            routine.unmarked or (routine.reviewed and routine.status != "active")
+        ):
             raise HTTPException(409, OUTDATED)
 
         return await approvals.preview_routine(routine, approver_for(routine_id, body.version), body.version)
@@ -167,7 +172,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
         if body.status == "active":
             if routine.status == "draft" and not routine.waiting_for_owner:
                 raise HTTPException(400, "Diese Routine hat die Person noch nicht bestätigt.")
-            if routine.needs_owner:
+            if routine.needs_owner or body.preview:
                 changed = await approvals.approve_routine(
                     routine,
                     approver_for(routine_id, body.version),
@@ -175,6 +180,8 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
                     version=body.version,
                 )
             else:
+                if await approvals.routine_review(routine, fresh=True):
+                    raise HTTPException(409, OUTDATED)
                 changed = book.activate(routine)
         else:
             if routine.status == "draft":
@@ -182,7 +189,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
             changed = book.set_status(routine, "paused")
         if changed is None:
             raise HTTPException(409, OUTDATED)
-        return out(changed)
+        return await out(changed)
 
     @router.delete("/routines/{routine_id}", status_code=204)
     def delete(routine_id: int, version: str = "") -> None:

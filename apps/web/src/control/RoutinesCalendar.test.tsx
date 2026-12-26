@@ -78,7 +78,7 @@ test.each(['de', 'en'] as const)('requires a new look at each device before appr
   const core = mockCore({
     '/routines': [old],
     '/routine-runs': [],
-    [review]: { preview: null, steps: [] },
+    [review]: { preview: null, steps: [{ ...step, text: 'Garage öffnen', blocked: true }] },
     'POST /routines/3/status': refuse(409, 'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.'),
   });
   renderPanel(<Routines people={people} />, language);
@@ -88,6 +88,7 @@ test.each(['de', 'en'] as const)('requires a new look at each device before appr
   expect(screen.queryByRole('button', { name: common.actionOn(t.resume, old.name) })).toBeNull();
   press(common.actionOn(t.review, old.name));
   await screen.findByText(t.recreate);
+  expect(screen.getByText('Garage öffnen')).toBeDefined();
   expect(screen.queryByRole('button', { name: approve })).toBeNull();
   core.answers[review] = { preview: 'first', steps: [step] };
   press(common.actionOn(t.review, old.name));
@@ -101,6 +102,16 @@ test.each(['de', 'en'] as const)('requires a new look at each device before appr
   await screen.findByText(/Garage/);
   expect(core.calls.filter(({ url }) => url.endsWith('/status'))).toHaveLength(1);
   expect(screen.queryByText(/Flur/)).toBeNull();
+});
+
+test('shows an unavailable device list without claiming an older routine is paused', async () => {
+  const old = { ...routine, id: 3, name: 'Abends', status: 'active', review_unavailable: true };
+  mockCore({ '/routines': [old], '/routine-runs': [] });
+  renderPanel(<Routines people={people} />);
+  await screen.findByText(/noch nicht prüfbar/i);
+  expect(screen.queryByText('Pausiert')).toBeNull();
+  expect(screen.queryByText(MESSAGES.de.routines.status.active)).toBeNull();
+  expect(button('Pausieren: Abends')).toBeDefined();
 });
 
 test('lists routines, approves, pauses, tries and shows the run log', async () => {

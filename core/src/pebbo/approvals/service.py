@@ -46,11 +46,12 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Literal
 
 from loguru import logger
 
 from pebbo.approvals.policy import (
+    DEVICE_INTENTS,
     PLAYER_PROBLEMS,
     ToolInfo,
     ToolSource,
@@ -63,6 +64,8 @@ from pebbo.approvals.policy import (
     device_default,
     made_for,
     names,
+    reached,
+    secured,
     tool_default,
 )
 from pebbo.approvals.storage import (
@@ -117,6 +120,10 @@ class _Binding:
     requester: Person
     approver: Person | None
     digest: str
+
+
+Review = Literal["required", "unavailable"]
+Overviews = dict[str, list[dict[str, str]] | None]
 
 
 @dataclass(frozen=True)
@@ -363,12 +370,59 @@ class Approvals:
         text = json.dumps(bound, sort_keys=True, ensure_ascii=False, default=str)
         return hashlib.sha256(text.encode()).hexdigest()
 
+    async def _routine_tools(self, routine: Routine, *, fresh: bool) -> tuple[dict[str, Tool], Overviews]:
+        overviews: Overviews = {}
+        tools = {}
+        for action in routine.actions:
+            if action["type"] != "tool":
+                continue
+            tool = self.registry.get(action["tool"])
+            if tool is not None:
+                tools[tool.name] = tool
+                if tool.source not in overviews:
+                    overviews[tool.source] = await self._devices(tool, fresh=fresh)
+        return tools, overviews
+
+    def _review(self, routine: Routine, tools: dict[str, Tool], overviews: Overviews) -> Review | None:
+        """Neither the tool name nor an old owner flag says what the call switches today."""
+        result: Review | None = None
+        for action in routine.actions:
+            if action["type"] != "tool" or "guarded" in action:
+                continue
+            tool = tools.get(action["tool"])
+            if tool is None or self.registry.get(tool.name) is not tool:
+                result = "unavailable"
+                continue
+            info = self._info(tool)
+            if info is None or info.intent not in DEVICE_INTENTS:
+                continue
+            devices = overviews[tool.source]
+            if not info.judged or devices is None:
+                result = "unavailable"
+                continue
+            targets = reached(info.intent, action.get("arguments", {}), devices)
+            if any(secured(target) for target in targets):
+                return "required"
+            if not targets:
+                result = "unavailable"
+        return result
+
+    async def routine_review(self, routine: Routine, *, fresh: bool = False) -> Review | None:
+        if routine.status == "draft" and not routine.waiting_for_owner:
+            return None
+        if routine.reviewed and routine.status != "active":
+            return "required"
+        if not routine.unmarked:
+            return None
+        tools, overviews = await self._routine_tools(routine, fresh=fresh)
+        return self._review(routine, tools, overviews)
+
     async def preview_routine(
         self, shown: Routine, approver: Callable[[], Person | None], version: str
     ) -> RoutinePreview:
         """Resolve the very same steps as a yes, without changing anything."""
         decision = await self._resolve_routine(shown, approver, version)
-        return decision.review if decision else RoutinePreview([], None)
+        return decision.review if decision and decision.review.preview != "" else RoutinePreview([], None)
 
     async def approve_routine(
         self, shown: Routine, approver: Callable[[], Person | None], *, preview: str = "", version: str = ""
@@ -386,7 +440,7 @@ class Approvals:
         without a device list and every step of a routine that not only the clock starts are left
         out, so they are held when the routine runs.
         """
-        if (shown.unmarked or shown.reviewed) and not (preview and version):
+        if preview and not version:
             return None
         decision = await self._resolve_routine(shown, approver, version)
         if decision is None or preview != decision.review.preview:
@@ -402,20 +456,14 @@ class Approvals:
     async def _resolve_routine(
         self, shown: Routine, approver: Callable[[], Person | None], version: str
     ) -> _Decision | None:
-        reviewing = shown.unmarked or shown.reviewed
-        overviews: dict[str, list[dict[str, str]] | None] = {}
-        tools = {}
-        for action in shown.actions:
-            tool = self.registry.get(str(action.get("tool", ""))) if action.get("type") == "tool" else None
-            if tool is not None:
-                tools[tool.name] = tool
-            if tool is not None and tool.source not in overviews:
-                overviews[tool.source] = await self._devices(tool, fresh=True)
+        tools, overviews = await self._routine_tools(shown, fresh=True)
         # Nothing is awaited from here on: the approver and the tools are read again, and the
         # routine is only changed if it still is the version that was shown.
         owner = approver()
         if owner is None or owner.role != "owner":
             return None
+        state = self._review(shown, tools, overviews)
+        reviewing = shown.reviewed or state is not None
         actions = [
             dict(action, reviewed_step="") if reviewing and action["type"] == "tool" else action
             for action in shown.actions
@@ -432,29 +480,42 @@ class Approvals:
             tool = self.registry.get(action["tool"])
             if tool is None or tools.get(tool.name) is not tool:
                 if reviewing:
-                    return None
+                    details.append(
+                        {
+                            "text": describe_action(action, True),
+                            "tool": action["tool"],
+                            "targets": [],
+                            "blocked": True,
+                        }
+                    )
                 continue
             arguments = action.get("arguments", {})
             plan = self.registry.preview(tool.name, arguments)
             verdict = classify(tool, self._info(tool), arguments, overviews[tool.source], rules)
             if reviewing:
                 targets = verdict.targets
-                if (
-                    not plan.text
-                    or plan.problem
-                    or verdict.policy == "refuse"
-                    or not targets
-                    # A selector such as a floor can only be overestimated by the policy.
-                    # Do not present such an estimate as the exact devices of a step.
-                    or not any(arguments.get(key) for key in ("name", "area", "domain"))
-                    or not arguments.keys() <= {"name", "area", "domain", "position"}
-                    or not arguments.keys() <= (tool.parameters.get("properties") or {}).keys()
-                    or (arguments.get("name") and len(targets) != 1)
-                    or any(not target["name"] or not target["domain"] for target in targets)
-                    or len({tuple(sorted(t.items())) for t in targets}) != len(targets)
-                ):
-                    return None
-                details.append({"text": plan.text, "tool": tool.name, "targets": targets})
+                device = by_device(self._info(tool))
+                # A timer, for instance, has no device and needs no device grant. Show its
+                # actual arguments even when a new routine could no longer be taught this step.
+                text = plan.text or describe_action(
+                    {"type": "tool", "tool": tool.name, "arguments": arguments}, True
+                )
+                if plan.problem:
+                    text = f"{text}. {plan.problem}"
+                blocked = verdict.policy == "refuse" or (not device and verdict.policy != "allow")
+                if device:
+                    blocked |= (
+                        not targets
+                        or bool(plan.problem)
+                        or (any(secured(t) for t in targets) and not (plan.text and plan.needs_owner))
+                        or not any(arguments.get(key) for key in ("name", "area", "domain"))
+                        or (bool(arguments.get("name")) and len(targets) != 1)
+                        or any(not target["name"] or not target["domain"] for target in targets)
+                        or len({tuple(sorted(t.items())) for t in targets}) != len(targets)
+                    )
+                details.append({"text": text, "tool": tool.name, "targets": targets, "blocked": blocked})
+                if blocked:
+                    continue
                 action.update(spoken=plan.text, guarded=plan.needs_owner)
                 action["reviewed_step"] = self._step(routine, tool, arguments, verdict, rules)
             spelled_out = bool(plan.text) and not plan.problem and action.get("spoken") == plan.text
@@ -462,12 +523,14 @@ class Approvals:
             held = held and _only_by_clock(routine)
             if action.get("guarded") is True and spelled_out and held:
                 steps.add(action.get("reviewed_step") or self._step(routine, tool, arguments, verdict, rules))
-        token = ""
+        token: str | None = ""
         if reviewing:
             # The stored random version never leaves the core. The page version also binds
             # names in the description, and the epoch distinguishes a reused owner number.
             bound = [shown.version, version, owner.id, owner.voice_epoch, actions, details]
             token = hashlib.sha256(json.dumps(bound, sort_keys=True).encode()).hexdigest()
+            if state == "unavailable" or any(step.get("blocked") for step in details):
+                token = None
         return _Decision(routine, owner, steps, rules, RoutinePreview(details, token))
 
     # Decisions ------------------------------------------------------------

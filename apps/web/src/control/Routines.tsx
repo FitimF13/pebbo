@@ -20,6 +20,7 @@ const readRoutines = async () => {
 };
 
 function statusOf(routine: Routine, t: Messages): { text: string; tone: Tone } {
+  if (routine.review_unavailable && routine.status === 'active') return { text: t.routines.unchecked, tone: 'notice' };
   if (routine.status === 'active') return { text: t.routines.status.active, tone: 'good' };
   if (routine.status === 'paused') return { text: t.routines.status.paused, tone: 'plain' };
   return routine.waiting_for_owner
@@ -93,7 +94,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
       badge={<Badge tone={status.tone}>{status.text}</Badge>}
       actions={
         <>
-          {routine.waiting_for_owner && !routine.needs_review && (
+          {routine.waiting_for_owner && !routine.needs_review && !routine.review_unavailable && (
             <ActionButton
               kind="primary"
               label={t.routines.approve}
@@ -102,7 +103,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
             />
           )}
           {/* One button for both, so the keyboard focus survives the change. */}
-          {(active || routine.status === 'paused') && !routine.needs_review && (
+          {(active || (routine.status === 'paused' && !routine.review_unavailable)) && !routine.needs_review && (
             <ActionButton
               label={active ? t.routines.pause : t.routines.resume}
               item={routine.name}
@@ -133,6 +134,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
         <CoreText>{routine.description}</CoreText>
       </p>
       <p className="entry-meta">{details.join(' · ')}</p>
+      {routine.review_unavailable && <p className="answer">{t.routines.reviewUnavailable}</p>}
       {routine.needs_review && <DeviceReview key={routine.version} routine={routine} run={run} />}
       {answer && (
         <p className="answer">
@@ -178,12 +180,13 @@ function DeviceReview({ routine, run }: Pick<RoutineProps, 'routine' | 'run'>) {
       <p className="answer">{t.routines.reviewNeeded}</p>
       <ActionButton label={t.routines.review} item={routine.name} disabled={busy} onClick={() => void decide()} />
       {review && !token && <p className="answer">{t.routines.recreate}</p>}
-      {review && token && (
+      {review && review.steps.length > 0 && (
         <>
           <p>{t.routines.currentSteps}</p>
           <ol className="run-log">
-            {review.steps.map(({ text, tool, targets }, index) => (
+            {review.steps.map(({ text, tool, targets, blocked }, index) => (
               <li key={index}>
+                {blocked && <strong>{t.routines.blockedStep} </strong>}
                 <CoreText>{text}</CoreText>
                 {tool && <p className="entry-meta">{tool}</p>}
                 {targets.map(({ name, area, domain, kind }, i) => (
@@ -192,13 +195,15 @@ function DeviceReview({ routine, run }: Pick<RoutineProps, 'routine' | 'run'>) {
               </li>
             ))}
           </ol>
-          <ActionButton
-            kind="primary"
-            label={t.routines.approveReview}
-            item={routine.name}
-            disabled={busy || settling}
-            onClick={() => void decide(token)}
-          />
+          {token && (
+            <ActionButton
+              kind="primary"
+              label={t.routines.approveReview}
+              item={routine.name}
+              disabled={busy || settling}
+              onClick={() => void decide(token)}
+            />
+          )}
         </>
       )}
     </>
