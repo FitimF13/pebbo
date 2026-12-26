@@ -362,7 +362,8 @@ class TextChat:
             answer_text = shorten(honest_answer(clean_for_speech(rest), actions))
             # The model answered before the tools ran. When a tool read what was asked, such as
             # the calendar of a day, its sentence is the answer and the model's guess is dropped.
-            answers = [result.say for name, result in results if _answers(name, result)]
+            # The same question can come from two calls. It is said once, as in a voice conversation.
+            answers = list(dict.fromkeys(result.say for name, result in results if _answers(name, result)))
             if answers:
                 answer_text = " ".join(answers)
                 actions = [sentence for sentence in actions if sentence not in answers]

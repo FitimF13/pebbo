@@ -156,7 +156,7 @@ def test_a_running_chat_goes_on_with_the_new_value(
         prompt = chat.write(question)
         assert new in prompt and old not in prompt
         for kind in ("answer", "decide"):
-            seen = str(ollama.asked(kind)[-1]["messages"])  # type: ignore[arg-type]
+            seen = str(ollama.asked(kind)[-1]["messages"])
             assert new in seen and old not in seen and told not in seen
             # Everything else that was said stays.
             assert "Bello" in seen

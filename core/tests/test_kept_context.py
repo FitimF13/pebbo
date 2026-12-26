@@ -48,7 +48,7 @@ def withdrawn(store: Store, person: Person) -> str:
 class Chat:
     """Sara's phone chat, with Alex as another person in the household."""
 
-    def __init__(self, ollama: FakeOllama) -> None:
+    def __init__(self, ollama: FakeOllama, language: str = "de") -> None:
         self.store = Store(":memory:")
         self.sara = self.store.add_person("Sara", "owner")
         self.alex = self.store.add_person("Alex", "adult")
@@ -60,7 +60,8 @@ class Chat:
         self.ollama = ollama
         ollama.brain = self._think
         model = ChatModel(f"{ollama.url}/v1", "test", "test")
-        self.client = local_client(create_app(store=self.store, chat=TextChat(self.store, lambda: model)))
+        text_chat = TextChat(self.store, lambda: model, language=language)
+        self.client = local_client(create_app(store=self.store, chat=text_chat))
         pairing = self.client.post("/api/control/phones/pairings", json={"person_id": self.sara.id}).json()
         paired = self.client.post("/api/app/pair", json={"code": pairing["code"], "name": "Test"}).json()
         self.headers = {"Authorization": f"Bearer {paired['token']}"}
