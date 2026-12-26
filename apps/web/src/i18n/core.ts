@@ -183,6 +183,7 @@ const KNOWN = new Map<string, Translation>([
   ),
   same('Ausgeschaltet.', 'Turned off.'),
   same('Noch nicht verbunden.', 'Not connected yet.'),
+  same('Werkzeuge mit mehrdeutigen Namen wurden übersprungen.', 'Tools with ambiguous names were skipped.'),
   // Compute devices
   same('Die Adresse muss mit http:// beginnen.', 'The address must start with http://.'),
   same('Rechner müssen im Heimnetz oder im privaten VPN sein.', 'Computers must be on the home network or in the private VPN.'),

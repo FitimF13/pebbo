@@ -38,6 +38,14 @@ const broken: Integration = {
   status: { state: 'error', message: 'Der Server hat den Zugangstoken abgelehnt.', tools: [], live_context: false, checked_at: 0 },
 };
 
+test('a connected server shows its tool name warning alongside usable tools', async () => {
+  const status = { ...homeAssistant.status, message: 'Werkzeuge mit mehrdeutigen Namen wurden übersprungen.' };
+  mockCore({ '/integrations': [{ ...homeAssistant, status }] });
+  renderPanel(<Integrations />, 'en');
+  expect(await screen.findByText('Tools with ambiguous names were skipped.')).toBeDefined();
+  expect(screen.getByText(/2 tools/)).toBeDefined();
+});
+
 test('shows status, permission and allowed public hosts, never a token', async () => {
   mockCore({ '/integrations': [homeAssistant, broken] });
   renderPanel(<Integrations />);

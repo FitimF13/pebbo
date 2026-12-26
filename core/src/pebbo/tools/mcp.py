@@ -2,8 +2,8 @@
 
 The owner adds MCP servers in the control centre (name, URL, access token, permission).
 Pebbo connects to each enabled server over Streamable HTTP, lists its tools and registers
-every one in the :class:`~pebbo.tools.registry.ToolRegistry` under the source
-``mcp:<server name>``, with the server's name as a prefix so tool names stay unique. The
+each unambiguous one in the :class:`~pebbo.tools.registry.ToolRegistry` under the source
+``mcp:<server name>``, with the server's name as a prefix. The
 action agent then picks them by their descriptions like Pebbo's own tools, and the registry
 checks the server's permission before a tool runs. No command words are involved.
 
@@ -61,6 +61,7 @@ from pebbo.tools.registry import ContextSource, Preview, Tool, ToolContext, Tool
 
 DONE = "Erledigt."
 FAILED = "Das hat nicht geklappt."
+AMBIGUOUS_NAMES = "Werkzeuge mit mehrdeutigen Namen wurden übersprungen."
 NOT_LOCAL = (
     "Diese Adresse liegt nicht im Heimnetz. Erlaube die öffentliche Adresse ausdrücklich, "
     "wenn du ihr vertraust."
@@ -154,7 +155,7 @@ def slug(name: str) -> str:
 
 
 def tool_name(server_name: str, name: str) -> str:
-    """The name the action agent sees, unique across servers and valid as a function name."""
+    """The name the action agent sees. Check for collisions after shortening it."""
     return re.sub(r"[^a-zA-Z0-9_-]", "_", f"{slug(server_name)}_{name}")[:64]
 
 
@@ -937,6 +938,7 @@ class McpTools:
         self._sources[server.id] = source
         names: list[str] = []
         live: str | None = None
+        offered: dict[str, tuple[McpTool, str] | None] = {}
         for tool in tools:
             # Home Assistant prefixes tools with their set, for example "homeassistant__GetLiveContext".
             key = tool.name.rsplit("__", 1)[-1].lower()
@@ -948,9 +950,16 @@ class McpTools:
             if key in _DEVICE_INTENTS:
                 self._switching.add(server.id)
             name = tool_name(server.name, tool.name)
+            # Neither tool in an ambiguous listing should win by coming first.
+            offered[name] = None if name in offered else (tool, key)
+
+        for name, candidate in offered.items():
+            if candidate is None:
+                continue
+            tool, key = candidate
             description = " ".join((tool.description or tool.title or tool.name).split())[:MAX_DESCRIPTION]
             only_reads = tool.annotations is not None and tool.annotations.read_only_hint is True
-            self._registry.register(
+            registered = self._registry.register_new(
                 Tool(
                     name=name,
                     description=f"{server.name}: {description}",
@@ -962,14 +971,16 @@ class McpTools:
                     preview=self._previewer(server.id, key),
                 )
             )
-            names.append(name)
-            self._names[name] = (server.id, key)
+            if registered:
+                names.append(name)
+                self._names[name] = (server.id, key)
         if live is not None:
             self._live[server.id] = _Live(live)
             self._registry.add_context(
                 ContextSource(source, self._context_runner(server.id), permission=server.permission)
             )
-        return ServerStatus("connected", "", names, live is not None, time.time())
+        warning = AMBIGUOUS_NAMES if len(names) < len(offered) else ""
+        return ServerStatus("connected", warning, names, live is not None, time.time())
 
     def _drop(self, server_id: int) -> None:
         source = self._sources.pop(server_id, None)

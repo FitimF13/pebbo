@@ -14,7 +14,8 @@ import pytest
 import uvicorn
 from clients import local_client
 from mcp.server.mcpserver import MCPServer
-from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from mcp.types import CallToolResult, ListToolsResult, TextContent, ToolAnnotations
+from mcp.types import Tool as McpTool
 from mcp_server import mcp_url
 from ports import silent_port
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -25,6 +26,7 @@ from pebbo.app import create_app
 from pebbo.approvals.policy import PLAYER_PROBLEMS
 from pebbo.approvals.service import ASK_OWNER, Approvals
 from pebbo.store import McpServer, Store
+from pebbo.tools import builtin_tools
 from pebbo.tools.mcp import (
     DONE,
     FAILED,
@@ -195,6 +197,49 @@ def test_tools_are_listed_with_prefixes_and_permissions(store: Store, server_url
     # The live context is put into Pebbo's context instead of being an action.
     assert registry.get("home_assistant_GetLiveContext") is None
     assert registry.get("home_assistant_assist__GetDateTime") is None
+
+
+@pytest.mark.parametrize("pair", [("Room.Light", "Room_Light"), ("a" * 64 + "b", "a" * 64 + "c")])
+def test_ambiguous_names_are_skipped_and_other_tools_stay(store: Store, pair: tuple[str, str]) -> None:
+    server = store.add_mcp_server("List", "http://127.0.0.1/mcp", "")
+    names = [*pair, "Weather", "events"]
+
+    class Session:
+        async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
+            tools = [McpTool(name=name, input_schema={"type": "object"}) for name in names]
+            return ListToolsResult(tools=tools)
+
+    @asynccontextmanager
+    async def session(_server: McpServer) -> AsyncIterator[Session]:
+        yield Session()
+
+    registry = builtin_tools()
+    original = registry.get("list_events")
+    assert original
+    integrations = McpTools(store, registry, session)
+    status = asyncio.run(integrations.refresh_server(server.id))
+    assert registry.get("list_events") is original
+    assert registry.get(tool_name("List", pair[0])) is None
+    assert status.tools == ["list_Weather"] and registry.get("list_Weather")
+    assert status.state == "connected" and "Namen" in status.message
+    names[:] = [pair[0], "Weather"]
+    status = asyncio.run(integrations.refresh_server(server.id))
+    assert not status.message and registry.get(tool_name("List", pair[0]))
+
+
+def test_another_server_cannot_replace_a_registered_tool(store: Store, server_url: str) -> None:
+    registry = ToolRegistry()
+    integrations = McpTools(store, registry)
+    first = store.add_mcp_server("My Home", server_url, TOKEN, permission="owner")
+    second = store.add_mcp_server("My.Home", server_url, TOKEN)
+    asyncio.run(integrations.refresh_server(first.id))
+    original = registry.get("my_home_Greeting")
+    assert original
+    status = asyncio.run(integrations.refresh_server(second.id))
+    assert status.message and not status.tools
+    assert registry.get("my_home_Greeting") is original
+    integrations.forget(second.id)
+    assert registry.get("my_home_Greeting") is original
 
 
 def test_calls_speak_short_german_results(store: Store, server_url: str) -> None:

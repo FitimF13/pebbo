@@ -528,6 +528,10 @@ class ToolRegistry:
     def register(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
 
+    def register_new(self, tool: Tool) -> bool:
+        """Register an externally supplied tool only if its name is still free."""
+        return self._tools.setdefault(tool.name, tool) is tool
+
     def unregister_source(self, source: str) -> None:
         self._tools = {name: tool for name, tool in self._tools.items() if tool.source != source}
         self._contexts.pop(source, None)
