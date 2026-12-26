@@ -195,6 +195,8 @@ A routine keeps its local time when the clocks change, see [when a routine is du
 
 Presence is local and, for now, comes only from the voice: when speaker identification recognises a person, they are "near Pebbo" and count as at home. After `PEBBO_PRESENCE_AWAY_MINUTES` (60 by default) without hearing them, they count as away. Arriving and leaving are events for `arrive` and `leave` triggers. Presence lives in memory, so after a restart everyone is unknown until Pebbo hears them again. It also ends when a person is removed or their voice is deleted: nobody leaves then, and whoever gets their number next is unknown until Pebbo hears them (decision 160). Presence is good enough for a lamp or a greeting, but never for what needs an [approval](approvals.md#routines).
 
+Unknown is neither at home nor away (decision 181). "When Sara is there", "when Sara is away", "when somebody is there" and "when nobody is there" are not met while Pebbo does not know. "Nobody is there" needs everyone in the household to be known as away, and a routine for the last person who leaves checks the same. The run log then names whose presence is missing, for example "niemand mehr da ist (ob Noah da ist, weiss ich gerade nicht)". So after a restart such a routine waits until Pebbo has heard everyone once. If someone's voice is not stored or their recognition is switched off, they stay unknown and these routines do not act.
+
 Reminders use more signals to decide whether Pebbo may speak: the phone app and an away switch (see [delivering reminders](delivery.md)). Routines do not use them yet. Until then, "when I leave" means "when Pebbo has not heard me for a while", so such routines fire about an hour after the last sentence.
 
 ## Device states for integrations

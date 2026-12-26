@@ -144,15 +144,32 @@ class RoutineEngine:
         if kind == "person_home":
             return self.presence.is_near(int(condition["who"]))
         if kind == "person_away":
-            return not self.presence.is_near(int(condition["who"]))
+            return self.presence.status(int(condition["who"])) == "away"
         if kind == "nobody_home":
-            return not self.presence.near_people()
+            people = [person.id for person in self.store.people()]
+            away = all(self.presence.status(person_id) == "away" for person_id in people)
+            return away and not self.presence.near_people()
         if kind == "someone_home":
             return bool(self.presence.near_people())
         if kind == "device_state":
             state = await self.device_state(condition["entity"])
             return state is not None and state.lower() == str(condition["state"]).lower()
         return False
+
+    def _not_known(self, condition: dict[str, Any], names: Names) -> str:
+        """Whose unknown presence keeps a condition from being met, for the run log, or "".
+
+        Unknown is neither at home nor away: after a start, or without a voice Pebbo can recognise.
+        """
+        if condition["type"] in ("person_home", "person_away"):
+            people = [int(condition["who"])]
+        elif condition["type"] in ("someone_home", "nobody_home") and not self.presence.near_people():
+            people = [person.id for person in self.store.people()]
+        else:
+            return ""
+        unknown = [names.subject(who) for who in people if self.presence.status(who) == "unknown"]
+        whether = [f"ob {name} da {'bist' if addressed else 'ist'}" for name, addressed in unknown]
+        return f" ({', '.join(whether)}, weiss ich gerade nicht)" if whether else ""
 
     def _heard(self, condition: dict[str, Any]) -> dict[int, int] | None:
         """The voices that each fulfil a condition about people at home on their own, with their
@@ -218,12 +235,17 @@ class RoutineEngine:
         names = Names(self.store, self.store.person(routine.person_id))
         outcome = _Outcome(voices=list(firing.voices))
         met = True
-        for condition in routine.conditions:
+        conditions = routine.conditions
+        if not dry_run and routine.trigger.get("who") == "last":
+            # Whoever left was the last one only if nobody else may still be there.
+            conditions = [*conditions, {"type": "nobody_home"}]
+        for condition in conditions:
             heard = self._heard(condition)
             if heard is not None:
                 outcome.voices.append(heard)
             ok = await self.check(condition, moment)
-            outcome.conditions.append({"text": describe_condition(condition, names), "ok": ok})
+            text = describe_condition(condition, names) + ("" if ok else self._not_known(condition, names))
+            outcome.conditions.append({"text": text, "ok": ok})
             met = met and ok
         # A draft has no permission yet, so its dry run shows what it would do with one.
         saved = not dry_run or routine.status != "draft"

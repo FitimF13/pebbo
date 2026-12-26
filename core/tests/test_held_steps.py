@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 from clients import local_client
+from known_presence import everyone_away
 from loguru import logger
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
@@ -280,6 +281,7 @@ class House:
         """Let four o'clock of a coming day pass, or some minutes after it."""
         moment = clock.now().replace(hour=16, minute=0, second=0, microsecond=0)
         moment += timedelta(days=day, minutes=minutes)
+        everyone_away(self.store, self.scheduler.engine.presence)
 
         async def passes() -> None:
             await self.scheduler.tick(moment - timedelta(minutes=1))

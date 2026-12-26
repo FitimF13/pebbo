@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from clients import local_client
+from known_presence import everyone_away
 
 from pebbo import clock
 from pebbo.app import create_app
@@ -342,6 +343,7 @@ def test_conditions_are_checked_and_logged(store: Store) -> None:
         ],
     )
     evening = at(MONDAY, 19)
+    everyone_away(store, presence)
 
     assert ran(engine, routine, evening).result == "done"
     presence.heard(sara.id, evening.timestamp())
