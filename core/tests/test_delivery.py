@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,7 +53,6 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.settings import TTSSettings
 from pipecat.services.tts_service import TTSService
 from pipecat.transcriptions.language import Language
-from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import TransportParams
 from pipecat.utils.text.base_text_aggregator import TextType
 from pipecat.workers.runner import WorkerRunner
@@ -62,7 +62,7 @@ from pebbo import phones
 from pebbo.app import create_app
 from pebbo.delivery import Delivery, NotPaired, OutboxEvent, Reach, ReachOf, Said, delivery_for, use_delivery
 from pebbo.delivery.book import SCHEMA as BOOK_SCHEMA
-from pebbo.delivery.book import DeliveryBook, DeliverySettings
+from pebbo.delivery.book import DeliveryBook, DeliverySettings, SpeechPermit
 from pebbo.delivery.reach import local_reach
 from pebbo.delivery.router import SAY_SECONDS
 from pebbo.delivery.whereabouts import APP_SECONDS, IDENTIFY_SECONDS, SPEAKING_SECONDS, Whereabouts
@@ -77,6 +77,7 @@ from pebbo.voice.announce import (
     AnnouncementProbeFrame,
     Announcements,
     AnnouncementStartFrame,
+    GuardedOutput,
     PlaybackReceipt,
     private_speech_path,
 )
@@ -1316,7 +1317,7 @@ class Voice(TTSService):
             yield tone
 
 
-class Loudspeaker(BaseOutputTransport):
+class Loudspeaker(GuardedOutput):
     """Stands in for the connection to a body. It takes audio at the speed it is played."""
 
     def __init__(self) -> None:
@@ -1325,6 +1326,8 @@ class Loudspeaker(BaseOutputTransport):
         # Cleared while the body takes no audio.
         self.reading = asyncio.Event()
         self.reading.set()
+        self.handoff = asyncio.Event()
+        self.pause_after = float("inf")
         # After this much audio the body refuses the rest.
         self.takes = float("inf")
         self._taken: dict[int, int] = {}
@@ -1341,8 +1344,14 @@ class Loudspeaker(BaseOutputTransport):
         await self.set_transport_ready(frame)
         self.ready.set()
 
-    async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
+    async def write_block(self, frame: OutputAudioRawFrame, permit: SpeechPermit | None) -> bool:
+        if self.heard(1) >= self.pause_after:
+            self.pause_after = float("inf")
+            self.reading.clear()
+            self.handoff.set()
         await self.reading.wait()
+        if permit is not None and not permit.hand_over():
+            return False
         if sum(self._taken.values()) / SAMPLE_RATE >= self.takes:
             return False
         heights, counts = np.unique(np.frombuffer(frame.audio, dtype=np.int16), return_counts=True)
@@ -1687,7 +1696,233 @@ def test_a_body_that_stops_taking_audio_in_the_middle_of_a_reminder_gets_no_more
     scene(play)
 
 
-def test_a_body_that_refuses_part_of_a_reminder_did_not_play_it() -> None:
+@pytest.mark.parametrize("change", ["away", "speech", "consent", "reset", "quiet", "remove"])
+@pytest.mark.parametrize("blocks", [0, 1, 24])
+def test_withdrawal_at_the_loudspeaker_stops_only_this_reminder(change: str, blocks: int) -> None:
+    home = Home()
+    api = Phones(home)
+    _, alex = api.pair(home.alex)
+    _, sara = api.pair(home.sara)
+    person = f"/api/control/people/{home.alex.id}"
+
+    def withdraw() -> None:
+        if change == "away":
+            assert api.wifi.put("/api/app/delivery/away", json={"away": True}, headers=alex).is_success
+        elif change == "consent":
+            assert api.control.patch(person, json={"voice_enabled": False}).is_success
+        elif change == "reset":
+            assert api.control.delete(person + "/voice").is_success
+        elif change == "remove":
+            assert api.control.delete(person).is_success
+        else:
+            quiet = {"mode": "own", "start": "11:00", "end": "14:00"}
+            body = {"quiet": quiet} if change == "quiet" else {"speak": False}
+            assert api.wifi.put("/api/app/delivery/settings", json=body, headers=alex).is_success
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.alex)
+            speaker = stage.loudspeaker
+            speaker.pause_after = blocks * CHUNK_SECONDS
+            reminder = home.remind(home.alex)
+            assert await home.delivery.router.run() == []
+            await asyncio.wait_for(speaker.handoff.wait(), 10)
+            try:
+                await stage.answer("Eine Antwort.")
+                await until(lambda: len(stage.voice.texts) == 2)
+                await asyncio.to_thread(withdraw)
+            finally:
+                speaker.reading.set()
+            await until(lambda: speaker.heard(2) >= 0.6)
+            assert speaker.heard(1) == pytest.approx(blocks * CHUNK_SECONDS)
+            assert api.notifications(sara) == []
+            if change == "remove":
+                assert await home.round() == []
+                assert home.delivery.book.open() == []
+                return
+            assert await rounds(home, 1) == [("queued", "speech_failed" if blocks else "withdrawn")]
+            assert [(n["id"], n["spoken"]) for n in api.notifications(alex)] == [(reminder.id, False)]
+            (waiting,) = home.delivery.book.open()
+            assert (waiting.spoken_at is None) == (blocks == 0)
+
+    scene(play)
+
+
+@pytest.mark.parametrize("urgent", [False, True])
+def test_quiet_begins_between_blocks_and_only_urgency_overrides_it(urgent: bool) -> None:
+    home = Home(at=moment(1, 13, 22) - 1)
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            speaker = stage.loudspeaker
+            speaker.pause_after = CHUNK_SECONDS
+            home.remind(home.sara, urgent=urgent)
+            assert await home.delivery.router.run() == []
+            await asyncio.wait_for(speaker.handoff.wait(), 10)
+            home.store.reset_voice(home.alex.id)
+            home.delivery.book.save_settings(home.alex.id, DeliverySettings(speak=False))
+            home.clock.advance(1)
+            speaker.reading.set()
+            expected = ("spoken", None) if urgent else ("queued", "speech_failed")
+            assert await rounds(home, 1) == [expected]
+            assert speaker.heard(1) == (REMINDER_SECONDS if urgent else CHUNK_SECONDS)
+
+    scene(play)
+
+
+def test_switching_off_cannot_borrow_the_output_threads_minute(monkeypatch: pytest.MonkeyPatch) -> None:
+    home = Home()
+    home.remind(home.sara)
+    book = home.delivery.book
+    book.take_due(home.clock())
+    (delivery,) = book.open()
+    writer = threading.current_thread()
+    reading, changing, stamped, restored = (threading.Event() for _ in range(4))
+
+    def now() -> float:
+        if threading.current_thread() is not writer:
+            reading.set()
+            assert changing.wait(5)
+        elif reading.is_set() and not changing.is_set():
+            # Speech is off. Let the audio thread stamp this minute before the writer checks it.
+            changing.set()
+            assert stamped.wait(5)
+        return home.clock()
+
+    permit = book.permit(delivery, now, lambda: True)
+    home.clock.advance(60)
+
+    def stamp(self: SpeechPermit, name: str, value: object) -> None:
+        object.__setattr__(self, name, value)
+        if name == "_minute" and threading.current_thread() is not writer:
+            stamped.set()
+            assert restored.wait(5)
+
+    monkeypatch.setattr(SpeechPermit, "__setattr__", stamp)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        block = pool.submit(permit.hand_over)
+        try:
+            assert reading.wait(5)
+            book.save_settings(home.sara.id, DeliverySettings(speak=False))
+            book.save_settings(home.sara.id, DeliverySettings())
+        finally:
+            restored.set()
+        assert not block.result(timeout=5)
+    assert not permit.stands()
+
+
+def test_switching_back_does_not_resume_the_old_audio_or_lose_the_unheard_reminder() -> None:
+    home = Home()
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            speaker = stage.loudspeaker
+            speaker.pause_after = 0
+            home.remind(home.sara)
+            assert await home.delivery.router.run() == []
+            await asyncio.wait_for(speaker.handoff.wait(), 10)
+            home.delivery.book.save_settings(home.sara.id, DeliverySettings(away=True))
+            home.delivery.book.save_settings(home.sara.id, DeliverySettings())
+            speaker.reading.set()
+            assert await rounds(home, 1) == [("queued", "withdrawn")]
+            assert speaker.heard(1) == 0
+            assert await rounds(home, 1) == [("spoken", None)]
+            assert speaker.heard(2) == REMINDER_SECONDS
+            assert home.outbox(home.sara) == ["Tee"]
+
+    scene(play)
+
+
+def permitted(home: Home) -> SpeechPermit:
+    """The permission of a reminder that is due right now."""
+    reminder = home.remind(home.sara)
+    home.delivery.book.take_due(home.clock())
+    delivery = home.delivery.book.find(reminder.id)
+    assert delivery is not None
+    return home.delivery.book.permit(delivery, home.clock, lambda: True)
+
+
+def test_a_block_does_not_wait_for_another_threads_commit() -> None:
+    home = Home()
+    permit = permitted(home)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with home.store._lock:
+            assert pool.submit(permit.hand_over).result(timeout=5)
+        home.store.reset_voice(home.sara.id)
+        assert not pool.submit(permit.hand_over).result(timeout=5)
+
+
+def test_an_interruption_clears_the_permit_it_cut_off_and_no_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    home = Home()
+    old, new = permitted(home), permitted(home)
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            speaker = stage.loudspeaker
+            sender = speaker._media_senders[None]
+            interrupt = sender.handle_interruptions
+
+            async def interrupted(frame: InterruptionFrame) -> None:
+                # The output was still at the start of the reminder that is now cut off.
+                await speaker.push_frame(AnnouncementStartFrame(1, permit=old))
+                await interrupt(frame)
+                if then is not None:
+                    await speaker.push_frame(AnnouncementStartFrame(2, permit=then))
+                done.set()
+
+            async def before(frame: Frame, direction: FrameDirection = DOWN) -> None:
+                if isinstance(frame, InterruptionFrame):
+                    # The output takes the old mark off its queue while the interruption passes on.
+                    await push(AnnouncementStartFrame(1, permit=old))
+                await push(frame, direction)
+
+            push = speaker.push_frame
+            monkeypatch.setattr(speaker, "push_frame", before)
+            monkeypatch.setattr(sender, "handle_interruptions", interrupted)
+            for then in (None, new):
+                done = asyncio.Event()
+                await stage.interrupt()
+                await asyncio.wait_for(done.wait(), 10)
+                await asyncio.sleep(0.05)
+                assert speaker.permit is then
+
+    scene(play)
+
+
+def test_what_everyone_is_told_after_a_withdrawn_reminder_is_still_said() -> None:
+    home = Home()
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            over: list[bool] = []
+            stage.announcements.on_over = lambda: over.append(True)
+
+            async def queue(frame: Frame) -> None:
+                await stage.worker.queue_frames([frame])
+
+            await stage.hears(home.sara)
+            speaker = stage.loudspeaker
+            speaker.pause_after = CHUNK_SECONDS
+            home.remind(home.sara)
+            assert await home.delivery.router.run() == []
+            await asyncio.wait_for(speaker.handoff.wait(), 10)
+            told = asyncio.create_task(stage.announcements.tell("Die Waschmaschine ist fertig.", queue))
+            await asyncio.sleep(0.05)
+            home.delivery.book.save_settings(home.sara.id, DeliverySettings(away=True))
+            speaker.reading.set()
+            assert await asyncio.wait_for(told, 10)
+            assert await rounds(home, 1) == [("queued", "speech_failed")]
+            assert speaker.heard(1) == pytest.approx(CHUNK_SECONDS)
+            assert speaker.heard(2) == pytest.approx(0.6, abs=CHUNK_SECONDS)
+            assert over == [True] and speaker.permit is None
+
+    scene(play)
+
+
+@pytest.mark.parametrize("takes", [REMINDER_SECONDS / 2, REMINDER_SECONDS - CHUNK_SECONDS])
+def test_a_body_that_refuses_part_of_a_reminder_did_not_play_it(takes: float) -> None:
     home = Home()
     api = Phones(home)
     _, sara = api.pair(home.sara)
@@ -1695,7 +1930,7 @@ def test_a_body_that_refuses_part_of_a_reminder_did_not_play_it() -> None:
     async def play() -> None:
         async with Stage(home) as stage:
             await stage.hears(home.sara)
-            stage.loudspeaker.takes = REMINDER_SECONDS / 2
+            stage.loudspeaker.takes = takes
             reminder = home.remind(home.sara)
             # The end of the reminder arrives, but not all of its audio was taken.
             assert await rounds(home, 1) == [("queued", "speech_failed")]

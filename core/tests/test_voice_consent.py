@@ -562,6 +562,7 @@ def test_a_name_without_the_permission_has_to_be_exactly_that_of_the_profile(
 
 def test_the_exact_name_is_enough_while_the_consent_stands(store: Store) -> None:
     *_others, lena, sara, _kim = household(store)
+    earlier: set[int] = set()
     for sentence, person in (
         ("Ich bin Lena.", lena),
         ("Hey Pebbo, ich bin die Lena", lena),
@@ -573,9 +574,38 @@ def test_the_exact_name_is_enough_while_the_consent_stands(store: Store) -> None
     ):
         state = conversation(store)
         assert says(state, sentence, person.name.split()[0]).outcome == "claimed", sentence
-        assert store.voice_claims()[-1].person_id == person.id
+        # Not the last one of the list: two requests in one tick of the clock have no order.
+        [new] = [claim for claim in store.voice_claims() if claim.id not in earlier]
+        assert new.person_id == person.id
+        earlier.add(new.id)
     pause(store, lena)
     assert says(conversation(store), "Ich bin Lena.", "Lena").outcome == "waiting"
+
+
+@pytest.mark.parametrize("first", ["Lena", "Sara Keller"])
+def test_requests_in_one_tick_of_the_clock_stay_with_their_people(
+    store: Store, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    before = household(store)
+    *_others, lena, sara, _kim = before
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    for person in sorted((lena, sara), key=lambda person: person.name != first):
+        assert says(conversation(store), f"Ich bin {person.name}.", person.name).outcome == "claimed"
+    claims = {claim.claimed_name: claim for claim in store.voice_claims()}
+    assert {claim.created_at for claim in claims.values()} == {now}  # So the list has no order.
+    for person, other in ((lena, sara), (sara, lena)):
+        claim = claims[person.name]
+        assert claim.person_id == person.id and store.claim_candidates(claim) == [person.id]
+        assert confirm(store, claim.id, other.id) != "linked"
+    assert len(store.voice_claims()) == 2 and store.people() == before
+
+    store.withdraw_voice(sara.id)  # It ends her request only.
+    assert store.voice_claims() == [claims["Lena"]]
+    assert confirm(store, claims["Sara Keller"].id, sara.id) == "gone"
+    assert confirm(store, claims["Lena"].id, lena.id) == "linked"
+    [after] = [person for person in store.people() if person.id == lena.id]
+    assert after.voice_samples > lena.voice_samples and sara.id not in store.voiceprints()
 
 
 @pytest.mark.parametrize("name", ["Lea", "Lena"])

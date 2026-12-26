@@ -716,6 +716,12 @@ class Store:
         """See :meth:`voice_epoch`. Call it with the lock held."""
         return self._voice_epochs.get(person_id, 0)
 
+    def voice_epoch_now(self, person_id: int) -> int:
+        """See :meth:`voice_epoch`. For the audio output, which must not wait for a commit of another
+        thread. Reading one entry needs no lock, and a deleted voice counts here from the first moment.
+        """
+        return self._voice_epochs.get(person_id, 0)
+
     def when_a_voice_ends(self, end: Callable[[], None]) -> None:
         """Have ``end`` called whenever a voice is deleted or paused, once its epoch is over.
 
@@ -1068,20 +1074,29 @@ class Store:
     # Reminders ------------------------------------------------------------
 
     def add_reminder(self, person_id: int, text: str, due_at: float, *, epoch: int | None = None) -> Reminder:
+        with self._lock, self._db:
+            self.check_voice_epoch_locked(person_id, epoch)
+            return self.add_reminder_locked(person_id, text, due_at)
+
+    def add_reminder_locked(self, person_id: int, text: str, due_at: float) -> Reminder:
+        """Insert in the caller's transaction, so the delivery settings can go with it."""
         text = " ".join(text.split())
         if not text:
             raise ValueError("A reminder needs text.")
         now = time.time()
-        with self._lock, self._db:
-            self.check_voice_epoch_locked(person_id, epoch)
-            cursor = self._db.execute(
-                "INSERT INTO reminders (person_id, text, due_at, status, created_at) "
-                "VALUES (?, ?, ?, 'pending', ?)",
-                (person_id, text, due_at, now),
-            )
+        cursor = self._db.execute(
+            "INSERT INTO reminders (person_id, text, due_at, status, created_at) "
+            "VALUES (?, ?, ?, 'pending', ?)",
+            (person_id, text, due_at, now),
+        )
         return Reminder(int(cursor.lastrowid or 0), person_id, text, due_at, "pending", now)
 
     def reminders(self, person_id: int | None = None, *, pending_only: bool = True) -> list[Reminder]:
+        with self._lock:
+            return self.reminders_locked(person_id, pending_only=pending_only)
+
+    def reminders_locked(self, person_id: int | None, *, pending_only: bool = True) -> list[Reminder]:
+        """Read under the caller's lock, for example to check for a duplicate before inserting."""
         query = "SELECT * FROM reminders WHERE 1 = 1"
         values: list[object] = []
         if person_id is not None:
@@ -1090,8 +1105,7 @@ class Store:
         if pending_only:
             query += " AND status = 'pending'"
         query += " ORDER BY due_at"
-        with self._lock:
-            rows = self._db.execute(query, values).fetchall()
+        rows = self._db.execute(query, values).fetchall()
         return [self._reminder(row) for row in rows]
 
     def due_reminders(self, now: float) -> list[Reminder]:
@@ -1317,7 +1331,15 @@ class Store:
 
     def is_paired_by_hash(self, token_hash: str) -> bool:
         """Whether the pairing whose token has this hash still stands."""
-        return any(device.token_hash == token_hash for device in self.devices())
+        with self._lock:
+            return self.is_paired_by_hash_locked(token_hash)
+
+    def is_paired_by_hash_locked(self, token_hash: str) -> bool:
+        """Check a body's pairing within the caller's transaction."""
+        found = self._db.execute(
+            "SELECT 1 FROM devices WHERE status = 'paired' AND token_hash = ?", (token_hash,)
+        ).fetchone()
+        return found is not None
 
     def touch_device(self, device: Device) -> None:
         """Note that a paired device was here. A later device with its number is not touched."""

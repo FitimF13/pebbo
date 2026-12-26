@@ -17,13 +17,14 @@ The tables live in the instance database (``Store.extension``):
 from __future__ import annotations
 
 import sqlite3
+import weakref
 from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, time
 from typing import Literal
 
 from pebbo import clock
-from pebbo.store import Store
+from pebbo.store import Person, Reminder, Store
 
 QuietMode = Literal["household", "own", "off"]
 DEFAULT_ESCALATE_SECONDS = 180
@@ -109,6 +110,79 @@ class DeliverySettings:
     def escalate_after(self, urgent: bool) -> float:
         return min(self.escalate_seconds, URGENT_ESCALATE_SECONDS) if urgent else self.escalate_seconds
 
+    def silence(self, urgent: bool, now: float) -> Literal["speech_off", "away", "quiet_hours"] | None:
+        if not self.speak:
+            return "speech_off"
+        if self.away_at(now):
+            return "away"
+        if not urgent and self.quiet_at(now):
+            return "quiet_hours"
+        return None
+
+
+class _Opening:
+    """One move from the schedule to the outbox, shared by all reads of that delivery."""
+
+    closed = False
+
+
+class SpeechPermit:
+    """One attempt, from the router to the last audio block. A withdrawal sticks even
+    when a switch goes back before the next block. Only the two gates ask the database.
+    """
+
+    def __init__(
+        self,
+        delivery: OpenDelivery,
+        settings: DeliverySettings,
+        store: Store,
+        now: Callable[[], float],
+        check: Callable[[], bool],
+    ) -> None:
+        self.person_id = delivery.person_id
+        self._settings = settings
+        self._urgent = delivery.urgent
+        self._opening = delivery.opening
+        self._store = store
+        self._epoch = store.voice_epoch_locked(self.person_id)
+        self._now = now
+        self._check = check
+        self._minute: float | None = None
+        self.withdrawn = settings.silence(self._urgent, now()) is not None
+        self.started = False
+        self.failed = False
+
+    def __call__(self) -> bool:
+        return self._check() and self.stands()
+
+    def changed(self, settings: DeliverySettings) -> None:
+        self._settings = settings
+        # Only the audio thread uses the minute cache. Its stamp can already be
+        # visible while its check is pending, even across two settings changes.
+        if settings.silence(self._urgent, self._now()):
+            self.withdrawn = True
+
+    def _check_time(self) -> None:
+        now = self._now()
+        minute = now // 60
+        if self._minute != minute:
+            self._minute = minute
+            if self._settings.silence(self._urgent, now):
+                self.withdrawn = True
+
+    def stands(self) -> bool:
+        if self._store.voice_epoch_now(self.person_id) != self._epoch or self._opening.closed:
+            self.withdrawn = True
+        self._check_time()
+        return not self.withdrawn
+
+    def hand_over(self) -> bool:
+        """Asked after any wait, just before a block leaves for the speaker."""
+        if not self.stands():
+            return False
+        self.started = True
+        return True
+
 
 @dataclass(frozen=True)
 class OpenDelivery:
@@ -129,6 +203,7 @@ class OpenDelivery:
     escalated: bool
     # When the reminder was set.
     created_at: float
+    opening: _Opening = field(repr=False, compare=False)
 
     def same_reminder(self, other: OpenDelivery) -> bool:
         """Whether both are about one and the same reminder, whatever happened to it since.
@@ -136,7 +211,7 @@ class OpenDelivery:
         The number alone does not tell: once a person is removed with their reminders, the
         database gives the numbers of both to the next ones.
         """
-        return self._reminder() == other._reminder()
+        return self.opening is other.opening and self._reminder() == other._reminder()
 
     def _reminder(self) -> tuple[object, ...]:
         # Nothing of this changes after a reminder was set.
@@ -149,7 +224,7 @@ _SELECT = (
 )
 
 
-def _open(row: sqlite3.Row) -> OpenDelivery:
+def _open(row: sqlite3.Row, opening: _Opening) -> OpenDelivery:
     return OpenDelivery(
         row["reminder_id"],
         row["person_id"],
@@ -161,6 +236,7 @@ def _open(row: sqlite3.Row) -> OpenDelivery:
         row["queued_at"],
         bool(row["escalated"]),
         row["created_at"],
+        opening,
     )
 
 
@@ -219,7 +295,19 @@ class DeliveryBook:
 
     def __init__(self, store: Store) -> None:
         self._db, self._lock = store.extension(SCHEMA)
+        self._store = weakref.proxy(store)
+        self._speaking: weakref.WeakSet[SpeechPermit] = weakref.WeakSet()
+        # Only live readers need to recognise a delivery. No history survives them.
+        self._openings: weakref.WeakValueDictionary[int, _Opening] = weakref.WeakValueDictionary()
         self._adopt_earlier_reminders()
+
+    def permit(
+        self, delivery: OpenDelivery, now: Callable[[], float], check: Callable[[], bool]
+    ) -> SpeechPermit:
+        with self._lock:
+            permit = SpeechPermit(delivery, self._settings(delivery.person_id), self._store, now, check)
+            self._speaking.add(permit)
+            return permit
 
     def _adopt_earlier_reminders(self) -> None:
         """Keep what phones had not acknowledged before the outbox existed.
@@ -303,7 +391,55 @@ class DeliveryBook:
             ),
         )
 
+        for permit in self._speaking:
+            if permit.person_id == person_id:
+                permit.changed(settings)
+
     # Urgency --------------------------------------------------------------
+
+    def plan(
+        self,
+        person: Person,
+        text: str,
+        due_at: float,
+        *,
+        origin: str,
+        pairing: str,
+        urgent: bool,
+        matches: Callable[[Reminder], bool],
+    ) -> tuple[Reminder, bool, bool]:
+        """Return the reminder, whether it already existed and its actual urgency.
+
+        Do the text comparisons outside the write lock and repeat only if the list
+        changed. A repeated request never changes an existing reminder's urgency.
+        """
+        seen = self._store.reminders(person.id)
+        same = next(filter(matches, seen), None)
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            self._store.check_asker_locked(person, origin, pairing)
+            if origin == "voice" and pairing and not self._store.is_paired_by_hash_locked(pairing):
+                raise LookupError("The body this was asked through is no longer paired.")
+            current = self._store.reminders_locked(person.id)
+            if current != seen:
+                same = next(filter(matches, current), None)
+            if same is not None:
+                return same, True, self._urgent(same.id)
+            reminder = self._store.add_reminder_locked(person.id, text, due_at)
+            if urgent:
+                self._mark_urgent(reminder.id)
+            return reminder, False, urgent
+
+    def _urgent(self, reminder_id: int) -> bool:
+        return (
+            self._db.execute(
+                "SELECT 1 FROM urgent_reminders WHERE reminder_id = ?", (reminder_id,)
+            ).fetchone()
+            is not None
+        )
+
+    def _mark_urgent(self, reminder_id: int) -> None:
+        self._db.execute("INSERT OR IGNORE INTO urgent_reminders (reminder_id) VALUES (?)", (reminder_id,))
 
     def set_urgent(self, reminder_id: int, urgent: bool, *, token_hash: str | None = None) -> bool:
         """Mark a reminder that is not due yet as urgent, or take the mark back.
@@ -321,9 +457,7 @@ class DeliveryBook:
             if self._db.execute(query, values).fetchone() is None:
                 return False
             if urgent:
-                self._db.execute(
-                    "INSERT OR IGNORE INTO urgent_reminders (reminder_id) VALUES (?)", (reminder_id,)
-                )
+                self._mark_urgent(reminder_id)
             else:
                 self._db.execute("DELETE FROM urgent_reminders WHERE reminder_id = ?", (reminder_id,))
         return True
@@ -336,6 +470,14 @@ class DeliveryBook:
         return marked if reminder_ids is None else marked & set(reminder_ids)
 
     # Open deliveries ------------------------------------------------------
+
+    def _read(self, row: sqlite3.Row) -> OpenDelivery:
+        return _open(row, self._openings.setdefault(row["reminder_id"], _Opening()))
+
+    def _close(self, reminder_id: int) -> None:
+        opening = self._openings.pop(reminder_id, None)
+        if opening is not None:
+            opening.closed = True
 
     def take_due(self, now: float) -> list[int]:
         """Move every reminder that became due from the schedule to the open deliveries.
@@ -350,18 +492,19 @@ class DeliveryBook:
                 (now,),
             ).fetchall()
             for row in rows:
-                urgent = self._db.execute(
-                    "SELECT 1 FROM urgent_reminders WHERE reminder_id = ?", (row["id"],)
-                ).fetchone()
-                self._db.execute(
+                urgent = self._urgent(row["id"])
+                inserted = self._db.execute(
                     "INSERT OR IGNORE INTO open_deliveries (reminder_id, person_id, urgent) VALUES (?, ?, ?)",
-                    (row["id"], row["person_id"], int(urgent is not None)),
+                    (row["id"], row["person_id"], int(urgent)),
                 )
                 self._db.execute(
                     "UPDATE reminders SET status = 'delivered', delivered_at = ? WHERE id = ?",
                     (now, row["id"]),
                 )
                 self._db.execute("DELETE FROM urgent_reminders WHERE reminder_id = ?", (row["id"],))
+                if inserted.rowcount:
+                    # The same number, task and timestamps may all have been used before.
+                    self._close(row["id"])
         return [int(row["id"]) for row in rows]
 
     def open(self, person_id: int | None = None) -> list[OpenDelivery]:
@@ -373,13 +516,13 @@ class DeliveryBook:
             values.append(person_id)
         with self._lock:
             rows = self._db.execute(query + " ORDER BY r.due_at, d.reminder_id", values).fetchall()
-        return [_open(row) for row in rows]
+            return [self._read(row) for row in rows]
 
     def find(self, reminder_id: int) -> OpenDelivery | None:
         """One open delivery, ``None`` once it was acknowledged."""
         with self._lock:
             row = self._db.execute(_SELECT + " WHERE d.reminder_id = ?", (reminder_id,)).fetchone()
-        return _open(row) if row else None
+            return self._read(row) if row else None
 
     def mark_spoken(self, reminder_id: int, at: float) -> bool:
         """Claim the one time a reminder is said out loud. False if it was claimed before."""
@@ -431,10 +574,13 @@ class DeliveryBook:
     def acknowledge(self, reminder_id: int) -> bool:
         """Close a delivery for every channel. False if it was closed before."""
         with self._lock, self._db:
-            return (
+            closed = (
                 self._db.execute("DELETE FROM open_deliveries WHERE reminder_id = ?", (reminder_id,)).rowcount
                 > 0
             )
+            if closed:
+                self._close(reminder_id)
+            return closed
 
     # Phone outbox ---------------------------------------------------------
 
@@ -459,7 +605,7 @@ class DeliveryBook:
                 "INSERT OR IGNORE INTO served_deliveries (reminder_id, phone_id) VALUES (?, ?)",
                 [(row["reminder_id"], phone["id"]) for row in rows],
             )
-        return [_open(row) for row in rows]
+            return [self._read(row) for row in rows]
 
     def acknowledge_served(self, token_hash: str, ids: Collection[int]) -> list[OpenDelivery]:
         """Close the named deliveries, as far as this pairing was given them.
@@ -478,9 +624,11 @@ class DeliveryBook:
                 "WHERE s.phone_id = ? AND d.person_id = ? ORDER BY r.due_at, d.reminder_id",
                 (phone["id"], phone["person_id"]),
             ).fetchall()
-            closed = [_open(row) for row in rows if row["reminder_id"] in wanted]
+            closed = [self._read(row) for row in rows if row["reminder_id"] in wanted]
             self._db.executemany(
                 "DELETE FROM open_deliveries WHERE reminder_id = ?",
                 [(delivery.reminder_id,) for delivery in closed],
             )
+            for delivery in closed:
+                self._close(delivery.reminder_id)
         return closed

@@ -14,12 +14,14 @@ short timer (``pebbo.timers``) take it as well: they are nobody's, but are said 
    It sends a probe through the audio output, which comes back once everything before it
    was handed to the body. Only then, right at the output, it asks once more whether the
    announcement may be said, and lets the audio go.
-3. :class:`PlaybackReceipt`, right after the audio output, counts the audio the output
+3. :class:`GuardedOutput` checks a reminder's permission at each handoff. A withdrawal
+   or the end of the router's wait drops only that attempt's remaining blocks.
+4. :class:`PlaybackReceipt`, right after the audio output, counts the audio the output
    really handed over. The announcement counts as played only if that is all of it.
 
 From the last question on, :meth:`Announcements.hush` stops the audio that was not handed
-over yet: when someone starts to speak at any Pebbo, when the body reports that it stopped
-playing, and when the router no longer waits. The stop travels from the output back to the answer
+over yet: when someone starts to speak at any Pebbo, and when the body reports that it stopped
+playing. The stop travels from the output back to the answer
 gate, against the direction of speech, so the two can pass each other on the way. What was handed to
 speech synthesis before a stop is therefore never heard after it, however far the stop has come: the
 hold drops all speech from the stop on until the answer gate, which has the stop by then, marks where
@@ -63,8 +65,10 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.tts_service import TTSService
+from pipecat.transports.base_output import BaseOutputTransport
 
 from pebbo.delivery import Allowed, Said
+from pebbo.delivery.book import SpeechPermit
 from pebbo.logs import keep_out_of_logs
 
 # What speech synthesis calls a text transform: the text and its type in, the text out.
@@ -98,6 +102,7 @@ class AnnouncementStartFrame(DataFrame):
 
     number: int
     public: bool = False
+    permit: SpeechPermit | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -105,6 +110,53 @@ class AnnouncementEndFrame(DataFrame):
     """The audio of an announcement is complete."""
 
     number: int
+
+
+class GuardedOutput(BaseOutputTransport):
+    """Follow the marks as the transport *writes*, after buffering and resampling.
+
+    Pipecat creates new audio frames when it chunks the sound, so a mark on the input
+    audio itself would be lost. The two marks pass through the same queue as the chunks.
+    Only a reminder has a permit. A timer, an answer or music has none.
+    """
+
+    permit: SpeechPermit | None = None
+    # The one whose end mark an interruption removed.
+    _cut_off: SpeechPermit | None = None
+
+    async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
+        permit = self.permit
+        taken = False
+        try:
+            taken = await self.write_block(frame, permit)
+            return taken
+        finally:
+            # Even one refused or timed-out block can fit inside the resampling tolerance.
+            if permit is not None and not taken and permit.stands():
+                permit.failed = True
+
+    async def write_block(self, frame: OutputAudioRawFrame, permit: SpeechPermit | None) -> bool:
+        if permit is not None and not permit.hand_over():
+            return False
+        return await super().write_audio_frame(frame)
+
+    async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
+        if isinstance(frame, AnnouncementStartFrame):
+            self.permit = frame.permit
+        elif isinstance(frame, AnnouncementEndFrame):
+            self.permit = None
+        await super().push_frame(frame, direction)
+        if isinstance(frame, (InterruptionFrame, CancelFrame)):
+            # Right after this the output drops the end mark with the remaining audio.
+            self._cut_off = self.permit
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if isinstance(frame, (InterruptionFrame, CancelFrame)):
+            # The next reminder may have begun meanwhile. Its permit stays.
+            if self.permit is self._cut_off:
+                self.permit = None
+            self._cut_off = None
 
 
 @dataclass
@@ -157,6 +209,11 @@ class _Announcement:
     failed: bool = False
     # How much audio was let go to the body.
     seconds: float = 0.0
+    # Only a reminder has one, see ``GuardedOutput``.
+    permit: SpeechPermit | None = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.permit = self.allowed if isinstance(self.allowed, SpeechPermit) else None
 
 
 class Announcements:
@@ -314,8 +371,18 @@ class Announcements:
         announcement = self._waiting.get(number)
         if announcement is None or announcement.stage != "playing":
             return
+        permit = announcement.permit
+        if permit is not None and permit.failed:
+            self.resolve(number, "lost")
+            return
+        if permit is not None and not permit.stands():
+            self.resolve(number, "lost" if permit.started or seconds else "withheld")
+            return
         whole = seconds + PLAYED_TOLERANCE_SECONDS >= announcement.seconds
         self.resolve(number, "played" if whole else "lost")
+
+    def permit(self, number: int) -> SpeechPermit | None:
+        return self._waiting[number].permit
 
     def resolve(self, number: int, said: Said) -> None:
         announcement = self._take(number)
@@ -324,14 +391,17 @@ class Announcements:
 
     def _take(self, number: int) -> _Announcement | None:
         announcement = self._waiting.pop(number, None)
-        if announcement is not None and announcement.stage == "playing" and announcement.limit is None:
-            self.on_over()
+        if announcement is not None and announcement.stage == "playing":
+            if announcement.permit is not None:
+                announcement.permit.withdrawn = True
+            if announcement.limit is None:
+                self.on_over()
         return announcement
 
     def _abort(self, number: int) -> None:
         """Nobody waits for this announcement any more. It must not be heard after this."""
         announcement = self._take(number)
-        if announcement is not None and announcement.stage == "playing":
+        if announcement is not None and announcement.stage == "playing" and announcement.permit is None:
             self._cut()
 
     def _cut(self) -> None:
@@ -606,7 +676,7 @@ class AnnouncementHold(FrameProcessor):
         text = self._announcements.play(number, seconds)
         if text is None:
             return
-        await self.push_frame(AnnouncementStartFrame(number, public))
+        await self.push_frame(AnnouncementStartFrame(number, public, self._announcements.permit(number)))
         for held in frames:
             await self.push_frame(held)
         await self.push_frame(AnnouncementEndFrame(number))

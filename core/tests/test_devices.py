@@ -595,6 +595,16 @@ def test_requests_without_identity_are_refused(store: Store) -> None:
     assert client.post("/xiaozhi/ota/", json=BOOT).status_code == 400
 
 
+def test_clearing_an_encoded_but_discarded_packet_leaves_the_next_one_silent() -> None:
+    encoder = OpusEncoder()
+    tone = np.sin(np.arange(encoder.samples_per_packet) / encoder.sample_rate * 2 * np.pi * 440)
+    assert encoder.encode((tone * 8000).astype(np.int16).tobytes())
+    encoder.clear()
+    (packet,) = encoder.encode(bytes(encoder.samples_per_packet * 2))
+    pcm = np.frombuffer(OpusDecoder(48_000).decode(packet), dtype=np.int16)
+    assert pcm.size and np.abs(pcm).max() < 10
+
+
 def test_opus_round_trip_keeps_the_signal() -> None:
     rate = 24_000
     tone = (np.sin(np.arange(rate) / rate * 2 * np.pi * 440) * 8000).astype(np.int16)

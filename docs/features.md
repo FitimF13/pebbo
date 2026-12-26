@@ -44,7 +44,7 @@ When the reminder is due, Pebbo picks the delivery:
 | Presence unknown | Push to the phone |
 | Quiet hours | Push only, unless the reminder is marked urgent |
 
-Current state: these rules run in the core, with a per-person phone outbox instead of push, which is not built yet (decision 108). See [delivering reminders](delivery.md).
+These rules run in the core, with a per-person phone outbox until push is available. If you mark yourself away, turn off spoken reminders or voice recognition, or reset your voice, Pebbo stops the reminder at the next block of sound. Quiet hours stop ordinary reminders too. Say or type "Urgent, remind me about tea in two minutes" to allow speech during quiet hours. Pebbo confirms the priority, task and time. Asking about an urgent letter leaves quiet hours in place. The phone still gets the unfinished reminder. Acknowledging it closes only that delivery, even if a new person later sets the same reminder. See [delivering reminders](delivery.md).
 
 ### Presence detection
 

@@ -10,6 +10,7 @@ from typing import Any
 
 from pebbo import clock
 from pebbo.calendars.times import spoken_when
+from pebbo.delivery import delivery_for
 from pebbo.store import Reminder
 from pebbo.tools.memory import similarity
 from pebbo.tools.registry import (
@@ -19,6 +20,7 @@ from pebbo.tools.registry import (
     ToolContext,
     ToolRegistry,
     ToolResult,
+    flag,
     speaker,
     text_argument,
 )
@@ -31,6 +33,39 @@ SAME_TASK = 0.75
 SAME_REMINDER_SECONDS = 10 * 60
 _MAX_DELAY_MESSAGE = "Erinnerungen gehen höchstens ein Jahr im Voraus."
 _INVALID_MINUTES_MESSAGE = "Die Anzahl Minuten ist keine Zahl."
+# The task itself can contain "urgent". Require the person to mark the request,
+# independently of the model, before overriding quiet hours.
+_URGENT = re.compile(
+    r"""^
+    (?:(?:(?:hey|hallo|hi|hello|grüss\s+dich)[\s,]+)?pebbo[\s,!:.-]+)?
+    (?:(?:bitte|please)[\s,!:.-]+)?
+    (?:
+        (?:kannst|könntest|koenntest|würdest|wuerdest)\s+du\s+(?:bitte\s+)?
+        |(?:can|could|would)\s+you\s+(?:please\s+)?
+    )?
+    (?:
+        dringend[\s,:!.-]++(?:bitte\s+)?(?:erinnere?\s+mich|[^!?]*\berinnern)
+        |(?:erinnere?\s+)?mich\s+(?:bitte\s+)?(?:äusserst\s+)?dringend
+        |(?:(?:setze?|stelle?|mache?|erstelle?|lege?|trage?|richte?|speichere?|notiere?|plane?|gib
+            |ich\s+(?:brauche?|möchte|will|hätte\s+gerne?))\s+)?
+            (?:mir\s+)?(?:bitte\s+)?(?:mir\s+)?
+            (?:(?:eine\s+)?dringende|dringend\s+eine)\s+erinnerung
+        |urgent(?:ly)?[\s,:!.-]+(?:please\s+)?remind\s+me
+        |remind\s+me\s+(?:please\s+)?urgently
+        |(?:(?:set(?:\s+up)?|create|make|add|schedule|save|give|i\s+(?:need|want|would\s+like)|i['’]d\s+like)
+            \s+)?(?:me\s+)?(?:please\s+)?(?:an\s+)?urgent\s+reminder
+    )\b""",
+    re.VERBOSE,
+)
+# A denial or a correction, also one after the request. If in doubt it has no priority, and the tool says so.
+_NO_PRIORITY = re.compile(
+    r"\b(?:nicht (?:(?:als |so |besonders )?dringend|(?:in|während) der ruhezeit)|"
+    r"nicht (?:\w+ ){0,6}erinnern|keine dringende erinnerung|ohne (?:vorrang|priorität)|"
+    r"not (?:(?:as |that |very )?urgent|(?:in|during) quiet hours)|no (?:priority|rush)|nein|"
+    r"(?:doch|lieber|nur|just|rather|actually|make it) (?:(?:eine|an?) )?(?:normale?|regular|ordinary)|"
+    r"no,? (?:don['’]?t|do not|wait|normal|regular))\b"
+    r"|[,.;!?–-]\s*(?:no|nee|nö)\b|\b(?:don['’]?t|do not|doch nicht)\W*$",
+)
 _LEAD = re.compile(
     r"^\s*(?:(?:bitte\s+)?erinnere?\s+(?:mich|dich|[A-ZÄÖÜ][\wäöüß-]*)\s+(?:bitte\s+)?(?:daran,?\s*|an\s+|ans\s+)?"
     r"|denk\s+dran:?\s*|nicht\s+vergessen:?\s*)",
@@ -77,7 +112,13 @@ def due_moment(arguments: dict[str, Any]) -> datetime:
 
 
 async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+    if context.unsure:
+        return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
+    if getattr(context.state, "by_phone", False) and not context.origin.startswith("phone:"):
+        return ToolResult(ok=False, outcome="revoked")
     person = speaker(context)
+    if context.voice_epoch is not None and context.voice_epoch != person.voice_epoch:
+        return ToolResult(ok=False, outcome="revoked")
     try:
         moment = due_moment(arguments)
     except ValueError as error:
@@ -85,27 +126,47 @@ async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     task = reminder_task(text_argument(arguments, "text"))
     if not task:
         return ToolResult(ok=False, outcome="empty")
-    store = context.store
     due_at = moment.timestamp()
-    same = next(
-        (
-            r
-            for r in store.reminders(person.id)
-            if abs(r.due_at - due_at) <= SAME_REMINDER_SECONDS
-            and similarity(r.text, task) >= SAME_TASK
-            and not clock.different_occurrences(moment, datetime.fromtimestamp(r.due_at, moment.tzinfo))
-        ),
-        None,
-    )
-    if same is not None:
-        existing = datetime.fromtimestamp(same.due_at, moment.tzinfo)
-        return ToolResult(f"Die Erinnerung habe ich schon: {_spoken_due(existing)}.", outcome="known")
+
+    def matches(reminder: Reminder) -> bool:
+        return (
+            abs(reminder.due_at - due_at) <= SAME_REMINDER_SECONDS
+            and similarity(reminder.text, task) >= SAME_TASK
+            and not clock.different_occurrences(
+                moment, datetime.fromtimestamp(reminder.due_at, moment.tzinfo)
+            )
+        )
+
+    words = " ".join(context.utterance.casefold().split())
+    marked = flag(arguments, "urgent")
+    requested = marked and bool(_URGENT.match(words)) and not _NO_PRIORITY.search(words)
     try:
-        store.add_reminder(person.id, task, due_at, epoch=person.voice_epoch)
+        reminder, known, urgent = delivery_for(context.store).book.plan(
+            person,
+            task,
+            due_at,
+            origin=context.origin,
+            pairing=context.pairing,
+            urgent=requested,
+            matches=matches,
+        )
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
+    if known:
+        existing = datetime.fromtimestamp(reminder.due_at, moment.tzinfo)
+        answer = f"Die Erinnerung habe ich schon: {_spoken_due(existing)}."
+        if urgent:
+            answer = f"Schon als dringend eingetragen für {_spoken_due(existing)}: {reminder.text}."
+        elif marked:
+            answer += " Sie bleibt ohne Vorrang in der Ruhezeit."
+        return ToolResult(answer, outcome="known")
+    priority = ""
+    if urgent:
+        priority = " Als dringend eingetragen, auch für die Ruhezeit."
+    elif marked:  # The model's answer may take it for urgent.
+        priority = " Sie ist ohne Vorrang in der Ruhezeit."
     return ToolResult(
-        f"Ich erinnere dich {_spoken_due(moment)}: {task}.",
+        f"Ich erinnere dich {_spoken_due(moment)}: {reminder.text}.{priority}",
         outcome="planned",
         data={"text": task, "due": moment.isoformat()},
     )
@@ -202,6 +263,13 @@ def register_reminder_tools(registry: ToolRegistry) -> None:
                     "due": {
                         "type": "string",
                         "description": "Für ein Datum mit Uhrzeit: lokal im Format JJJJ-MM-TTTHH:MM",
+                    },
+                    "urgent": {
+                        "type": "boolean",
+                        "description": (
+                            "Nur bei ausdrücklichem Vorrang wie 'Erinnere mich dringend' oder "
+                            "'Urgent, remind me'. Darf auch in der Ruhezeit gesprochen werden."
+                        ),
                     },
                 },
                 "required": ["text"],

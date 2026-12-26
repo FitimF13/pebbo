@@ -52,9 +52,11 @@ from pipecat.transports.websocket.fastapi import (
 )
 
 from pebbo import clock
-from pebbo.devices.opus import OpusDecoder, OpusEncoder
+from pebbo.delivery.book import SpeechPermit
+from pebbo.devices.opus import FRAME_MS, OpusDecoder, OpusEncoder
 from pebbo.devices.sessions import BUSY, FAILED, NORMAL, NOT_ALLOWED, NOT_PAIRED, BodySession, sessions_for
 from pebbo.store import Device, Store, hash_of_token
+from pebbo.voice.announce import GuardedOutput
 
 if TYPE_CHECKING:
     from pebbo.voice.pipeline import VoiceServices
@@ -303,8 +305,8 @@ class BodyClient(FastAPIWebsocketClient):
         while (message := await self._session.receive()) is not None:
             yield message
 
-    async def send(self, data: str | bytes) -> bool:
-        return await self._session.send(data)
+    async def send(self, data: str | bytes, *, allowed: Callable[[], bool] | None = None) -> bool:
+        return await self._session.send(data, allowed=allowed)
 
     async def trigger_client_connected(self) -> None:
         if self._session.alive():
@@ -350,12 +352,14 @@ class BodyInputTransport(FastAPIWebsocketInputTransport):
                 await super().push_frame(HeardFrame(self._marked))
 
 
-class BodyOutputTransport(FastAPIWebsocketOutputTransport):
+class BodyOutputTransport(GuardedOutput, FastAPIWebsocketOutputTransport):
     """Sends Pebbo's speech as 60 ms Opus packets, framed by the firmware's tts messages.
 
     The firmware plays audio only between ``tts start`` and ``tts stop``, so the start is
     sent before the first packet of each answer and the stop after a short silence.
     """
+
+    _client: BodyClient
 
     def __init__(
         self,
@@ -372,9 +376,13 @@ class BodyOutputTransport(FastAPIWebsocketOutputTransport):
         self._last_audio = 0.0
         self._watch: asyncio.Task[None] | None = None
 
-    async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
+    async def write_block(self, frame: OutputAudioRawFrame, permit: SpeechPermit | None) -> bool:
         """Whether the body took all of it. What it did not take does not count as played."""
         if self._client.is_closing or not self._client.is_connected:
+            return False
+        if permit is not None and not permit.stands():
+            self._encoder.clear()
+            await self._end_speech(flush=False)
             return False
         if not self._speaking:
             self._speaking = True
@@ -386,7 +394,12 @@ class BodyOutputTransport(FastAPIWebsocketOutputTransport):
             self._watch = self.create_task(self._watch_for_end())
         self._last_audio = time.monotonic()
         for packet in self._encoder.encode(frame.audio):
-            if not await self._client.send(packet):
+            sent = await self._client.send(packet, allowed=permit.hand_over if permit else None)
+            # The write can itself suspend. Even on the last packet, end the
+            # private utterance before an unrelated answer can follow it.
+            if not sent or (permit is not None and not permit.stands()):
+                self._encoder.clear()
+                await self._end_speech(flush=False)
                 return False
         if not self._client.is_connected:  # It may take several frames to fill a packet.
             return False
@@ -428,6 +441,8 @@ class BodyTransport(FastAPIWebsocketTransport):
             audio_out_enabled=True,
             audio_in_sample_rate=INPUT_RATE,
             audio_out_sample_rate=OUTPUT_RATE,
+            # A private block must leave no tail for a later packet or the silence timer.
+            audio_out_10ms_chunks=FRAME_MS // 10,
             serializer=XiaozhiSerializer(on_message),
         )
         super().__init__(session.websocket, params)
