@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from fake_ollama import Call
+from number_reuse import give_numbers_again
 from test_floor import Play
 from test_overlapping_turns import Slow, begin, say
 from test_turn_speakers import GUEST, Room, scene
@@ -218,6 +219,7 @@ def test_what_was_stored_after_the_end_is_said_in_the_next_conversation(
             # The youngest person's number is given away again.
             room.store.remove_person(room.alex.id)
             room.store.remove_person(sara.id)
+            give_numbers_again(room.store)
             new = room.store.add_person("Mia", "adult")
             assert new.id == sara.id
             room.voices.enrol(room.store, new)

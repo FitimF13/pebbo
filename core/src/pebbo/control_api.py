@@ -317,9 +317,11 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
     @router.patch("/memories/{memory_id}", status_code=204)
     def update_memory(memory_id: int, body: MemoryPatch) -> None:
         before = store.memory_by_id(memory_id)
+        if before is None:
+            raise HTTPException(404, "Diesen Eintrag gibt es nicht mehr.")
         store.update_memory(memory_id, body.text)
         after = store.memory_by_id(memory_id)
-        if before is None or after is None or before.text == after.text:
+        if after is None or before.text == after.text:
             return
         if before.person_id is not None and before.kind != "summary":
             # An old quote must not bring back what was just corrected.

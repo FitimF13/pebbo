@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from clients import local_client
 from fake_ollama import fake_ollama
+from number_reuse import give_numbers_again
 from voice_stage import Stage
 
 from pebbo import clock
@@ -351,6 +352,7 @@ def test_change_between_selection_and_delete(
         else:
             store.remove_person(person.id)
             monkeypatch.setattr("pebbo.store.time.time", lambda: NOW.timestamp() + 1)
+            give_numbers_again(store)
             assert store.add_person("Lou", "adult").id == person.id
         expected.extend(book.events())
         return execute(seen, selected, **access)
@@ -467,6 +469,7 @@ def test_channel_and_time_still_apply_at_deletion(
             store.reset_voice(person.id)
         if change == "same name":
             store.remove_person(person.id)
+            give_numbers_again(store)
             assert store.add_person("Kai", "adult").id == person.id
         if change == "phone removed":
             assert phone is not None and store.remove_phone(phone.id)
@@ -582,6 +585,7 @@ def test_voice_cancellation_stays_with_the_original_request(
             store.reset_voice(person.id)
         if change in {"profile", "same name"}:
             store.remove_person(person.id)
+            give_numbers_again(store)
             new = store.add_person("Lou" if change == "profile" else person.name, "adult")
             assert new.id == person.id
             book.add_event(new.id, event.title, TOMORROW)

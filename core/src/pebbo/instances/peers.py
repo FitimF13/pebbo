@@ -20,6 +20,7 @@ from typing import Any
 
 from loguru import logger
 
+from pebbo import row_ids
 from pebbo.local_http import fetch, server_url
 from pebbo.store import Store
 from pebbo.vault import NOT_STORED, VaultError
@@ -511,9 +512,15 @@ class Peers:
             )
             if received:
                 self._db.execute(
-                    "INSERT INTO reminders (person_id, text, due_at, status, created_at) "
-                    "VALUES (?, ?, ?, 'pending', ?)",
-                    (person_id, f"Übergabe von {peer['name']}: {content}", now, now),
+                    "INSERT INTO reminders (id, person_id, text, due_at, status, created_at) "
+                    "VALUES (?, ?, ?, ?, 'pending', ?)",
+                    (
+                        row_ids.next_number(self._db, "reminders"),
+                        person_id,
+                        f"Übergabe von {peer['name']}: {content}",
+                        now,
+                        now,
+                    ),
                 )
             return received
 

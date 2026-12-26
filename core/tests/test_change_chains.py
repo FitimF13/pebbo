@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import pytest
+from number_reuse import give_numbers_again
 from test_fact_corrections import changed
 from test_profile_changes import (
     CINNAMON,
@@ -193,6 +194,7 @@ def test_a_chain_ends_where_someone_else_changed_the_fact(
         else:
             assert store.delete_memory(own.id)
             if change == "reused":
+                give_numbers_again(store)
                 assert store.add_memory(room.alex.id, "fact", SWEET).id == own.id
         before = store.facts(room.alex.id)
         await carried_out(gates[1], done)

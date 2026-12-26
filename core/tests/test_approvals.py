@@ -25,6 +25,7 @@ from clients import local_client
 from fastapi.testclient import TestClient
 from known_presence import everyone_away
 from loguru import logger
+from number_reuse import give_numbers_again
 
 from pebbo import clock, phones
 from pebbo.app import create_app
@@ -2331,6 +2332,7 @@ def test_an_upgrade_clears_only_orphaned_audit_numbers(world: World, sara: Perso
     with lock, db:
         storage.add_missing_columns(db)
         storage.add_missing_columns(db)
+    give_numbers_again(world.store)
     assert world.store.add_person("Mia", "adult").id == jonas.id
     assert [entry.person_id for entry in book.audit()] == [None, sara.id]
 

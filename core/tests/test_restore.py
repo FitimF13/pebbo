@@ -1228,7 +1228,7 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
     ended |= {"approval_grants", "served_deliveries", "handoff_people", "provider_consents", "voice_consents"}
     ended |= {"relay", "sent_messages"}
     changed = {"approvals", "approval_audit", "handoffs", "routines", "open_deliveries", "urgent_reminders"}
-    changed |= {"providers", "approval_ids"}
+    changed |= {"providers", "approval_ids", "used_numbers"}
     shown = {"people", "approval_rules", "approval_homes", "mcp_servers", "calendar_sources"}
     shown |= {"compute_devices"}
     # What people told Pebbo, and what follows from it.

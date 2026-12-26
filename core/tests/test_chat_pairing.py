@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 from clients import local_client
+from number_reuse import give_numbers_again
 
 from pebbo import phones
 from pebbo.app import create_app
@@ -324,6 +325,7 @@ def test_unpairing_during_context_starts_neither_model(home: Home, remove_person
             try:
                 if remove_person:
                     assert home.client.delete(f"/api/control/people/{sara.id}").status_code == 204
+                    give_numbers_again(home.store)
                     person = home.store.add_person("Mia", "adult")
                     assert person.id == sara.id
                 else:
@@ -433,6 +435,7 @@ def test_ending_a_pairing_while_pebbo_decides_stops_the_action(home: Home, revok
         home.store.remove_person(sara.id)
         if revoked == "person replaced":
             # Someone new gets both numbers while the answer for Sara is still in the making.
+            give_numbers_again(home.store)
             assert home.store.add_person("Mia", "adult").id == sara.id
             assert home.pair(sara)[0] == phone
 
@@ -505,6 +508,7 @@ def test_a_routine_draft_is_gone_with_its_person(home: Home) -> None:
     assert len(routine_book(home.store).routines()) == 1
 
     home.client.delete(f"/api/control/people/{sara.id}")
+    give_numbers_again(home.store)
     mia = home.store.add_person("Mia", "adult")
     assert mia.id == sara.id
     _phone, new_token = home.pair(mia)

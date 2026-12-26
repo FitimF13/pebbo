@@ -27,6 +27,7 @@ from loguru import logger
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
 from mcp_server import mcp_url
+from number_reuse import give_numbers_again
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from test_mcp import TOKEN, RequireToken
 
@@ -678,6 +679,7 @@ def test_a_profile_reusing_the_number_after_dispatch_inherits_no_request_or_audi
 
     def replace_requester() -> None:
         house.store.remove_person(jonas.id)
+        give_numbers_again(house.store)
         assert house.store.add_person("Robin", "adult").id == jonas.id
 
     house.moments.at("arrived", replace_requester)
@@ -741,6 +743,7 @@ def recognition_off(house: House, person: Person) -> None:
 def profile_removed(house: House, person: Person) -> None:
     """The person is removed, and someone new gets their number."""
     assert house.client.delete(f"/api/control/people/{person.id}").is_success
+    give_numbers_again(house.store)
     assert house.store.add_person("Tom", "adult").id == person.id
 
 

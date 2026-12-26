@@ -26,6 +26,7 @@ from clients import local_client
 from consents import known_by_voice
 from fastapi.testclient import TestClient
 from loguru import logger
+from number_reuse import give_numbers_again
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -2776,6 +2777,7 @@ def replace_alex(home: Home, api: Phones | None) -> Person:
     else:
         home.store.remove_person(home.alex.id)
         home.delivery.whereabouts.forget_person(home.alex.id)
+    give_numbers_again(home.store)
     kim = home.store.add_person("Kim", "adult")
     assert kim.id == home.alex.id
     home.enrol(kim)

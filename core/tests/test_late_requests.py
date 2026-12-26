@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from number_reuse import give_numbers_again
 from pipecat.frames.frames import STTMetadataFrame
 from test_overlapping_turns import FORGET_IT, OLD, Slow, agree, begin, forget, remember, say, slow
 from test_turn_order import WINDOW, LiveRoom, asks_again, ends, live, patient
@@ -42,6 +43,7 @@ NOT_CLEAR = f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}"
 
 def back(room: Room, person: Person, how: str) -> Person:
     """Remove a person or their voice, and give the number a voice again. Returns who has it now."""
+    give_numbers_again(room.store)
     now = end(room.store, person, how) or room.store.add_person("Mia", "adult")
     assert now.id == person.id
     return room.voices.enrol(room.store, now)
@@ -333,6 +335,7 @@ def test_a_quote_that_got_the_number_of_an_old_one_is_not_withdrawn() -> None:
     store = room.store
     old = store.add_memory(room.alex.id, "summary", QUOTE.format("Alex"), source=QUOTED_SUMMARY)
     assert store.delete_memory(old.id)
+    give_numbers_again(store)
     new = store.add_memory(room.alex.id, "summary", old.text, source=QUOTED_SUMMARY)
     assert new.id == old.id
     store.withdraw_summaries(room.alex.id, [old])
