@@ -7,12 +7,13 @@ import { CoreError, type Person } from './api';
 import { isOpen } from './approvalsApi';
 import { useSettling } from './decisions';
 import { ownerName } from './owner';
-import { daysOf, routinesApi, type Routine, type RoutinePreview, type RoutineRun, type RoutineStep } from './routinesApi';
-import { ActionButton, Badge, CoreMessage, CoreText, Entry, FaceNote, Panel, RemoveButton, type Tone } from './ui';
+import { daysOf, routinesApi, WEEK, type Routine, type RoutineChange, type RoutinePreview, type RoutineRun, type RoutineStep } from './routinesApi';
+import { ActionButton, Badge, CoreMessage, CoreText, Entry, FaceNote, Field, FormCard, Panel, RemoveButton, type Tone } from './ui';
 import { useResource, type Run } from './useResource';
 
 const REFRESH_MS = 4000;
 const SHOWN_RUNS = 10;
+const MOST_MINUTES = 7 * 24 * 60;
 
 const readRoutines = async () => {
   const [routines, runs] = await Promise.all([routinesApi.routines(), routinesApi.runs()]);
@@ -28,7 +29,7 @@ function statusOf(routine: Routine, t: Messages): { text: string; tone: Tone } {
 }
 
 /**
- * Routines taught by talking to Pebbo: pause, resume, approve, try, delete and the run log.
+ * Routines taught by talking to Pebbo: change, pause, resume, approve, try, delete and the run log.
  * Without `approvals` nobody knows whether a held step still waits for a decision.
  */
 export function Routines({ people, approvals }: { people: Person[]; approvals?: AppApproval[] | undefined }) {
@@ -77,6 +78,8 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
   const { t, format } = useI18n();
   const [open, setOpen] = useState(false);
   const [answer, setAnswer] = useState<string>();
+  // The version the form was opened with, not what a refresh brings.
+  const [editing, setEditing] = useState<Routine>();
   const status = statusOf(routine, t);
   const active = routine.status === 'active';
   const days = daysOf(routine);
@@ -114,6 +117,14 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
               }
             />
           )}
+          {(routine.status !== 'draft' || routine.waiting_for_owner) && (
+            <ActionButton
+              label={editing ? t.common.cancel : t.routines.edit}
+              item={routine.name}
+              expanded={editing !== undefined}
+              onClick={() => setEditing(editing ? undefined : routine)}
+            />
+          )}
           <ActionButton
             label={t.routines.test}
             item={routine.name}
@@ -133,6 +144,24 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
         <CoreText>{routine.description}</CoreText>
       </p>
       <p className="entry-meta">{details.join(' · ')}</p>
+      {editing && (
+        <RoutineForm
+          key={editing.version}
+          routine={editing}
+          outdated={editing.version !== routine.version}
+          onReload={() => setEditing(routine)}
+          onSave={(change) =>
+            run(
+              async () => {
+                const changed = await routinesApi.edit(editing, change);
+                setEditing(undefined);
+                return changed;
+              },
+              ({ waiting_for_owner }) => (waiting_for_owner ? t.routines.changedWaiting : t.routines.changed)(routine.name),
+            )
+          }
+        />
+      )}
       {routine.review_unavailable && <p className="answer">{t.routines.reviewUnavailable}</p>}
       {routine.needs_review && <DeviceReview key={routine.version} routine={routine} run={run} />}
       {answer && (
@@ -143,6 +172,93 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
       {open && runs.some((entry) => entry.actions.some((step) => step.outcome === 'held')) && <HeldStep routine={routine} approvals={approvals} />}
       {open && <RunLog runs={runs} />}
     </Entry>
+  );
+}
+
+interface RoutineFormProps {
+  routine: Routine;
+  /** The routine was changed elsewhere after the form was opened. */
+  outdated: boolean;
+  onReload(): void;
+  onSave(change: RoutineChange): Promise<boolean>;
+}
+
+/** Changes what needs no new check of devices. Everything else is taught again. */
+function RoutineForm({ routine, outdated, onReload, onSave }: RoutineFormProps) {
+  const { t, format } = useI18n();
+  const shownDays = daysOf(routine);
+  const [name, setName] = useState(routine.name);
+  const [at, setAt] = useState(routine.trigger.at ?? '');
+  const [days, setDays] = useState(shownDays ?? []);
+  const [gap, setGap] = useState(`${routine.cooldown_minutes}`);
+  const [texts, setTexts] = useState(routine.actions.map(({ text }) => text ?? ''));
+  const timed = routine.trigger.type === 'time';
+  const spoken = routine.actions.flatMap(({ type }, step) => (type === 'say' || type === 'remind' ? [step] : []));
+  const newTexts = spoken.filter((step) => texts[step] !== routine.actions[step]!.text);
+
+  const change: RoutineChange = {
+    ...(name !== routine.name && { name: name.trim() }),
+    ...(timed && at !== routine.trigger.at && { at }),
+    ...(shownDays && `${days}` !== `${shownDays}` && { weekdays: days }),
+    ...(Number(gap) !== routine.cooldown_minutes && { cooldown_minutes: Number(gap) }),
+    ...(newTexts.length > 0 && { texts: newTexts.map((step) => ({ step, text: texts[step]!.trim() })) }),
+  };
+  const complete =
+    name.trim() !== '' &&
+    (!timed || at !== '') &&
+    (!shownDays || days.length > 0) &&
+    /^\d+$/.test(gap) &&
+    Number(gap) <= MOST_MINUTES &&
+    spoken.every((step) => texts[step]!.trim() !== '');
+
+  return (
+    <FormCard
+      title={t.routines.editTitle}
+      submit={t.common.save}
+      ready={!outdated && complete && Object.keys(change).length > 0}
+      onSubmit={() => onSave(change)}
+      note={
+        <>
+          <div role="status">{outdated && <p className="answer">{t.routines.changedMeanwhile}</p>}</div>
+          {outdated && <ActionButton label={t.routines.loadCurrent} item={routine.name} onClick={onReload} />}
+          <p className="hint">
+            {t.routines.editHint} {routine.needs_owner && t.routines.editNeedsApproval}
+          </p>
+        </>
+      }
+    >
+      <Field label={t.common.name} grow>
+        <input value={name} onChange={(event) => setName(event.target.value)} maxLength={200} autoFocus />
+      </Field>
+      {timed && (
+        <Field label={t.routines.time}>
+          <input type="time" value={at} onChange={(event) => setAt(event.target.value)} />
+        </Field>
+      )}
+      <Field label={t.routines.gap}>
+        <input type="number" value={gap} onChange={(event) => setGap(event.target.value)} min={0} max={MOST_MINUTES} step={1} />
+      </Field>
+      {shownDays && (
+        <fieldset className="days">
+          <legend>{t.routines.days}</legend>
+          {WEEK.map((day) => (
+            <label key={day}>
+              <input
+                type="checkbox"
+                checked={days.includes(day)}
+                onChange={(event) => setDays(WEEK.filter((other) => (other === day ? event.target.checked : days.includes(other))))}
+              />
+              {format.weekdays([day])}
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {spoken.map((step) => (
+        <Field key={step} label={t.routines.stepText} {...(spoken.length > 1 && { hint: t.routines.step(step + 1) })} grow>
+          <input value={texts[step]} onChange={(event) => setTexts(texts.with(step, event.target.value))} maxLength={500} />
+        </Field>
+      ))}
+    </FormCard>
   );
 }
 

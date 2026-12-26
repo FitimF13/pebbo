@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from known_presence import everyone_away
 from routine_probe import TURN_OFF
 from test_backup import clean_process, data_dir, database, password_file, target
 from test_held_steps import LIVE, LOCK_UP, House, StandIn, running, sql, stand_in
@@ -263,6 +264,7 @@ def test_an_approved_light_keeps_running_after_upgrade(paused: Home, sara: Perso
     [saved] = RoutineBook(paused.store).routines()
     assert saved.status == "active" and saved.approved_by == sara.id
     assert not view(paused)["needs_review"]
+    everyone_away(paused.store, paused.scheduler.engine.presence)
     paused.at("16:00")
     assert paused.switched == [("Küchenlicht", "off")]
 
@@ -664,6 +666,7 @@ def test_a_voice_condition_still_requires_an_approval_each_time(paused: Home, sa
     sql(paused.store, "UPDATE routines SET conditions = ?", json.dumps([{"type": "nobody_home"}]))
     decide(paused, preview(paused)["preview"], 200)
     assert [entry.event for entry in paused.approvals.book.audit()] == ["routine"]
+    everyone_away(paused.store, paused.scheduler.engine.presence)
     paused.at("16:00")
     assert not paused.switched and not paused.approvals.book.granted(1, sara.id)
     assert paused.book.runs()[0].actions[0]["outcome"] == "held"

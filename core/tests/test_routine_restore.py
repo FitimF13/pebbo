@@ -394,6 +394,39 @@ def test_a_backup_from_before_starts_were_reserved_is_restored(
     store.close()
 
 
+@pytest.mark.parametrize("earlier", [False, True], ids=["now", "from an earlier version"])
+def test_a_copy_still_knows_whom_a_routine_names(
+    database: Path,
+    data_dir: Path,
+    target: Path,
+    into: Path,
+    cli: Cli,
+    monkeypatch: pytest.MonkeyPatch,
+    earlier: bool,
+) -> None:
+    store = Store(database)
+    owner, removed = store.add_person("Alex", "owner"), store.add_person("Jonas", "adult")
+    for who in (owner, removed):
+        active_routine(store, owner, trigger={"type": "arrive", "who": who.id}, actions=[LIGHT])
+    store.remove_person(removed.id)
+    somebody = store.add_person("Noah", "adult")
+    assert somebody.id == removed.id
+    store.close()
+    if earlier:
+        with closing(sqlite3.connect(database)) as old, old:
+            old.execute("DROP TABLE routine_people")
+            # Clearly after the routines, also where the clock of the computer ticks slowly.
+            old.execute("UPDATE people SET created_at = created_at + 60 WHERE id = ?", (somebody.id,))
+
+    copy = brought_back(cli, data_dir, target, into, monkeypatch, made=datetime.now().astimezone())
+    assert release(cli, into)[0] == 0
+    store = Store(copy)
+    book = routine_book(store)
+    lost = {routine.trigger["who"]: set(book.lost_people(routine)) for routine in book.routines()}
+    assert lost == {owner.id: set(), somebody.id: {somebody.id}}
+    store.close()
+
+
 def test_a_copy_of_a_copy_does_not_take_the_first_copys_silence_for_no_start(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, monkeypatch: pytest.MonkeyPatch
 ) -> None:

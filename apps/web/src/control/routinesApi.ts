@@ -22,12 +22,23 @@ export interface Routine {
   needs_review?: boolean;
   review_unavailable?: boolean;
   /** Only what is read here. Days count from Monday as 0, and none means every day. */
-  trigger: { type: string; weekdays?: number[]; offset_minutes?: number };
+  trigger: { type: string; at?: string; weekdays?: number[]; offset_minutes?: number };
   conditions: { type: string; days?: number[] }[];
+  actions: { type: string; text?: string }[];
   cooldown_minutes: number;
   daily_limit: number;
   created_at: number;
   last_run_at: number | null;
+}
+
+/** What is left out stays as it is. */
+export interface RoutineChange {
+  name?: string;
+  /** "07:30" */
+  at?: string;
+  weekdays?: number[];
+  cooldown_minutes?: number;
+  texts?: { step: number; text: string }[];
 }
 
 export interface RoutinePreview {
@@ -59,7 +70,7 @@ export interface RoutineRun {
   dry_run: boolean;
 }
 
-const WEEK = [0, 1, 2, 3, 4, 5, 6];
+export const WEEK = [0, 1, 2, 3, 4, 5, 6];
 
 /** The days a routine can start on, or nothing if a sunrise or sunset moves it to another one. */
 export function daysOf({ trigger, conditions }: Routine): number[] | undefined {
@@ -75,6 +86,8 @@ export const routinesApi = {
   routines: () => request<Routine[]>('/routines'),
   preview: ({ id, version }: Routine) =>
     request<RoutinePreview>(`/routines/${id}/preview`, send('POST', { version })),
+  edit: ({ id, version }: Routine, change: RoutineChange) =>
+    request<Routine>(`/routines/${id}`, send('PATCH', { version, ...change })),
   setStatus: ({ id, version }: Routine, status: 'active' | 'paused', preview?: string) =>
     request<Routine>(`/routines/${id}/status`, send('POST', { status, version, preview })),
   test: (id: number) => request<{ say: string; run: RoutineRun }>(`/routines/${id}/test`, send('POST')),

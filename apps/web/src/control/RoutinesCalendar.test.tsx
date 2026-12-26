@@ -20,6 +20,7 @@ const routine = {
   daily_limit: 6,
   trigger: { type: 'time', at: '07:00', weekdays: [] as number[] },
   conditions: [] as object[],
+  actions: [{ type: 'say', text: 'Guten Morgen' }] as object[],
   created_at: 0,
   last_run_at: null,
 };
@@ -323,6 +324,135 @@ test('decides about the version that was shown and says when it is out of date',
   expect(core.calls.filter((call) => call.method === 'DELETE').map((call) => call.url)).toEqual(['/routines/1?version=morning-1']);
   clickAndConfirm('Delete: Guten Abend');
   await core.received('DELETE', '/routines/1?version=evening-1');
+});
+
+const field = (name: string) => screen.getByLabelText(name, { exact: false }) as HTMLInputElement;
+const type = (name: string, value: string) => fireEvent.change(field(name), { target: { value } });
+
+test.each(['de', 'en'] as const)('changes name, time, days, gap and text in %s', async (language) => {
+  const { common, routines: t } = MESSAGES[language];
+  const [monday, saturday] = language === 'de' ? ['Montag', 'Samstag'] : ['Monday', 'Saturday'];
+  const actions = [
+    { type: 'tool', tool: 'light.turn_on', arguments: {} },
+    { type: 'say', text: 'Guten Morgen' },
+  ];
+  const shown = { ...routine, id: 1, version: 'v1', name: 'Morgen', status: 'active', actions };
+  const core = mockCore({ '/routines': [shown], 'PATCH /routines/1': shown });
+  renderPanel(<Routines people={people} />, language);
+  fireEvent.click(await screen.findByRole('button', { name: common.actionOn(t.edit, 'Morgen') }));
+  expect(button(common.actionOn(common.cancel, 'Morgen')).getAttribute('aria-expanded')).toBe('true');
+  expect(document.activeElement).toBe(field(common.name));
+  // Nothing has been changed yet.
+  expect(button(common.save).disabled).toBe(true);
+  // Only the text can be changed, not the device.
+  expect(screen.getAllByLabelText(t.stepText, { exact: false })).toHaveLength(1);
+
+  type(common.name, ' Früh ');
+  type(t.time, '06:30');
+  fireEvent.click(screen.getByRole('checkbox', { name: monday }));
+  fireEvent.click(screen.getByRole('checkbox', { name: saturday }));
+  type(t.gap, '30');
+  type(t.stepText, 'Aufstehen');
+  fireEvent.click(button(common.save));
+
+  await core.received('PATCH', '/routines/1', {
+    version: 'v1',
+    name: 'Früh',
+    at: '06:30',
+    weekdays: [1, 2, 3, 4, 6],
+    cooldown_minutes: 30,
+    texts: [{ step: 1, text: 'Aufstehen' }],
+  });
+  await waitFor(() => expect(screen.queryByRole('button', { name: common.save })).toBeNull());
+  expect(screen.getByRole('status').textContent).toBe(t.changed('Morgen'));
+});
+
+test('sends only what was changed and nothing that is empty or impossible', async () => {
+  const { common, routines: t } = MESSAGES.de;
+  const core = mockCore(responses);
+  renderPanel(<Routines people={people} />);
+  fireEvent.click(await screen.findByRole('button', { name: common.actionOn(t.edit, 'Guten Morgen') }));
+  const save = () => button(common.save).disabled;
+
+  for (const [name, wrong, right] of [
+    [common.name, ' ', 'Guten Morgen'],
+    [t.time, '', '07:00'],
+    [t.gap, '-1', '15'],
+    [t.gap, '1.5', '15'],
+    [t.gap, '10081', '15'],
+    [t.gap, '', '15'],
+    [t.stepText, ' ', 'Guten Morgen'],
+  ] as const) {
+    type(name, wrong);
+    expect(save(), `${name}: "${wrong}"`).toBe(true);
+    type(name, right);
+  }
+  const days = screen.getAllByRole('checkbox');
+  expect(days).toHaveLength(7);
+  days.forEach((day) => fireEvent.click(day));
+  expect(save()).toBe(true);
+  days.forEach((day) => fireEvent.click(day));
+  type(t.gap, '0');
+  fireEvent.click(button(common.save));
+  await core.received('PATCH', '/routines/1', { version: 'morning-1', cooldown_minutes: 0 });
+});
+
+test('offers only what the routine has and says when a change needs a new approval', async () => {
+  const { common, routines: t } = MESSAGES.de;
+  const lock = { ...routine, id: 3, version: 'v1', status: 'active', needs_owner: true };
+  const arrival = { ...lock, name: 'Ankunft', trigger: { type: 'arrive', who: 1 }, actions: [{ type: 'tool', tool: 'lock', arguments: {} }] };
+  // The days of a sunset the day before cannot be told apart from those of the condition.
+  const sunset = {
+    ...routine,
+    id: 4,
+    version: 'v1',
+    name: 'Abend',
+    status: 'paused',
+    trigger: { type: 'sunset', weekdays: [0], offset_minutes: 30 },
+    conditions: [{ type: 'weekday', days: [0, 1] }],
+  };
+  const unconfirmed = { ...routine, id: 5, version: 'v1', name: 'Idee', status: 'draft' };
+  mockCore({ '/routines': [arrival, sunset, unconfirmed], 'PATCH /routines/3': { ...arrival, status: 'draft', waiting_for_owner: true } });
+  renderPanel(<Routines people={people} />);
+  fireEvent.click(await screen.findByRole('button', { name: common.actionOn(t.edit, 'Ankunft') }));
+  expect(screen.queryByLabelText(t.time, { exact: false })).toBeNull();
+  expect(screen.queryByLabelText(t.stepText, { exact: false })).toBeNull();
+  expect(screen.getByText(t.editNeedsApproval, { exact: false })).toBeDefined();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Montag' }));
+  fireEvent.click(button(common.save));
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe(t.changedWaiting('Ankunft')));
+
+  fireEvent.click(button(common.actionOn(t.edit, 'Abend')));
+  expect(screen.queryAllByRole('checkbox')).toEqual([]);
+  expect(screen.queryByText(t.editNeedsApproval, { exact: false })).toBeNull();
+  expect(screen.queryByRole('button', { name: common.actionOn(t.edit, 'Idee') })).toBeNull();
+});
+
+test.each(['de', 'en'] as const)('never saves over a routine that was changed meanwhile, in %s', async (language) => {
+  const { common, routines: t } = MESSAGES[language];
+  const [first] = responses['/routines'] as { version: string; name: string }[];
+  let listed = { ...first!, trigger: routine.trigger };
+  const outdated = refuse(409, 'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.');
+  const core = mockCore({ '/routines': () => [listed], 'PATCH /routines/1': outdated });
+  renderPanel(<Routines people={people} />, language);
+  fireEvent.click(await screen.findByRole('button', { name: common.actionOn(t.edit, 'Guten Morgen') }));
+  type(t.time, '06:00');
+  listed = { ...listed, version: 'morning-2', trigger: { ...routine.trigger, at: '08:00' } };
+  fireEvent.click(button(common.save));
+  await core.received('PATCH', '/routines/1', { version: 'morning-1', at: '06:00' });
+
+  // What was typed stays readable, but cannot be saved over the other change.
+  expect(await screen.findByText(t.changedMeanwhile)).toBeDefined();
+  expect(field(t.time).value).toBe('06:00');
+  expect(button(common.save).disabled).toBe(true);
+
+  fireEvent.click(button(common.actionOn(t.loadCurrent, 'Guten Morgen')));
+  expect(field(t.time).value).toBe('08:00');
+  expect(screen.queryByText(t.changedMeanwhile)).toBeNull();
+  type(t.time, '06:15');
+  core.answers['PATCH /routines/1'] = listed;
+  fireEvent.click(button(common.save));
+  await core.received('PATCH', '/routines/1', { version: 'morning-2', at: '06:15' });
 });
 
 test('explains in English why a calendar could not be read', async () => {

@@ -23,6 +23,7 @@ import pytest
 from bodies import pair_body
 from clients import local_client
 from fastapi.testclient import TestClient
+from known_presence import everyone_away
 from loguru import logger
 
 from pebbo import clock, phones
@@ -1634,6 +1635,7 @@ def live(
     presence, sensors = PresenceService(away_after=60), Sensors()
     scheduler = RoutineScheduler(world.store, world.registry, presence=presence)
     scheduler.add_state_source(sensors)
+    everyone_away(world.store, presence)
     evening = tomorrow_evening() + timedelta(days=days)
 
     async def pass_by() -> list[RoutineRun]:

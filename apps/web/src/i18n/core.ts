@@ -110,6 +110,13 @@ const KNOWN = new Map<string, Translation>([
   ),
   same('Diese Seite ist älter als der Kern. Lade sie bitte neu.', 'This page is older than the core. Please reload it.'),
   same('Diese Routine hat die Person noch nicht bestätigt.', 'The person has not confirmed this routine yet.'),
+  same('Die Routine braucht einen Namen.', 'The routine needs a name.'),
+  same('Diese Routine startet nicht zu einer Uhrzeit.', 'This routine does not start at a set time.'),
+  same(
+    'Diesen Schritt kannst du hier nicht ändern. Bring mir die Routine dafür neu bei.',
+    'This step cannot be changed here. Teach Pebbo the routine again instead.',
+  ),
+  same('Der Text darf nicht leer sein.', 'The text must not be empty.'),
   same('Ein Entwurf kann nicht pausiert werden.', 'A draft cannot be paused.'),
   same(
     'Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.',

@@ -1130,7 +1130,10 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
     # What people told Pebbo, and what follows from it.
     kept = {"memories", "reminders", "routine_runs", "calendar_events", "delivery_settings"}
     kept |= {"delivery_steps", "briefing_offers", "handoff_ids", restored.TABLE}
-    kept |= {"provider_requests", "mcp_tool_names"}
+    # Whom a routine names, so that a copy does not take somebody new for someone who was removed.
+    kept |= {"provider_requests", "mcp_tool_names", "routine_people"}
+    # The planned times that were used, so that a copy does not start a routine for one again.
+    kept |= {"routine_starts"}
     assert known == ended | changed | shown | kept
     assert named <= known
 

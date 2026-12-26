@@ -58,6 +58,8 @@ const routine = {
   // Six separate days make the longest line of days.
   trigger: { type: 'time', at: '07:30', weekdays: [0, 1, 2, 3, 4, 5] },
   conditions: [{ type: 'weekday', days: [0, 1, 2, 3, 4, 5] }],
+  // Two spoken steps, so that the form to edit has a named field for each.
+  actions: [{ type: 'say', text: TEXT }, { type: 'tool', tool: LONG, arguments: {} }, { type: 'remind', text: LONG, in_minutes: 5 }],
   cooldown_minutes: 15,
   daily_limit: 6,
   created_at: 0,
@@ -504,10 +506,20 @@ async function prepare(call, run) {
   };
   const walkOneWay = async (state, modifiers) => {
     const seen = new Set();
+    let last;
+    let stays = 0;
     // In a dialog, the way round leads out of the page and in again.
     for (let outside = 0; outside < 2; ) {
       await key('Tab', 9, modifiers);
       const { index, name, problem } = await evaluate(focused);
+      // A field for a time has a stop each for the hour, the minute, the half of the day and the button for its list.
+      if (index !== undefined && index === last) {
+        if (++stays < 4) continue;
+        problems.push(`${run.name}, ${state}: ${name} does not let the Tab key go on`);
+        break;
+      }
+      last = index;
+      stays = 0;
       if (seen.has(index)) break;
       if (index === undefined) {
         outside++;
@@ -554,7 +566,18 @@ async function check(call, run) {
     await look(section);
     await walk(section);
     if (section === 'routines') {
-      await click('.entry-actions [aria-expanded]');
+      // The first button that opens something edits the routine, the last one shows its history.
+      const row = '.entry:first-child .entry-actions [aria-expanded]';
+      await click(row);
+      await until('the form to edit', () => evaluate(() => document.querySelector('.entry .card input[type=time]') !== null));
+      await look(`${section} edit`);
+      await walk(`${section} edit`);
+      // Cancelled, nothing is saved: the form closes and the focus stays on its button.
+      await click(row);
+      const left = () => evaluate((which) => document.querySelector('.entry .card') === null && document.activeElement === document.querySelector(which), row);
+      await until('the form closed with the focus on its button', left);
+      await click(row, -1);
+      await until('the history', () => evaluate(() => document.querySelector('.entry .run-log') !== null));
       await look(`${section} history`);
     }
     if (section === 'memories' && run.width < 800) {
