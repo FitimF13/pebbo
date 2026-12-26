@@ -180,11 +180,12 @@ def sources_of(build: Path) -> Sources:
     described = json.loads(record.read_text(encoding="utf-8"))
     idf, project = Path(described["idf_path"]), described["project_path"]
     compiler = Path(described["c_compiler"]).parent.parent
-    if build_firmware.output(["git", "rev-parse", "HEAD"], build) != build_firmware.COMMIT:
+    env = build_firmware.own_environment()
+    if build_firmware.output(["git", "rev-parse", "HEAD"], build, env) != build_firmware.COMMIT:
         raise fail("The firmware sources are not at the pinned commit")
-    if build_firmware.output(["git", "rev-parse", "HEAD"], idf) != build_firmware.IDF_COMMIT:
+    if build_firmware.output(["git", "rev-parse", "HEAD"], idf, env) != build_firmware.IDF_COMMIT:
         raise fail("ESP-IDF is not at the pinned commit")
-    if build_firmware.output(["git", "status", "--porcelain", "--untracked-files=no"], idf):
+    if build_firmware.output(["git", "status", "--porcelain", "--untracked-files=no"], idf, env):
         raise fail("ESP-IDF has changed files")
     package = json.loads(needed(compiler / "package.json").read_text(encoding="utf-8"))
     if f"esp-{package['version']}" != build_firmware.COMPILER:

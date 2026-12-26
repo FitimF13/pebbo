@@ -67,7 +67,7 @@ If a test fails only this way, do not repeat the run until it passes. Look for s
 
 Compare times and results only on the same revision with the same `core/uv.lock`. A revision with another lock file has other dependencies and is judged on its own.
 
-The body firmware is not part of `pnpm check`, because it needs ESP-IDF and downloads. The tests cover the rules of its build script, and the network check of the board code, with fakes below it, if a C++23 compiler is found (`c++`, `g++` or the command in `PEBBO_CXX`). After a change in `hardware/firmware/`, build it with a core on 127.0.0.1, see [building the firmware](devices.md#building-the-firmware):
+The body firmware is not part of `pnpm check`, because it needs ESP-IDF and fetched sources. The tests cover the rules of its build script, and the network check of the board code, with fakes below it, if a C++23 compiler is found (`c++`, `g++` or the command in `PEBBO_CXX`). After a change in `hardware/firmware/`, build it with a core on 127.0.0.1, see [building the firmware](devices.md#building-the-firmware):
 
 ```sh
 python hardware/firmware/build_firmware.py --core http://127.0.0.1:8100
@@ -75,11 +75,27 @@ python hardware/firmware/notices.py --build hardware/firmware/build/xiaozhi
 python hardware/firmware/read_build.py --build hardware/firmware/build/xiaozhi --check
 ```
 
+The build needs checked sources and is set up to use no network. `python hardware/firmware/fetch_firmware.py` fetches them once, and `--from <work folder of an earlier build>` uses those of an earlier build. Every build needs a new or empty folder: name it with `--work`, or delete `hardware/firmware/build` first, see [building the firmware](devices.md#building-the-firmware).
+
 The second command compares the build offline with the image for which the [licence notices](../hardware/firmware/notices/README.md) were checked. It stops at every new object file. The third reads the build's own records again and stops if the headers read, those with code in the image, or the wording of a licence text differ, or if the notice of a source file is not in the entry of its object. Before an image is passed on, both `read_build.py --build ... --check` and `notices.py --build ... --release` must succeed for its build. Neither runs the other. The latter fails while a point is open or a licence is only recorded as a finding. Accepting a finding or choosing between offered licences needs a decision and a change of the check.
 
-To update a component, change its version in `hardware/firmware/xiaozhi/idf_component.yml`, delete `dependencies.lock` in the build folder, let `idf.py reconfigure` write a new one and copy it back. Take only versions that have been public for at least 7 days, and check licence and network code again. The tests fail until the [notices](../hardware/firmware/notices/README.md) name the new version.
+To update a component, change its version in `hardware/firmware/xiaozhi/idf_component.yml`, and its version, dependencies and `component_hash` in `dependencies.lock`. The registry names them in `https://components-file.espressif.com/components/<name>.json`. Do not let the component manager load it: it would run while CMake already uses the new scripts. Then fetch into a new folder and read what changed before building. If the build stops because the component manager wrote another lock, compare the two files. This way has not been used for an update yet. If the new version contains files that its checksum does not cover, fetching stops. Find out why before naming them in `not_in_lock.json`. Take only versions that have been public for at least 7 days, and check licence and network code again. The tests fail until the [notices](../hardware/firmware/notices/README.md) name the new version.
 
 The printed case has an offline check of its STL files, `hardware/case/check_print.py`. The tests cover the check itself, on synthetic solids and changed copies of the parts, so they pass although the supplied parts are defective. For the state of the parts, run the check: it ends with 0 only if nothing failed and nothing stayed open. The [print list](../hardware/print-list.md) names both, and a test fails if the names differ from the check. So after a change to `pebbo_case.py`, export the parts again, run the check and update the list, which also says [what a source has to offer](../hardware/print-list.md#for-a-new-export). `check_fit.py` and the export need build123d, which is not a dependency of the core.
+
+### Body simulator
+
+The body's firmware also runs on this computer, against the real core and without a device, see [the simulator](devices.md#the-simulator). It needs the prepared sources from a firmware build and a C++23 compiler. It was built with `zig c++` on Windows so far; other compilers and Linux are untested:
+
+```sh
+python hardware/firmware/simulator/build_simulator.py --cxx "g++"
+cd core
+PEBBO_BODY_SIMULATOR=../hardware/firmware/simulator/build/simulator uv run pytest tests/test_firmware_simulator.py
+```
+
+On Windows the program is called `simulator.exe`. Add `--source` if the firmware was built with `--work`: the sources are in its folder `xiaozhi`. After a change of `pebbo.patch`, run the firmware build again first; the simulator's build refuses sources that do not match. It writes into `hardware/firmware/simulator/build` or the folder named with `--out`, which must not be inside the sources, and stops if there is anything in it that the last build there did not write. It compiles only what changed, and everything after a change of the compiler, its options or the source folder, or when a header was added, removed or renamed. The checks of the build script itself (`test_simulator_build.py`) need no compiler and run in CI. Without `PEBBO_BODY_SIMULATOR` the tests of the body are skipped, also in CI, so run them after every change in `hardware/firmware/` or in the core's gateway for bodies.
+
+Each test starts bodies and a core of its own, with files in its own temporary folder. The core keeps its port while a test has switched it off, so the tests can also share [several processes](#python-tests-in-several-processes).
 
 ## Run locally
 

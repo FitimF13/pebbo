@@ -10,7 +10,7 @@ Top row: the concept. Bottom row: the printed case from the same sides (rendered
 | --- | --- |
 | [case/](case/) | Parametric case (`pebbo_case.py`, build123d), STL files in `case/print/` (STEP files are written there by the script), a fit check, an offline check of the STL files and preview renders |
 | [print-list.md](print-list.md) | Print list, findings of the offline check and open measurements |
-| [firmware/](firmware/) | Pebbo's board code for the open [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) firmware, the pinned build and its checks |
+| [firmware/](firmware/) | Pebbo's board code for the open [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) firmware, the pinned build, its checks and a simulator that runs it on a computer |
 
 Setting up a body (flashing, Wi-Fi, pairing) is described in [docs/devices.md](../docs/devices.md).
 
