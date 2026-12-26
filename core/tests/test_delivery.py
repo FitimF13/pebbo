@@ -1711,7 +1711,7 @@ def test_withdrawal_at_the_loudspeaker_stops_only_this_reminder(change: str, blo
         elif change == "consent":
             assert api.control.patch(person, json={"voice_enabled": False}).is_success
         elif change == "pause":
-            assert api.control.patch(person, json={"voice_paused": True}).is_success
+            assert api.wifi.post("/api/app/voice/pause", headers=alex).is_success
         elif change == "reset":
             assert api.control.delete(person + "/voice").is_success
         elif change == "remove":
