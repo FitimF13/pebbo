@@ -70,6 +70,7 @@ from pebbo.delivery import delivery_for
 from pebbo.instances.peers import Peers
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import SAMPLE_RATE, SpeakerRecognizer, normalise
+from pebbo.remote.storage import RelayBook
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
 from pebbo.setup import backup, credentials, doctor, home, models, restore, speech
 from pebbo.setup.home import SetupError
@@ -1039,6 +1040,21 @@ def test_a_held_step_from_before_its_routine_had_a_version_comes_back_closed(
     store.close()
 
 
+def test_a_copy_never_takes_the_place_of_its_original_at_the_relay(
+    database: Path, data_dir: Path, target: Path, into: Path, cli: Cli
+) -> None:
+    store = Store(database)
+    RelayBook(store).save("wss://relay.example.org", True, shown="")
+    store.close()
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+    code, said = cli("restore", target, "--into", into)[:2]
+    assert code == 0 and "Removed: the relay" in str(said)
+    assert release(cli, into)[0] == 0
+    copy = Store(into / "pebbo.sqlite3")
+    assert RelayBook(copy).setting() is None
+    copy.close()
+
+
 def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
     """A new table must be added to the restore, and someone must decide what becomes of it."""
     source = Path(pebbo.__file__).parent
@@ -1053,6 +1069,7 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
         known = set(restore._tables(db))
     ended = {"phones", "phone_pairings", "devices", "peers", "peer_invites", "voiceprints", "voice_claims"}
     ended |= {"approval_grants", "served_deliveries", "handoff_people", "provider_consents"}
+    ended |= {"relay"}
     changed = {"approvals", "approval_audit", "handoffs", "routines", "open_deliveries", "urgent_reminders"}
     changed |= {"providers"}
     shown = {"people", "approval_rules", "approval_homes", "mcp_servers", "calendar_sources"}

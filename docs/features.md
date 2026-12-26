@@ -57,7 +57,7 @@ All signals are local. Pebbo never tracks GPS location.
 
 Each person sees and can change their delivery rules in the app.
 
-Current state: the voice, the app's requests from the home network and the away switch are used. Watching for phones on the Wi-Fi, the relay and beacons are open, and the app has each person's settings and the away switch (decision 164).
+Current state: the voice, the app's requests from the home network and the away switch are used. A request over the [relay](relay.md) counts as away. Watching for phones on the Wi-Fi and beacons are open, and the app has each person's settings and the away switch (decision 164).
 
 ## Timers
 
@@ -171,10 +171,10 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 - **Look:** Pebbo's character (its face, the cream, lavender and warm glow palette from the concept, playful details) combined with the clean, modern feel of current apps such as the ChatGPT and T3 Code mobile apps. Light and dark mode.
 - **Content:** chat with Pebbo (text and voice), reminders, memories, routines, approvals, people and settings, and switching between home and office.
 - **Pairing:** the app connects to any self-hosted Pebbo by scanning a QR code shown in the settings. There is no central Pebbo account or server.
-- **Status:** the app pairs on the home network and has the text chat, reminders, approvals, memories and settings, among them how Pebbo reaches the person, in German and English, with the platforms' own tabs, headers and buttons (decision 102). It is not checked on a device yet. Push, the relay and the App Store release are still open. See [phone app](phone.md).
+- **Status:** the app pairs on the home network and has the text chat, reminders, approvals, memories and settings, among them how Pebbo reaches the person, in German and English, with the platforms' own tabs, headers and buttons (decision 102). It is not checked on a device yet. Push, using the relay from the app and the App Store release are still open. See [phone app](phone.md).
 - **Pairing codes:** the core decides how long a code is valid, not the clock of the browser or the phone. Setting the computer's clock back does not revive a code, setting it forward can end one early. A code that is over stays so. The control centre says for whom and why, also after the page was loaded again, the phone only that the code cannot be used. If the connection breaks off while pairing, the phone says whether it is paired, and no half-finished pairing is left (decision 163). See [when a code ends](phone.md#when-a-code-ends).
 - **Demo:** without a Pebbo, the app can be tried with made-up data, offline and without an account (decision 162). It says so on every tab and leaves nothing behind. See [trying the app without a Pebbo](phone.md#trying-the-app-without-a-pebbo).
-- **Away from home:** works through the relay. Lock-screen notifications use neutral text and the content is end-to-end encrypted.
+- **Away from home:** works through a relay, a small server of your own that passes on messages it cannot read. The core's side and the relay exist, the app's side is still open. It is off until the owner enters a relay in the control centre. Away from home a phone can do what it can do at home except pairing, and removing a phone ends its connection at once. See [relay](relay.md). Lock-screen notifications will use neutral text and encrypted content.
 - **Distribution:**
   - **Self-build for everyone:** anyone can build, sign and install the iOS and Android apps from the repository, with documented steps.
   - **App Store as a convenience:** because the project needs the iOS app itself, it also publishes it in the App Store, so people can simply download it.

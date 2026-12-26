@@ -19,7 +19,7 @@ from collections.abc import Callable, Collection, Hashable
 from starlette.requests import Request
 
 from pebbo.delivery.book import DeliveryBook, DeliverySettings, NotPaired, OpenDelivery
-from pebbo.delivery.reach import ReachOf, local_reach
+from pebbo.delivery.reach import ReachOf, app_reach
 from pebbo.delivery.router import Allowed, Announcer, DeliveryRouter, OutboxEvent, OutboxListener, Said, Step
 from pebbo.delivery.whereabouts import Assessment, Place, Reach, Signal, Whereabouts
 from pebbo.store import Phone, Store
@@ -61,7 +61,7 @@ class Delivery:
         store: Store,
         now: Callable[[], float] = time.time,
         whereabouts: Whereabouts | None = None,
-        reach_of: ReachOf = local_reach,
+        reach_of: ReachOf = app_reach,
     ) -> None:
         # Weak, so the registry below never keeps a closed database alive.
         self.store: Store = weakref.proxy(store)
@@ -112,7 +112,7 @@ class Delivery:
         """An authenticated request of a paired phone arrived.
 
         Call it only after the phone's token was checked. How the request arrived is asked
-        from ``reach_of``, which a relay replaces with its own answer.
+        from ``reach_of``.
         """
         reach = self.reach_of(request)
         if reach is not None:
