@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS compute_devices (
     base_url TEXT NOT NULL,
     model TEXT NOT NULL,
     position INTEGER NOT NULL,
+    before_local INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL
 );
 """
@@ -112,6 +113,24 @@ def model_available(base_url: str, model: str, timeout: float = _TIMEOUT) -> boo
         return False
 
 
+def add_missing_columns(db: sqlite3.Connection) -> None:
+    """Preserve the displayed order from before this computer could move.
+
+    The old control centre stored -1 on every move but always showed this computer first.
+    Make the side of the local entry explicit, independent of those legacy numbers.
+    """
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if any(row[1] == "before_local" for row in db.execute("PRAGMA table_info(compute_devices)")):
+            return
+        db.execute("ALTER TABLE compute_devices ADD COLUMN before_local INTEGER NOT NULL DEFAULT 0")
+        order = db.execute("SELECT id FROM compute_devices ORDER BY position, id").fetchall()
+        db.executemany(
+            "UPDATE compute_devices SET position = ? WHERE id = ?",
+            ((index, row[0]) for index, row in enumerate(order, 1)),
+        )
+
+
 def computer_names(store: Store) -> list[str]:
     """The names of the added computers, as stored."""
     db, lock = store.extension(SCHEMA)
@@ -133,6 +152,7 @@ class ModelRouter:
         self._task: asyncio.Task[None] | None = None
         with store._lock, store._db:
             store._db.executescript(SCHEMA)
+            add_missing_columns(store._db)
 
     # Devices --------------------------------------------------------------
 
@@ -141,13 +161,13 @@ class ModelRouter:
             return self._devices()
 
     def _devices(self) -> list[ComputeDevice]:
-        """Under the store lock. Stored positions are relative to this computer at zero.
+        """Under the store lock. The local computer has no row of its own.
 
         Give callers consecutive list indices, even after removals or ties in older databases.
         """
-        devices = [self.default]
-        devices.extend(self._device(row) for row in self.store._db.execute("SELECT * FROM compute_devices"))
-        devices.sort(key=lambda device: (device.position, device.id))
+        rows = self.store._db.execute("SELECT * FROM compute_devices ORDER BY position, id").fetchall()
+        devices = [self._device(row) for row in rows]
+        devices.insert(sum(row["before_local"] for row in rows), self.default)
         return [replace(device, position=index) for index, device in enumerate(devices)]
 
     def add(self, name: str, base_url: str, model: str) -> ComputeDevice:
@@ -155,7 +175,7 @@ class ModelRouter:
         with self.store._lock, self.store._db:
             self.store._db.execute(
                 "INSERT INTO compute_devices (name, base_url, model, position, created_at) "
-                "SELECT ?, ?, ?, MAX(0, COALESCE(MAX(position), 0)) + 1, ? FROM compute_devices",
+                "SELECT ?, ?, ?, COALESCE(MAX(position), 0) + 1, ? FROM compute_devices",
                 (name.strip()[:40], base_url, model.strip(), time.time()),
             )
             added = self._devices()[-1]
@@ -196,8 +216,8 @@ class ModelRouter:
             order.insert(max(0, min(position, len(order))), device_id)
             local = order.index(0)
             self.store._db.executemany(
-                "UPDATE compute_devices SET position = ? WHERE id = ?",
-                ((index - local, number) for index, number in enumerate(order) if number != 0),
+                "UPDATE compute_devices SET position = ?, before_local = ? WHERE id = ?",
+                ((index, index < local, number) for index, number in enumerate(order) if number != 0),
             )
             return True
 

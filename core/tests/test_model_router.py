@@ -50,6 +50,28 @@ def test_the_first_reachable_device_in_the_owners_order_wins(router: tuple[Model
     assert pebbo.current() == THIS_PC
 
 
+def test_the_old_move_button_never_changes_the_first_computer_on_upgrade(tmp_path: Path) -> None:
+    path = tmp_path / "older.sqlite3"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            CREATE TABLE compute_devices (id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+              base_url TEXT NOT NULL, model TEXT NOT NULL,
+              position INTEGER NOT NULL, created_at REAL NOT NULL);
+            INSERT INTO compute_devices VALUES
+              (1, 'Last', 'http://127.0.0.1', 'one', 1, 0),
+              (2, 'First', 'http://127.0.0.1', 'two', -1, 0),
+              (3, 'Second', 'http://127.0.0.1', 'three', -1, 0);
+        """)
+    for opening, expected in enumerate(([0, 2, 3, 1], [0, 2, 3, 1], [3, 0, 2, 1])):
+        with closing(Store(path)) as store:
+            router = ModelRouter(store, THIS_PC, check=lambda *_: True)
+            router.refresh()
+            assert [d.id for d in router.devices()] == expected
+            assert router.current().id == expected[0]
+            if opening == 1:
+                router.move(3, 0)
+
+
 def test_the_order_including_this_computer_survives_a_restart(tmp_path: Path) -> None:
     path = tmp_path / "compute.sqlite3"
     with closing(Store(path)) as store:
