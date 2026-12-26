@@ -263,6 +263,25 @@ def test_a_tool_that_still_waits_does_not_begin_for_a_paused_routine(store: Stor
     assert lights.calls == [] and run is not None and run.actions[0]["outcome"] == "stopped"
 
 
+def test_words_that_a_pause_kept_back_say_so_in_the_log(store: Store) -> None:
+    mia, book = store.add_person("Mia", "owner"), routine_book(store)
+    routine = active_routine(store, mia)
+
+    async def speak(_text: str, allowed: Callable[[], bool]) -> bool:
+        # Another conversation speaks first, and the run is logged meanwhile.
+        await asyncio.sleep(0)
+        paused(book, routine)
+        return allowed()
+
+    async def runs() -> None:
+        engine = RoutineEngine(store, builtin_tools(), speak)
+        await engine.run(routine, Firing("Test"), NOON)
+        await asyncio.gather(*engine._saying)
+
+    asyncio.run(runs())
+    assert [step["outcome"] for step in book.runs()[0].actions] == ["stopped"]
+
+
 # A person who was replaced --------------------------------------------------------------
 
 

@@ -424,7 +424,7 @@ class RoutineEngine:
                 entry.update(ok=False, outcome="no person" if person is None else why)
             elif kind == "say":
                 entry.update(ok=False, outcome=SAYING)
-                self._begin_to_say(action["text"], moment, allowed, entry, outcome)
+                self._begin_to_say(action["text"], moment, ended, entry, outcome)
             elif kind == "remind":
                 due = moment.timestamp() + int(action.get("in_minutes", 0)) * 60
                 try:
@@ -467,13 +467,13 @@ class RoutineEngine:
                 entry["outcome"] = ended() or "no person"
             outcome.actions.append(entry)
         if routine.report and reports and allowed():
-            self._begin_to_say(" ".join(reports), moment, allowed, {}, outcome)
+            self._begin_to_say(" ".join(reports), moment, ended, {}, outcome)
 
     def _begin_to_say(
         self,
         text: str,
         moment: datetime,
-        allowed: Callable[[], bool],
+        ended: Callable[[], str],
         entry: dict[str, Any],
         outcome: _Outcome,
     ) -> None:
@@ -483,7 +483,7 @@ class RoutineEngine:
         async def say() -> None:
             said: dict[str, Any] = {"ok": False, "outcome": INTERRUPTED}
             try:
-                said = await self._say(text, moment, allowed)
+                said = await self._say(text, moment, ended)
             except Exception as error:
                 # Only the kind of error: its text can contain what the routine says.
                 logger.error("Words of a routine could not be said: {}", type(error).__name__)
@@ -500,18 +500,18 @@ class RoutineEngine:
             self._saying.add(task)
             task.add_done_callback(self._saying.discard)
 
-    async def _say(self, text: str, moment: datetime, allowed: Callable[[], bool]) -> dict[str, Any]:
+    async def _say(self, text: str, moment: datetime, ended: Callable[[], str]) -> dict[str, Any]:
         if clock.in_quiet_hours(moment):
             return {"ok": True, "outcome": "quiet hours"}
         if self.speak is None:
             return {"ok": False, "outcome": "no Pebbo connected"}
         try:
-            heard = await self.speak(text, allowed)
+            heard = await self.speak(text, lambda: not ended())
         except NotHeardError:
             return {"ok": False, "outcome": "not heard"}
         if heard:
             return {"ok": True, "outcome": "spoken"}
-        return {"ok": False, "outcome": "no Pebbo connected" if allowed() else "no person"}
+        return {"ok": False, "outcome": ended() or "no Pebbo connected"}
 
 
 class RoutineScheduler:
