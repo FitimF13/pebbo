@@ -205,9 +205,9 @@ class Household:
         self.store.touch_phone(phone.id)  # Like the app, so that the pairing lasts for the whole run.
         return phone.id, person, pairing
 
-    async def _speak(self, text: str, _allowed: Callable[[], bool]) -> int:
+    async def _speak(self, text: str, _allowed: Callable[[], bool]) -> bool:
         self.spoken.append(text)
-        return 1
+        return True
 
     def routines(self) -> list[Routine]:
         return routine_book(self.store).routines()

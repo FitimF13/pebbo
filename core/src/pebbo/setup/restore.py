@@ -124,6 +124,11 @@ def _new_place(into: Path) -> Path:
 
 def _problem(error: BaseException) -> Item | None:
     """Why nothing was restored, or ``None`` for an error that nobody expected."""
+    from pebbo.approvals.storage import NumberUnavailable
+
+    if isinstance(error, NumberUnavailable):
+        message = f"No fresh rule number could be drawn. The backup itself can be read. {_NOTHING}"
+        return Item("rules", "failed", message, "Run the command again.")
     if isinstance(error, archive.ArchiveError | vault.VaultError):
         return Item("backup", "failed", f"{error} {_NOTHING}")
     if isinstance(error, FileExistsError):
@@ -148,6 +153,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
     from pebbo.delivery import book as delivery
     from pebbo.instances import peers
     from pebbo.providers import storage as providers
+    from pebbo.remote import storage as remote
     from pebbo.routines import storage as routines
 
     for schema in (
@@ -161,6 +167,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
         peers.SCHEMA,
         models_router.SCHEMA,
         providers.SCHEMA,
+        remote.SCHEMA,
         briefing.SCHEMA,
         restored.SCHEMA,
     ):
@@ -213,6 +220,8 @@ def _prepared(contents: archive.Contents, now: float) -> tuple[bytes, list[Item]
     """The database as it may come back, and what was taken out of it. Works in memory only."""
     if _release_of(contents.pebbo) > _release_of(__version__):
         raise archive.Unsupported
+    from pebbo.approvals.storage import NumberUnavailable
+
     try:
         with closing(archive.open_database(contents.database)) as db:
             db.row_factory = sqlite3.Row
@@ -228,6 +237,8 @@ def _prepared(contents: archive.Contents, now: float) -> tuple[bytes, list[Item]
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise archive.Damaged
             return db.serialize(), ended
+    except NumberUnavailable:
+        raise  # A ValueError as well, but it says nothing about the backup.
     except (sqlite3.Error, ValueError, KeyError, TypeError):
         raise archive.Damaged from None
 
@@ -259,6 +270,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     voices, questions = forget_voices_in(db)
     homes = _forget_moved_homes(db)
     switched, consents = end_all_in(db)
+    relays = ended("DELETE FROM relay")  # Two instances with one place at a relay would push each other out.
     requests = void_in(db, now)
     routines = stop_all_in(db, now)
     if restored.found_in(db) is not None:
@@ -299,6 +311,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
         ),
         *([Item("homes", "ok", _MOVED.format(homes))] if homes else []),
         *([Item("providers", "ok", _PROVIDERS.format(switched, consents))] if switched or consents else []),
+        *([Item("relay", "ok", _RELAY)] if relays else []),
     ]
 
 
@@ -334,6 +347,10 @@ _HANDOFFS = (
 _MOVED = (
     "Removed: the word that {} server(s) are the home's Home Assistant. It was said for another address or "
     "for a server that is gone, and must not count again if that address comes back."
+)
+_RELAY = (
+    "Removed: the relay for phones away from home, with its key. Enter its address again in the control "
+    "centre and have the operator admit this instance."
 )
 _PROVIDERS = (
     "Switched off: {} provider(s) outside the home. Removed: {} consent(s) with their keys. A backup does "

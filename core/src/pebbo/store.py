@@ -297,6 +297,8 @@ class Store:
                 Nothing was changed.
         """
         memory = str(path) == ":memory:"
+        # The database file, for what an instance keeps next to it. A database in memory has none.
+        self.path = None if memory else Path(path).absolute()
         if not memory:
             if restored.is_work_directory(Path(path).absolute().parent):
                 raise restored.NotReleased
@@ -317,6 +319,8 @@ class Store:
         self._voice_epochs: dict[int, int] = {}
         # What else ends with a voice, see ``when_a_voice_ends``.
         self._voice_ended: list[Callable[[], None]] = []
+        # Who wants to know that a phone came or went, see ``when_phones_change``.
+        self._phones_changed: list[Callable[[], None]] = []
         # The voice requests rejected since the core started, with the person each one named.
         self._rejected_claims: dict[int, int | None] = {}
         self._memory_generations: dict[int, int] = {}
@@ -457,10 +461,18 @@ class Store:
         with self._lock, self._db:
             self._delete_voice(person_id)
             self._db.execute("DELETE FROM people WHERE id = ?", (person_id,))
+            # The audit outlives a request. Its number must not point to the next profile.
+            if self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'approval_audit'"
+            ).fetchone():
+                self._db.execute(
+                    "UPDATE approval_audit SET person_id = NULL WHERE person_id = ?", (person_id,)
+                )
             # The number can go to someone new, who has nothing to do with these.
             self._newest_pairings.pop(person_id, None)
             for ended in [end for end in self._ended_pairings.values() if end.person_id == person_id]:
                 del self._ended_pairings[ended.id]
+            self._phones_change()  # Theirs are gone with them.
 
     def _person(self, row: sqlite3.Row) -> Person:
         """Call it with the lock held, so the row and the epoch belong together."""
@@ -1412,13 +1424,28 @@ class Store:
                 "UPDATE phones SET last_seen_at = ? WHERE id = ?",
                 (time.time() if now is None else now, phone_id),
             ).rowcount
-            self._unconfirmed_phones.pop(phone_id, None)
+            if self._unconfirmed_phones.pop(phone_id, None) is not None:
+                self._phones_change()
         return found > 0
 
     def remove_phone(self, phone_id: int) -> bool:
         with self._lock, self._db:
             self._unconfirmed_phones.pop(phone_id, None)
-            return self._db.execute("DELETE FROM phones WHERE id = ?", (phone_id,)).rowcount > 0
+            removed = self._db.execute("DELETE FROM phones WHERE id = ?", (phone_id,)).rowcount > 0
+            self._phones_change()
+        return removed
+
+    def when_phones_change(self, changed: Callable[[], None]) -> None:
+        """Have ``changed`` called whenever a phone completed its pairing or was removed, however.
+
+        It is called with the lock held and before the change is stored, from any thread. So it
+        only wakes someone up, who then looks for themselves.
+        """
+        self._phones_changed.append(changed)
+
+    def _phones_change(self) -> None:
+        for changed in self._phones_changed:
+            changed()
 
     def memory_by_id(self, memory_id: int) -> Memory | None:
         with self._lock:

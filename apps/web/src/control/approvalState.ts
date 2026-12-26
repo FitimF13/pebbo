@@ -1,8 +1,8 @@
 import type { AppApproval, ApprovalStatus } from '@pebbo/contracts';
 import type { Messages } from '../i18n';
 
-/** What to show for a request. `unknown`: it ran, but nobody knows with what result. */
-export type ShownState = ApprovalStatus | 'unknown' | 'other';
+/** A failed call can still have taken effect. Only the core can tell us more. */
+export type ShownState = ApprovalStatus | 'notSent' | 'unknown' | 'other';
 
 const KNOWN: Record<ApprovalStatus, true> = {
   pending: true,
@@ -15,9 +15,11 @@ const KNOWN: Record<ApprovalStatus, true> = {
   invalid: true,
 };
 
-export function stateOf({ status, outcome }: AppApproval): ShownState {
+export function stateOf({ status, dispatch }: AppApproval): ShownState {
   if (!Object.hasOwn(KNOWN, status)) return 'other';
-  return status === 'failed' && outcome === 'interrupted' ? 'unknown' : status;
+  if (status !== 'failed') return status;
+  if (dispatch === 'not_sent') return 'notSent';
+  return dispatch === 'rejected' ? 'failed' : 'unknown';
 }
 
 /** The text for a code of the core, if there is one. A later core can send others. */
@@ -26,7 +28,8 @@ export const textFor = (texts: Record<string, string>, code: string): string | u
 /** What became of a request, with the reason if it became invalid. */
 export function resultOf(approval: AppApproval, t: Messages): string {
   const state = stateOf(approval);
-  return (state === 'invalid' && textFor(t.approvals.invalid, approval.outcome)) || t.approvals.results[state];
+  const explain = state === 'invalid' || (state === 'unknown' && approval.outcome === 'restart');
+  return (explain && textFor(t.approvals.invalid, approval.outcome)) || t.approvals.results[state];
 }
 
 /** Shows characters that are invisible or turn the direction of a text around, so nothing hides behind them. */

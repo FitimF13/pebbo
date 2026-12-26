@@ -36,6 +36,8 @@ export interface MeResponse {
   person: PersonInfo;
   phone: PhoneInfo;
   version: string;
+  /** What the owner called this Pebbo. A core from before decision 170 does not say. */
+  instance?: string;
 }
 
 export interface AppReminder {
@@ -81,6 +83,8 @@ export interface NewPhonePairing extends PhonePairing {
   code: string;
   addresses: string[];
   reachable: boolean;
+  /** SHA-256 of the instance's identity for the QR code, or null if it has none that can be used. */
+  identity: string | null;
 }
 
 /** A code that can still be used. */
@@ -124,15 +128,21 @@ export interface PhonesResponse {
 export const DEFAULT_PORT = 8100;
 export const PAIRING_SCHEME = 'pebbo:';
 const CODE = /^\d{6}$/;
+const IDENTITY = /^[0-9a-f]{64}$/;
 
 export interface PairingTarget {
   address: string;
   code: string;
+  /**
+   * SHA-256 of the instance's identity (decision 143) in hex. The phone needs it to use a relay
+   * (docs/relay.md), and takes it only from here: it was read from the owner's own screen.
+   */
+  identity?: string;
 }
 
 /** The link in the QR code. The phone's camera opens the Pebbo app with it. */
-export function pairingLink({ address, code }: PairingTarget): string {
-  const query = new URLSearchParams({ address: normalizeAddress(address), code });
+export function pairingLink({ address, code, identity }: PairingTarget): string {
+  const query = new URLSearchParams({ address: normalizeAddress(address), code, ...(identity && { identity }) });
   return `${PAIRING_SCHEME}//pair?${query.toString()}`;
 }
 
@@ -150,14 +160,18 @@ function readPairingLink(link: string): PairingTarget | undefined {
   if (target !== 'pair') return undefined;
   const code = url.searchParams.get('code') ?? '';
   const address = url.searchParams.get('address') ?? '';
-  return CODE.test(code) && address ? { address, code } : undefined;
+  if (!CODE.test(code) || !address) return undefined;
+  const identity = url.searchParams.get('identity');
+  if (identity === null) return { address, code };
+  // A damaged identity is no pairing without one: the person would not notice what is missing.
+  return IDENTITY.test(identity) ? { address, code, identity } : undefined;
 }
 
 /** Read a pairing link from the QR code, or `undefined` if it is not one for a Pebbo on the local network. */
 export function parsePairingLink(link: string): PairingTarget | undefined {
   const read = readPairingLink(link);
   try {
-    return read && { address: localAddress(read.address), code: read.code };
+    return read && { ...read, address: localAddress(read.address) };
   } catch {
     return undefined;
   }

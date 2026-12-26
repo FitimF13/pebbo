@@ -61,6 +61,7 @@ SECRET_COLUMNS = (
     ("calendar_sources", "url"),
     ("peers", "outgoing_token"),
     ("provider_consents", "key"),
+    ("relay", "key"),
 )
 # This empty table exists from the moment earlier values are encrypted until the database file was
 # rewritten without the places that held them (``pebbo secrets migrate``).

@@ -3,7 +3,7 @@
  * in a paired app, so every screen works with it unchanged. It keeps everything in memory, answers
  * at once and is given neither `fetch` nor a store, so it cannot reach a network, an address or a token.
  */
-import type { AppApproval, AppMemory, AppNotification, AppReminder, ChatResponse, DeliverySettings, DeliveryView } from '@pebbo/contracts';
+import type { AppApproval, AppMemory, AppNotification, AppReminder, AppRoutine, ChatResponse, DeliverySettings, DeliveryView } from '@pebbo/contracts';
 import type { DataClient } from '../api/client';
 import type { Strings } from '../i18n/de';
 
@@ -54,6 +54,11 @@ export function createDemoClient(strings: () => Strings): DataClient {
   let memories: Memory[] = [
     { id: nextId(), text: 'tea', kind: 'preference', source: 'told' },
     { id: nextId(), text: 'birds', kind: 'fact', source: 'learned' },
+  ];
+
+  let routines: { id: number; text: keyof Demo['routines']; status: 'active' | 'paused'; ranAt?: number }[] = [
+    { id: nextId(), text: 'morning', status: 'active', ranAt: tomorrowAt(7) - 24 * 60 * 60 * 1000 },
+    { id: nextId(), text: 'plants', status: 'paused' },
   ];
 
   const asked = Date.now() / 1000;
@@ -111,6 +116,16 @@ export function createDemoClient(strings: () => Strings): DataClient {
     due_text: '',
   });
 
+  const routine = ({ id, text, status, ranAt }: (typeof routines)[number]): AppRoutine => ({
+    id,
+    version: '',
+    ...strings().demo.routines[text],
+    person: { id: PERSON_ID, name: strings().demo.person },
+    status,
+    resume: 'allowed',
+    last_run: ranAt !== undefined && ranAt <= Date.now() ? { started_at: ranAt / 1000, result: 'done' } : null,
+  });
+
   function example(answer: string, ...actions: string[]): ChatResponse {
     return { answer: strings().demo.answers.example(answer), emotion: 'happy', actions };
   }
@@ -166,6 +181,14 @@ export function createDemoClient(strings: () => Strings): DataClient {
     decide: async (_id, approve) => {
       decided ??= { status: approve ? 'done' : 'denied', at: Date.now() / 1000 };
       return approval();
+    },
+    routines: async () => routines.map(routine),
+    setRoutine: async ({ id }, status) => {
+      routines = routines.map((entry) => (entry.id === id ? { ...entry, status } : entry));
+      return routine(routines.find((entry) => entry.id === id)!);
+    },
+    deleteRoutine: async ({ id }) => {
+      routines = routines.filter((entry) => entry.id !== id);
     },
     delivery: async () => delivery(),
     changeDelivery: async ({ quiet, ...change }) => {

@@ -5,7 +5,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AccessibilityInfo, Alert, Linking, type AlertButton } from 'react-native';
 import { afterEach, expect, vi } from 'vitest';
-import type { AppApproval, AppMemory, AppNotification, AppReminder, DeliveryView } from '@pebbo/contracts';
+import type { AppApproval, AppMemory, AppNotification, AppReminder, AppRoutine, DeliveryView } from '@pebbo/contracts';
 import { App, type Services } from '../App';
 import type { ValueStore } from '../storage';
 
@@ -103,6 +103,21 @@ export function memoryStore(value: string | null = null): MemoryStore {
 
 export const ADDRESS = 'http://192.168.1.20:8100';
 const PERSON = { id: 2, name: 'Sara', role: 'adult' };
+/** A routine as the core lists it. */
+export function routine(id: number, changes: Partial<AppRoutine> = {}): AppRoutine {
+  return {
+    id,
+    version: `v${id}`,
+    name: 'Guten Morgen',
+    description: 'Jeden Tag um 07:00 sage ich «Guten Morgen».',
+    person: { id: PERSON.id, name: PERSON.name },
+    status: 'active',
+    resume: 'allowed',
+    last_run: null,
+    ...changes,
+  };
+}
+
 export const CREDENTIALS = { address: ADDRESS, token: 'tok', phoneId: 7, phoneName: 'Testhandy', person: PERSON };
 
 /** A request as the core sends it: Jonas asked by voice to unlock the front door, and Sara decides. */
@@ -142,6 +157,12 @@ export class FakePebbo {
   reminders: AppReminder[] = [];
   memories: AppMemory[] = [];
   notifications: AppNotification[] = [];
+  /** `undefined` is a core from before routines reached the phone. */
+  routines: AppRoutine[] | undefined = [];
+  /** A core from before the outbox. It wants a time and refuses entries. */
+  beforeOutbox = false;
+  /** What it calls itself. `undefined` is a core that does not say. */
+  instance: string | undefined;
   /** In the order of the core. `undefined` is a core from before approvals reached the phone. */
   approvals: AppApproval[] | undefined = [];
   /** Whether the list of approvals gets an answer. */
@@ -176,15 +197,21 @@ export class FakePebbo {
   /** Answer every request with this status. */
   status: number | undefined;
   calls: string[] = [];
+  /** Every token that arrived here. */
+  readonly tokens = new Set<string>();
+
+  constructor(readonly address: string = ADDRESS) {}
+
   /** The tokens of phones that were unpaired. Like the core, it refuses them from then on. */
   private readonly revoked = new Set<string>();
   chat: (text: string) => object | Promise<object> = (text) => ({ answer: `Echo: ${text}`, emotion: 'happy', actions: [] });
 
   fetch: Services['fetch'] = async (url, init) => {
     const method = init?.method ?? 'GET';
-    const path = url.replace(`${ADDRESS}/api/app`, '');
+    const path = url.replace(`${this.address}/api/app`, '');
     this.calls.push(`${method} ${path}`);
     const token = new Headers(init?.headers).get('Authorization') ?? '';
+    if (token) this.tokens.add(token.replace('Bearer ', ''));
     const refused = this.revoked.has(token);
     await (this.gate && Promise.race([this.gate, givenUp(init?.signal)]));
     if (this.offline) throw new TypeError('Network request failed');
@@ -192,9 +219,9 @@ export class FakePebbo {
     if (refused) return Response.json({ detail: 'Dieses Handy ist nicht gekoppelt.' }, { status: 401 });
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, string>) : {};
     const done = new Response(null, { status: 204 });
-    const id = Number(path.split('/')[2]);
+    const id = Number.parseInt(path.split('/')[2] ?? '', 10);
     const unknownRoute = () => Response.json({ detail: 'Not Found' }, { status: 404 });
-    switch (`${method} ${path.replace(/\/\d+$/, '')}`) {
+    switch (`${method} ${path.replace(/\/\d+(\/status)?(\?.*)?$/, '')}`) {
       case 'POST /pair':
         return body.code === '042817'
           ? Response.json({ token: this.token, phone: { id: 7, name: body.name }, person: PERSON })
@@ -203,7 +230,7 @@ export class FakePebbo {
         this.revoked.add(token);
         return done;
       case 'GET /me':
-        return Response.json({ person: PERSON, phone: { id: 7, name: 'Testhandy' }, version: '9.8.7' });
+        return Response.json({ person: PERSON, phone: { id: 7, name: 'Testhandy' }, version: '9.8.7', instance: this.instance });
       case 'GET /reminders':
         return Response.json(this.reminders);
       case 'DELETE /reminders':
@@ -216,7 +243,10 @@ export class FakePebbo {
         return done;
       case 'GET /notifications':
         return Response.json(this.notifications);
+      case 'GET /routines':
+        return this.routines ? Response.json(this.routines) : unknownRoute();
       case 'POST /notifications/ack': {
+        if (this.beforeOutbox) return Response.json({ detail: [] }, { status: 422 });
         // Like the core: only the named entries are closed.
         const ids = (JSON.parse(String(init?.body)) as { ids: number[] }).ids;
         this.acknowledged.push(ids);
@@ -244,6 +274,12 @@ export class FakePebbo {
         if (this.change === 'unanswered') throw new TypeError('Network request failed');
         return Response.json(this.delivery);
       }
+      case 'POST /routines': {
+        const { status, version } = body as Pick<AppRoutine, 'version'> & { status: 'active' | 'paused' };
+        return this.changeRoutine(id, version, (found) => ({ ...found, status, version: `${version}+` }));
+      }
+      case 'DELETE /routines':
+        return this.changeRoutine(id, new URLSearchParams(path.split('?')[1]).get('version'), () => undefined);
       case 'POST /chat': {
         const reply = await this.chat(body.text ?? '');
         return reply instanceof Response ? reply : Response.json(reply);
@@ -252,6 +288,16 @@ export class FakePebbo {
         return done;
     }
   };
+
+  /** Like the core: only the version that was shown is changed or deleted. */
+  private changeRoutine(id: number, version: string | null, change: (found: AppRoutine) => AppRoutine | undefined): Response {
+    const found = this.routines?.find((entry) => entry.id === id);
+    if (!found) return Response.json({ detail: 'Weg.' }, { status: 404 });
+    if (found.version !== version) return Response.json({ detail: 'Geändert.' }, { status: 409 });
+    const next = change(found);
+    this.routines = this.routines?.flatMap((entry) => (entry.id === id ? (next ?? []) : entry));
+    return next ? Response.json(next) : new Response(null, { status: 204 });
+  }
 
   /** Like the core: a request is decided once, and its arguments are gone afterwards. */
   carryOut(id: number, approve: boolean): Response {
@@ -327,11 +373,25 @@ export function openUrl(url: string): void {
 export interface PhoneOptions {
   paired?: boolean;
   language?: string | null;
+  /** The access in the first place of the phone's storage, the only one of earlier versions. */
   credentials?: MemoryStore;
+  /** What is in the other places. */
+  others?: MemoryStore[];
+  selection?: MemoryStore;
   pebbo?: FakePebbo;
+  /** Further Pebbos on the network, by their address. */
+  pebbos?: FakePebbo[];
 }
 
-export async function startApp({ paired = true, language = null, credentials, pebbo = new FakePebbo() }: PhoneOptions = {}) {
+export async function startApp({
+  paired = true,
+  language = null,
+  credentials = memoryStore(paired ? JSON.stringify(CREDENTIALS) : null),
+  others = [memoryStore(), memoryStore(), memoryStore()],
+  selection = memoryStore(),
+  pebbo = new FakePebbo(),
+  pebbos = [],
+}: PhoneOptions = {}) {
   vi.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation((text) => void announced.push(text));
   vi.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
   vi.spyOn(AccessibilityInfo, 'addEventListener').mockReturnValue({ remove: () => undefined } as never);
@@ -344,8 +404,10 @@ export async function startApp({ paired = true, language = null, credentials, pe
     return { remove: () => (openLink = undefined) };
   }) as never);
   const services = {
-    fetch: pebbo.fetch,
-    credentials: credentials ?? memoryStore(paired ? JSON.stringify(CREDENTIALS) : null),
+    fetch: ((url, init) => (pebbos.find(({ address }) => url.startsWith(`${address}/`)) ?? pebbo).fetch(url, init)) as Services['fetch'],
+    pairings: [credentials, ...others],
+    credentials,
+    selection,
     language: memoryStore(language),
   };
   const view = render(<App services={services} />);

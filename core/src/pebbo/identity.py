@@ -1,6 +1,8 @@
 """The identity of an instance for encrypted connections from its phones (decision 143).
 
-Prepared and not in use: nothing in Pebbo listens with it, hands it out or reads it at start.
+Its key signs the offers of relay sessions (``pebbo.remote``, decision 169), and the QR code for
+pairing contains its fingerprint. Its server certificates are prepared and not in use: nothing in
+Pebbo listens with them.
 
 - **Anchor.** An instance has one self-signed certificate of its own, with a P-256 key. A phone that
   was paired with the instance trusts exactly this certificate, for this instance only, and
@@ -89,7 +91,7 @@ from typing import Any
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from pebbo import files, netguard, restored, vault
@@ -359,6 +361,15 @@ class Identity:
     def not_after(self) -> float:
         return self._certificate.not_valid_after_utc.timestamp()
 
+    def sign(self, content: bytes) -> bytes:
+        """An ECDSA signature with SHA-256 by the anchor's key, as r and s with 32 bytes each.
+
+        ``content`` has to begin with a text that names its purpose, as in TLS 1.3 (RFC 8446,
+        section 4.4.3), so that it is never mistaken for a certificate or for another purpose.
+        """
+        r, s = utils.decode_dss_signature(self._key.sign(content, ec.ECDSA(hashes.SHA256())))
+        return r.to_bytes(32, "big") + s.to_bytes(32, "big")
+
     def issue(self, names: Iterable[str], now: float | None = None) -> ServerCredentials:
         """A new server certificate with a new key for these names and addresses.
 
@@ -515,7 +526,8 @@ def _moment(seconds: float) -> datetime:
 
 def _key_usage(*, issues: bool) -> x509.KeyUsage:
     return x509.KeyUsage(
-        digital_signature=not issues,
+        # The anchor signs more than certificates (Identity.sign), a server certificate its handshakes.
+        digital_signature=True,
         content_commitment=False,
         key_encipherment=False,
         data_encipherment=False,

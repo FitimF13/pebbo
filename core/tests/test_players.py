@@ -74,7 +74,7 @@ class Home:
         self.lists_devices = lists_devices
         # Each runs once, in this order, right before the devices are read. One may also be waited for.
         self.before_reads: list[Callable[[], object]] = []
-        # Each runs once, in this order, while a session is being opened.
+        # Each runs once, in this order, while a session is being opened. One may also be waited for.
         self.before_connects: list[Callable[[], object]] = []
         self.store = store
         self.registry = ToolRegistry()
@@ -91,7 +91,9 @@ class Home:
     @asynccontextmanager
     async def session(self, _server: McpServer) -> AsyncIterator[Any]:
         if self.before_connects:
-            self.before_connects.pop(0)()
+            happens = self.before_connects.pop(0)()
+            if isinstance(happens, Awaitable):
+                await happens
         yield self
 
     async def list_tools(self, cursor: str | None = None) -> Any:
@@ -250,6 +252,31 @@ def test_other_controls_reach_what_they_reached_before(
     assert home.ask(adult, intent, **arguments).ok and home.sent == [(intent, arguments)]
 
 
+def test_the_action_gets_its_own_timeout_after_reading_devices(
+    home: Home, adult: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp, "CALL_TIMEOUT", 6.0)
+    call = home.call_tool
+    ticks = [0.0]
+
+    async def slow(name: str, arguments: dict[str, Any]) -> CallToolResult:
+        result = await call(name, arguments)
+        ticks[0] += 3.5
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        return result
+
+    async def run() -> ToolResult:
+        monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: ticks[0])
+        monkeypatch.setattr(home, "call_tool", slow)
+        arguments = {"name": "Desk Speaker", "search_query": LIST}
+        return await home.registry.call(f"home_{PLAY}", arguments, ToolContext(home.store, adult))
+
+    result = asyncio.run(run())
+    assert ticks[0] == 7 and len(home.sent) == 1
+    assert result.ok and result.say == "Erledigt."
+
+
 def test_an_earlier_reading_of_the_devices_decides_nothing(home: Home, adult: Person) -> None:
     source = "mcp:Home"
     assert asyncio.run(home.tools.overview(source))
@@ -257,10 +284,6 @@ def test_an_earlier_reading_of_the_devices_decides_nothing(home: Home, adult: Pe
     home.change("Portable", state="idle")
     assert (home.ask(adult, name="Desk Speaker").say, home.sent) == (UNAVAILABLE, [])
     assert home.ask(adult, name="Portable").ok and len(home.sent) == 1
-
-
-def nothing() -> None:
-    """The first reading, for the approvals, still shows the devices as they were."""
 
 
 @pytest.mark.parametrize(
@@ -277,7 +300,8 @@ def nothing() -> None:
 def test_the_player_is_looked_up_again_right_before_the_request(
     home: Home, adult: Person, change: Callable[[Home], object], say: str
 ) -> None:
-    home.before_reads = [nothing, lambda: change(home)]
+    assert asyncio.run(home.tools.overview("mcp:Home"))
+    home.before_reads = [lambda: change(home)]
     assert (home.ask(adult, name="Desk Speaker").say, home.sent) == (say, [])
     assert home.before_reads == []
 
@@ -318,7 +342,7 @@ def test_a_permission_withdrawn_in_the_last_moment_is_not_answered_with_the_stat
         else:
             home.store.remove_mcp_server(home.server.id)
 
-    home.before_reads = [nothing, revoke]
+    home.before_reads = [revoke]
     result = home.ask(owner, name="Desk Speaker", allowed=lambda: bool(paired))
     assert (result.say, result.ok, home.sent, home.before_reads) == (say, False, [], [])
 
@@ -339,7 +363,7 @@ def test_an_approved_request_is_checked_in_the_last_moment_too(
     waiting = home.ask(adult, name="Desk Speaker")
     assert (waiting.say, home.sent) == (ASK_OWNER, [])
     if change is not None:
-        home.before_reads = [nothing, lambda: change(home)]
+        home.before_reads = [lambda: change(home)]
     number = waiting.data["approval_id"]
     decided = asyncio.run(home.approvals.decide(number, True, by=None, via="control centre"))
     assert decided.status == status and len(home.sent) == (1 if status == "done" else 0)
@@ -348,7 +372,7 @@ def test_an_approved_request_is_checked_in_the_last_moment_too(
 def test_an_approved_request_ends_with_the_person_who_asked(home: Home, adult: Person) -> None:
     asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
     number = home.ask(adult, name="Desk Speaker").data["approval_id"]
-    home.before_reads = [nothing, lambda: home.store.remove_person(adult.id)]
+    home.before_reads = [lambda: home.store.remove_person(adult.id)]
     with pytest.raises(ApprovalError):  # Their requests are removed with them.
         asyncio.run(home.approvals.decide(number, True, by=None, via="control centre"))
     assert home.sent == [] and home.before_reads == []
@@ -392,7 +416,7 @@ def test_an_approved_request_needs_both_phones_until_it_is_sent(
         give_phone(home.store, person, 2)
 
     if ended != "nothing":
-        home.before_reads = [nothing, pair_again]
+        home.before_reads = [pair_again]
     status = home.decide(waiting, owner, deciding)
     assert home.before_reads == []
     assert (status, len(home.sent)) == (("done", 1) if ended == "nothing" else ("invalid", 0))
@@ -403,7 +427,7 @@ def test_a_yes_in_the_control_centre_counts_only_while_there_is_an_owner(
 ) -> None:
     asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
     waiting = home.ask(adult, name="Desk Speaker")
-    home.before_reads = [nothing, lambda: set_role(home.store, owner, "adult")]
+    home.before_reads = [lambda: set_role(home.store, owner, "adult")]
     assert (home.decide(waiting), home.sent, home.before_reads) == ("invalid", [], [])
 
 
@@ -438,7 +462,7 @@ def test_a_yes_from_before_the_home_was_named_plays_nothing_without_a_list(
 def test_a_list_that_goes_away_after_the_yes_stops_the_request(home: Home, adult: Person) -> None:
     asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
     waiting = home.ask(adult, name="Desk Speaker")
-    home.before_reads = [nothing, lambda: setattr(home, "readable", False)]
+    home.before_reads = [lambda: setattr(home, "readable", False)]
     assert (home.decide(waiting), home.sent, home.before_reads) == ("invalid", [], [])
 
 
@@ -457,7 +481,7 @@ def test_a_player_lost_after_a_person_confirmed_it_does_not_blame_who_confirmed(
         else:
             home.approvals.book.set_rule(f"home_{PLAY}", "", "refuse", "", "", "")
 
-    home.before_reads = [nothing, lose]
+    home.before_reads = [lose]
     assert (home.decide(waiting, adult, phone), home.sent, home.before_reads) == ("invalid", [], [])
     entry = home.approvals.audit(1)[0]
     assert (entry.event, entry.detail) == ("invalid", "changed")
@@ -473,7 +497,7 @@ def take_too_long() -> Awaitable[None]:
 
 @pytest.mark.parametrize("fails", [break_off, take_too_long])
 @pytest.mark.parametrize("approved", [False, True])
-def test_a_second_reading_that_fails_is_answered_like_a_list_that_cannot_be_read(
+def test_a_final_reading_that_fails_is_answered_like_a_list_that_cannot_be_read(
     home: Home, adult: Person, monkeypatch: pytest.MonkeyPatch, fails: Callable[[], object], approved: bool
 ) -> None:
     monkeypatch.setattr(mcp, "CALL_TIMEOUT", 1.0)
@@ -481,11 +505,11 @@ def test_a_second_reading_that_fails_is_answered_like_a_list_that_cannot_be_read
         asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
         waiting = home.ask(adult, name="Desk Speaker")
         assert waiting.say == ASK_OWNER
-        home.before_reads = [nothing, fails]
+        home.before_reads = [fails]
         assert home.decide(waiting) == "invalid"
-        expected = ("invalid", "changed")
+        expected = ("invalid", "no overview")
     else:
-        home.before_reads = [nothing, fails]
+        home.before_reads = [fails]
         result = home.ask(adult, name="Desk Speaker")
         assert (result.say, result.outcome) == (UNREADABLE, "refused")
         expected = ("refused", "no player overview")
@@ -494,10 +518,10 @@ def test_a_second_reading_that_fails_is_answered_like_a_list_that_cannot_be_read
     assert [(e.event, e.detail) for e in home.approvals.audit() if e.event == expected[0]] == [expected]
 
 
-def test_an_error_in_plain_text_at_the_second_reading_is_not_a_home_without_the_player(
+def test_an_error_in_plain_text_at_the_final_reading_is_not_a_home_without_the_player(
     home: Home, adult: Person
 ) -> None:
-    home.before_reads = [nothing, lambda: setattr(home, "refuses", True)]
+    home.before_reads = [lambda: setattr(home, "refuses", True)]
     result = home.ask(adult, name="Desk Speaker")
     assert (result.say, result.outcome) == (UNREADABLE, "refused")
     assert (home.sent, home.before_reads) == ([], [])
@@ -608,7 +632,7 @@ def test_a_rule_that_forbids_in_the_last_moment_is_the_whole_answer(home: Home, 
         home.approvals.book.set_rule(f"home_{PLAY}", "", "refuse", "", "", "")
         home.devices.pop(1)
 
-    home.before_reads = [nothing, forbid]
+    home.before_reads = [forbid]
     result = home.ask(adult, name="Desk Speaker")
     assert refusal(home, result) == (REFUSED, "refused", "refused", "rule", 0) and home.before_reads == []
 
@@ -639,9 +663,9 @@ def test_a_yes_given_in_time_sends_nothing_once_the_time_is_up(
     def time_passes() -> None:
         home.clock[0] = ends - left
 
-    # The first session and reading are for the decision, the second ones for the call itself.
+    # The devices are read once in the session that sends the call.
     waits = home.before_connects if passes == "connecting" else home.before_reads
-    waits += [nothing, time_passes]
+    waits += [time_passes]
     assert (home.decide(waiting), len(home.sent), waits) == (status, sent, [])
     if not sent:
         entry = home.approvals.audit(1)[0]

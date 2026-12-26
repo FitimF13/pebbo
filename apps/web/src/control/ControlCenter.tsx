@@ -20,6 +20,7 @@ import { Memories } from './Memories';
 import { OwnerSetup, People, VoiceClaims } from './People';
 import { Phones } from './Phones';
 import { Providers } from './Providers';
+import { Relay } from './Relay';
 import { Reminders } from './Reminders';
 import { Routines } from './Routines';
 import { routinesApi } from './routinesApi';
@@ -137,6 +138,7 @@ function SectionContent({ section, people, claims, run, approvals, stale }: Sect
         <>
           <Devices />
           <Phones people={people} />
+          <Relay />
         </>
       );
     case 'integrations':
