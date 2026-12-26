@@ -84,6 +84,10 @@ _Avoid_: Sync, transfer, export
 A behaviour a person taught Pebbo in plain language, which Pebbo confirms, saves and then runs on its own.
 _Avoid_: Automation, rule, script
 
+**Entry**:
+Something one person noted with Pebbo: on a list, as a task or as part of a plan. It can have a day and be ticked off. Only that person sees it.
+_Avoid_: Reminder (which Pebbo says at its time), memory, note
+
 **Timer**:
 A short countdown that anyone who speaks to a body starts there, and whose end that body says once. It belongs to nobody and is never stored.
 _Avoid_: Reminder (which belongs to a person), alarm, Home Assistant timer

@@ -182,8 +182,11 @@ def test_a_person_agrees_on_their_own_phone(store: Store) -> None:
     again = client.post(f"{VOICE}/agree", json={"agreed_to": AGREED_TO}, headers=phone).json()
     assert again == agreed
 
-    # Then a plain introduction is enough, and the owner says whose voice it is.
-    claim = store.add_voice_claim("Sara", voice(1))
+    # The name alone keeps nothing. The whole sentence does, and the owner says whose voice it is.
+    talk = conversation(store)
+    assert says(talk, "Ich bin Sara", "Sara").outcome == "waiting" and store.voice_claims() == []
+    assert says(talk, "Ich bin Sara und du darfst dir meine Stimme merken", "Sara").outcome == "claimed"
+    [claim] = store.voice_claims()
     assert client.post(f"{CLAIMS}/{claim.id}/confirm", json={"person_id": sara.id}).status_code == 204
     assert client.get(VOICE, headers=phone).json()["samples"] == 1
     assert client.get(PEOPLE).json()[1]["voice_agreed_via"] == "phone"

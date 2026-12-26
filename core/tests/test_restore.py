@@ -21,6 +21,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -71,6 +72,7 @@ from pebbo.approvals.storage import approval_book
 from pebbo.calendars.storage import calendar_book
 from pebbo.delivery import delivery_for
 from pebbo.instances.peers import Peers
+from pebbo.lists import entry_book
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import SAMPLE_RATE, SpeakerRecognizer, normalise
 from pebbo.remote.storage import RelayBook
@@ -206,6 +208,9 @@ def lived_in(database: Path, services: Services) -> SimpleNamespace:
     late = store.add_reminder(mia.id, "Synthetisch fällig", now - 30)
     told = store.add_reminder(mia.id, "Synthetisch gesagt", now - 60)
     later = store.add_reminder(mia.id, "Synthetisch später", now + 9000)
+    entry_book(store).add(
+        mia, "list", "Einkauf", ["Synthetische Milch"], date(2027, 1, 15), source="app", origin="", pairing=""
+    )
     outbox = delivery_for(store).book
     outbox.set_urgent(told.id, True)
     store.mark_delivered(told.id)
@@ -345,6 +350,9 @@ def test_a_backup_becomes_an_instance_only_after_its_review(
     assert {(person.voice_enabled, person.voice_samples) for person in (alex, mia)} == {(False, 0)}
     assert [memory.text for memory in store.memories(alex.id)] == ["Trinkt Kaffee ohne Zucker."]
     assert [reminder.text for reminder in store.reminders(mia.id)] == ["Synthetisch später"]
+    [entry] = entry_book(store).entries(mia.id)
+    assert (entry.list_name, entry.text, entry.due_on) == ("Einkauf", "Synthetische Milch", date(2027, 1, 15))
+    assert not entry_book(store).entries(alex.id)
     assert [server.token for server in store.mcp_servers()] == [LINKED["/light/mcp"], LINKED["/music/mcp"]]
     assert calendar_book(store).sources()[0].url.startswith(services.url)
     assert mcp.is_home(store, store.mcp_servers()[0]) and len(approval_book(store).rules()) == 2
@@ -1241,6 +1249,7 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
     kept |= {"provider_requests", "mcp_tool_names", "routine_people"}
     # The planned times that were used, so that a copy does not start a routine for one again.
     kept |= {"routine_starts"}
+    kept |= {"list_entries"}
     assert known == ended | changed | shown | kept
     assert named <= known
 

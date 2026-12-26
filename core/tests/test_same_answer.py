@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -26,7 +27,7 @@ from voice_stage import Stage
 
 from pebbo import clock
 from pebbo.store import Person, Store, forget_voices_in
-from pebbo.tools import builtin_tools
+from pebbo.tools import builtin_tools, memory
 from pebbo.tools.registry import GUEST_UNKNOWN, ToolContext, ToolResult
 from pebbo.voice.session import ConversationState, SpokenTurn, Voice
 
@@ -84,6 +85,7 @@ STATES: dict[str, Callable[[Store], object]] = {
     "a rejected request": rejected_request,
     "after a restore": restored,
 }
+OTHERS = [state for state in STATES if state != NOBODY]
 
 
 def prepared(path: Path, state: str) -> Store:
@@ -160,6 +162,25 @@ def hears(state: ConversationState, sentence: str) -> list[tuple[bool, str, dict
     return [(result.ok, result.say, result.data) for result in said]
 
 
+def parting(usual: Sequence[Any], here: Sequence[Any]) -> int:
+    """The first place where two sequences differ."""
+    both = enumerate(zip(usual, here, strict=False))
+    return next((place for place, (one, other) in both if one != other), min(len(usual), len(here)))
+
+
+def first_difference(usual: list[Any], here: list[Any]) -> str:
+    """Where two lists part, with a little of what stands there. Empty if they are the same."""
+    if usual == here:
+        return ""
+    place = parting(usual, here)
+    one, other = (repr(each[place]) if place < len(each) else "nothing" for each in (usual, here))
+    at = max(0, parting(one, other) - 60)
+    return (
+        f"entry {place + 1} of {len(here)} (usually {len(usual)}), from character {at}: "
+        f"usually {one[at : at + 200]!r}, here {other[at : at + 200]!r}"
+    )
+
+
 def conversations(language: str) -> list[list[str]]:
     """Every sentence twice as a conversation of its own, and all of them in one, before and after a
     decision of the owner."""
@@ -167,18 +188,41 @@ def conversations(language: str) -> list[list[str]]:
     return [*([one, one] for one in sentences), [*sentences, *sentences, OWNER_REJECTS, *sentences]]
 
 
-@pytest.mark.parametrize("language", ["de", "en"])
-@pytest.mark.parametrize("state", list(STATES))
-def test_a_voice_hears_the_same_whoever_has_the_name(tmp_path: Path, state: str, language: str) -> None:
+def heard_in(folder: Path, state: str, language: str) -> list[list[Any]]:
+    """What the voice hears in each of the conversations. Each finds the state as it was."""
+    answers: list[list[Any]] = []
     for number, sentences in enumerate(conversations(language)):
-        answers: list[Any] = []
-        for each in (NOBODY, state):
-            store = prepared(tmp_path / f"{number}-{len(answers)}.db", each)
-            talk = conversation(store)
-            talk.language = language
-            answers.append([(sentence, hears(talk, sentence)) for sentence in sentences])
-            store.close()
-        assert answers[0] == answers[1]
+        store = prepared(folder / f"{language}-{number}.db", state)
+        talk = conversation(store)
+        talk.language = language
+        answers.append([(sentence, hears(talk, sentence)) for sentence in sentences])
+        store.close()
+    return answers
+
+
+@pytest.fixture(scope="module")
+def usual_answers() -> dict[str, list[list[Any]]]:
+    """What the voice hears if nobody has the name, asked once for each language."""
+    return {}
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+@pytest.mark.parametrize("state", OTHERS)
+def test_a_voice_hears_the_same_whoever_has_the_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    usual_answers: dict[str, list[list[Any]]],
+    state: str,
+    language: str,
+) -> None:
+    monkeypatch.setattr(memory, "ANSWER_AFTER", 0.0)  # Its own test follows.
+    if language not in usual_answers:
+        (tmp_path / "nobody").mkdir()
+        usual_answers[language] = heard_in(tmp_path / "nobody", NOBODY, language)
+    answers = heard_in(tmp_path, state, language)
+    for number, (usual, here) in enumerate(zip(usual_answers[language], answers, strict=True), 1):
+        parts = first_difference(usual, here)
+        assert not parts, f"{state}, conversation {number}: {parts}"
 
 
 @pytest.mark.parametrize("language", ["de", "en"])
@@ -228,6 +272,37 @@ def test_a_voice_is_stored_only_with_its_permission_and_never_for_nobody_in_part
     assert (store.voiceprints().keys(), store.people()) == before[1:]
 
 
+@pytest.mark.parametrize("state", ["a child", NOBODY])
+def test_storing_a_request_does_not_show_in_the_time_until_the_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """Nothing is stored for a child. For a name nobody has, a request is, here on a slow disk."""
+    store = prepared(tmp_path / "state.db", state)
+    waited: list[float] = []
+    now, add, sleep = 0.0, store.add_voice_claim, asyncio.sleep
+
+    def slowly(*arguments: Any, **options: Any) -> Any:
+        nonlocal now
+        claim = add(*arguments, **options)
+        now += 0.15
+        return claim
+
+    async def waits(seconds: float, *rest: Any) -> None:
+        waited.append(now + seconds)
+        await sleep(0, *rest)
+
+    monkeypatch.setattr(store, "add_voice_claim", slowly)
+    monkeypatch.setattr(
+        memory,
+        "asyncio",
+        SimpleNamespace(sleep=waits, get_running_loop=lambda: SimpleNamespace(time=lambda: now)),
+    )
+    hears(conversation(store), "Ich bin Mia und du darfst dir meine Stimme merken")
+    assert len(store.voice_claims()) == (state == NOBODY)
+    assert waited == [pytest.approx(memory.ANSWER_AFTER)]
+    store.close()
+
+
 def test_a_no_right_after_a_repeated_introduction_takes_it_back(store: Store) -> None:
     talk = conversation(store)
     for _ in range(2):
@@ -273,7 +348,15 @@ def played_out(
                 stage.state.language = language
                 for sentence, calls in SCENE[language]:
                     stage.does(*calls)
+                    # The action agent decides beside the answer, so which of the two comes first is chance.
+                    # Here it is always the answer, or the order of the messages would be chance as well.
+                    decide, answers = stage.hold("decide"), stage.played.count(stage.answer)
                     await stage.say(GUEST, sentence, seconds=3.0)
+                    await stage.while_thinking("decide")
+                    await stage.until(lambda n=answers: stage.played.count(stage.answer) > n)  # type: ignore[misc]
+                    await stage.until(lambda: not stage.playing and not stage.speaking)
+                    await stage.handled()
+                    decide.set()
                     await stage.silence()
                 requests.extend(stage.requests())
             return stage
@@ -294,24 +377,36 @@ def played_out(
     }
 
 
+@pytest.fixture(scope="module")
+def usually() -> dict[tuple[str, bool], dict[str, list[Any]]]:
+    """What each channel carries if nobody has the name, played out once for each language and client."""
+    return {}
+
+
 @pytest.mark.usefixtures("only_stand_in_models")
+@pytest.mark.parametrize("state", OTHERS)
 @pytest.mark.parametrize("body", [False, True], ids=["PC app", "body"])
 @pytest.mark.parametrize("language", ["de", "en"])
 def test_every_channel_carries_the_same_whoever_has_the_name(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, language: str, body: bool
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    usually: dict[tuple[str, bool], dict[str, list[Any]]],
+    language: str,
+    body: bool,
+    state: str,
 ) -> None:
     now = datetime(2026, 12, 7, 10, 30, tzinfo=clock.timezone())
     monkeypatch.setattr(clock, "now", lambda: now)
-    carried = {
-        state: played_out(monkeypatch, tmp_path / f"{number}.db", state, language, body)
-        for number, state in enumerate(STATES)
-    }
-    usual = carried[NOBODY]
-    thanks = [text for text in usual["voice"] if re.match("Danke, Mia|Thank you, Mia", text)]
-    assert len(thanks) == 2, usual["voice"]
-    refusal = {"de": GUEST_UNKNOWN, "en": GUEST_UNKNOWN.en}[language]
-    assert refusal in " ".join(usual["voice"]), usual["voice"]
-    assert usual["face of a body"] if body else usual["captions"] and usual["face"]
-    for state, channels in carried.items():
-        for channel, content in channels.items():
-            assert content == usual[channel], f"{channel}: {state}"
+    if (language, body) not in usually:
+        usual = played_out(monkeypatch, tmp_path / "nobody.db", NOBODY, language, body)
+        thanks = [text for text in usual["voice"] if re.match("Danke, Mia|Thank you, Mia", text)]
+        assert len(thanks) == 2, usual["voice"]
+        refusal = {"de": GUEST_UNKNOWN, "en": GUEST_UNKNOWN.en}[language]
+        assert refusal in " ".join(usual["voice"]), usual["voice"]
+        assert usual["face of a body"] if body else usual["captions"] and usual["face"]
+        usually[language, body] = usual
+    usual = usually[language, body]
+    carried = played_out(monkeypatch, tmp_path / "state.db", state, language, body)
+    assert carried.keys() == usual.keys()
+    parts = {channel: first_difference(usual[channel], carried[channel]) for channel in usual}
+    assert not any(parts.values()), "\n".join(f"{state}, {at}: {what}" for at, what in parts.items() if what)

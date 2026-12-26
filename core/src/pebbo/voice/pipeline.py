@@ -314,7 +314,12 @@ async def run_conversation(
     # Short timers of this PC app or body. Their end is said here and nowhere else, after whoever
     # is speaking, and they are gone when the client disconnects (decision 146).
     state.language = config.language
-    timers = state.timers = LocalTimers(announce, language=config.language, hear_out=floor.understood)
+    timers = state.timers = LocalTimers(
+        announce,
+        language=config.language,
+        hear_out=floor.understood,
+        stopping=lambda: services.registry.stopping,
+    )
 
     async def on_private_played(_text: str) -> None:
         state.routines.spoke_of_something_else(asked=gate.played)

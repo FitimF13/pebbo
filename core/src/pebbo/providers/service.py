@@ -175,6 +175,7 @@ class Providers:
     def _judge(self, text: str, devices: Sequence[str]) -> Judgement:
         from pebbo.calendars.storage import calendar_book
         from pebbo.instances.peers import known_by_handoffs
+        from pebbo.lists import entry_book
         from pebbo.models_router import computer_names
         from pebbo.routines.storage import routine_book
 
@@ -185,6 +186,7 @@ class Providers:
         entries += [reminder.text for reminder in store.reminders(pending_only=False)]
         entries += [event.title for event in calendar_book(store).events()]
         entries += [source.name for source in calendar_book(store).sources()]
+        entries += entry_book(store).all_texts()
         entries += [
             part for routine in routine_book(store).routines() for part in (routine.name, routine.text)
         ]

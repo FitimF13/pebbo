@@ -46,6 +46,8 @@ describe('the made-up Pebbo of the demo', () => {
     const reminder = (await client.reminders()).find(({ text }) => text === 'Paket');
     await client.cancelReminder(reminder!.id);
     const memory = (await client.memories()).find(({ text }) => text === 'Trinkt Kaffee ohne Zucker');
+    await client.changeMemory(memory!, 'Trinkt Tee');
+    expect(texts(await client.memories())).toContain('Trinkt Tee');
     await client.deleteMemory(memory!.id);
     expect(texts(await client.reminders())).not.toContain('Paket');
     expect(texts(await client.memories())).not.toContain('Trinkt Kaffee ohne Zucker');
@@ -72,6 +74,17 @@ describe('the made-up Pebbo of the demo', () => {
     await client.acknowledge(due.map(({ id }) => id));
     expect(await client.notifications()).toEqual([]);
     expect(texts(await client.reminders())).toEqual(['Pflanzen giessen']);
+  });
+
+  test('has lists that can be ticked off, changed and emptied', async () => {
+    const client = createDemoClient(() => de);
+    const [bread, , books] = await client.lists();
+    expect([bread!.list, bread!.text, books!.kind]).toEqual(['Einkauf', 'Brot', 'task']);
+    expect((await client.changeListEntry(bread!, { done: true })).done).toBe(true);
+    await client.changeListEntry(books!, { text: 'Bücher holen', due: '2027-01-15' });
+    expect((await client.lists())[2]).toMatchObject({ text: 'Bücher holen', due: '2027-01-15', done: false });
+    for (const entry of await client.lists()) await client.removeListEntry(entry);
+    expect(await client.lists()).toEqual([]);
   });
 
   test('says what is on today, also when it is due, and not what comes tomorrow', async () => {

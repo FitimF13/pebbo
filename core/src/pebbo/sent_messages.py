@@ -68,9 +68,10 @@ _ENDINGS = (
     ("DELETE", "reminders", "", "pebbo_answers_end(OLD.person_id)"),
     ("UPDATE OF status", "reminders", "WHEN NEW.status = 'cancelled'", "pebbo_answers_end(OLD.person_id)"),
     ("DELETE", "routines", "", "pebbo_answers_end(OLD.person_id)"),
+    ("UPDATE OF name, text, actions, status, version", "routines", "", "pebbo_answers_end(OLD.person_id)"),
     ("DELETE", "calendar_events", "", "pebbo_answers_end(OLD.person_id)"),
     ("DELETE", "mcp_servers", "", "pebbo_answers_end(NULL)"),
-    ("UPDATE OF permission, enabled", "mcp_servers", "", "pebbo_answers_end(NULL)"),
+    ("UPDATE OF name, url, permission, enabled, allow_public", "mcp_servers", "", "pebbo_answers_end(NULL)"),
     ("UPDATE OF name, role", "people", "", "pebbo_answers_end(OLD.id)"),
     ("DELETE", "phones", "", "pebbo_pairing_ends(OLD.token_hash)"),
 )
@@ -100,6 +101,8 @@ class SentMessages:
         # How often something changed that an answer may name, by person. ``None``: for everybody.
         self._changes: Counter[int | None] = Counter()
         with self._lock, self._db:
+            # The table and the note about earlier messages come together or not at all.
+            self._db.execute("BEGIN IMMEDIATE")
             new = not self._db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sent_messages'"
             ).fetchone()

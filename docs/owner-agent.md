@@ -89,7 +89,7 @@ An existing Home Assistant can be connected. Pebbo cannot install one: `--manage
 
 Alternatively, the owner enters the address and token in the control centre.
 
-If `pebbo doctor` says that an entry is blocked, it has an `http://` address from an earlier version. The owner moves it with a new token and deletes the old one, see [an entry with http://](smart-home.md#an-entry-with-http-from-an-earlier-version).
+If `pebbo doctor` says that an entry is blocked, it has an `http://` address and a token, or a user name, a password or a part after `?` or `#` in its address, from an earlier version. The owner moves it with a new token and deletes the old one, see [an entry with http://](smart-home.md#an-entry-with-http-from-an-earlier-version) or [a key in the address](smart-home.md#a-key-belongs-in-the-token-field-not-in-the-address). A key never goes into the address: Pebbo stores no address with a user name or password or with a part after `?` or `#`. It cannot recognise a key in the path, so do not enter one there either.
 
 ## 6. Check and start
 

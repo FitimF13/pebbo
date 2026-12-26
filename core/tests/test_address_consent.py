@@ -24,7 +24,13 @@ from test_assist_address import ALL, ASSIST, OTHER_TOKEN, ROUTE, refused, stored
 from test_mcp import TOKEN
 
 from pebbo import netguard
-from pebbo.integrations_api import CLEARTEXT_NOT_STORED, TOKEN_STAYS, integrations_router
+from pebbo.integrations_api import (
+    CLEARTEXT_NOT_STORED,
+    PART_NOT_STORED,
+    TOKEN_NOT_NEW,
+    TOKEN_STAYS,
+    integrations_router,
+)
 from pebbo.setup import doctor
 from pebbo.setup.home import SetupError, assist_url, connect
 from pebbo.setup.report import Report
@@ -324,6 +330,9 @@ UNCLEAR_ADDRESSES = [
     "http://host.example:80a/mcp",
     "http:///mcp",
     f"http://one@two@{HOST}/mcp",
+    # Everything after the ? or # is an extra part, or the @ in it ends a password.
+    f"https://one:2?3@{HOST}/mcp",
+    f"https://one#2@{HOST}/mcp",
     "http://host.example\x7f/mcp",
 ]
 
@@ -336,20 +345,23 @@ def test_usual_addresses_are_read_in_one_way(address: str) -> None:
 @pytest.mark.parametrize("address", UNCLEAR_ADDRESSES)
 def test_an_address_that_can_be_read_in_two_ways_is_not_taken(at_home: Home, address: str) -> None:
     assert not clear_address(address)
+    # What stands before an @ can be a password, so then the owner reads that first.
+    why = PART_NOT_STORED if "@" in address else UNCLEAR
     entry = at_home.add(token=TOKEN, allow_public=True)
     before = stored(at_home.store, entry["id"])
     at_home.seen.take()
 
     for more in ({}, {"token": OTHER_TOKEN}, {"token": "", "allow_public": True, "home_assistant": True}):
-        assert refused(at_home.change(entry, url=address, **more), UNCLEAR), more
+        assert refused(at_home.change(entry, url=address, **more), why), more
     new = {"name": "Neu", "url": address, "token": OTHER_TOKEN, "allow_public": True}
-    assert refused(at_home.client.post(ROUTE, json=new), UNCLEAR)
+    assert refused(at_home.client.post(ROUTE, json=new), why)
 
     assert stored(at_home.store, entry["id"]) == before and len(at_home.store.mcp_servers()) == 1
     assert allowed(at_home, entry) == (True, HOST, {HOST}) and at_home.seen.take() == ([], [])
 
 
-@pytest.mark.parametrize("address", ["http://[::1/mcp", f"https://{HOST}\\@{OTHER}/mcp", "http://0x7f.1/mcp"])
+# One with an @ is blocked for the part before it, see test_address_keys.
+@pytest.mark.parametrize("address", ["http://[::1/mcp", f"https://{HOST}\\{OTHER}/mcp", "http://0x7f.1/mcp"])
 def test_an_address_like_this_from_earlier_is_not_used_and_breaks_nothing(
     tmp_path: Path, seen: Seen, address: str
 ) -> None:
@@ -451,6 +463,10 @@ def test_what_was_allowed_for_an_unclear_address_ends_with_it(
     # Only the owner's word for the corrected address allows it.
     change_entry(store, old.id, url=earlier, allow_public=True)
     again = home.change(entry, url=corrected, allow_public=True, **more)
+    if "@" in earlier and more.get("token"):
+        # Blocked like an address with a key, so the token it has by now does not go along.
+        assert refused(again, TOKEN_NOT_NEW)
+        again = home.change(entry, url=corrected, allow_public=True, token="synthetic-third")  # noqa: S106
     assert again.status_code == 200
     if enabled:
         assert allowed(home, entry) == (True, HOST, {HOST})

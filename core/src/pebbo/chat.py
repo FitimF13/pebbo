@@ -33,6 +33,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pebbo.calendars.storage import calendar_book
 from pebbo.config import VoiceConfig
 from pebbo.languages import DEFAULT, Phrase, within
+from pebbo.lists import entry_book
 from pebbo.local_http import fetch
 from pebbo.providers.foreign import Foreign
 from pebbo.providers.service import providers_for
@@ -55,7 +56,7 @@ from pebbo.voice.forgetting import read_request
 from pebbo.voice.honesty import HonestSpeech, sentences
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speech_text import clean_for_speech
-from pebbo.voice.summary import withdraw_if_asked
+from pebbo.voice.summary import outdated_messages, withdraw_if_asked
 from pebbo.voice.untold import untold_for
 
 if TYPE_CHECKING:
@@ -66,6 +67,8 @@ HISTORY_MESSAGES = 10
 MAX_ANSWER_TOKENS = 200
 # Outcomes of tools that read out what the person asked for: appointments, the day, routines.
 ANSWERING_OUTCOMES = frozenset({"listed", "briefed", "tested", "empty"})
+# Tools that ask which entry or list is meant instead of guessing. The question replaces the model's answer.
+_SELECTING = ("delete_event", "cancel_reminder", "add_entry", "finish_entry", "change_entry", "remove_entry")
 # What the reply adds when something the model may have promised did not happen.
 NOTHING_DONE = Phrase(
     "Ob ich dafür etwas tun soll, konnte ich gerade nicht prüfen. Getan habe ich nichts.",
@@ -174,7 +177,7 @@ def _answers(name: str, result: ToolResult) -> bool:
     """Whether a tool's sentence is the answer itself, so the model's own answer is dropped."""
     if not result.say:
         return False
-    if name in ("delete_event", "cancel_reminder"):
+    if name in _SELECTING:
         return not result.ok
     if name == "forget":
         return result.outcome == "asked"
@@ -209,6 +212,22 @@ class _Session:
     # Which of the answers a provider gave. What decides never gets those.
     foreign: Foreign = field(default_factory=Foreign)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # The latest edit of a fact that the history was checked against.
+    edits_seen: int = 0
+
+    def let_go_of_edited(self, store: Store, person_id: int, *, again: bool = False) -> None:
+        """Remove what repeats a fact as it was before someone edited it on a screen (decision 182).
+
+        ``again`` marks a second look at the same message. The next message comes back to it.
+        """
+        latest, edits = store.edits_since(self.edits_seen, {person_id})
+        if not again:
+            self.edits_seen = latest
+        ended = outdated_messages(self.history, edits) if edits else set()
+        if ended:
+            kept = [message for message in self.history if id(message) not in ended]
+            self.history.clear()
+            self.history.extend(kept)
 
 
 class TextChat:
@@ -289,7 +308,10 @@ class TextChat:
                 self._once(phone_id, person, text, pairing, message_id), name="chat message"
             )
         if (running := self._running.get(key)) is not None:
-            return await asyncio.shield(running)
+            reply = await asyncio.shield(running)
+            if new:
+                return reply
+            # What the answer names may be gone since it was written, so a repeat gets only what is kept.
         kept = self._sent.answer(pairing, message_id)
         return kept or ChatReply(ALREADY_ANSWERED[self._language], "neutral", [])
 
@@ -348,6 +370,7 @@ class TextChat:
         # A previous message or a context source may keep this request waiting.
         calendar = calendar_book(self._store).view(person)
         reminders = self._store.pending_reminders(person)
+        entries = entry_book(self._store).view(person)
         async with session.lock:
             state = session.state
             # An earlier message of this phone may have held the lock for a while.
@@ -359,7 +382,7 @@ class TextChat:
             if read_request(text).asks:
                 untold_for(self._store).asked_again(person)
             turn = {"role": "user", "content": text}
-            messages = [*session.history, turn]
+            session.let_go_of_edited(self._store, person.id)
             model = self._model()
             agent = ActionAgent(
                 state,
@@ -370,13 +393,15 @@ class TextChat:
                 origin=f"phone:{phone_id}",
                 pairing=pairing,
             )
-            initial: list[Any] = [dict(message) for message in session.foreign.marked(messages)]
-            context = LLMContext(messages=initial)
             extra = await agent.source_context(person)
             current = require_pairing()
             if current.role != person.role:
                 extra = []  # Sources may have included devices only the owner can see.
             person = state.person = current
+            session.let_go_of_edited(self._store, person.id, again=True)
+            messages = [*session.history, turn]
+            initial: list[Any] = [dict(message) for message in session.foreign.marked(messages)]
+            context = LLMContext(messages=initial)
             refresh(context, context_message(state, extra=extra, channel="app"), language)
             prompt = [dict(message) for message in context.get_messages() if isinstance(message, dict)]
 
@@ -401,6 +426,7 @@ class TextChat:
                 after_foreign=session.foreign.just_answered(messages),
                 calendar=calendar,
                 reminders=reminders,
+                entries=entries,
             )
 
             # Deciding and answering run at the same time, as in the voice conversation.
@@ -423,7 +449,8 @@ class TextChat:
             answer_text = shorten(honest_answer(clean_for_speech(rest), actions))
             # The model answered before the tools ran. When a tool read what was asked, such as
             # the calendar of a day, its sentence is the answer and the model's guess is dropped.
-            answers = [result.say for name, result in results if _answers(name, result)]
+            # The same question can come from two calls. It is said once, as in a voice conversation.
+            answers = list(dict.fromkeys(result.say for name, result in results if _answers(name, result)))
             if answers:
                 answer_text = " ".join(answers)
                 actions = [sentence for sentence in actions if sentence not in answers]

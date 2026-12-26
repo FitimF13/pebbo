@@ -5,7 +5,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AccessibilityInfo, Alert, Linking, type AlertButton } from 'react-native';
 import { afterEach, expect, vi } from 'vitest';
-import type { AppApproval, AppMemory, AppNotification, AppReminder, AppRoutine, ChatRequest, DeliveryView, RelayAccess } from '@pebbo/contracts';
+import type { AppApproval, AppListEntry, AppMemory, AppNotification, AppReminder, AppRoutine, ChatRequest, DeliveryView, ListEntryChange, RelayAccess } from '@pebbo/contracts';
 import { App, type Services } from '../App';
 import type { ValueStore } from '../storage';
 import { random } from './relay';
@@ -122,6 +122,11 @@ export function routine(id: number, changes: Partial<AppRoutine> = {}): AppRouti
   };
 }
 
+/** An entry of a list as the core lists it. */
+export function listEntry(id: number, changes: Partial<AppListEntry> = {}): AppListEntry {
+  return { id, version: `v${id}`, kind: 'list', list: 'Einkauf', text: 'Milch', due: null, done: false, source: 'voice', created_at: 0, ...changes };
+}
+
 export const CREDENTIALS = { address: ADDRESS, token: 'tok', phoneId: 7, phoneName: 'Testhandy', person: PERSON };
 
 /** A request as the core sends it: Jonas asked by voice to unlock the front door, and Sara decides. */
@@ -166,6 +171,10 @@ export class FakePebbo {
   notifications: AppNotification[] = [];
   /** `undefined` is a core from before routines reached the phone. */
   routines: AppRoutine[] | undefined = [];
+  /** `undefined` is a core from before lists. */
+  entries: AppListEntry[] | undefined = [];
+  /** The bodies of the changes to lists, without the version. */
+  entryChanges: object[] = [];
   /** A core from before the outbox. It wants a time and refuses entries. */
   beforeOutbox = false;
   /** What it calls itself. `undefined` is a core that does not say. */
@@ -257,6 +266,14 @@ export class FakePebbo {
         return done;
       case 'GET /memories':
         return Response.json(this.memories);
+      case 'PUT /memories': {
+        const found = this.memories.find((memory) => memory.id === id);
+        if (!found) return Response.json({ detail: 'Weg.' }, { status: 404 });
+        if (found.version !== body.version) return Response.json({ detail: 'Geändert.' }, { status: 409 });
+        const next = { ...found, text: body.text ?? '', version: `${body.version}+` };
+        this.memories = this.memories.map((memory) => (memory.id === id ? next : memory));
+        return done;
+      }
       case 'DELETE /memories':
         this.memories = this.memories.filter((memory) => memory.id !== id);
         return done;
@@ -299,6 +316,19 @@ export class FakePebbo {
       }
       case 'DELETE /routines':
         return this.changeRoutine(id, new URLSearchParams(path.split('?')[1]).get('version'), () => undefined);
+      case 'GET /lists':
+        return this.entries ? Response.json(this.entries) : unknownRoute();
+      case 'PUT /lists':
+      case 'DELETE /lists': {
+        const { version, ...change } = JSON.parse(String(init?.body)) as ListEntryChange;
+        const found = this.entries?.find((entry) => entry.id === id);
+        if (!found) return Response.json({ detail: 'Weg.' }, { status: 404 });
+        if (found.version !== version) return Response.json({ detail: 'Geändert.' }, { status: 409 });
+        const next = method === 'PUT' ? { ...found, ...change, version: `${version}+` } : undefined;
+        if (next) this.entryChanges.push(change);
+        this.entries = this.entries?.flatMap((entry) => (entry.id === id ? (next ?? []) : entry));
+        return next ? Response.json(next) : done;
+      }
       case 'POST /chat': {
         const message = JSON.parse(String(init?.body)) as ChatRequest;
         if (!this.messages.some((known) => known.message_id === message.message_id)) this.chatCount += 1;

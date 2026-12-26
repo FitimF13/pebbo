@@ -90,7 +90,7 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
         errors: t.errors,
         claims,
         people: peopleTexts,
-        memories: { stored: memories.stored, deleted: memories.deleted, question: memories.deleteQuestion, also: memories.withdrawsSummaries },
+        memories: { stored: memories.stored, deleted: memories.deleted, changed: memories.changed, question: memories.deleteQuestion, also: memories.withdrawsSummaries },
         reminders: { question: reminders.deleteQuestion },
         routines: {
           approved: routines.approved,
@@ -288,6 +288,8 @@ describe('errors of the core', () => {
         /^The address of this integration is no longer/,
       'Zugangsdaten gehen nie über http://, darum wurde nichts gespeichert. Richte auf dem Server HTTPS ein und verwende seine https://-Adresse mit einem neuen Zugangstoken.':
         /^Credentials never go over http:\/\/, so nothing was stored\./,
+      'In einer Adresse steht vor dem @ und hinter ? oder # oft ein Schlüssel, darum wurde nichts gespeichert. Lass diesen Teil weg und trage einen Schlüssel als Zugangstoken ein.':
+        /^In an address there is often a key before the @ and after \? or #, so nothing was stored\./,
     };
     for (const [german, english] of Object.entries(sentences)) {
       const error = new CoreError(409, german);
@@ -296,6 +298,13 @@ describe('errors of the core', () => {
       for (const [t, language] of [[de, 'de'], [en, 'en']] as const)
         expect(wakesPebbo(`${t.control.sections.integrations.label}: ${errorMessage(language, t, error).text}`)).toBe(false);
     }
+  });
+
+  test('about a part of an address that can be a key is known in both languages', () => {
+    const german = 'Gesperrt: Die Adresse enthält vor dem @ oder hinter ? oder # einen Teil, der ein Schlüssel sein kann. Pebbo sendet ihn nicht und zeigt ihn nicht an. Trage die https://-Adresse ohne diesen Teil ein und einen neuen Schlüssel als Zugangstoken. Lösche danach den alten auf dem Server.';
+    const error = new CoreError(400, german);
+    expect(errorMessage('de', de, error).text).toBe(german);
+    expect(errorMessage('en', en, error).text).toMatch(/^Blocked: the address has a part before the @ or after \? or # .*Enter the https:\/\/ address without that part/);
   });
 
   test.each([

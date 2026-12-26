@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import date
 from pathlib import Path
 from typing import Any, get_args
 
@@ -23,6 +24,7 @@ from pebbo.approvals.service import Approvals
 from pebbo.approvals.storage import Status
 from pebbo.delivery.book import QuietMode
 from pebbo.delivery.whereabouts import Place, SignalSource
+from pebbo.lists import KINDS, EntryKind, entry_book
 from pebbo.routines.storage import RunResult, routine_book
 from pebbo.store import Person, Store
 from pebbo.tools.registry import Tool, ToolContext, ToolResult
@@ -99,6 +101,7 @@ class Contract:
 
 
 APPROVALS, DELIVERY, ROUTINES = Contract("approvals.ts"), Contract("delivery.ts"), Contract("routines.ts")
+LISTS = Contract("lists.ts")
 
 
 class Home:
@@ -415,3 +418,21 @@ def test_the_routines_are_what_the_app_expects(app: App) -> None:
     reply = app.network.post(f"/api/app/routines/{routine.id}/status", json=change, headers=phone)
     ROUTINES.check(reply.json(), "AppRoutine", "decision")
     assert ROUTINES.literals("RoutineResult") == set(get_args(RunResult))
+
+
+def test_the_lists_are_what_the_app_expects(app: App) -> None:
+    sara = app.store.add_person("Sara", "adult")
+    phone, book = app.phone(sara), entry_book(app.store)
+    noted: list[tuple[EntryKind, date | None]] = [("list", None), ("task", date(2027, 1, 15))]
+    for kind, due in noted:
+        book.add(sara, kind, "", [f"Milch {kind}"], due, source="voice", origin="", pairing="")
+
+    entries = app.network.get("/api/app/lists", headers=phone).json()
+    LISTS.check(entries, "AppListEntry[]", "lists")
+    assert [entry["due"] for entry in entries] == [None, "2027-01-15"]
+
+    change = {"version": entries[0]["version"], "text": "Brot", "due": None, "done": True}
+    LISTS.check(change, "ListEntryChange", "change")
+    reply = app.network.put(f"/api/app/lists/{entries[0]['id']}", json=change, headers=phone)
+    LISTS.check(reply.json(), "AppListEntry", "changed")
+    assert LISTS.literals("ListEntryKind") == set(KINDS)

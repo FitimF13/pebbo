@@ -17,8 +17,10 @@ import {
   setPhoneLanguage,
   settle,
   startApp,
+  tapOnceFree,
   type,
 } from './test/phone';
+import { de } from './i18n/de';
 
 const UNREACHABLE = 'Pebbo ist gerade nicht erreichbar. Bist du im gleichen WLAN wie Pebbo?';
 
@@ -318,6 +320,35 @@ describe('memories', () => {
     expect(await originOf('quoted')).toBe(used);
     expect(await originOf('withdrawn')).toBe(unused);
     expect(await originOf('summary')).toBe(unused);
+  });
+
+  test('changes a fact, but nothing that changed meanwhile', async () => {
+    const pebbo = new FakePebbo();
+    pebbo.memories = [{ ...memory, version: 'v1' }];
+    await startApp({ pebbo });
+    openTab('Gedächtnis');
+    fireEvent.click(await screen.findByRole('button', { name: 'Ändern: Mag Tee' }));
+    type('Text', ' Mag Kaffee ');
+    fireEvent.click(button('Speichern'));
+    expect(await screen.findByText('Mag Kaffee')).toBeDefined();
+    expect(announced.at(-1)).toBe('Geändert');
+
+    await tapOnceFree('Ändern: Mag Kaffee');
+    type('Text', 'Mag Wasser');
+    pebbo.memories = [{ ...memory, text: 'Mag Kakao', version: 'v2' }];
+    fireEvent.click(button('Speichern'));
+    expect(await screen.findByText('Mag Kakao')).toBeDefined();
+    expect(screen.getByRole('alert').textContent).toBe(de.errors.changed);
+    expect(pebbo.memories[0]!.text).toBe('Mag Kakao');
+  });
+
+  test('offers no change of a summary, nor with a core that does not say its version', async () => {
+    const pebbo = new FakePebbo();
+    pebbo.memories = [memory, { ...memory, id: 6, version: 'v1', kind: 'summary', text: 'Sara sagte: «Hoi»', source: 'quoted' }];
+    await startApp({ pebbo });
+    openTab('Gedächtnis');
+    expect(await screen.findByText('Mag Tee')).toBeDefined();
+    expect(screen.queryByRole('button', { name: /^Ändern/ })).toBeNull();
   });
 
   test('asks only once at a time when loading again', async () => {

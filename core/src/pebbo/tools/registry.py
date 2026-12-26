@@ -40,6 +40,7 @@ from pebbo.voice.sentences import Sentence
 
 if TYPE_CHECKING:
     from pebbo.calendars.storage import CalendarView
+    from pebbo.lists import EntryView
     from pebbo.routines.storage import Routine
     from pebbo.routines.talk import Said
     from pebbo.store import Memory, PendingReminders
@@ -77,7 +78,7 @@ NOT_HEARD = Phrase(
     "Getan habe ich nichts, weil ich dich gerade nicht verstanden habe. Sag es mir bitte noch einmal.",
     "I did nothing, because I didn't understand you just now. Please tell me again.",
 )
-FAILED = Phrase("Das hat leider nicht geklappt.", "Sorry, that didn't work.")
+NOT_DONE = Phrase("Das hat leider nicht geklappt.", "Sorry, that didn't work.")
 ONLY_IN_CONTROL_CENTRE = Phrase("Das geht nur im Kontrollzentrum.", "That only works in the control centre.")
 _CANNOT_YET = Phrase("Das kann ich noch nicht: {name}.", "I can't do that yet: {name}.")
 _UNKNOWN = Phrase("unbekannt", "unknown")
@@ -212,6 +213,8 @@ class ToolContext:
     calendar: CalendarView | None = field(default=None, repr=False, kw_only=True)
     # The same for selecting a reminder.
     reminders: PendingReminders | None = field(default=None, repr=False, kw_only=True)
+    # And for selecting an entry of the person's lists.
+    entries: EntryView | None = field(default=None, repr=False, kw_only=True)
     # The sentence the tool was chosen for, and its turn (pebbo.voice.session.SpokenTurn) in a spoken
     # conversation. Like ``talk`` they are kept from the start of the turn: deciding takes a moment, and
     # by then someone else may have spoken or the conversation may be over. Tools never read the last
@@ -823,6 +826,8 @@ class ToolRegistry:
         What is sent must be what was checked, for who the person is now: a source may have
         registered the tool again, with another meaning.
         """
+        if self.stopping:
+            return ToolResult(NOT_DONE, ok=False, outcome="failed")
         if self._tools.get(tool.name) is not tool:
             return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
         if not context.refresh_person():
@@ -873,14 +878,14 @@ class ToolRegistry:
                 if tool.consent and (halted := await context.halted()) is not None:
                     return halted
                 if self.stopping:
-                    return ToolResult(FAILED, ok=False, outcome="failed")
+                    return ToolResult(NOT_DONE, ok=False, outcome="failed")
                 result = await self._carry_out(tool, arguments, context)
                 if result is not LISTEN_FIRST:
                     return result
             return context.not_heard()
         except Exception as error:
             logger.exception("Tool {} failed", name)
-            return ToolResult(FAILED, ok=False, outcome="failed", data={"error": str(error)})
+            return ToolResult(NOT_DONE, ok=False, outcome="failed", data={"error": str(error)})
 
 
 def speaker(context: ToolContext) -> Person:

@@ -19,7 +19,7 @@ from mcp.types import CallToolResult, TextContent
 from number_reuse import give_numbers_again
 from test_approvals import give_phone, pairing_of, set_role
 
-from pebbo.approvals.policy import PLAYER_PROBLEMS
+from pebbo.approvals.policy import PLAYER_PROBLEMS, away
 from pebbo.approvals.service import (
     APPROVAL_SECONDS,
     ASK_OWNER,
@@ -501,7 +501,7 @@ def take_too_long() -> Awaitable[None]:
 
 @pytest.mark.parametrize("fails", [break_off, take_too_long])
 @pytest.mark.parametrize("approved", [False, True])
-def test_a_final_reading_that_fails_is_answered_like_a_list_that_cannot_be_read(
+def test_a_final_reading_that_fails_refuses_the_call_and_names_the_outage(
     home: Home, adult: Person, monkeypatch: pytest.MonkeyPatch, fails: Callable[[], object], approved: bool
 ) -> None:
     monkeypatch.setattr(mcp, "CALL_TIMEOUT", 1.0)
@@ -515,7 +515,7 @@ def test_a_final_reading_that_fails_is_answered_like_a_list_that_cannot_be_read(
     else:
         home.before_reads = [fails]
         result = home.ask(adult, name="Desk Speaker")
-        assert (result.say, result.outcome) == (UNREADABLE, "refused")
+        assert (result.say, result.outcome) == (away("Home", nothing_done=True), "refused")
         expected = ("refused", "no player overview")
     assert (home.sent, home.before_reads) == ([], [])
     # Logged once, although the last check was asked more than once.

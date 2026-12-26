@@ -240,6 +240,9 @@ export const en: Messages = {
     deleteQuestion: (text) => `Really delete this entry? “${text}”`,
     withdrawsSummaries: 'Earlier conversation summaries of this person are no longer used afterwards.',
     deleted: 'Forgotten.',
+    change: 'Change',
+    changedText: 'New text',
+    changed: 'Changed.',
   },
 
   reminders: {

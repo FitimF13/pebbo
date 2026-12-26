@@ -420,6 +420,59 @@ test('lists memories and forgets one', async () => {
   expect(screen.getByRole('alertdialog').textContent).not.toContain('Bisherige Gesprächszusammenfassungen');
 });
 
+test.each([
+  ['de', 'Ändern: Mag Kaffee ohne Zucker', 'Neuer Text', 'Speichern', 'Geändert.', /wurde inzwischen geändert/],
+  ['en', 'Change: Mag Kaffee ohne Zucker', 'New text', 'Save', 'Changed.', /has changed in the meantime/],
+] as const)('changes a fact only as it was shown (%s)', async (language, change, field, save, done, refused) => {
+  let shown = household['/memories'].map((memory) => ({ ...memory, version: 'v1' }));
+  let answer: () => unknown = refuse(409, 'Dieser Eintrag wurde inzwischen geändert. Es ist nichts passiert.');
+  const core = mockCore({ ...household, '/memories': () => shown, 'PATCH /memories/5': () => answer() });
+  setLanguage(language);
+  open('memories');
+  fireEvent.click(await screen.findByRole('button', { name: change }));
+  fireEvent.change(screen.getByLabelText(field), { target: { value: ' Mag Tee ' } });
+  // Somebody else was faster.
+  shown = shown.map((memory) => (memory.id === 5 ? { ...memory, text: 'Mag Kakao', version: 'v2' } : memory));
+  fireEvent.click(button(save));
+  await core.received('PATCH', '/memories/5', { text: 'Mag Tee', version: 'v1' });
+  expect(await screen.findByText('Mag Kakao')).toBeDefined();
+  expect((await screen.findByRole('alert')).textContent).toMatch(refused);
+
+  // The person has seen that, and decides for their own text.
+  expect((screen.getByLabelText(field) as HTMLInputElement).value).toBe(' Mag Tee ');
+  answer = () => null;
+  fireEvent.click(button(save));
+  await core.received('PATCH', '/memories/5', { text: 'Mag Tee', version: 'v2' });
+  expect(await screen.findByText(done)).toBeDefined();
+  expect(screen.queryByLabelText(field)).toBeNull();
+  // The person's own words are not rewritten.
+  expect(screen.queryByRole('button', { name: /^(Ändern|Change): Alex sagte/ })).toBeNull();
+});
+
+test.each([
+  ['de', 'Ändern: Mag Kaffee ohne Zucker', 'Neuer Text', 'Geändert.'],
+  ['en', 'Change: Mag Kaffee ohne Zucker', 'New text', 'Changed.'],
+] as const)('saves a fact once however often it is sent (%s)', async (language, change, field, done) => {
+  let changes = 0;
+  const core = mockCore({
+    ...household,
+    '/memories': household['/memories'].map((memory) => ({ ...memory, version: 'v1' })),
+    'PATCH /memories/5': () => (++changes > 1 ? refuse(409, 'Dieser Eintrag wurde inzwischen geändert.')() : null),
+  });
+  setLanguage(language);
+  open('memories');
+  fireEvent.click(await screen.findByRole('button', { name: change }));
+  const input = screen.getByLabelText(field);
+  fireEvent.change(input, { target: { value: 'Mag Tee' } });
+  const form = input.closest('form') as HTMLFormElement;
+  fireEvent.submit(form);
+  fireEvent.submit(form);
+  await core.received('PATCH', '/memories/5', { text: 'Mag Tee', version: 'v1' });
+  expect(await screen.findByText(done)).toBeDefined();
+  expect(changes).toBe(1);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 test('names the reminder it is about to delete', async () => {
   const core = mockCore(household);
   open('reminders');

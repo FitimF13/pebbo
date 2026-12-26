@@ -39,11 +39,13 @@ _MAY_GO_ON = re.compile(rf"(?:(?<![\d:])\d+\.|{_ABBREVIATION})$", re.IGNORECASE)
 # How the tools' confirmations of a deletion begin.
 APPOINTMENT_DELETED = Phrase("Termin gelöscht:", "Appointment deleted:")
 REMINDER_DELETED = Phrase("Erinnerung gelöscht:", "Reminder deleted:")
+ENTRY_REMOVED = Phrase("Eintrag entfernt:", "Entry removed:")
 # A deletion or urgent priority counts for one turn, see ``allow_claims``. It begins a sentence, unlike the
 # task of a reminder that is read out: "Ich soll dich erinnern: Termin gelöscht: Anna anrufen."
 _TURN_ONLY = re.compile(
-    rf"(?:^|[.!?]\s)(?:{APPOINTMENT_DELETED}|{REMINDER_DELETED}|(?:schon )?als dringend eingetragen"
-    rf"|{APPOINTMENT_DELETED.en}|{REMINDER_DELETED.en}|(?:already )?marked as urgent)",
+    rf"(?:^|[.!?]\s)(?:{APPOINTMENT_DELETED}|{REMINDER_DELETED}|{ENTRY_REMOVED}"
+    r"|(?:schon )?als dringend eingetragen"
+    rf"|{APPOINTMENT_DELETED.en}|{REMINDER_DELETED.en}|{ENTRY_REMOVED.en}|(?:already )?marked as urgent)",
     re.IGNORECASE,
 )
 

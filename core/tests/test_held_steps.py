@@ -14,7 +14,7 @@ import logging
 import secrets
 import sqlite3
 import sys
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -202,6 +202,7 @@ class House:
         core = create_app(store=store)
         self.client = local_client(core)
         self.scheduler: RoutineScheduler = core.state.routines
+        self.stop_planned: Callable[[], Coroutine[Any, Any, None]] = core.state.stop_planned
         self.approvals: Approvals = core.state.approvals
         self.book: RoutineBook = routine_book(store)
         self.token, self.phone = "", 0
@@ -537,6 +538,57 @@ def test_a_request_for_a_deleted_routine_is_no_request_of_the_one_with_its_numbe
 
 
 # Another core, older data --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("via", CHANNELS)
+@pytest.mark.parametrize("moment", ["", "listing", "connected"])
+def test_a_yes_opens_nothing_once_pebbo_stops(
+    house: House, moment: str, via: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The web server still answers for a moment after Ctrl+C, and the yes may have come just before."""
+    number = house.held()
+
+    def stop() -> None:
+        house.approvals.registry.stopping = True
+
+    if moment:
+        house.moments.at(moment, stop)
+    else:
+        asyncio.run(house.stop_planned())
+
+    reply = house.decide(number, via)
+
+    assert (reply.json()["status"], reply.json()["outcome"]) == ("failed", "restart")
+    assert house.stand_in.locked == [] and house.log(number)[-1] == ("invalid", "restart")
+    for after in restarted(house, tmp_path, monkeypatch):
+        assert after.decide(number, via).status_code == 409 and after.stand_in.locked == []
+
+
+def test_nobody_is_asked_for_a_yes_once_pebbo_stops(house: House) -> None:
+    """The routine began before, and its devices are still being read."""
+
+    def stop() -> None:
+        house.approvals.registry.stopping = True
+
+    house.moments.at("listing", stop)
+    house.four_o_clock()
+
+    assert house.approvals.registry.stopping and house.requests() == []
+    assert [action["outcome"] for action in house.book.runs()[0].actions] == ["failed"]
+    assert house.stand_in.locked == []
+
+
+@pytest.mark.parametrize("via", CHANNELS)
+def test_a_call_on_its_way_when_pebbo_stops_counts_as_done(house: House, via: str) -> None:
+    number = house.held()
+
+    def stop() -> None:
+        house.approvals.registry.stopping = True
+
+    house.moments.at("arrived", stop)
+
+    assert house.decide(number, via).json()["status"] == "done"
+    assert house.stand_in.locked == ["Haustür"]
 
 
 def restarted(house: House, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[House]:

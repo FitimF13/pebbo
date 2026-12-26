@@ -13,7 +13,8 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections import deque
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
@@ -165,6 +166,12 @@ class Memory:
         """The same entry, possibly edited in the control centre."""
         return (self.id, self.person_id, self.generation) == (other.id, other.person_id, other.generation)
 
+    @property
+    def version(self) -> str:
+        """Binds a change on a screen to the entry as it was shown there, also after a restart."""
+        shown = (self.id, self.person_id, self.kind, self.text, self.source, self.created_at)
+        return hashlib.sha256(repr(shown).encode()).hexdigest()
+
 
 class AddressChanged(LookupError):
     """The integration has another address than the owner saw, or is gone."""
@@ -172,6 +179,17 @@ class AddressChanged(LookupError):
 
 class MemoryChanged(LookupError):
     """The fact selected for replacement no longer exists in that form."""
+
+
+@dataclass(frozen=True)
+class Edit:
+    """A fact someone changed on a screen, for the conversations that still hold the old one."""
+
+    number: int
+    # None for the household's.
+    person_id: int | None
+    old: str
+    new: str
 
 
 @dataclass(frozen=True)
@@ -372,6 +390,8 @@ class Store:
         # The voice requests rejected since the core started, with the person each one named.
         self._rejected_claims: dict[int, int | None] = {}
         self._memory_generations: dict[int, int] = {}
+        # In memory only, like the conversations that ask for them, see ``edits_since``.
+        self._edits: deque[Edit] = deque(maxlen=1000)
         # Until when each open phone pairing lasts, measured by ``steady``.
         self._pairings_until: dict[int, float] = {}
         # The phones that did not use their token yet.
@@ -955,7 +975,7 @@ class Store:
         if not text:
             raise ValueError("A memory needs text.")
         now = time.time()
-        with self._lock, self._db:
+        with self._writing():
             self.check_voice_epoch_locked(person_id, epoch)
             if person_id is not None and origin.startswith("phone:"):
                 self.check_pairing_locked(person_id, origin, pairing)
@@ -1013,12 +1033,67 @@ class Store:
             rows = self._db.execute("SELECT * FROM memories ORDER BY created_at DESC, id DESC").fetchall()
             return [self._memory(row) for row in rows]
 
-    def update_memory(self, memory_id: int, text: str) -> None:
+    def update_memory(
+        self,
+        memory_id: int,
+        text: str,
+        *,
+        seen: Memory | None = None,
+        outdated: Callable[[str], bool] | None = None,
+        origin: str = "",
+        pairing: str = "",
+    ) -> None:
+        """Change the text of an entry and tell the running conversations.
+
+        With ``seen`` only while the entry still reads like that, else raises MemoryChanged.
+        ``outdated`` says which of the person's quoted summaries go out of use with it. ``origin``
+        and ``pairing`` name the phone it was asked for on, and raise ``LookupError`` once that
+        pairing ended. All of it happens or nothing.
+        """
         text = " ".join(text.split())
         if not text:
             raise ValueError("A memory needs text.")
-        with self._lock, self._db:
-            self._db.execute("UPDATE memories SET text = ? WHERE id = ?", (text, memory_id))
+        with self._lock:
+            with self._db:
+                # Also keeps another process from writing in between.
+                self._db.execute("BEGIN IMMEDIATE")
+                row = self._db.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+                now = self._memory(row) if row else None
+                # First, also if the entry went together with its person.
+                asked = seen or now
+                if origin and asked is not None and asked.person_id is not None:
+                    self.check_pairing_locked(asked.person_id, origin, pairing)
+                if seen is not None and now != seen:
+                    raise MemoryChanged
+                if now is None or now.text == text:
+                    return
+                self._db.execute("UPDATE memories SET text = ? WHERE id = ?", (text, memory_id))
+                quotes = self._db.execute(
+                    "SELECT id, text FROM memories WHERE person_id = ? AND kind = 'summary' AND source = ?",
+                    (now.person_id, QUOTED_SUMMARY),
+                ).fetchall()
+                old = [
+                    (WITHDRAWN_SUMMARY, quote["id"])
+                    for quote in quotes
+                    if outdated and outdated(quote["text"])
+                ]
+                self._db.executemany("UPDATE memories SET source = ? WHERE id = ?", old)
+            # Only once it is stored: a conversation must not let go of what still stands.
+            number = self._edits[-1].number + 1 if self._edits else 1
+            self._edits.append(Edit(number, now.person_id, now.text, text))
+
+    def edits_since(self, number: int, people: Collection[int]) -> tuple[int, list[Edit]]:
+        """The facts of these people and of the household that were edited after edit ``number``.
+
+        Also returns the number of the latest edit, to ask from there the next time.
+        """
+        with self._lock:
+            latest = self._edits[-1].number if self._edits else 0
+            return latest, [
+                edit
+                for edit in self._edits
+                if edit.number > number and (edit.person_id is None or edit.person_id in people)
+            ]
 
     def delete_memory(self, memory_id: int) -> bool:
         with self._lock, self._db:

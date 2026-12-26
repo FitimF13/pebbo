@@ -119,6 +119,8 @@ class DeliveryRouter:
         self._book = book
         self._assess = assess
         self._now = now
+        # Pebbo ends (pebbo.app). No round begins any more, and what is being said counts as lost.
+        self.stopping = False
         # The connected conversations, by the source their voices are reported with.
         self._speakers: dict[object, Announcer] = {}
         self._saying: dict[int, _Saying] = {}
@@ -229,6 +231,8 @@ class DeliveryRouter:
         """
         self._event_loop = asyncio.get_running_loop()
         async with self._running:
+            if self.stopping:
+                return []
             now = self._now() if now is None else now
             self._book.take_due(now)
             steps: list[Step] = []
@@ -292,7 +296,7 @@ class DeliveryRouter:
     def _still_allowed(self, saying: _Saying) -> bool:
         """Asked by the conversation right before the first word."""
         reminder_id = saying.delivery.reminder_id
-        if saying.given_up or self._saying.get(reminder_id) is not saying:
+        if self.stopping or saying.given_up or self._saying.get(reminder_id) is not saying:
             return False
         delivery = self._book.find(reminder_id)
         if delivery is None or not saying.delivery.same_reminder(delivery):
