@@ -197,7 +197,7 @@ def device_router(store: Store, voice: VoiceServices | None = None) -> APIRouter
         secret_hash = _secret_hash(request)
         shown = _bearer(request.headers.get("authorization", ""))
         kind = "none"
-        if device is not None and shown and hash_of_token(shown) == hash_of_token(device.token or ""):
+        if device is not None and shown and hash_of_token(shown) == device.token_hash:
             store.touch_device(device)
             reply["websocket"] = _address(request)
         elif secret_hash is None and device is not None:
@@ -205,9 +205,10 @@ def device_router(store: Store, voice: VoiceServices | None = None) -> APIRouter
         elif secret_hash is None:
             reply["activation"] = {"code": "", "message": _OLD_FIRMWARE}
         elif handed := store.hand_over(device_id, client_id, secret_hash):
-            store.touch_device(handed)
-            logger.info("Pebbo body {} was given its token", handed.id)
-            reply["websocket"] = {**_address(request), "token": handed.token}
+            given, token = handed
+            store.touch_device(given)
+            logger.info("Pebbo body {} was given its token", given.id)
+            reply["websocket"] = {**_address(request), "token": token}
             kind = "token"
         else:
             board = str(_part(info, "board").get("name") or request.headers.get("user-agent", ""))
@@ -251,7 +252,7 @@ def end_unpaired(store: Store) -> None:
 
 def pair(store: Store, code: str) -> Device | None:
     """Pair the body that shows this code. Called from the control centre."""
-    device = store.pair_device(code, secrets.token_urlsafe(32), time.time() + TOKEN_SECONDS)
+    device = store.pair_device(code, time.time() + TOKEN_SECONDS)
     if device is not None:
         end_unpaired(store)  # If it was paired before, its earlier token is over.
         logger.info("Pebbo body {} paired", device.id)
@@ -553,7 +554,7 @@ async def _talk(session: BodySession, voice: VoiceServices) -> None:
                 # Hearing and answering is not all that ends with the session: so does acting.
                 allowed=session.alive,
                 heard_out=session.counts,
-                pairing=hash_of_token(session.device.token or ""),
+                pairing=session.device.token_hash or "",
             ),
         )
 

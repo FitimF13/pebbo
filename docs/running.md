@@ -101,7 +101,7 @@ Start the core with `PEBBO_HOST=0.0.0.0`, open the control centre, go to **Gerä
 
 ## Stored credentials and their key
 
-Pebbo encrypts the credentials it has to use again: access tokens of integrations, the addresses of calendar subscriptions (a private calendar link contains a secret), each person's key for an [outside provider](providers.md) and the token for a second instance. Tokens that Pebbo only checks, such as a phone's, are stored as hashes. One credential is not covered yet: the token of a Pebbo body stays in the database as it was issued, because the core hands it back to the body. Protecting it is part of the privacy review in [issue 41](https://github.com/FitimF13/pebbo/issues/41). The key is created with the first credential and lives outside the database, in the `keys` directory of the data directory:
+Pebbo encrypts the credentials it has to use again: access tokens of integrations, the addresses of calendar subscriptions (a private calendar link contains a secret), each person's key for an [outside provider](providers.md) and the token for a second instance. Tokens that Pebbo only checks, such as those of phones and [Pebbo bodies](devices.md#pairing), are stored as hashes. The key is created with the first credential and lives outside the database, in the `keys` directory of the data directory:
 
 | | Windows | Linux |
 | --- | --- | --- |

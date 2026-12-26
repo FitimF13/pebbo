@@ -27,6 +27,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from bodies import ENDED, earlier_bodies
 from clients import local_client
 from test_backup import (
     LINKED,
@@ -74,7 +75,7 @@ from pebbo.routines.storage import Routine, RoutineBook, routine_book
 from pebbo.setup import backup, credentials, doctor, home, models, restore, speech
 from pebbo.setup.home import SetupError
 from pebbo.setup.install import SetupOptions, run_setup
-from pebbo.store import Store
+from pebbo.store import Store, hash_of_token
 from pebbo.tools import mcp
 from pebbo.tools.memory import introduce
 from pebbo.tools.registry import ToolContext
@@ -375,7 +376,8 @@ def test_only_this_user_can_read_the_result_and_no_ended_credential_is_left_in_i
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, services: Services
 ) -> None:
     old = lived_in(database, services)
-    assert old.body.encode() in database.read_bytes()
+    body = hash_of_token(old.body)
+    assert body.encode() in database.read_bytes()
     assert cli("create", target, "--data-dir", data_dir)[0] == 0
     assert cli("restore", target, "--into", into)[0] == 0
 
@@ -391,7 +393,7 @@ def test_only_this_user_can_read_the_result_and_no_ended_credential_is_left_in_i
             "settings.json": 0o600,
         }
     content = (into / "pebbo.sqlite3").read_bytes()
-    ended = (old.body, old.open_body, old.phone, old.peer, "synthetic-digest", *SECRETS)
+    ended = (old.body, body, old.open_body, old.phone, old.peer, "synthetic-digest", *SECRETS)
     assert not [secret for secret in ended if secret.encode() in content]
 
 
@@ -1021,6 +1023,21 @@ def test_the_database_of_an_earlier_pebbo_is_brought_up_to_date(
     assert [entry.reminder_id for entry in delivery_for(store).book.outbox(owner.id)] == [told.id]
     store.close()
     assert credentials.run("migrate", into).ok
+
+
+def test_tokens_of_bodies_in_an_earlier_backup_do_not_come_back(
+    database: Path, data_dir: Path, target: Path, into: Path, cli: Cli
+) -> None:
+    """A backup of a core that stored them as it issued them, and one from between two steps."""
+    Store(database).close()
+    earlier_bodies(database, ["synthetic-token-1", "synthetic-token-2"])
+    sql(database, f"CREATE TABLE {vault.BODY_TOKENS_TABLE} (since REAL)")
+    restored_database = restored_from(cli, data_dir, target, into)
+    content = b"".join(path.read_bytes() for path in into.rglob("*") if path.is_file())
+    assert b"synthetic-token" not in content and ENDED.encode() not in content
+    assert not sql(restored_database, "SELECT 1 FROM sqlite_master WHERE name = ?", vault.BODY_TOKENS_TABLE)
+    with closing(Store(restored_database)) as store:
+        assert not store.devices() and store.device_by_token("synthetic-token-1") is None
 
 
 def test_a_held_step_from_before_its_routine_had_a_version_comes_back_closed(

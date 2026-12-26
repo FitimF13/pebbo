@@ -65,6 +65,10 @@ SECRET_COLUMNS = (
 # This empty table exists from the moment earlier values are encrypted until the database file was
 # rewritten without the places that held them (``pebbo secrets migrate``).
 RESIDUE_TABLE = "credentials_cleanup_pending"
+# The same for the tokens of Pebbo bodies, which earlier versions stored as they were issued. The next
+# start of the core rewrites the file.
+BODY_TOKENS_TABLE = "body_tokens_cleanup_pending"
+CLEANUP_TABLES = (RESIDUE_TABLE, BODY_TOKENS_TABLE)
 
 # What the control centre says when a secret cannot be stored. Its texts are German.
 NOT_STORED = "Zugangsdaten können gerade nicht sicher gespeichert werden. «pebbo doctor» sagt, was fehlt."

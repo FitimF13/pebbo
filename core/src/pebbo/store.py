@@ -20,10 +20,11 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
+from loguru import logger
 
 from pebbo import mcp_names, restored
 from pebbo.public_hosts import PublicHosts
-from pebbo.vault import Vault, default_key_dir
+from pebbo.vault import BODY_TOKENS_TABLE, Vault, default_key_dir
 
 # How alike a misheard name must be to a household member's name (0 to 1).
 SIMILAR_NAME = 0.75
@@ -97,9 +98,10 @@ CREATE TABLE IF NOT EXISTS devices (
     status TEXT NOT NULL CHECK (status IN ('pending', 'paired')),
     pairing_code TEXT,
     code_expires_at REAL,
-    token TEXT,
+    token TEXT, -- Only in databases of earlier versions, see keep_only_hashes.
     created_at REAL NOT NULL,
     last_seen_at REAL,
+    token_hash TEXT, -- NULL until the body was given its token.
     UNIQUE (device_id, client_id)
 );
 CREATE TABLE IF NOT EXISTS body_pairings (
@@ -108,8 +110,7 @@ CREATE TABLE IF NOT EXISTS body_pairings (
     client_id TEXT NOT NULL,
     secret_hash TEXT NOT NULL,
     board TEXT NOT NULL,
-    code TEXT UNIQUE,
-    token TEXT,
+    code TEXT UNIQUE, -- NULL once the owner entered it. Then the body may fetch its token.
     expires_at REAL NOT NULL,
     UNIQUE (device_id, client_id, secret_hash)
 );
@@ -182,7 +183,7 @@ class VoiceClaim:
 
 @dataclass(frozen=True)
 class Device:
-    """A paired Pebbo body with its own token."""
+    """A paired Pebbo body. Only the body has its token. Until it fetched it, there is no hash."""
 
     id: int
     device_id: str
@@ -190,7 +191,7 @@ class Device:
     name: str
     board: str
     status: str
-    token: str | None
+    token_hash: str | None
     created_at: float
     last_seen_at: float | None
 
@@ -223,6 +224,39 @@ def hash_of_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def keep_only_hashes(db: sqlite3.Connection) -> None:
+    """Replace the tokens of bodies that earlier versions stored as they were issued by their hashes.
+
+    In one transaction, so it happens as a whole or again the next time. The bodies stay paired.
+    The caller has no transaction open and rewrites the file afterwards, which cannot be part of one.
+    """
+
+    def outdated() -> bool:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(devices)")}
+        plain = db.execute("SELECT 1 FROM devices WHERE token IS NOT NULL LIMIT 1").fetchone()
+        return "token_hash" not in columns or plain is not None
+
+    if not outdated():
+        return
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if not outdated():  # Another process was faster.
+            return
+        if not any(row[1] == "token_hash" for row in db.execute("PRAGMA table_info(devices)")):
+            db.execute("ALTER TABLE devices ADD COLUMN token_hash TEXT")
+        db.execute(f"CREATE TABLE IF NOT EXISTS {BODY_TOKENS_TABLE} (since REAL)")
+        for row_id, token in db.execute("SELECT id, token FROM devices WHERE token IS NOT NULL").fetchall():
+            db.execute(
+                "UPDATE devices SET token = NULL, token_hash = ? WHERE id = ?", (hash_of_token(token), row_id)
+            )
+
+
+def _rewrite(db: sqlite3.Connection) -> None:
+    """Build the file again from what is in use, so nothing that was removed is left in it."""
+    db.execute("VACUUM")
+    db.execute(f"DROP TABLE {BODY_TOKENS_TABLE}")
+
+
 def _vector(blob: bytes) -> np.ndarray:
     return np.frombuffer(blob, dtype=np.float32)
 
@@ -246,6 +280,10 @@ def _unused_number() -> int:
     (``pebbo.approvals.storage.new_id``), and small enough for JavaScript to read exactly.
     """
     return EARLIER_CLAIMS + secrets.randbelow(2**53 - EARLIER_CLAIMS)
+
+
+# A body whose code the owner entered, and which did not fetch its token yet.
+_CONFIRMED = "device_id = ? AND client_id = ? AND secret_hash = ? AND code IS NULL AND expires_at > ?"
 
 
 class Store:
@@ -303,6 +341,14 @@ class Store:
             self._db.execute("PRAGMA secure_delete = ON")
             self._db.executescript(SCHEMA)
             self._db.executescript(INTEGRATIONS_SCHEMA)
+            keep_only_hashes(self._db)
+            if self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = ?", (BODY_TOKENS_TABLE,)
+            ).fetchone():
+                try:
+                    _rewrite(self._db)
+                except sqlite3.Error as error:  # In use or no space. The next start tries again.
+                    logger.warning("The database file could not be rewritten: {}", type(error).__name__)
             mcp_names.add_missing_columns(self._db)
             self._db.executescript(PHONE_SCHEMA)
             for row in self._db.execute("SELECT id, person_id FROM phone_pairings"):
@@ -865,7 +911,7 @@ class Store:
             return None
         with self._lock:
             row = self._db.execute(
-                "SELECT * FROM devices WHERE token = ? AND status = 'paired'", (token,)
+                "SELECT * FROM devices WHERE token_hash = ? AND status = 'paired'", (hash_of_token(token),)
             ).fetchone()
         return self._device(row) if row else None
 
@@ -886,8 +932,7 @@ class Store:
             self._db.execute(
                 "INSERT INTO body_pairings (device_id, client_id, secret_hash, board, code, expires_at) "
                 "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (device_id, client_id, secret_hash) DO UPDATE SET "
-                "board = excluded.board, code = excluded.code, token = NULL, "
-                "expires_at = excluded.expires_at",
+                "board = excluded.board, code = excluded.code, expires_at = excluded.expires_at",
                 (device_id, client_id, secret_hash, board, code, expires_at),
             )
 
@@ -901,52 +946,62 @@ class Store:
             ).fetchall()
         return [WaitingBody(*row) for row in rows]
 
-    def pair_device(self, code: str, token: str, handover_until: float = 0) -> Device | None:
+    def pair_device(self, code: str, handover_until: float) -> Device | None:
         """Pair the body that shows this code, if the code is still valid.
 
         A body that was paired before keeps its number and name, but its earlier token ends.
-        Until the given time ``hand_over`` gives the token to the body, once. Without one, never.
+        Until the given time the body can fetch its new one (``hand_over``). It does not exist before.
         """
         with self._lock, self._db:
             row = self._db.execute(
-                "UPDATE body_pairings SET code = NULL, token = ?, expires_at = ? "
-                "WHERE code = ? AND expires_at > ? RETURNING device_id, client_id, board",
-                (token, handover_until, code.strip(), time.time()),
+                "UPDATE body_pairings SET code = NULL, expires_at = ? "
+                "WHERE code = ? AND expires_at > ? RETURNING id, device_id, client_id, board",
+                (handover_until, code.strip(), time.time()),
             ).fetchone()
             if row is None:
                 return None
+            # Of several that call themselves alike, only the last one confirmed gets a token.
             self._db.execute(
-                "INSERT INTO devices (device_id, client_id, name, board, status, token, created_at) "
-                "VALUES (?, ?, 'Pebbo', ?, 'paired', ?, ?) ON CONFLICT (device_id, client_id) DO UPDATE SET "
-                "board = excluded.board, status = 'paired', pairing_code = NULL, code_expires_at = NULL, "
-                "token = excluded.token",
-                (row["device_id"], row["client_id"], row["board"], token, time.time()),
+                "DELETE FROM body_pairings "
+                "WHERE code IS NULL AND device_id = ? AND client_id = ? AND id <> ?",
+                (row["device_id"], row["client_id"], row["id"]),
             )
-        return self.device_by_token(token)
+            device = self._db.execute(
+                "INSERT INTO devices (device_id, client_id, name, board, status, created_at) "
+                "VALUES (?, ?, 'Pebbo', ?, 'paired', ?) ON CONFLICT (device_id, client_id) DO UPDATE SET "
+                "board = excluded.board, status = 'paired', pairing_code = NULL, code_expires_at = NULL, "
+                "token_hash = NULL RETURNING *",
+                (row["device_id"], row["client_id"], row["board"], time.time()),
+            ).fetchone()
+        return self._device(device)
 
     def awaits_token(self, device_id: str, client_id: str, secret_hash: str) -> bool:
         """Whether the owner entered the code of this body and its token was not handed over yet."""
         with self._lock:
-            return self._confirmed(device_id, client_id, secret_hash) is not None
+            row = self._db.execute(
+                f"SELECT 1 FROM body_pairings WHERE {_CONFIRMED}",  # noqa: S608
+                (device_id, client_id, secret_hash, time.time()),
+            ).fetchone()
+        return row is not None
 
-    def hand_over(self, device_id: str, client_id: str, secret_hash: str) -> Device | None:
-        """The paired body with its token, for whoever showed the code. Only the first call gets it."""
+    def hand_over(self, device_id: str, client_id: str, secret_hash: str) -> tuple[Device, str] | None:
+        """The paired body and its token, for whoever showed the code. Only the first call gets it.
+
+        The token is made here and its hash is stored. Nobody can ask for it again.
+        """
+        token = secrets.token_urlsafe(32)
         with self._lock, self._db:
-            row = self._confirmed(device_id, client_id, secret_hash)
-            if row is not None:
-                self._db.execute("DELETE FROM body_pairings WHERE id = ?", (row["pairing"],))
-        return self._device(row) if row else None
-
-    def _confirmed(self, device_id: str, client_id: str, secret_hash: str) -> sqlite3.Row | None:
-        # A body that was removed or paired once more since then has another token or none.
-        found: sqlite3.Row | None = self._db.execute(
-            "SELECT devices.*, waiting.id AS pairing FROM body_pairings AS waiting "
-            "JOIN devices ON devices.token = waiting.token AND devices.status = 'paired' "
-            "WHERE waiting.device_id = ? AND waiting.client_id = ? AND waiting.secret_hash = ? "
-            "AND waiting.expires_at > ?",
-            (device_id, client_id, secret_hash, time.time()),
-        ).fetchone()
-        return found
+            if not self._db.execute(
+                f"DELETE FROM body_pairings WHERE {_CONFIRMED}",  # noqa: S608
+                (device_id, client_id, secret_hash, time.time()),
+            ).rowcount:
+                return None
+            row = self._db.execute(
+                "UPDATE devices SET token_hash = ? WHERE device_id = ? AND client_id = ? "
+                "AND status = 'paired' RETURNING *",
+                (hash_of_token(token), device_id, client_id),
+            ).fetchone()
+        return (self._device(row), token) if row else None
 
     def rename_device(self, row_id: int, name: str) -> None:
         with self._lock, self._db:
@@ -956,30 +1011,35 @@ class Store:
         """Whether exactly this pairing still stands, not just a device with the same number."""
         with self._lock:
             row = self._db.execute(
-                "SELECT 1 FROM devices WHERE id = ? AND device_id = ? AND client_id = ? AND token = ? "
+                "SELECT 1 FROM devices WHERE id = ? AND device_id = ? AND client_id = ? AND token_hash = ? "
                 "AND status = 'paired'",
-                (device.id, device.device_id, device.client_id, device.token),
+                (device.id, device.device_id, device.client_id, device.token_hash),
             ).fetchone()
         return row is not None
 
     def is_paired_by_hash(self, token_hash: str) -> bool:
         """Whether the pairing whose token has this hash still stands."""
-        return any(
-            device.status == "paired" and device.token and hash_of_token(device.token) == token_hash
-            for device in self.devices()
-        )
+        return any(device.token_hash == token_hash for device in self.devices())
 
     def touch_device(self, device: Device) -> None:
         """Note that a paired device was here. A later device with its number is not touched."""
         with self._lock, self._db:
             self._db.execute(
-                "UPDATE devices SET last_seen_at = ? WHERE id = ? AND token = ?",
-                (time.time(), device.id, device.token),
+                "UPDATE devices SET last_seen_at = ? WHERE id = ? AND token_hash = ?",
+                (time.time(), device.id, device.token_hash),
             )
 
     def remove_device(self, row_id: int) -> bool:
         with self._lock, self._db:
-            return self._db.execute("DELETE FROM devices WHERE id = ?", (row_id,)).rowcount > 0
+            row = self._db.execute(
+                "DELETE FROM devices WHERE id = ? RETURNING device_id, client_id", (row_id,)
+            ).fetchone()
+            if row is not None:  # If it did not fetch its token yet, it gets none.
+                self._db.execute(
+                    "DELETE FROM body_pairings WHERE code IS NULL AND device_id = ? AND client_id = ?",
+                    tuple(row),
+                )
+        return row is not None
 
     @staticmethod
     def _device(row: sqlite3.Row) -> Device:
@@ -990,7 +1050,7 @@ class Store:
             row["name"],
             row["board"],
             row["status"],
-            row["token"],
+            row["token_hash"],
             row["created_at"],
             row["last_seen_at"],
         )

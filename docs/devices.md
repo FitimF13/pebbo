@@ -61,13 +61,14 @@ The core gives the token of a body only to the body that showed the code (decisi
 
 1. For each pairing the body makes up a random secret and sends it along (`Pairing-Secret`). The core stores only its hash and ties the code to it. The body keeps the secret over a restart, until it has its token.
 2. The owner enters the code from the screen in the control centre.
-3. The body fetches its token with the same secret. This works once and within two minutes. The body saves the token and forgets the secret.
+3. The body fetches its token with the same secret. This works once and within two minutes. The core makes the token at that moment, sends it and stores only its hash. The body saves the token and forgets the secret.
 4. From then on the body shows its token, and the core never names it again. A body's names (`Device-Id` and `Client-Id`) only say which body asks. They give no right to anything.
 
 | What happens | What follows |
 | --- | --- |
 | The body or the core restarts before the token was fetched | Nothing is lost within the two minutes |
-| The two minutes are over, the answer got lost, or the body lost its token | The body shows a new code. When the owner enters it, the body keeps its name in the control centre, and its earlier token ends at that moment |
+| The core restarts after the token was fetched | The body goes on with its token |
+| The two minutes are over, the answer got lost, or the body lost its token | The body shows a new code. When the owner enters it, the body keeps its name in the control centre, and its earlier token ends at that moment. There are never two tokens that count for one body |
 | The body is removed before it fetched its token | It gets none and shows a new code |
 | Someone else asks with the same names | They get a code of their own, which nobody sees on the body. The body, its code and its token are not affected. **Enter only the code that the body shows.** |
 | More than 20 bodies wait to be paired | The next one is refused and tries again by itself. Codes end after ten minutes |
@@ -79,7 +80,9 @@ The core gives the token of a body only to the body that showed the code (decisi
 | new | older | Goes on with the token it saved. If it lost that token, it cannot connect: remove it in the control centre and give it the new firmware | Shows that its firmware is too old, and no code |
 | older | new | Goes on with the token it saved | Shows that the core is too old, and no code |
 
-**Limits:** the body and the core talk over plain HTTP. Whoever can read along in the home network while a body is paired, connects or starts, sees its secret and its token and could use them. A protected Wi-Fi with a good password and a separate network for guests make that harder. Someone in the home network can also keep all 20 places busy, so that no new body can be paired in that time. The token is stored in the core's database as it was issued. Removing the body in the control centre ends it.
+**Limits:** the body and the core talk over plain HTTP. Whoever can read along in the home network while a body is paired, connects or starts, sees its secret and its token and could use them. A protected Wi-Fi with a good password and a separate network for guests make that harder. Someone in the home network can also keep all 20 places busy, so that no new body can be paired in that time. On the body, the token is in the flash, unencrypted. Removing the body in the control centre ends it.
+
+**What is stored and logged:** the core's database and its backups hold only the hash of a token, as for phones. Tokens that an earlier version stored as they were issued become hashes when the core starts, and the core then rewrites the database file so that no unused place in it holds one. The bodies stay paired. If the file is in use or the disk is full, the core says so in its log and tries again at the next start. Copies and backups of the database from before still hold these tokens. After a restore every body is paired again, so they do not come back. If someone else may have had such a copy, remove the body and pair it again. The core's log and the messages of the control centre name no token, secret, code or `Device-Id` and `Client-Id`. Neither does Pebbo's firmware on the serial port of the body: it contains only log lines from the level "warning" up, so the line of xiaozhi-esp32 that names the `Client-Id` at the start is not in it. Pebbo's patch takes the text of messages, which can be a code, out of the one line that has it. One case remains: if the saved flash of one body is put on another chip, ESP-IDF itself names the MAC addresses of both, which are their `Device-Id`, in a line about the calibration of the radio.
 
 ## What the body shows
 
@@ -215,7 +218,7 @@ The tests in [test_firmware_simulator.py](../core/tests/test_firmware_simulator.
 
 | Area | What is tested |
 | --- | --- |
-| Pairing | Code on the screen, read out once, own token after pairing. Someone else with the same names gets neither the code nor the token, before and after the pairing. A restart of body and core after the code was entered, a token that got lost on its way, and an older core. A body that is removed while it talks or while it is off goes quiet, gets a new code and a new token, also after a backup was restored. An answer that was still on its way is not played |
+| Pairing | Code on the screen, read out once, own token after pairing. Someone else with the same names gets neither the code nor the token, before and after the pairing. A restart of body and core after the code was entered, a token that got lost on its way, and an older core. A body that is removed while it talks or while it is off goes quiet, gets a new code and a new token, also after a backup was restored. An answer that was still on its way is not played. The firmware's log names neither the code nor the secret nor the token |
 | Several bodies | Two bodies with their own tokens: sound, faces and texts reach only the one they are meant for, and removing one does not disturb the other |
 | Connection | Core off for longer than two minutes and on again, core started after the body, Wi-Fi lost, restart with a saved pairing, no Wi-Fi at start, also for a body that is already paired. A core that is busy, hangs up or does not answer: growing waits, no restart, same pairing. The same for the real core without its voice (1013). A second connection with the pairing of the body: it ends the first one (4409), the body comes back, and then only its new connection counts. A core that accepts the connection but never greets, and the attempt after it. A core that refuses a body it still knows (401 or 403): one restart, not one after the other |
 | Change of the core | An image for another core on the same flash: neither core sees the token of the other, and back at the first one the body is paired again. Servers saved by another firmware or through the setup page are not used, also not for the first question right after the setup |

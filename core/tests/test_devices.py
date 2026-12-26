@@ -3,21 +3,26 @@
 import asyncio
 import json
 import sqlite3
+import subprocess
+import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import httpx
 import numpy as np
 import pytest
+from bodies import ENDED, earlier_bodies
 from clients import LOCAL_ADDRESS, LOCAL_URL, local_client
 from loguru import logger
 
+from pebbo import store as store_module
 from pebbo.app import create_app
 from pebbo.devices import gateway
 from pebbo.devices.opus import OpusDecoder, OpusEncoder
-from pebbo.store import Store
+from pebbo.store import Store, hash_of_token
 
 IDS = {"Device-Id": "AA:BB:CC:00:11:22", "Client-Id": "6f1c7a52-0b8e-4a39-9d1e-0a1b2c3d4e5f"}
 BOOT = {"application": {"version": "2.6.0"}, "board": {"name": "esp-box-3"}}
@@ -120,7 +125,7 @@ def test_a_body_pairs_with_the_code_on_its_screen(store: Store, owner: Owner) ->
     assert owner.enter(code) is None  # A code counts once.
 
     token = owner.token()
-    assert token and token == store.devices()[0].token
+    assert token and hash_of_token(token) == store.devices()[0].token_hash
     # From now on the body shows its token, and the core names only the address.
     assert "token" not in owner.ask(shown=token)["websocket"]
     assert not owner.confirmed()
@@ -138,9 +143,10 @@ def test_the_token_is_handed_over_once(store: Store, owner: Owner) -> None:
     store.rename_device(before.id, "Büro")
     owner.enter(code)
     assert store.device_by_token(token) is None
-    after = store.devices()
-    assert [(each.id, each.name) for each in after] == [(before.id, "Büro")]
-    assert owner.token() == after[0].token != token
+    latest = owner.token()
+    assert latest and latest != token
+    after = [(each.id, each.name, each.token_hash) for each in store.devices()]
+    assert after == [(before.id, "Büro", hash_of_token(latest))]
 
 
 def test_names_alone_get_neither_code_nor_token(store: Store, owner: Owner) -> None:
@@ -155,20 +161,18 @@ def test_names_alone_get_neither_code_nor_token(store: Store, owner: Owner) -> N
     # None of this took the token from the body.
     assert owner.confirmed()
     token = owner.token()
-    assert token and token == store.devices()[0].token
+    assert token and hash_of_token(token) == store.devices()[0].token_hash
     assert owner.token("") is None and owner.token(OTHER_SECRET) is None
 
 
 def test_the_code_of_another_one_does_not_pair_the_body(store: Store, owner: Owner) -> None:
     mine, theirs = owner.code(), owner.code(OTHER_SECRET)
     owner.enter(mine)
-    first = store.devices()[0].token
     # Only if the owner entered the other code as well. Then it replaces the body, visibly offline.
     owner.enter(theirs)
-    second = store.devices()[0].token
-    assert len(store.devices()) == 1 and second != first
-    assert owner.token() is None
-    assert owner.token(OTHER_SECRET) == second
+    assert not owner.confirmed() and owner.token() is None
+    token = owner.token(OTHER_SECRET)
+    assert token and [device.token_hash for device in store.devices()] == [hash_of_token(token)]
 
 
 def test_two_requests_at_once_get_the_token_once(store: Store) -> None:
@@ -184,7 +188,7 @@ def test_two_requests_at_once_get_the_token_once(store: Store) -> None:
 
     replies = [reply.json() for reply in asyncio.run(play())]
     tokens = [reply["websocket"]["token"] for reply in replies if "websocket" in reply]
-    assert tokens == [store.devices()[0].token]
+    assert [hash_of_token(token) for token in tokens] == [store.devices()[0].token_hash]
     assert len({owner.code_in(reply) for reply in replies if "activation" in reply}) == 1
 
 
@@ -211,21 +215,196 @@ def test_a_new_code_ends_the_old_one(owner: Owner, now: list[float]) -> None:
     assert owner.listed() == []
 
 
-def test_a_restart_of_the_core_does_not_disturb_the_pairing(tmp_path: Path) -> None:
-    def restarted() -> Owner:
+@pytest.fixture
+def restarted(tmp_path: Path) -> Iterator[Callable[[], Owner]]:
+    """The core after a restart, on the same database."""
+    stores: list[Store] = []
+
+    def start() -> Owner:
+        if stores:
+            stores.pop().close()
         stores.append(Store(tmp_path / "synthetic.db"))
         return Owner(stores[-1])
 
-    stores: list[Store] = []
+    yield start
+    stores.pop().close()
+
+
+def test_a_restart_of_the_core_does_not_disturb_the_pairing(restarted: Callable[[], Owner]) -> None:
     code = restarted().code()
-    stores[-1].close()
     assert restarted().enter(code)
-    stores[-1].close()
-    token = restarted().token()
-    assert token
-    stores[-1].close()
+    assert restarted().token()
     assert restarted().token() is None  # Handed over before, whatever became of the answer.
-    stores[-1].close()
+
+
+@pytest.mark.parametrize(
+    "ends",
+    [
+        "not fetched",
+        "answer lost",
+        "restart before the fetch",
+        "restart after the fetch",
+        "removed before the fetch",
+        "removed after the fetch",
+    ],
+)
+def test_the_owner_can_always_pair_again(
+    restarted: Callable[[], Owner], now: list[float], tmp_path: Path, ends: str
+) -> None:
+    """However a pairing ends. At no moment are there two tokens that count."""
+    owner = restarted()
+    issued: list[str] = []
+
+    def fetch() -> str:
+        token = owner.token()
+        assert token
+        issued.append(token)
+        return token
+
+    def counting() -> list[str]:
+        with closing(Store(tmp_path / "synthetic.db")) as store:
+            return [token for token in issued if store.device_by_token(token) is not None]
+
+    owner.enter(owner.code())
+    earlier = fetch()
+    assert counting() == [earlier]
+    code = owner.code()  # The body lost its token and shows a new code.
+    device = owner.enter(code)
+    assert device is not None and counting() == []
+
+    if ends in ("answer lost", "restart after the fetch", "removed after the fetch"):
+        lost = fetch()
+        assert counting() == [lost]
+    if ends.startswith("restart"):
+        owner = restarted()
+    if ends.startswith("removed"):
+        owner.remove(device["id"])
+        assert counting() == []
+    if ends == "restart before the fetch":
+        assert owner.confirmed()  # It goes on where it was.
+        fetch()
+    if ends == "not fetched":
+        now[0] += gateway.TOKEN_SECONDS
+
+    again = owner.code()
+    assert again != code and not owner.confirmed()
+    assert owner.enter(again)
+    assert counting() == []
+    latest = fetch()
+    assert counting() == [latest] and len(set(issued)) == len(issued)
+    assert "code" not in owner.ask(shown=issued[-1]).get("activation", {})
+    assert len(owner.listed()) == 1
+
+
+def everything_in(folder: Path) -> bytes:
+    """Each file of the database as it is on the disk, whatever is left beside it."""
+    return b"".join(path.read_bytes() for path in sorted(folder.iterdir()))
+
+
+def test_the_core_keeps_only_the_hash_of_a_token(restarted: Callable[[], Owner], tmp_path: Path) -> None:
+    owner = restarted()
+    owner.enter(owner.code())
+    with closing(Store(tmp_path / "synthetic.db")) as store:
+        assert store.devices()[0].token_hash is None  # Until the body fetches it, there is no token.
+    token = owner.token()
+    assert token
+    owner.ask(shown=token)
+    for _ in range(2):
+        content = everything_in(tmp_path)
+        assert token.encode() not in content and hash_of_token(token).encode() in content
+        owner = restarted()
+
+
+def test_the_tokens_of_an_earlier_core_become_hashes(tmp_path: Path) -> None:
+    """Its bodies go on without a new pairing, and no part of the file holds a token any more."""
+    file, tokens = tmp_path / "synthetic.db", [f"synthetic-token-{n}" for n in range(3)]
+    Store(file).close()
+    earlier_bodies(file, tokens)
+    assert all(mark.encode() in everything_in(tmp_path) for mark in (*tokens, ENDED))
+    for _ in range(2):  # Opening it once more changes nothing.
+        with closing(Store(file)) as store:
+            found = [store.device_by_token(token) for token in tokens]
+            assert [body.id for body in found if body is not None] == [1, 2, 3]
+            assert all(store.is_paired_by_hash(hash_of_token(token)) for token in tokens)
+            content = everything_in(tmp_path)
+            assert not [mark for mark in (*tokens, ENDED) if mark.encode() in content]
+            owner = Owner(store)
+            names = {"Device-Id": "02:00:00:00:00:02", "Client-Id": "client-2"}
+            assert "token" not in owner.ask(shown=tokens[1], **names)["websocket"]
+        assert [path.name for path in tmp_path.iterdir()] == [file.name]
+
+
+# Opens the database in a process of its own, which dies like after a power failure. With a tiny
+# cache SQLite writes changed pages into the file before the end of the transaction.
+KILLED = """
+import os, sqlite3, sys
+from pathlib import Path
+from pebbo import store
+
+connect, digest = sqlite3.connect, store.hash_of_token
+hashed = []
+
+def small_cache(*arguments, **options):
+    db = connect(*arguments, **options)
+    db.execute("PRAGMA cache_size = 1")
+    return db
+
+def die_in_between(token):
+    if len(hashed) == 40:
+        os._exit(9)
+    hashed.append(token)
+    return digest(token)
+
+sqlite3.connect = small_cache
+if sys.argv[2] == "values":
+    store.hash_of_token = die_in_between
+else:
+    store._rewrite = lambda *_: os._exit(9)
+store.Store(Path(sys.argv[1]))
+"""
+
+
+@pytest.mark.parametrize("moment", ["values", "file"])
+def test_an_interrupted_change_to_hashes_is_finished_at_the_next_start(tmp_path: Path, moment: str) -> None:
+    file, tokens = tmp_path / "synthetic.db", [f"synthetic-token-{n:03d}" for n in range(80)]
+    Store(file).close()
+    earlier_bodies(file, tokens)
+    done = subprocess.run([sys.executable, "-c", KILLED, str(file), moment], timeout=60)  # noqa: S603
+    assert done.returncode == 9
+    left = everything_in(tmp_path)
+    assert ENDED.encode() in left and (moment == "file" or tokens[0].encode() in left)
+
+    with closing(Store(file)) as store:
+        assert all(store.device_by_token(token) is not None for token in tokens)
+    content = everything_in(tmp_path)
+    assert not [mark for mark in (*tokens, ENDED) if mark.encode() in content]
+
+
+def test_a_file_that_is_in_use_is_rewritten_at_a_later_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, log: list[str]
+) -> None:
+    file = tmp_path / "synthetic.db"
+    Store(file).close()
+    earlier_bodies(file, ["synthetic-token"])
+    rewrite = store_module._rewrite
+    busy = sqlite3.connect(file, isolation_level=None)
+
+    def while_in_use(db: sqlite3.Connection) -> None:
+        busy.execute("BEGIN IMMEDIATE")
+        db.execute("PRAGMA busy_timeout = 100")
+        rewrite(db)
+
+    monkeypatch.setattr(store_module, "_rewrite", while_in_use)
+    with closing(Store(file)) as store:  # The core starts all the same.
+        assert store.device_by_token("synthetic-token") is not None
+        assert ENDED.encode() in everything_in(tmp_path)
+    assert "could not be rewritten" in "".join(log) and "synthetic-" not in "".join(log)
+    busy.execute("ROLLBACK")
+    busy.close()
+
+    monkeypatch.setattr(store_module, "_rewrite", rewrite)
+    Store(file).close()
+    assert ENDED.encode() not in everything_in(tmp_path)
 
 
 def test_a_removed_body_must_pair_again(store: Store, owner: Owner) -> None:
@@ -277,6 +456,7 @@ def test_a_database_of_an_earlier_core(tmp_path: Path) -> None:
     db = sqlite3.connect(file)
     with db:
         db.execute("DROP TABLE body_pairings")
+        db.execute("ALTER TABLE devices DROP COLUMN token_hash")
         insert = "INSERT INTO devices VALUES (?, ?, ?, 'Pebbo', 'box', ?, ?, ?, ?, 1, NULL)"
         db.execute(insert, (1, IDS["Device-Id"].lower(), IDS["Client-Id"], "paired", None, None, "synthetic"))
         db.execute(insert, (2, "02:00:00:00:00:02", "client-2", "pending", "123456", 1e12, None))
