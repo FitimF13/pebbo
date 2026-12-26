@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from pebbo.voice.forgetting import content_words
+
 # A word with the article in front of it, or "".
 _Word = tuple[str, str]
 
@@ -52,6 +54,7 @@ _INSTEAD = (
         "i do not {} {} any more",
     ),
 )
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _DENIED = re.compile(r"\b(?:nicht|kein\w*|mehr|not|no|more)\b")
 _ARTICLE = re.compile(r"d(?:er|ie|as|en|em|es)|ein(?:e[nmrs]?)?|the|an?")
 _MINE = re.compile(r"mein(?:e[nmrs]?)?|my")
@@ -84,6 +87,17 @@ def says_instead(sentence: str, old: str, new: str) -> bool:
             before, after = (no_longer.format(found["verb"], found[name]) for name in ("old", "new"))
             return says_exactly(before, old) and says_exactly(after, new)
     return False
+
+
+def asks_whether(text: str, fact: str) -> bool:
+    """Whether the speaker only asks about ``fact``: "Wohne ich jetzt in Basel?" No other sentence of theirs
+    has as many of its words as the question. A polite request with a question mark counts as well."""
+    said: dict[bool, int] = {True: 0, False: -1}
+    for sentence in _SENTENCE_END.split(text):
+        if words := content_words(sentence):
+            asks = "?" in sentence
+            said[asks] = max(said[asks], len(words & content_words(fact)))
+    return "?" in text and said[True] > said[False]
 
 
 def refers_back(sentence: str) -> bool:

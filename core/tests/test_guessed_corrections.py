@@ -234,6 +234,36 @@ def test_only_what_she_says_of_herself_is_a_correction(home: Home, sara: Person,
 
 
 @pytest.mark.parametrize(
+    ("said", "goes"),
+    [
+        ("Ich wohne nicht mehr in Bern, sondern in Basel?", False),
+        ("Wohne ich jetzt in Basel?", False),
+        ("Ich wohne gern hier. Wohne ich jetzt in Basel?", False),
+        ("Ich wohne jetzt in Basel. Wie wird dort das Wetter?", True),
+        ("Weisst du es schon? Ich wohne jetzt in Basel.", True),
+    ],
+)
+def test_nothing_goes_for_a_question_even_if_the_model_names_it(
+    home: Home, sara: Person, said: str, goes: bool
+) -> None:
+    old, new = "Wohnt in Bern", "Wohnt in Basel"
+    home.store.add_memory(sara.id, "fact", old)
+    call = remember(new)
+    call[1]["replaces"] = old
+    answer = home.phone(sara).says(said, call)
+    assert answer.endswith(changed(new) if goes else beside(new))
+    # Asked once more, the new fact is known and still takes nothing away.
+    home.phone(sara).says(said, call)
+    assert sorted(memory.text for memory in home.store.facts(sara.id)) == ([new] if goes else [new, old])
+
+
+def test_nothing_goes_by_a_guess_for_a_question(home: Home, sara: Person) -> None:
+    home.store.add_memory(sara.id, "fact", SWEET)
+    assert home.phone(sara).says("Trinke ich Kaffee ohne Zucker?", remember(PLAIN)).endswith(beside(PLAIN))
+    assert sorted(memory.text for memory in home.store.facts(sara.id)) == [SWEET, PLAIN]
+
+
+@pytest.mark.parametrize(
     ("old", "new"),
     [("Wohnt in Bern", "Wohnt in Basel"), ("Hat am 12. Mai Geburtstag", "Hat am 12. Juni Geburtstag")],
 )
@@ -265,6 +295,42 @@ def test_in_speech_only_the_person_hears_what_went(decisions: Decisions) -> None
         for who in (GUEST, room.alex.id):
             said = await room.ask(who, "Und ich trinke Kaffee mit Milch", [], 4.0)
             assert not any(SWEET in text for text in said)
+
+    scene(play, decisions)
+
+
+@pytest.mark.parametrize("conversations", [1, 2])
+def test_the_old_fact_said_again_later_does_not_cost_the_new_one(
+    decisions: Decisions, conversations: int
+) -> None:
+    async def play(room: Room) -> None:
+        room.store.add_memory(room.sara.id, "fact", SWEET)
+        said = await room.ask(room.sara.id, "Ich trinke Kaffee ohne Zucker", [remember(PLAIN)], 4.0)
+        assert said == [guessed(PLAIN, SWEET)]
+        for _ in range(conversations):
+            room.end()
+            room.context.set_messages([])
+        said = await room.ask(room.sara.id, "Ich trinke Kaffee mit Zucker", [remember(SWEET)], 4.0)
+        assert said == [beside(SWEET)]
+        assert {SWEET, PLAIN} <= set(room.facts(room.sara))
+
+    scene(play, decisions)
+
+
+@pytest.mark.parametrize("how", ["removed", "voice deleted"])
+def test_what_was_replaced_is_forgotten_with_the_person(decisions: Decisions, how: str) -> None:
+    async def play(room: Room) -> None:
+        room.store.add_memory(room.alex.id, "fact", SWEET)
+        await room.ask(room.alex.id, "Ich trinke Kaffee ohne Zucker", [remember(PLAIN)], 4.0)
+        room.end()
+        room.context.set_messages([])
+        assert any(room.state.earlier_changes)
+        if how == "removed":
+            room.store.remove_person(room.alex.id)
+        else:
+            room.store.reset_voice(room.alex.id)
+        await room.ask(room.sara.id, "Wie geht es dir?", [], 4.0)
+        assert not any(room.state.earlier_changes)
 
     scene(play, decisions)
 

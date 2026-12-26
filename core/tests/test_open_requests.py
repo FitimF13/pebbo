@@ -10,10 +10,13 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fake_ollama import Call, verdict
+from fake_ollama import Call, tool_calls, verdict
 from pipecat.frames.frames import LLMFullResponseEndFrame, LLMFullResponseStartFrame, LLMTextFrame
 from pipecat.processors.frame_processor import FrameDirection
 from test_doubtful_words import UNDONE, next_answer
@@ -31,6 +34,7 @@ from pebbo.store import Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext
 from pebbo.voice import assistant
+from pebbo.voice.assistant import FORGOT_TOO_LATE
 from pebbo.voice.session import ConversationState
 from pebbo.voice.untold import untold_for
 
@@ -49,7 +53,7 @@ def patient(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(assistant, "_CONSENT_TIMEOUT_SECONDS", 60.0)
 
 
-def only_a_no_counts(stage: Stage) -> None:
+def only_a_no_counts(stage: Stage, otherwise: str = "anderes") -> None:
     """The second look refuses if she said no, and finds nothing in any other sentence."""
     think = stage._ollama.brain
 
@@ -57,7 +61,7 @@ def only_a_no_counts(stage: Stage) -> None:
         reply = think(kind, body)
         if kind != "consent":
             return reply
-        return verdict("ablehnung" if "Nein" in str(body["messages"]) else "anderes")
+        return verdict("ablehnung" if "Nein" in str(body["messages"]) else otherwise)
 
     stage._ollama.brain = brain
 
@@ -166,6 +170,116 @@ def test_a_yes_still_answers_the_last_question_while_an_older_request_waits(slow
     in_room(talking, slow)
 
 
+ASKS = ("forget", {"what": "Kaffee"})
+QUESTION = f"Soll ich «{COFFEE}» vergessen?"
+GONE = f"Okay, vergessen: {COFFEE}."
+
+
+def knows_coffee(stage: Stage) -> bool:
+    return any(fact.text == COFFEE for fact in stage.store.facts(stage.sara.id))
+
+
+async def say_yes(stage: Stage, consent: str = "zustimmung") -> None:
+    stage.does(FORGET, consent=consent)
+    await stage.say(stage.sara.id, "Ja")
+
+
+@pytest.mark.parametrize("when", ["while Pebbo asks", "before the yes"])
+@pytest.mark.parametrize("how", ["done", "asks as well", "never understood"])
+def test_an_older_decision_leaves_the_question_pebbo_asked_since(play: Play, when: str, how: str) -> None:
+    # Not about coffee, or Pebbo would not know which of the two she means.
+    older: tuple[str, Call] = ("Vergiss das mit den Quitten", ("forget", {"what": "Quitten"}))
+    if how == "done":
+        older = (
+            "Merk dir, dass ich Handball spiele",
+            ("remember", {"text": "Spielt Handball", "explicit": True}),
+        )
+
+    async def scene(stage: Stage) -> None:
+        for fact in (COFFEE, "Mag Quitten und Birnen"):
+            stage.store.add_memory(stage.sara.id, "fact", fact)
+        text, call = older
+        stage.does(call)
+        deciding = stage.hold("decide")
+        await stage.say(stage.sara.id, text)
+        await stage.while_thinking("decide")
+        await stage.until(lambda: "Mach ich!" in stage.played and not stage.speaking)
+        if how == "never understood":
+            await stage.start_speaking()
+            await stage.stop_speaking(stage.sara.id)  # Never transcribed, so the older request is dropped.
+        spoken = stage.slow["Soll ich"] = asyncio.Event()
+        stage.does(ASKS)
+        await stage.say(stage.sara.id, "Vergiss das mit dem Kaffee")
+        await stage.until(lambda: "Soll ich" in stage.started)
+        personal: Any = getattr(stage.floor.owes, "__self__", None)
+        if when == "while Pebbo asks":
+            deciding.set()
+            await stage.until(lambda: len(personal._deciding) < 2)
+        spoken.set()
+        await stage.until(lambda: QUESTION in stage.played)
+        await stage.silence()
+        deciding.set()
+        await decided(stage)
+        assert knows_coffee(stage)
+        await say_yes(stage)
+        await decided(stage)
+        assert not knows_coffee(stage) and GONE in " ".join(stage.played)
+
+    play(scene)
+
+
+# Someone speaks after the yes ------------------------------------------------------
+
+
+@pytest.mark.parametrize("thinking", ["consent", "decide"])
+@pytest.mark.parametrize(
+    ("who", "words", "goes"),
+    [
+        ("alex", TIME, True),
+        ("alex", "Nein, doch nicht", True),
+        ("sara", "Nein, doch nicht", False),
+        ("guest", "Nein, doch nicht", False),
+        ("unclear", "Nein, doch nicht", False),
+        ("alex", "", False),
+    ],
+    ids=["alex", "alex says no", "she says no", "a guest", "nobody knows who", "never understood"],
+)
+def test_only_someone_else_who_is_surely_known_leaves_her_yes_alone(
+    play: Play, thinking: Any, who: str, words: str, goes: bool
+) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.store.add_memory(stage.sara.id, "fact", COFFEE)
+        stage.does(ASKS)
+        await stage.say(stage.sara.id, "Vergiss das mit dem Kaffee")
+        await stage.silence()
+        assert QUESTION in stage.played
+        stage.does(FORGET)
+        looking = stage.hold(thinking)
+        await stage.say(stage.sara.id, "Ja")
+        await stage.while_thinking(thinking)
+        if thinking == "decide":
+            only_a_no_counts(stage, otherwise="zustimmung")
+        stage.script["decide"] = tool_calls(("nothing", {}))
+        voices = {"sara": stage.sara.id, "alex": stage.alex.id, "guest": GUEST}
+        if words:
+            # Two voices of the same length are nobody's for sure.
+            if who == "unclear":
+                stage.finished = False
+                await stage.say(stage.alex.id, "Also")
+                stage.finished = True
+            await stage.say(voices.get(who, stage.sara.id), words)
+        else:
+            await stage.start_speaking()
+            await stage.stop_speaking(stage.alex.id)
+            await stage.say(stage.alex.id, "Danke")
+        await stage.until(lambda: not stage.speaking)
+        looking.set()
+        await decided(stage)
+        assert knows_coffee(stage) is not goes
+
+    play(scene)
+
+
 # Lost speech ---------------------------------------------------------------------
 
 
@@ -196,7 +310,19 @@ def test_speech_lost_during_the_second_look_keeps_the_fact(play: Play, who: str)
 
 
 def test_all_tools_of_a_decision_share_the_wait_for_the_speaker(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(talk, "SPEAKER_SECONDS", 1.0)
+    now, waits = 0.0, []
+
+    @asynccontextmanager
+    async def timeout(seconds: float) -> AsyncIterator[None]:
+        """Whoever waits here waits to the end, without any time passing for the test."""
+        nonlocal now
+        waits.append(seconds)
+        now += seconds
+        raise TimeoutError
+        yield
+
+    monkeypatch.setattr(talk, "asyncio", SimpleNamespace(timeout=timeout))
+    monkeypatch.setattr(talk, "time", SimpleNamespace(monotonic=lambda: now, time=time.time))
     store = Store(":memory:")
     state = ConversationState(store, None)
     context = ToolContext(store, store.add_person("Sara", "owner"), state, origin="voice")
@@ -208,13 +334,12 @@ def test_all_tools_of_a_decision_share_the_wait_for_the_speaker(monkeypatch: pyt
     state.routines.cut_off("Und noch etwas")  # Nobody ever finds out who said it.
     tools = builtin_tools()
 
-    async def scene() -> float:
-        began = time.monotonic()
+    async def scene() -> None:
         for text in ("Mag Tee", "Spielt Handball", "Hat ein Fahrrad", "Wohnt in Bern"):
             assert (await tools.call("remember", {"text": text}, context)).ok
-        return time.monotonic() - began
 
-    assert 0.9 < asyncio.run(scene()) < 2.5
+    asyncio.run(scene())
+    assert waits == [talk.SPEAKER_SECONDS, 0.0, 0.0, 0.0]
 
 
 # Several voices in one sentence --------------------------------------------------------
@@ -269,6 +394,30 @@ def test_what_she_asked_again_in_the_app_is_no_longer_too_late(
         deciding.set()
         await room.personal.wait_for_decisions()
         assert untold_for(room.store).take_not_done(room.sara) == ([] if again else ["forgot too late"])
+
+    in_room(talking, slow)
+
+
+@pytest.mark.parametrize("again", [True, False])
+def test_asked_again_while_pebbo_says_it_was_too_late(
+    slow: Weighing, home: Home, monkeypatch: pytest.MonkeyPatch, again: bool
+) -> None:
+    monkeypatch.setattr("test_turn_speakers.Store", lambda _path: home.store)
+
+    async def talking(room: Room) -> None:
+        room.store.add_memory(room.sara.id, "fact", COFFEE)
+        deciding = await begin(room, slow, room.sara.id, "Vergiss das", [("forget", {"what": "zuletzt"})])
+        room.end()
+        room.context.set_messages([])
+        deciding.set()
+        await room.personal.wait_for_decisions()
+        phone = await asyncio.to_thread(home.phone, room.sara)
+        await say(room, room.sara.id, TIME)
+        await room.personal.wait_for_decisions()  # Pebbo is about to say it, and nobody has heard it yet.
+        text = "Vergiss das mit dem Kaffee" if again else "Wie geht es dir?"
+        await asyncio.to_thread(phone.says, text)
+        await say(room, room.sara.id, "Und wie wird das Wetter?")
+        assert (FORGOT_TOO_LATE["de"] in " ".join(await room.acted())) is not again
 
     in_room(talking, slow)
 

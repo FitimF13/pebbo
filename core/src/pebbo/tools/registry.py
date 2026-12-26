@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from itertools import count
+from itertools import chain, count
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from loguru import logger
@@ -226,6 +226,11 @@ class ToolContext:
     remembers: list[str] = field(init=False, default_factory=list, repr=False)
     # How many seconds this decision has waited so far to learn who spoke, for all its calls together.
     waited: float = field(init=False, default=0.0)
+    # Whether the rest of the turn was given up, see :meth:`not_heard`.
+    given_up: bool = field(init=False, default=False)
+    # The question the sentence can answer, as it was when the sentence was taken up. Someone else who
+    # speaks since then does not change that.
+    answers: Any = field(init=False, default=None, repr=False)
     _conversation: int = field(init=False)
     # When the sentence was taken up (see ``_MOMENTS``).
     _taken_up: int = field(init=False)
@@ -264,6 +269,7 @@ class ToolContext:
                 self.last_created = current
         if self.cuts is None:
             self.cuts = self._cuts_now()
+        self.answers = self.talk.waits() if self.talk is not None else None
 
     def same_conversation(self) -> bool:
         """Whether the conversation the tool was asked for in still goes on. What the state
@@ -336,10 +342,12 @@ class ToolContext:
         return here, before
 
     def guessed(self) -> list[Memory]:
-        """The speaker's facts that this conversation replaced although nobody named them."""
+        """The speaker's facts that this conversation or one of the last ones replaced although nobody
+        named them."""
+        earlier: list[list[MemoryChange]] = getattr(self.state, "earlier_changes", [])
         return [
             change.removed
-            for change in self._changes
+            for change in chain(*earlier, self._changes)
             if change.removed is not None
             and change.stored is not None
             and not change.named
@@ -413,8 +421,8 @@ class ToolContext:
         return int(getattr(self.talk, "cuts", 0))
 
     def cut_off(self) -> bool:
-        """Whether someone spoke again, or the conversation ended, since this turn began."""
-        return self._cuts_now() != self.cuts
+        """Whether someone spoke again, the conversation ended or the turn was given up since it began."""
+        return self.given_up or self._cuts_now() != self.cuts
 
     def said_since(self) -> tuple[list[Said], str]:
         """What the person said after the sentence while Pebbo was still busy with it, and its words.
@@ -425,6 +433,18 @@ class ToolContext:
         mine = [said for said in since if said.cut > (self.cuts or 0) and said.speaker in (None, person_id)]
         # Together, because "Moment ... doch nicht" can be two turns.
         return mine, " ".join(said.text for said in mine if said.text)
+
+    def only_others_spoke(self) -> bool:
+        """Whether nobody spoke since the sentence but other people who were surely recognised, and the
+        conversation still goes on. A guest may be two voices at once, the person's among them, and a cut
+        without words after it may have been anyone."""
+        if not self.cut_off():
+            return True
+        if self.given_up or getattr(self.talk, "ended", False):
+            return False
+        nobody = (None, 0, self.person.id if self.person is not None else None)
+        said = [said for said in getattr(self.talk, "since", []) if said.cut > (self.cuts or 0)]
+        return bool(said) and said[-1].cut == self._cuts_now() and all(s.speaker not in nobody for s in said)
 
     def words_are_new(self, *, careful: bool) -> bool:
         """Whether something was said, or is being said, that a revocable call was not checked for.
@@ -472,10 +492,26 @@ class ToolContext:
         stopped = self.interrupted()
         return self.not_heard() if stopped is LISTEN_FIRST else stopped
 
+    async def spoken_into(self) -> ToolResult | None:
+        """Like :meth:`halted`, for a yes that others cannot take back (decision 176): why it does not
+        count any more, or ``None`` if :meth:`only_others_spoke`. Waits a moment to learn who it was."""
+        for _attempt in range(_ATTEMPTS):
+            understood = self.floor is None or await self.floor.understood(self.lost)
+            if self.talk is not None:
+                self.waited = await self.talk.speakers_known(self.cuts or 0, self.waited)
+            if not self.stands() or not self.only_others_spoke():
+                return ToolResult(ok=False, outcome=CUT_OFF)
+            if not understood:
+                break
+            if self.floor is None or not (self.floor.open or self.floor.lost != self.lost):
+                return None
+        return self.not_heard()
+
     def not_heard(self) -> ToolResult:
-        """Give the turn up: nothing else it wanted is started either."""
+        """Give the turn up: nothing else it wanted is started either. Other turns go on."""
+        self.given_up = True
         if self.talk is not None:
-            self.talk.cut_off()
+            self.talk.unheard(self.sentence)
         return ToolResult(NOT_HEARD, ok=False, outcome="not heard")
 
 

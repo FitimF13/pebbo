@@ -47,10 +47,17 @@ class Untold:
         day, what = self._done.pop(_who(person), (None, []))
         return what if day == clock.now().date() else []
 
-    def not_done(self, person: Person, *what: NotDone) -> None:
-        """The person asked for something that did not happen, and does not know."""
-        if what:
-            self._not_done.setdefault(_who(person), set()).update(what)
+    def not_done(self, person: Person, *what: NotDone, since: int | None = None) -> bool:
+        """The person asked for something that did not happen, and does not know. Whether they are told.
+
+        If they asked to forget something again after the moment ``since`` (:func:`next_moment`), nothing
+        is left to say about the time before.
+        """
+        again = since is not None and self._asked.get(_who(person), 0) > since
+        left = {each for each in what if not (again and each == "forgot too late")}
+        if left:
+            self._not_done.setdefault(_who(person), set()).update(left)
+        return bool(left)
 
     def take_not_done(self, person: Person) -> list[NotDone]:
         """What is still to be mentioned, once."""
@@ -61,10 +68,6 @@ class Untold:
         the last time."""
         self._asked[_who(person)] = next_moment()
         self._not_done.get(_who(person), set()).discard("forgot too late")
-
-    def asked_since(self, person: Person, moment: int) -> bool:
-        """Whether the person asked to forget something after this moment, see :func:`next_moment`."""
-        return self._asked.get(_who(person), 0) > moment
 
     def keep_only(self, valid: set[_Who]) -> None:
         """Whoever was removed or whose voice was deleted hears nothing any more."""

@@ -44,7 +44,7 @@ from pebbo.voice.forgetting import (
     says_only_that,
     subject_words,
 )
-from pebbo.voice.named_fact import refers_back, says_exactly, says_instead
+from pebbo.voice.named_fact import asks_whether, refers_back, says_exactly, says_instead
 from pebbo.voice.summary import withdraw_outdated
 
 # From here on (0 to 1) two different texts are almost the same: what differs may be a typing error
@@ -158,12 +158,18 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     # What else this decision remembers, new or stored before. A call may name one of these as outdated.
     others = [t for t in context.remembers if not same_fact(t, fact) and not same_fact(t, old)]
     stored = settle(facts, fact, old, others)
+    only_asked = asks_whether(context.utterance, fact)
+    if only_asked and stored.replaced is not None:
+        # Nothing goes for a question, also if the call names the old fact.
+        stored = Settled(known=any(same_fact(m.text, fact) for m in facts), unclear=True)
     quiet = passive(arguments)
     if stored.known:
         # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
         context.sentence.note(next(m for m in facts if same_fact(m.text, fact)))
         return ToolResult(outcome="known")
-    settled = stored if view is None else _in_view(context, view, facts, fact, old, others, stored)
+    settled = (
+        stored if view is None or only_asked else _in_view(context, view, facts, fact, old, others, stored)
+    )
     if settled is None:
         # Someone else stored, edited or deleted it during the wait, or its number was reused.
         return ToolResult(ok=False, outcome="changed")
@@ -516,7 +522,7 @@ def _ask_to_forget(context: ToolContext, fact: Memory, why: str = "") -> ToolRes
     talk = talk_of(context)
     if talk.ended:
         return ToolResult(ok=False, outcome=CUT_OFF, data={"ended": True})
-    talk.ask(question_to_forget(fact, speaker(context).id))
+    talk.ask(question_to_forget(fact, speaker(context).id), context.sentence)
     ask = f"Soll ich «{fact.text}» vergessen?"
     return ToolResult(f"{why} {ask}".strip(), ok=False, outcome="asked", data={"fact": fact.id})
 
@@ -560,9 +566,10 @@ async def _answered(
     if any(same_fact(m.text, what) for m in facts if m != fact):
         # The agent took the answer for one about another fact.
         return _ask_to_forget(context, fact, NOT_CLEAR)
-    if not question.direct:
+    if not question.direct and not (context.answers is question and context.only_others_spoke()):
         return _ask_to_forget(context, fact, READ_AGAIN)
-    consent = await agreed(context, f"den Eintrag «{fact.text}» für immer vergessen")
+    plan = f"den Eintrag «{fact.text}» für immer vergessen"
+    consent = await agreed(context, plan, others_may_speak=True)
     if consent == "cut off":
         return ToolResult(ok=False, outcome=CUT_OFF, data={"ended": talk.ended})
     if consent == "not heard":
@@ -599,7 +606,7 @@ def _unsure_yes(context: ToolContext) -> ToolResult:
     question = talk.waits()
     if question is None or question.kind != "forget":
         return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
-    talk.ask(replace(question, asked_at=time.time()))
+    talk.ask(replace(question, asked_at=time.time()), context.sentence)
     return ToolResult(
         f"{UNSURE} Sag bitte im ganzen Satz: Ja, vergiss den Eintrag.", ok=False, outcome="unsure"
     )

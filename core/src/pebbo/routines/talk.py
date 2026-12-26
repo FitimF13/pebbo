@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     from pebbo.store import Memory
     from pebbo.tools.registry import Consent, ToolContext
+    from pebbo.voice.sentences import Sentence
 
 # How long a question waits for its answer.
 OPEN_SECONDS = 10 * 60
@@ -53,6 +54,8 @@ class OpenQuestion:
     direct: bool = True
     # The fact to forget, as it was when Pebbo named it. Then nothing above is about a routine.
     fact: Memory | None = None
+    # The sentence Pebbo asked it for. Several are decided on at once, and each has only its own question.
+    asked_for: Sentence | None = field(default=None, repr=False, compare=False)
 
 
 def question_to_forget(fact: Memory, person_id: int) -> OpenQuestion:
@@ -133,7 +136,13 @@ class RoutineTalk:
             return None
         return question
 
-    def ask(self, question: OpenQuestion) -> None:
+    def ask(self, question: OpenQuestion, sentence: Sentence | None = None) -> None:
+        """Put this question, for ``sentence``. Nobody hears one for an older sentence than the open
+        question is for, so that one stays."""
+        newest = self.question.asked_for if self.question is not None else None
+        if sentence is not None and newest is not None and newest.began > sentence.began:
+            return
+        question.asked_for = sentence
         self.question, self.last = question, question.uid or self.last
         if self.aloud:
             question.direct, self.unspoken = False, question
@@ -219,9 +228,14 @@ class RoutineTalk:
         if asked:
             self.unspoken = None
 
-    def unheard(self) -> None:
-        """What Pebbo was about to say was never spoken. A bare yes does not answer its question."""
+    def unheard(self, sentence: Sentence | None = None) -> None:
+        """What Pebbo was about to say was never spoken. A bare yes does not answer its question.
+
+        With ``sentence`` that was only what it had to say about this one.
+        """
         if self.question is not None:
+            if sentence is not None and self.question.asked_for is not sentence:
+                return
             self.question.direct = False
         self.unspoken = None
 
@@ -283,30 +297,38 @@ def talk_of(context: ToolContext) -> RoutineTalk:
     return context.talk if isinstance(context.talk, RoutineTalk) else RoutineTalk()
 
 
-async def agreed(context: ToolContext, action: str) -> Consent | Literal["unsure", "cut off", "not heard"]:
+async def agreed(
+    context: ToolContext, action: str, *, others_may_speak: bool = False
+) -> Consent | Literal["unsure", "cut off", "not heard"]:
     """The second look at the person's sentence. Without one, nothing counts as agreed.
 
     Even a clear yes does not count if nobody knows for sure who said it, or if someone spoke
     again while Pebbo was still thinking. Someone who is speaking right now is heard out first.
     Afterwards ``context.person`` is up to date, because
     their role may have changed since they were asked.
+
+    With ``others_may_speak``, what someone else who is surely recognised says meanwhile leaves the yes
+    alone (:meth:`pebbo.tools.registry.ToolContext.spoken_into`).
     """
     if context.consent is None or context.person is None:
         return "unclear"
     talk, person_id = talk_of(context), context.person.id
     cuts = talk.cuts
     consent = await context.consent(action)
-    if talk.cuts != cuts or not context.stands():
+    if not context.stands() or (talk.cuts != cuts and not others_may_speak):
         return "cut off"
-    if consent != "given":
+    if consent != "given" and not others_may_speak:
         return consent
-    halted = await context.halted()
+    halted = await (context.spoken_into() if others_may_speak else context.halted())
     if halted is not None:
         return "not heard" if halted.say else "cut off"
+    if consent != "given":
+        return consent
     person = context.store.person(person_id)
     if person is None:
         return "cut off"
-    if context.state is None or not context.state.surely(person_id):
+    turn = context.turn if others_may_speak else None
+    if context.state is None or not context.state.surely(person_id, turn):
         return "unsure"
     context.person = person
     return "given"

@@ -63,7 +63,7 @@ from pebbo.voice.forgetting import asks_to_cancel, read_request
 from pebbo.voice.honesty import HonestSpeech, promises
 from pebbo.voice.ollama_setup import llm_request
 from pebbo.voice.persona import SYSTEM_PROMPT
-from pebbo.voice.sentences import begin
+from pebbo.voice.sentences import begin, next_moment
 from pebbo.voice.session import ConversationState, SpokenTurn, confirmed
 from pebbo.voice.summary import quotes_of, withdraw_if_asked
 from pebbo.voice.untold import Done, NotDone, untold_for
@@ -828,6 +828,7 @@ class ActionAgent:
     ) -> list[tuple[str, ToolResult]]:
         talk: RoutineTalk = context.talk
         asked = talk.open(person.id) if person is not None else None
+        answered = talk.question
         calls = await self._decide(person, messages, context)
         if calls is None:
             return [("decision", UNDECIDED)]
@@ -839,7 +840,7 @@ class ActionAgent:
                 context.sentence.settle(failed=any(name in ("remember", "forget") for name, _args in calls))
                 return [("decision", WORD_MISSING)] if wanted else []
             # Pebbo reads its question out again, and the answer to that one counts.
-            talk.unheard()
+            talk.moved_on(answered)
             calls = yes
         if person is not None:
             # Deciding takes a moment. The person's role or phone may have changed since.
@@ -884,9 +885,10 @@ class ActionAgent:
             if name == "remember":
                 kept = kept and result.outcome in ("stored", "known")
             settle(chosen[index + 1 :])
-            if talk.question is not None and talk.question is not before and self._leaving():
-                talk.unheard()
-                forgets = talk.question.kind == "forget"
+            question = talk.question if talk.question is not before else None
+            if question is not None and question.asked_for is context.sentence and self._leaving():
+                talk.unheard(context.sentence)
+                forgets = question.kind == "forget"
                 result = replace(result, say=NOT_FORGOTTEN_ANY_MORE if forgets else NO_YES_ANY_MORE)
             if talk.ended and name in ROUTINE_TOOLS:
                 # Whoever speaks next must not hear what a conversation that ended meanwhile was
@@ -1074,7 +1076,7 @@ class PersonalContext(FrameProcessor):
         self._acted = False
         self._leaving = leaving
         # What took effect and what did not, to whom it is being said. Gone once it was played.
-        self._telling: tuple[Person, list[Done], list[NotDone]] | None = None
+        self._telling: tuple[Person, list[Done], list[NotDone], int] | None = None
         # Which part of the conversation each message in the context belongs to. Kept with the
         # message itself, so the number it is filed under stays its own.
         self._parts: dict[int, tuple[Any, _Part]] = {}
@@ -1353,10 +1355,10 @@ class PersonalContext(FrameProcessor):
     def _not_heard(self) -> None:
         """What took effect was not said to its end, so the next answer to the person mentions it."""
         if self._telling is not None:
-            speaker, done, not_done = self._telling
+            speaker, done, not_done, since = self._telling
             untold = untold_for(self._state.store)
             untold.done(speaker, *done)
-            untold.not_done(speaker, *not_done)
+            untold.not_done(speaker, *not_done, since=since)
             self._telling = None
 
     def _cut_off(self, stop: bool, text: str = "") -> None:
@@ -1526,7 +1528,8 @@ class PersonalContext(FrameProcessor):
                         say = f"{say} {texts.get(self._state.language, texts['de'])}".strip()
                     if unheard and "left undone" not in not_done:
                         not_done.append("left undone")
-                    self._telling = (speaker, done, not_done) if done or not_done else None
+                    told = (speaker, done, not_done, next_moment())
+                    self._telling = told if done or not_done else None
             elif speaker is not None:
                 untold.done(speaker, *done)
                 unsure = unsure or unheard or any(r.data.get("unchecked") for _name, r in results)
@@ -1546,7 +1549,7 @@ class PersonalContext(FrameProcessor):
             ):
                 # Nobody hears what was just asked. Whoever spoke into it was counted as a cut
                 # when they did, so the turn they began is not cut off by this.
-                talk.unheard()
+                talk.unheard(spoken.sentence if spoken is not None else None)
                 if turn == self._number:
                     self._not_heard()
             if speaker is not None and not talk.ended:
@@ -1580,11 +1583,7 @@ class PersonalContext(FrameProcessor):
         )
         if settled or (not forgets and self._agent.acted(results)):
             return False
-        untold = untold_for(self._state.store)
-        if untold.asked_since(speaker, sentence.began):
-            return False
-        untold.not_done(speaker, "forgot too late")
-        return True
+        return untold_for(self._state.store).not_done(speaker, "forgot too late", since=sentence.began)
 
     def _stands(self, speaker: Person | None) -> bool:
         """Whether what was found out for the speaker may still be said (decision 160)."""

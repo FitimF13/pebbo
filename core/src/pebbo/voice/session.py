@@ -40,6 +40,8 @@ _SECONDS_TO_LOSE_IDENTITY = 3.0
 _CALL_SECONDS = 1.0
 # Stretches of speech remembered for one turn. While Pebbo sleeps there can be many.
 _MAX_VOICES = 50
+# Of how many conversations before this one Pebbo still knows which facts it replaced.
+_EARLIER = 10
 
 
 def _unclear(result: Identification, seconds: float) -> bool:
@@ -257,6 +259,8 @@ class ConversationState:
     sentences: list[Sentence] = field(default_factory=list)
     # What the memory tools stored and removed in this conversation, oldest first.
     memory_changes: list[MemoryChange] = field(default_factory=list)
+    # The same of the last conversations, so an old fact that is said again there takes nothing away.
+    earlier_changes: list[list[MemoryChange]] = field(default_factory=list)
     people_in_conversation: set[int] = field(default_factory=set)
     # The latest voice request made in this conversation for each name.
     claims: dict[str, VoiceClaim] = field(default_factory=dict)
@@ -361,6 +365,8 @@ class ConversationState:
             self.person = people[self.person.id]
         valid = {(person.id, person.voice_epoch) for person in people.values()}
         untold_for(self.store).keep_only(valid)
+        for changes in self.earlier_changes:
+            changes[:] = [change for change in changes if (change.person_id, change.epoch) in valid]
         return valid
 
     def _let_go(self, ended: set[int]) -> None:
@@ -395,13 +401,14 @@ class ConversationState:
         """Whether a voice request made in this conversation is still open."""
         return any(self.store.voice_claim_state(claim.id) == "open" for claim in self.claims.values())
 
-    def surely(self, person_id: int) -> bool:
-        """Whether the last message is certainly from this person, not just carried over to them."""
+    def surely(self, person_id: int, turn: SpokenTurn | None = None) -> bool:
+        """Whether the last message, or that of ``turn``, is certainly from this person, not just carried
+        over to them."""
         if self.by_phone:
             return self.person is not None and self.person.id == person_id and not self.ended
-        if not self.turns:
+        if turn is None and not self.turns:
             return False
-        turn = self.turns[-1]
+        turn = turn or self.turns[-1]
         # Once the turn was handled, a voice identified later no longer makes it the person's.
         return turn.surely_from == person_id if turn.settled else turn.spoken_by(person_id)
 
@@ -719,6 +726,7 @@ class ConversationState:
         # Whose sentences are still open: deleting their voice from now on also ends those.
         kept = since | {sentence.person_id for sentence in self.sentences}
         self._epochs = {person_id: epoch for person_id, epoch in self._epochs.items() if person_id in kept}
+        self.earlier_changes = [*self.earlier_changes, self.memory_changes][-_EARLIER:]
         # A new list: the decisions still under way keep the one of their own conversation.
         self.memory_changes = []
         self.claims.clear()
