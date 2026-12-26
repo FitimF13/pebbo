@@ -5,8 +5,8 @@ statement that names the state it expects, so two decisions at the same moment c
 and an approval that was used, withdrawn or has expired can never run.
 
 A decision names an approval by its number, and a client may send one long after it showed the
-request. So a number is never given out again, neither after a person or a rule was removed nor
-after a backup was restored that does not know it: numbers are drawn at random (:func:`new_id`).
+request. Keep issued numbers even after removal. For numbers a restored backup has never seen
+there is only the protection of a fresh random draw (:func:`new_id`).
 """
 
 from __future__ import annotations
@@ -40,6 +40,9 @@ KEEP_CLOSED = 500
 KEEP_AUDIT = 5000
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS approval_ids (
+    id INTEGER PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS approval_rules (
     -- The order in the table. Only ``id`` leaves the core, see new_id().
     seq INTEGER PRIMARY KEY,
@@ -139,14 +142,26 @@ def _voices(text: str) -> Voices:
     return [{}]
 
 
-def new_id() -> int:
-    """A number no earlier request or rule had, also none that a restored database forgot.
+class NumberUnavailable(ValueError):
+    """No fresh request or rule number could be reserved."""
 
-    Counting on would repeat numbers: SQLite gives the highest one out again once its row is
-    gone, and a restored backup counts on from an older state. One of 2^53 is drawn instead,
-    which JavaScript still reads exactly.
-    """
+
+def new_id() -> int:
+    """A random positive integer that JavaScript still reads exactly."""
     return secrets.randbelow(2**53 - 1) + 1
+
+
+def _reserve(db: sqlite3.Connection) -> int:
+    """Reserve a number within the same transaction as the request or rule, or fail closed."""
+    try:
+        number = new_id()
+    except Exception:
+        raise NumberUnavailable from None
+    if type(number) is not int or not 0 < number < 2**53:
+        raise NumberUnavailable
+    if not db.execute("INSERT OR IGNORE INTO approval_ids (id) VALUES (?)", (number,)).rowcount:
+        raise NumberUnavailable
+    return number
 
 
 @dataclass(frozen=True)
@@ -248,11 +263,12 @@ class ApprovalBook:
         A replaced rule gets a new number, so removing the old one cannot take the new one away.
         """
         with self._lock, self._db:
+            number = _reserve(self._db)
             self._db.execute("DELETE FROM approval_rules WHERE tool = ? AND device = ?", (tool, device))
             self._db.execute(
                 "INSERT INTO approval_rules (id, tool, device, policy, domain, definition, source, "
                 "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (new_id(), tool, device, policy, domain, definition, source, time.time()),
+                (number, tool, device, policy, domain, definition, source, time.time()),
             )
             row = self._db.execute(
                 "SELECT * FROM approval_rules WHERE tool = ? AND device = ?", (tool, device)
@@ -364,7 +380,7 @@ class ApprovalBook:
             ).fetchone()
             if int(waiting[0]) >= max_open:
                 return None, False
-            number = new_id()
+            number = _reserve(self._db)
             self._db.execute(
                 "INSERT INTO approvals (id, tool, source, arguments, targets, policy, reason, origin, "
                 "pairing, routine, voices, actor_id, requester_id, approver_id, digest, status, created_at, "
@@ -591,6 +607,12 @@ def add_missing_columns(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE approvals ADD COLUMN routine TEXT NOT NULL DEFAULT ''")
     if "voices" not in columns:
         db.execute("ALTER TABLE approvals ADD COLUMN voices TEXT NOT NULL DEFAULT '[]'")
+    # Older installations still know the current numbers and some earlier ones in the log.
+    db.execute(
+        "INSERT OR IGNORE INTO approval_ids SELECT id FROM approvals UNION ALL "
+        "SELECT id FROM approval_rules UNION ALL "
+        "SELECT approval_id FROM approval_audit WHERE approval_id IS NOT NULL"
+    )
 
 
 def add_log_in(
@@ -642,7 +664,7 @@ def void_in(db: sqlite3.Connection, now: float) -> int:
     db.execute("DELETE FROM approval_grants")
     rules = db.execute("SELECT seq FROM approval_rules").fetchall()
     db.executemany(
-        "UPDATE approval_rules SET id = ? WHERE seq = ?", [(new_id(), row["seq"]) for row in rules]
+        "UPDATE approval_rules SET id = ? WHERE seq = ?", [(_reserve(db), row["seq"]) for row in rules]
     )
     return len(ended)
 

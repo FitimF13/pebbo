@@ -245,7 +245,13 @@ class World:
         with lock:
             rows = [
                 tuple(row)
-                for table in ("approvals", "approval_audit", "approval_rules", "approval_grants")
+                for table in (
+                    "approvals",
+                    "approval_audit",
+                    "approval_rules",
+                    "approval_grants",
+                    "approval_ids",
+                )
                 for row in db.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608 - fixed names
             ]
         return repr(rows)
@@ -2235,6 +2241,71 @@ def test_the_control_centre_decides_for_the_owner(served: Served, sara: Person, 
     ]
     assert log[1]["via"] == "control centre" and log[1]["person_id"] == sara.id
     assert all("arguments" not in entry for entry in log)
+
+
+def test_an_upgrade_keeps_the_rule_number_it_found(
+    world: World, sara: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.rule("refuse", tool=ON)
+    [before] = world.approvals.book.rules()
+    db, lock = world.store.extension("")
+    with lock, db:
+        db.execute("DROP TABLE approval_ids")  # An installation from before numbers were kept.
+    upgraded = storage.ApprovalBook(world.store)
+    monkeypatch.setattr(storage, "new_id", lambda: before.id)
+    with pytest.raises(storage.NumberUnavailable):
+        upgraded.set_rule(ON, "", "allow", "", "", "")
+    assert upgraded.rules() == [before]
+
+
+@pytest.mark.parametrize("failure", ["same rule", "other rule", "retired", "generator"])
+def test_an_unavailable_number_cannot_replace_a_rule(
+    served: Served, sara: Person, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    world = served.world
+    world.rule("owner", tool=ON)
+    retired = world.approvals.book.rules()[0].id
+    world.rule("refuse", tool=ON)
+    world.rule("owner", tool=OFF)
+    first, other = world.approvals.book.rules()
+    waiting = held(world.call(OFF, LOCK, person=sara))
+    before = world.stored()
+
+    def number() -> int:
+        if failure == "generator":
+            raise OSError(SECRET)
+        return {"same rule": first.id, "other rule": other.id, "retired": retired}[failure]
+
+    monkeypatch.setattr(storage, "new_id", number)
+    answer = served.control.put("/api/control/approvals/rules", json={"tool": ON, "policy": "allow"})
+    assert answer.status_code == 503 and SECRET not in answer.text
+    assert world.stored() == before
+    assert world.call(ON, {"name": "Küchenlicht"}, person=sara).say == REFUSED
+    assert world.decide(waiting, by=sara).status == "done"
+
+
+@pytest.mark.parametrize("failure", ["pending", "closed", "removed", "generator"])
+def test_an_unavailable_number_cannot_replace_a_request(
+    world: World, sara: Person, jonas: Person, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    removed = held(world.call(ON, LOCK, person=jonas))
+    world.store.remove_person(jonas.id)
+    closed = held(world.call(ON, LOCK, person=sara))
+    world.decide(closed, approve=False, by=sara)
+    waiting = held(world.call(ON, LOCK, person=sara))
+    before = world.stored()
+
+    def number() -> int:
+        if failure == "generator":
+            raise OSError(SECRET)
+        return {"pending": waiting, "closed": closed, "removed": removed}[failure]
+
+    monkeypatch.setattr(storage, "new_id", number)
+    result = world.call(OFF, LOCK, person=sara)
+    assert (result.ok, result.outcome, result.data) == (False, "failed", {})
+    assert world.stored() == before and world.home.calls == []
+    assert world.decide(waiting, by=sara).status == "done"
+    assert world.home.calls == [(ON, LOCK)]
 
 
 def test_the_owner_sets_rules_in_the_control_centre(served: Served, sara: Person) -> None:

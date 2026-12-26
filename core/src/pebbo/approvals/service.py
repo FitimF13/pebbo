@@ -69,6 +69,7 @@ from pebbo.approvals.storage import (
     Approval,
     ApprovalBook,
     AuditEntry,
+    NumberUnavailable,
     Policy,
     Rule,
     Status,
@@ -268,6 +269,8 @@ class Approvals:
                 expires_at=now + self._lifetime,
                 max_open=MAX_OPEN,
             )
+        except NumberUnavailable:
+            return ToolResult("Ich konnte keine Freigabe anfragen.", ok=False, outcome="failed")
         except LookupError:
             return ToolResult(ok=False, outcome=REVOKED)
         if approval is None:

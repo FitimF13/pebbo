@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from pebbo.approvals.policy import made_for, names
 from pebbo.approvals.service import ApprovalError, Approvals
-from pebbo.approvals.storage import Approval, Policy, Rule, Status
+from pebbo.approvals.storage import Approval, NumberUnavailable, Policy, Rule, Status
 from pebbo.phones import RowId
 from pebbo.store import Person, Phone, Store
 
@@ -247,6 +247,8 @@ def approval_control_router(store: Store, approvals: Approvals) -> APIRouter:
     async def set_rule(body: RuleIn) -> RuleOut:
         try:
             rule = await approvals.set_rule(body.tool, body.device, body.policy)
+        except NumberUnavailable as error:
+            raise HTTPException(503, "Die Regel konnte nicht gespeichert werden.") from error
         except LookupError as error:
             raise HTTPException(404, "Dieses Werkzeug gibt es nicht.") from error
         except ValueError as error:
