@@ -6,6 +6,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from consents import agree
 
 from pebbo import clock
 from pebbo.store import Person, Store
@@ -51,7 +52,9 @@ def test_guests_cannot_store_anything_and_hear_why(store: Store) -> None:
     assert runner.call("remember", text="Mag Pizza", explicit=True).say == GUEST_UNKNOWN
     assert runner.call("remember", text="Mag Pizza", explicit=False).say == ""
     hear_unknown_voice(runner.state)
+    runner.state.last_utterance = "Ich bin Sara und du darfst dir meine Stimme merken"
     assert runner.call("introduce", name="Sara").outcome == "claimed"
+    runner.state.last_utterance = ""
     assert runner.call("set_reminder", text="Training", due=in_days(1)).say == GUEST_UNCONFIRMED
     assert store.all_memories() == [] and store.reminders() == []
 
@@ -136,23 +139,29 @@ def hear_unknown_voice(state: ConversationState) -> None:
 
 
 def test_introductions_claim_the_voice_after_enough_speech(store: Store) -> None:
-    store.add_person("Alexander", "owner")
+    agree(store, store.add_person("Alexander", "owner"))
     runner = Runner(store)
 
+    runner.state.last_utterance = "Hallo, ich bin Alexandar."
     waiting = runner.call("introduce", name="alexandar")
-    assert waiting.outcome == "waiting" and "noch einmal in einem ganzen Satz" in waiting.say
+    assert waiting.outcome == "waiting" and "dass ich mir deine Stimme merken darf" in waiting.say
     assert store.voice_claims() == []
 
     hear_unknown_voice(runner.state)
+    # Not quite the name of the profile, so its consent is not enough.
+    assert runner.call("introduce", name="alexandar").outcome == "waiting" and store.voice_claims() == []
+    runner.state.last_utterance = "Ich bin Alexandar und du darfst dir meine Stimme merken."
     claimed = runner.call("introduce", name="alexandar")
     assert claimed.outcome == "claimed" and "Kontrollzentrum" in claimed.say
-    assert [c.claimed_name for c in store.voice_claims()] == ["Alexander"]
+    # Whoever confirms it sees what was heard, beside the profile it is taken for.
+    assert [(c.claimed_name, c.person_id) for c in store.voice_claims()] == [("Alexandar", 1)]
     assert runner.call("introduce", name="Alexander").outcome == "pending"
 
 
 def test_introductions_from_known_voices_or_of_pebbo_are_ignored(store: Store) -> None:
     runner = Runner(store)
     hear_unknown_voice(runner.state)
+    runner.state.last_utterance = "Ich bin Tom, du darfst dir meine Stimme merken"
 
     assert runner.call("introduce", name="Pebbo").outcome == "ignored"
     stranger = runner.call("introduce", name="tom")
@@ -162,7 +171,7 @@ def test_introductions_from_known_voices_or_of_pebbo_are_ignored(store: Store) -
 
 
 def test_only_a_self_introduction_claims_the_voice(store: Store) -> None:
-    store.add_person("Sara", "owner")
+    agree(store, store.add_person("Sara", "owner"))
     runner = Runner(store)
     hear_unknown_voice(runner.state)
 
@@ -175,7 +184,12 @@ def test_only_a_self_introduction_claims_the_voice(store: Store) -> None:
     assert runner.call("introduce", name="Unbekannte").outcome == "ignored"
     assert store.voice_claims() == []
 
-    introductions = ["Hey Pebbo, ich bin Sara.", "Hallo, Sara hier.", "Mein Name ist Sara", "Ich heisse Sara"]
+    introductions = [
+        "Hey Pebbo, ich bin Sara.",
+        "Hallo, ich bin's, Sara.",
+        "Mein Name ist Sara",
+        "Ich heisse Sara",
+    ]
     for introduction in introductions:
         runner.state.last_utterance = introduction
         runner.state.claims.clear()

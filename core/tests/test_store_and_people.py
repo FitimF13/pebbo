@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
+from consents import agree, known_by_voice
 
 from pebbo import clock
 from pebbo.delivery import Said, delivery_for
@@ -22,6 +23,7 @@ from pebbo.reminders import ReminderScheduler, reminder_text
 from pebbo.routines.engine import state_sources
 from pebbo.store import LEGACY_SUMMARY, QUOTED_SUMMARY, Person, Store
 from pebbo.voice.session import ConversationState
+from pebbo.voice_consent import AGREED_TO
 
 ZURICH = ZoneInfo("Europe/Zurich")
 
@@ -104,8 +106,8 @@ def test_merged_fingerprint_stays_normalised() -> None:
 
 def test_voice_claims_link_known_names(store: Store) -> None:
     sara = store.add_person("Sara", "adult")
-    claim = store.add_voice_claim("sara", np.ones(4, dtype=np.float32))
-    stranger = store.add_voice_claim("Kim", np.ones(4, dtype=np.float32))
+    claim = store.add_voice_claim("sara", np.ones(4, dtype=np.float32), agreed_to=AGREED_TO)
+    stranger = store.add_voice_claim("Kim", np.ones(4, dtype=np.float32), agreed_to=AGREED_TO)
 
     assert claim.person_id == sara.id
     assert stranger.person_id is None
@@ -190,7 +192,7 @@ def test_scheduler_says_a_reminder_only_to_a_recognised_voice(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PEBBO_QUIET_HOURS", "12:00-12:00")  # the test may run at night
-    alex = store.add_person("Alex", "owner")
+    alex = agree(store, store.add_person("Alex", "owner"))
     store.add_reminder(alex.id, "Paket mitnehmen", time.time() - 1)
     scheduler = ReminderScheduler(store)
     delivery = delivery_for(store)
@@ -248,7 +250,7 @@ def test_young_voiceprints_learn_from_every_matching_turn(store: Store) -> None:
     state = ConversationState(store, recognizer=recorder)  # type: ignore[arg-type]
     embedding = normalise(np.ones(8, dtype=np.float32))
 
-    store.save_voiceprint(alex.id, embedding, 1)
+    known_by_voice(store, alex, embedding)
     asyncio.run(say_something(state))
     assert recorder.learned == [alex.id]
 

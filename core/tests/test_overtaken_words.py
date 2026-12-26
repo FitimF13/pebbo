@@ -272,9 +272,9 @@ def test_a_name_that_was_overtaken_is_not_stored_with_the_next_voice(decisions: 
         await room.asks(room.sara.id, "Hey Pebbo, wie geht es dir?")
         await room.speaks(GUEST, 3.0)
         decisions.next = [("introduce", {"name": "Tom"})]
-        await room.overtake("Ich bin Tom aus Bern", OTHER_GUEST, 3.0)
+        await room.overtake("Ich bin Tom, du darfst dir meine Stimme merken", OTHER_GUEST, 3.0)
         await room.recognised(HERS)
-        await everything_was_handled(room, "Ich bin Tom aus Bern", HERS)
+        await everything_was_handled(room, "Ich bin Tom, du darfst dir meine Stimme merken", HERS)
 
     assert busy(decisions, talk).store.voice_claims() == []
 

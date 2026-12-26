@@ -462,7 +462,7 @@ def test_channel_and_time_still_apply_at_deletion(
         if change == "midnight":
             monkeypatch.setattr(clock, "now", lambda: TOMORROW.replace(hour=0))
         if change == "voice off":
-            store.update_person(person.id, voice_enabled=False)
+            store.withdraw_voice(person.id)
         if change == "voice deleted":
             store.reset_voice(person.id)
         if change == "same name":

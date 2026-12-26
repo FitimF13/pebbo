@@ -11,9 +11,9 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from pebbo import clock
+from pebbo import clock, voice_consent
 from pebbo.delivery import delivery_for
 from pebbo.people.speaker import merged
 from pebbo.store import ClaimAnswer, Device, Memory, Person, Reminder, Role, Store, VoiceClaim
@@ -26,6 +26,12 @@ class PersonOut(BaseModel):
     role: Role
     voice_enabled: bool
     voice_samples: int
+    # Why it is not recognised, if it is not: "paused" by the person, "ask" if a stored voice waits
+    # for the person's consent, else "off".
+    voice_status: voice_consent.VoiceStatus
+    # When and how the person agreed, while that stands.
+    voice_agreed_at: float | None
+    voice_agreed_via: voice_consent.Via | None
 
 
 class PersonIn(BaseModel):
@@ -35,7 +41,20 @@ class PersonIn(BaseModel):
 
 class PersonPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=60)
+    # Off takes the consent back and deletes the voice, for everyone. On is the owner agreeing for
+    # their own voice, and nobody else's.
     voice_enabled: bool | None = None
+    # What the owner read and agrees to, as on the phone. Needed to turn it on.
+    agreed_to: str | None = Field(default=None, max_length=40)
+    # Only for the owner's own voice.
+    voice_paused: bool | None = None
+
+    @model_validator(mode="after")
+    def one_decision(self) -> PersonPatch:
+        """Off deletes the voice and a pause keeps it, so nothing happens before it is clear which."""
+        if self.voice_enabled is False and self.voice_paused is not None:
+            raise ValueError("Switching the voice off and pausing it are two different decisions.")
+        return self
 
 
 class MemoryOut(BaseModel):
@@ -75,6 +94,10 @@ class VoiceClaimOut(BaseModel):
     created_at: float
     # From an earlier version: it links nobody and can only be rejected.
     outdated: bool
+    # Whether the sentence of this request held the permission. Without it an earlier consent counts.
+    agreed: bool
+    # The people it can be confirmed for right now.
+    candidates: list[int]
 
 
 class ConfirmClaim(BaseModel):
@@ -109,6 +132,9 @@ def _person(person: Person) -> PersonOut:
         role=person.role,
         voice_enabled=person.voice_enabled,
         voice_samples=person.voice_samples,
+        voice_status=person.voice_status,
+        voice_agreed_at=person.voice_consent.agreed_at if person.voice_consent else None,
+        voice_agreed_via=person.voice_consent.via if person.voice_consent else None,
     )
 
 
@@ -134,13 +160,15 @@ def _reminder(reminder: Reminder) -> ReminderOut:
     )
 
 
-def _claim(claim: VoiceClaim) -> VoiceClaimOut:
+def _claim(store: Store, claim: VoiceClaim) -> VoiceClaimOut:
     return VoiceClaimOut(
         id=claim.id,
         claimed_name=claim.claimed_name,
         person_id=claim.person_id,
         created_at=claim.created_at,
         outdated=claim.outdated,
+        agreed=claim.agreed_to == voice_consent.AGREED_TO,
+        candidates=store.claim_candidates(claim),
     )
 
 
@@ -153,7 +181,25 @@ _CLAIM_REFUSED: dict[ClaimAnswer, tuple[int, str]] = {
         409,
         "Diese Anfrage ist zu alt. Lehne sie ab. Die Person stellt sich danach einfach noch einmal vor.",
     ),
-    "voice_off": (400, "Stimmerkennung ist für diese Person ausgeschaltet."),
+    "child": (409, "Stimmen von Kindern werden nicht gespeichert."),
+    "not_agreed": (
+        409,
+        "Diese Person hat der Stimmerkennung nicht zugestimmt. Das kann nur sie selbst, im Gespräch oder an "
+        "ihrem gekoppelten Handy.",
+    ),
+}
+
+# Why a decision about a voice was refused, here and in the phone app.
+VOICE_REFUSED: dict[voice_consent.VoiceAnswer, tuple[int, str]] = {
+    "no_person": (404, "Diese Person gibt es nicht."),
+    "child": (409, "Stimmen von Kindern werden nicht gespeichert."),
+    "not_theirs": (
+        403,
+        "Nur die Person selbst kann der Stimmerkennung zustimmen, im Gespräch oder an ihrem "
+        "gekoppelten Handy.",
+    ),
+    "other_text": (409, "Wozu du zustimmst, hat sich geändert. Lies es noch einmal."),
+    "not_agreed": (409, "Dafür fehlt die Zustimmung zur Stimmerkennung."),
 }
 
 
@@ -209,8 +255,18 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
         require_person(person_id)
         if body.name is not None:
             check_name(body.name, person_id)
-        store.update_person(person_id, name=body.name, voice_enabled=body.voice_enabled)
-        if body.voice_enabled is not None:
+        answers: list[voice_consent.VoiceAnswer] = []
+        if body.voice_enabled is False:
+            store.withdraw_voice(person_id)
+        elif body.voice_enabled:
+            answers.append(store.agree_as_owner(person_id, body.agreed_to or ""))
+        if body.voice_paused is not None:
+            answers.append((store.pause_voice if body.voice_paused else store.resume_voice)(person_id))
+        for answer in answers:
+            if answer != "done":
+                raise HTTPException(*VOICE_REFUSED[answer])
+        store.update_person(person_id, name=body.name)
+        if body.voice_enabled is not None or body.voice_paused is not None:
             # What Pebbo heard before the switch says nothing about now.
             delivery_for(store).forget_voice(person_id)
         return _person(require_person(person_id))
@@ -234,7 +290,7 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
 
     @router.get("/voice-claims")
     def voice_claims() -> list[VoiceClaimOut]:
-        return [_claim(claim) for claim in store.voice_claims()]
+        return [_claim(store, claim) for claim in store.voice_claims()]
 
     @router.post("/voice-claims/{claim_id}/confirm", status_code=204)
     def confirm_claim(claim_id: int, body: ConfirmClaim) -> None:

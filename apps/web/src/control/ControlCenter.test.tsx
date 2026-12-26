@@ -1,3 +1,4 @@
+import { VOICE_TERMS } from '@pebbo/contracts';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { MESSAGES, setLanguage } from '../i18n';
@@ -10,10 +11,10 @@ import { SETTLE_MS } from './decisions';
 
 const household = {
   '/people': [
-    { id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 },
-    { id: 2, name: 'Sara', role: 'adult', voice_enabled: true, voice_samples: 0 },
+    { id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'control centre' },
+    { id: 2, name: 'Sara', role: 'adult', voice_enabled: true, voice_samples: 0, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'phone' },
   ],
-  '/voice-claims': [{ id: 7, claimed_name: 'Sara', person_id: 2, created_at: 0, outdated: false }],
+  '/voice-claims': [{ id: 7, claimed_name: 'Sara', person_id: 2, created_at: 0, outdated: false, agreed: true, candidates: [2] }],
   '/memories': [
     { id: 5, person_id: 1, kind: 'fact', text: 'Mag Kaffee ohne Zucker', source: 'said', created_at: 0, outdated: false },
     { id: 6, person_id: 1, kind: 'fact', text: 'Bruder heisst Leon', source: 'learned', created_at: 0, outdated: false },
@@ -48,36 +49,79 @@ test('shows people with voice status and a pending voice claim', async () => {
   const core = mockCore(household);
   open();
 
-  expect(await screen.findByText('Stimme bekannt · 3 Proben')).toBeDefined();
-  expect(screen.getByText('Stimme noch unbekannt')).toBeDefined();
+  expect(await screen.findByText(/^Stimme bekannt · 3 Proben/)).toBeDefined();
+  expect(screen.getByText(/^Stimme noch unbekannt · zugestimmt am .* am eigenen Handy$/)).toBeDefined();
   fireEvent.click(button('Ja, das ist Sara'));
   await core.received('POST', '/voice-claims/7/confirm', { person_id: 2 });
   expect(await screen.findByText('Stimme zugeordnet: Sara.')).toBeDefined();
 });
 
 test('suggests nobody for a voice it does not know and assigns it only after a choice', async () => {
-  const silent = { id: 3, name: 'Noah', role: 'adult', voice_enabled: false, voice_samples: 0 };
+  const silent = { id: 3, name: 'Noah', role: 'adult', voice_enabled: false, voice_samples: 0, voice_status: 'off', voice_agreed_at: null, voice_agreed_via: null };
   const core = mockCore({
     '/people': [...household['/people'], silent],
-    '/voice-claims': [{ id: 8, claimed_name: 'Mia', person_id: null, created_at: 0, outdated: false }],
+    '/voice-claims': [{ id: 8, claimed_name: 'Mia', person_id: null, created_at: 0, outdated: false, agreed: true, candidates: [1, 2] }],
   });
   open();
   const choice = (await screen.findByLabelText('Person auswählen')) as HTMLSelectElement;
   expect(choice.value).toBe('');
-  // Who turned voice recognition off is not offered.
+  // Only who the core would link it to is offered, not everybody who agreed.
   expect([...choice.options].map((option) => option.text)).toEqual(['Person auswählen', 'Alex', 'Sara']);
   expect(button('Zuordnen').disabled).toBe(true);
-  expect(screen.getByText(/wenn du weisst, wer gesprochen hat, und die Person einverstanden ist/)).toBeDefined();
+  expect(screen.getByText(/Die Person hat selbst zugestimmt\. .* wenn du weisst, wer gesprochen hat/)).toBeDefined();
 
   fireEvent.change(choice, { target: { value: '2' } });
   fireEvent.click(button('Zuordnen'));
   await core.received('POST', '/voice-claims/8/confirm', { person_id: 2 });
 });
 
-test('cannot confirm a voice for someone who turned voice recognition off', async () => {
-  mockCore({ ...household, '/people': household['/people'].map((person) => ({ ...person, voice_enabled: false })) });
+test.each([
+  ['named', 2],
+  ['chosen', null],
+])('shows the name that was said beside a %s profile with another one', async (_, person_id) => {
+  const core = mockCore({
+    '/people': household['/people'].map((person) => (person.id === 2 ? { ...person, name: 'Lena' } : person)),
+    '/voice-claims': [{ id: 7, claimed_name: 'Lea', person_id, created_at: 0, outdated: false, agreed: true, candidates: [2] }],
+  });
   open();
-  expect(await screen.findByText(/Die Stimmerkennung ist aus für Sara/)).toBeDefined();
+  const request = within(await screen.findByRole('region', { name: 'Neue Stimmen' }));
+  if (person_id === null) {
+    expect(request.queryByText(/Gesagt wurde/)).toBeNull();
+    fireEvent.change(request.getByLabelText('Person auswählen'), { target: { value: '2' } });
+  }
+  const confirms = button(person_id === null ? 'Zuordnen' : 'Ja, das ist Lena');
+  // Also for whoever hears the page: the button is described by it.
+  const hint = document.getElementById(confirms.getAttribute('aria-describedby')!)!;
+  expect(hint.textContent).toContain('Gesagt wurde «Lea», das Profil heisst «Lena».');
+  fireEvent.click(confirms);
+  await core.received('POST', '/voice-claims/7/confirm', { person_id: 2 });
+});
+
+test.each([
+  ['de', true, /Die Person hat selbst zugestimmt/, /frühere Zustimmung/],
+  ['de', false, /Es gilt die frühere Zustimmung von Sara/, /hat selbst zugestimmt/],
+  ['en', true, /The person agreed themselves/, /earlier consent/],
+  ['en', false, /The earlier consent of Sara applies/, /agreed themselves/],
+] as const)('in %s, says where the consent of a request comes from (in it: %s)', async (language, agreed, says, not) => {
+  setLanguage(language);
+  mockCore({ ...household, '/voice-claims': [{ ...household['/voice-claims'][0], agreed }] });
+  open();
+  expect(await screen.findByText(says)).toBeDefined();
+  expect(screen.queryByText(not)).toBeNull();
+});
+
+test('says nothing about a name that is the one of the profile', async () => {
+  mockCore({ ...household, '/voice-claims': [{ ...household['/voice-claims'][0], claimed_name: 'sara' }] });
+  open();
+  expect(await screen.findByRole('button', { name: 'Ja, das ist Sara' })).toBeDefined();
+  expect(screen.queryByText(/Gesagt wurde/)).toBeNull();
+});
+
+test('cannot confirm a voice for someone who did not agree to it', async () => {
+  // Sara may have agreed to her voice in general. The core still would not link this one.
+  mockCore({ ...household, '/voice-claims': [{ ...household['/voice-claims'][0], candidates: [] }] });
+  open();
+  expect(await screen.findByText(/fehlt noch die Zustimmung zur Stimmerkennung von Sara\. Geben kann sie nur die Person selbst/)).toBeDefined();
   expect(screen.queryByRole('button', { name: 'Ja, das ist Sara' })).toBeNull();
   expect(button('Ablehnen')).toBeDefined();
 });
@@ -88,13 +132,13 @@ test.each([
 ])('a request of an earlier version that names %s can only be rejected, and says why', async (_, person_id) => {
   const core = mockCore({
     '/people': household['/people'].map((person) => ({ ...person, voice_enabled: person.id !== 2 })),
-    '/voice-claims': [{ id: 3, claimed_name: 'Sara', person_id, created_at: 0, outdated: true }],
+    '/voice-claims': [{ id: 3, claimed_name: 'Sara', person_id, created_at: 0, outdated: true, agreed: false, candidates: [] }],
   });
   open();
   const request = within(await screen.findByRole('region', { name: 'Neue Stimmen' }));
   expect(request.getByText(/stammt aus einer früheren Version/)).toBeDefined();
   // Nothing sends the owner on a detour that ends in a refusal.
-  expect(request.queryByText(/Schalte sie zuerst|noch nicht eingeladen|Ordne die Stimme/)).toBeNull();
+  expect(request.queryByText(/fehlt noch die Zustimmung|noch nicht eingeladen|nicht zu genau einem Profil|Ordne die Stimme/)).toBeNull();
   expect(request.queryByRole('combobox')).toBeNull();
   expect(request.getAllByRole('button').map((action) => action.textContent)).toEqual(['Ablehnen']);
   fireEvent.click(button('Ablehnen'));
@@ -104,8 +148,8 @@ test.each([
 test('a double click does not decide about the next voice', async () => {
   vi.useFakeTimers();
   const claims = [
-    { id: 7, claimed_name: 'Sara', person_id: 2, created_at: 0, outdated: false },
-    { id: 8, claimed_name: 'Alex', person_id: 1, created_at: 0, outdated: false },
+    { id: 7, claimed_name: 'Sara', person_id: 2, created_at: 0, outdated: false, agreed: true, candidates: [2] },
+    { id: 8, claimed_name: 'Alex', person_id: 1, created_at: 0, outdated: false, agreed: true, candidates: [1] },
   ];
   const core = mockCore({
     ...household,
@@ -162,7 +206,8 @@ test('asks before turning voice recognition off, because the stored voice is del
     '/people': () => people,
     'PATCH /people/1': () => {
       // As the core does it: off deletes the voice, on does not bring it back.
-      people[0] = { ...people[0]!, voice_enabled: !people[0]!.voice_enabled, voice_samples: 0 };
+      const on = !people[0]!.voice_enabled;
+      people[0] = { ...people[0]!, voice_enabled: on, voice_samples: 0, voice_status: on ? 'on' : 'off' };
       return people[0];
     },
   });
@@ -182,10 +227,122 @@ test('asks before turning voice recognition off, because the stored voice is del
   expect(await screen.findByText('Die Stimmerkennung ist jetzt aus für Alex.')).toBeDefined();
   await waitFor(() => expect(recognise.checked).toBe(false));
 
+  // On again is a new consent, so the owner reads what they agree to first.
   fireEvent.click(recognise);
-  await core.received('PATCH', '/people/1', { voice_enabled: true });
+  expect(screen.getByRole('alertdialog').textContent).toContain('nie eine Aufnahme');
+  confirm('Abbrechen');
+  await act(async () => undefined);
+  expect(core.calls.filter((call) => call.method === 'PATCH')).toHaveLength(1);
+  fireEvent.click(recognise);
+  confirm('Zustimmen');
+  await core.received('PATCH', '/people/1', { voice_enabled: true, agreed_to: VOICE_TERMS });
+  expect(await screen.findByText('Die Stimmerkennung ist jetzt an für Alex.')).toBeDefined();
   // Nothing is recognised again yet.
-  expect(await screen.findByText('Die Stimmerkennung ist jetzt an für Alex. Die Stimme muss neu gelernt werden.')).toBeDefined();
+  expect(screen.getAllByText(/^Stimme noch unbekannt/)).toHaveLength(2);
+});
+
+describe('consent to voice recognition', () => {
+  const off = { voice_enabled: false, voice_samples: 0, voice_status: 'off', voice_agreed_at: null, voice_agreed_via: null };
+  const waiting = { ...off, voice_enabled: true, voice_samples: 4, voice_status: 'ask' };
+  const people = [
+    { id: 1, name: 'Alex', role: 'owner', ...waiting },
+    { id: 2, name: 'Sara', role: 'adult', ...waiting },
+    { id: 3, name: 'Noah', role: 'child', ...waiting },
+    { id: 4, name: 'Mia', role: 'adult', ...off },
+    { id: 5, name: 'Leon', role: 'child', ...off },
+  ];
+  const entry = (name: string) => within(screen.getByText(name, { selector: '.entry *' }).closest('li')!);
+
+  test('the owner is offered no consent for anyone else', async () => {
+    mockCore({ ...household, '/people': people, '/voice-claims': [] });
+    open();
+    await screen.findByText('Mia');
+    const switches = screen.getAllByRole('switch', { name: /^An der Stimme erkennen/ }) as HTMLInputElement[];
+    expect(switches.map((item) => [item.getAttribute('aria-label'), item.checked])).toEqual([['An der Stimme erkennen: Alex', false]]);
+    expect(entry('Mia').getByText('Stimmerkennung aus. Zustimmen kann nur die Person selbst: im Gespräch oder am eigenen gekoppelten Handy.')).toBeDefined();
+    expect(entry('Leon').getByText('Stimmerkennung aus. Stimmen von Kindern werden nicht gespeichert.')).toBeDefined();
+    expect(entry('Sara').getByText(/keine Zustimmung festgehalten ist\. Zustimmen kann nur die Person selbst/)).toBeDefined();
+    expect(entry('Noah').getByText(/werden nicht mehr verwendet/)).toBeDefined();
+    // What is stored can be deleted without agreeing to it first.
+    for (const name of ['Alex', 'Sara', 'Noah']) expect(button(`Stimme vergessen: ${name}`)).toBeDefined();
+    expect(screen.queryByRole('button', { name: /pausieren|fortsetzen/ })).toBeNull();
+  });
+
+  test('after an update the owner agrees for their own stored voice', async () => {
+    const core = mockCore({ ...household, '/people': people, '/voice-claims': [], 'PATCH /people/1': people[0] });
+    open();
+    fireEvent.click(await screen.findByRole('switch', { name: 'An der Stimme erkennen: Alex' }));
+    expect(screen.getByRole('alertdialog').textContent).toContain('nie eine Aufnahme');
+    confirm('Zustimmen');
+    await core.received('PATCH', '/people/1', { voice_enabled: true, agreed_to: VOICE_TERMS });
+  });
+
+  test('the owner pauses and resumes their own voice, and nobody else’s', async () => {
+    const shown = household['/people'].map((person) => ({ ...person }));
+    const core = mockCore({
+      ...household,
+      '/people': () => shown,
+      '/voice-claims': [],
+      'PATCH /people/1': () => {
+        shown[0] = { ...shown[0]!, voice_status: shown[0]!.voice_status === 'on' ? 'paused' : 'on' };
+        return shown[0];
+      },
+    });
+    open();
+    fireEvent.click(await screen.findByRole('button', { name: 'Stimmerkennung pausieren' }));
+    await core.received('PATCH', '/people/1', { voice_paused: true });
+    expect(await screen.findByText('Stimmerkennung pausiert, Stimme gespeichert')).toBeDefined();
+    fireEvent.click(await screen.findByRole('button', { name: 'Stimmerkennung fortsetzen' }));
+    await core.received('PATCH', '/people/1', { voice_paused: false });
+    expect(await screen.findByRole('button', { name: 'Stimmerkennung pausieren' })).toBeDefined();
+  });
+
+  test('a paused voice of someone else says who can resume it', async () => {
+    const paused = household['/people'].map((person) => ({ ...person, voice_status: 'paused' }));
+    mockCore({ ...household, '/people': paused, '/voice-claims': [] });
+    open();
+    expect(await screen.findByText('Stimmerkennung pausiert, Stimme gespeichert. Fortsetzen kann nur die Person selbst.')).toBeDefined();
+    // Ending it stays possible, also while it is paused.
+    expect(screen.getByRole('switch', { name: 'An der Stimme erkennen: Sara' })).toBeDefined();
+  });
+
+  test('a new voice without a matching profile asks for the invitation first', async () => {
+    mockCore({ ...household, '/voice-claims': [{ id: 8, claimed_name: 'Quirin', person_id: null, created_at: 0, outdated: false, agreed: true, candidates: [] }] });
+    open();
+    expect(await screen.findByText(/nicht zu genau einem Profil\. Gibt es das Profil schon, .* mit ihrem vollen Namen/)).toBeDefined();
+    expect(screen.queryByLabelText('Person auswählen')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Zuordnen' })).toBeNull();
+    expect(button('Ablehnen')).toBeDefined();
+  });
+
+  test('when who may be chosen changes meanwhile, the refusal is shown and the list is read again', async () => {
+    // Between showing the request and the click, Sara takes her consent back on her phone.
+    let agreed = true;
+    const detail = 'Diese Person hat der Stimmerkennung nicht zugestimmt. Das kann nur sie selbst, im Gespräch oder an ihrem gekoppelten Handy.';
+    const nameless = { id: 8, claimed_name: 'Sara', person_id: null, created_at: 0, outdated: false, agreed: true };
+    const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) => vi.spyOn(console, level));
+    const core = mockCore({
+      ...household,
+      '/people': () => household['/people'].map((person) => (person.id === 2 && !agreed ? { ...person, ...off } : person)),
+      '/voice-claims': () => [{ ...nameless, candidates: agreed ? [2] : [] }],
+      'POST /voice-claims/8/confirm': refuse(409, detail),
+    });
+    open();
+    fireEvent.change(await screen.findByLabelText('Person auswählen'), { target: { value: '2' } });
+    agreed = false;
+    fireEvent.click(button('Zuordnen'));
+    await core.received('POST', '/voice-claims/8/confirm', { person_id: 2 });
+
+    expect(await screen.findByText(new RegExp(detail))).toBeDefined();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Zuordnen' })).toBeNull());
+    expect(screen.queryByText(/^Stimme zugeordnet/)).toBeNull();
+    expect(screen.queryByLabelText('Person auswählen')).toBeNull();
+    // Nothing about the voice is written where diagnostics are collected.
+    for (const log of logs) {
+      expect(JSON.stringify(log.mock.calls)).not.toMatch(/Sara|voice|Stimm/);
+      log.mockRestore();
+    }
+  });
 });
 
 test('turning recognition off without a stored voice needs no question', async () => {
@@ -197,14 +354,14 @@ test('turning recognition off without a stored voice needs no question', async (
 
 describe('taking a voice back while a new voice waits for a profile', () => {
   const WARNING = /ohne Profil, deren Anfrage noch offen ist, müssen sich danach noch einmal vorstellen/;
-  const nameless = { id: 8, claimed_name: 'Mia', person_id: null, created_at: 0, outdated: false };
+  const nameless = { id: 8, claimed_name: 'Mia', person_id: null, created_at: 0, outdated: false, agreed: true, candidates: [1, 2] };
   const named = { ...nameless, claimed_name: 'Sara', person_id: 2 };
   const ways = ['Stimme vergessen: Alex', 'Entfernen: Sara', 'An der Stimme erkennen: Alex'];
 
   async function ask(way: string, claims: unknown[]) {
     mockCore({ ...household, '/voice-claims': claims });
     open();
-    await screen.findByText('Stimme bekannt · 3 Proben');
+    await screen.findByText(/^Stimme bekannt · 3 Proben/);
     fireEvent.click(screen.queryByRole('switch', { name: way }) ?? button(way));
     return screen.getByRole('alertdialog').textContent;
   }
@@ -227,7 +384,7 @@ describe('taking a voice back while a new voice waits for a profile', () => {
 test('invites people', async () => {
   const core = mockCore(household);
   open();
-  await screen.findByText('Stimme bekannt · 3 Proben');
+  await screen.findByText(/^Stimme bekannt · 3 Proben/);
   fireEvent.change(screen.getByLabelText('Vorname'), { target: { value: ' Mia ' } });
   fireEvent.change(screen.getByLabelText('Rolle'), { target: { value: 'child' } });
   fireEvent.click(button('Einladen'));
@@ -412,7 +569,7 @@ describe('navigation', () => {
   test('every control has a name', async () => {
     mockCore(household);
     const { container, rerender } = open();
-    await screen.findByText('Stimme bekannt · 3 Proben');
+    await screen.findByText(/^Stimme bekannt · 3 Proben/);
     for (const section of sections) {
       rerender(<ControlCenter section={section} pebbo={pebboWith()} />);
       await waitFor(() => expect(screen.queryByText('Lädt …')).toBeNull());
@@ -437,7 +594,7 @@ describe('when something goes wrong', () => {
 
     core.answers['/people'] = household['/people'];
     press('Nochmal versuchen: Personen');
-    expect(await screen.findByText('Stimme bekannt · 3 Proben')).toBeDefined();
+    expect(await screen.findByText(/^Stimme bekannt · 3 Proben/)).toBeDefined();
     expect(screen.queryByRole('alert')).toBeNull();
     // The button is gone, so reading starts at the title.
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Personen' })));
@@ -592,7 +749,7 @@ describe('when something goes wrong', () => {
     core.answers['/people'] = unreachable;
     await act(() => vi.advanceTimersByTimeAsync(4100));
     expect(screen.getByText(/Du siehst den letzten bekannten Stand/)).toBeDefined();
-    expect(screen.getByText('Stimme bekannt · 3 Proben')).toBeDefined();
+    expect(screen.getByText(/^Stimme bekannt · 3 Proben/)).toBeDefined();
     core.answers['/people'] = household['/people'];
     await act(() => vi.advanceTimersByTimeAsync(4100));
     expect(screen.queryByText(/Du siehst den letzten bekannten Stand/)).toBeNull();
@@ -682,7 +839,7 @@ describe('when something goes wrong', () => {
   });
 
   test('keeps the keyboard focus close by when what had it is gone', async () => {
-    const people = [...household['/people'], { id: 3, name: 'Noah', role: 'adult', voice_enabled: true, voice_samples: 0 }];
+    const people = [...household['/people'], { id: 3, name: 'Noah', role: 'adult', voice_enabled: true, voice_samples: 0, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'phone' }];
     mockCore({
       ...household,
       '/voice-claims': [],
@@ -728,7 +885,7 @@ describe('when something goes wrong', () => {
   test('gives the focus back when a question is answered with no or an action fails', async () => {
     mockCore({ ...household, 'DELETE /people/2': refuse(500) });
     open();
-    await screen.findByText('Stimme bekannt · 3 Proben');
+    await screen.findByText(/^Stimme bekannt · 3 Proben/);
     press('Entfernen: Sara');
     confirm('Abbrechen');
     expect(document.activeElement).toBe(button('Entfernen: Sara'));

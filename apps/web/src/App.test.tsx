@@ -60,7 +60,7 @@ test('the language switch works without storage', () => {
 
 test('opens the control centre and gives the focus back afterwards', async () => {
   setLanguage('de');
-  mockCore({ '/people': [{ id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 }] });
+  mockCore({ '/people': [{ id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'control centre' }] });
   render(<App />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Kontrollzentrum' }));
@@ -70,7 +70,7 @@ test('opens the control centre and gives the focus back afterwards', async () =>
   expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Personen' }));
   // The face stays mounted for a running conversation but is out of the way.
   expect(screen.getAllByRole('main')).toHaveLength(1);
-  expect(await screen.findByText('Stimme bekannt · 3 Proben')).toBeDefined();
+  expect(await screen.findByText(/^Stimme bekannt · 3 Proben/)).toBeDefined();
 
   await open('#/');
   expect(document.title).toBe('Pebbo');
@@ -88,7 +88,7 @@ test('every address leads somewhere', () => {
 });
 
 test('less motion is a switch, and the wish of the system wins', async () => {
-  mockCore({ '/people': [{ id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 }] });
+  mockCore({ '/people': [{ id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'control centre' }] });
   setLanguage('en');
   await open('#/control/people');
   const first = render(<App />);
@@ -110,7 +110,7 @@ test('less motion is a switch, and the wish of the system wins', async () => {
 test('a whole conversation: wake, talk, mute, break off, wake again and sleep', async () => {
   setLanguage('de');
   const first = mockVoice();
-  const core = mockCore({ '/people': [{ id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 }] });
+  const core = mockCore({ '/people': [{ id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'control centre' }] });
   const { container } = render(<App />);
   const hears = (type: string, data?: object) => act(() => FakePeer.last.message(type, data));
   const wakes = (state: 'awake' | 'asleep') => hears('server-message', { type: 'wake', state });
@@ -167,7 +167,7 @@ test('a whole conversation: wake, talk, mute, break off, wake again and sleep', 
 
   // The conversation goes on in the control centre, where it can be muted too.
   await open('#/control/people');
-  await screen.findByText('Stimme bekannt · 3 Proben');
+  await screen.findByText(/^Stimme bekannt · 3 Proben/);
   press('Stummschalten');
   expect(first.enabled).toBe(false);
   expect(button('Stummschalten').getAttribute('aria-pressed')).toBe('true');
@@ -197,7 +197,7 @@ test('a whole conversation: wake, talk, mute, break off, wake again and sleep', 
 async function conversationWithAudio(view: 'stage' | 'control centre') {
   setLanguage('en');
   mockVoice();
-  mockCore({ '/people': [{ id: 1, name: 'Alex', role: 'owner', voice_enabled: false, voice_samples: 0 }] });
+  mockCore({ '/people': [{ id: 1, name: 'Alex', role: 'owner', voice_enabled: false, voice_samples: 0, voice_status: 'off', voice_agreed_at: null, voice_agreed_via: null }] });
   const { container } = render(<App />);
   press('Wake Pebbo up');
   await waitFor(() => expect(container.querySelector('.stage')?.getAttribute('data-mode')).toBe('dozing'));

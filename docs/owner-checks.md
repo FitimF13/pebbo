@@ -69,9 +69,9 @@ Each card ends with a small sheet. Write only **yes**, **no** or **not checked**
 Speak in whole sentences and without a long pause in between. Pebbo needs about a second of speech or more to recognise you, and it recognises each part between pauses by itself. If it is unsure, it asks you to repeat.
 
 1. **Introduce yourself.** Open the app and then **Kontrollzentrum / Control centre**. On first use, enter a first name or a made-up one. Go back, choose **Pebbo aufwecken / Wake Pebbo up** and allow the microphone. When you see **Sag «Hey Pebbo» / Say “Hey Pebbo”**, say:
-   - "Hey Pebbo, ich bin \<name\>." (Hey Pebbo, I am \<name\>.)
+   - "Hey Pebbo, ich bin \<name\> und du darfst dir meine Stimme merken." (Hey Pebbo, I am \<name\> and you may remember my voice.)
 
-   If Pebbo asks you to introduce yourself again, say your name again in a whole sentence, for example "Ich bin \<name\>, und ich möchte mich vorstellen." (I am \<name\>, and I would like to introduce myself.) Any other sentence does not help. Then confirm the request in the control centre with **Ja, das ist … / Yes, that is …**. Confirm only your own voice.
+   If Pebbo asks you to introduce yourself again, say this whole sentence again, with nothing added. Any other sentence does not help. Then confirm the request in the control centre with **Ja, das ist … / Yes, that is …**. Confirm only your own voice.
 2. **Interrupt.** Say:
    - "Hey Pebbo, erzähl mir eine lange Geschichte über einen Leuchtturm." (Tell me a long story about a lighthouse.)
    - While it talks: "Mhm." Pebbo should continue.

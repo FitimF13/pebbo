@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Pairing that breaks off: whether this phone is paired must be clear, and nothing half done may stay. */
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { announced, answerDialog, button, FakePebbo, openUrl, QR, settle, startApp, type } from './test/phone';
 import { de } from './i18n/de';
 import { en } from './i18n/en';
@@ -74,6 +74,57 @@ describe.each([
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(texts.errors.pairingEnded));
     expect(services.credentials.value).toBeNull();
     expect(button(texts.pairing.submit)).toBeDefined();
+  });
+});
+
+/**
+ * A Pebbo whose codes run out by its own clock, as `test_a_code_that_runs_out_while_the_phone_has_no_connection_is_over`
+ * in core/tests/test_phone_invitations.py holds the core to. It gives no reason, so nobody can probe for codes.
+ */
+class TimedPebbo extends FakePebbo {
+  code: string | undefined = '042817';
+
+  constructor() {
+    super();
+    const answer = this.fetch;
+    this.fetch = async (url, init) => {
+      if (this.offline || !url.endsWith('/pair')) return answer(url, init);
+      const sent = JSON.parse(String(init?.body)) as { code: string };
+      const known = { ...init, body: JSON.stringify({ ...sent, code: sent.code === this.code ? '042817' : '000000' }) };
+      return answer(url, known);
+    };
+  }
+}
+
+describe.each([
+  ['a day behind', -86_400_000],
+  ['a day ahead', 86_400_000],
+])('on a phone whose clock is %s', (_, off) => {
+  test.each([
+    ['de', de],
+    ['en', en],
+  ] as const)('a code that ran out while the connection was gone needs a new one (%s)', async (language, texts) => {
+    const now = Date.now;
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + off);
+    const pebbo = new TimedPebbo();
+    pebbo.offline = true;
+    const { services } = await attempt(pebbo, language);
+    expect(await alertText()).toBe(texts.errors.pairingLost);
+
+    // The connection is back, but by the clock of the core the code is over.
+    pebbo.offline = false;
+    pebbo.code = undefined;
+    fireEvent.click(button(texts.pairing.submit));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(texts.errors.code));
+    expect(services.credentials.value).toBeNull();
+    // Two taps, two questions: the app neither repeats a code by itself nor decides that it is over.
+    expect(pebbo.calls).toEqual(['POST /pair', 'POST /pair']);
+
+    pebbo.code = '310754';
+    type('Code', '310754');
+    fireEvent.click(button(texts.pairing.submit));
+    await waitFor(() => expect(announced.at(-1)).toBe(texts.pairing.done('Sara')));
+    expect(services.credentials.value).toContain('"token":"tok"');
   });
 });
 

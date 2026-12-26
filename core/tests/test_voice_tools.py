@@ -568,6 +568,8 @@ class Core(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         self.answer({"id": 1, "name": "Sara", "role": "owner"}, 201)
 
+    do_PATCH = do_POST
+
     def note(self):
         log.write(self.command + " " + self.path + "\\n")
         log.flush()
@@ -636,7 +638,8 @@ def test_the_latency_tool_starts_a_fresh_core_of_its_own(tmp_path: Path) -> None
         assert (core.data_dir / "models" / "speaker.onnx").read_bytes() == b"a public model"
         assert core.name.startswith("pebbo-test-run-") and len(core.name) > 40
         assert asyncio.run(voice_latency.become_owner(core)) == 1
-        assert requests(core) == [*PROOF, *PROOF, "POST /api/control/people"]
+        asked = ["POST /api/control/people", "PATCH /api/control/people/1"]
+        assert requests(core) == [*PROOF, *PROOF, *asked]
     finally:
         own_core.stop(core)
     assert core.process.poll() is not None  # The tool ends what it started.

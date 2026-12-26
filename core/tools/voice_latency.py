@@ -45,6 +45,8 @@ import numpy as np
 from local_client import install_guard, peer_connection, request_json
 from own_core import OwnCore, fresh_folder, named, prove, ready, start, stop
 
+from pebbo.voice_consent import AGREED_TO
+
 RATE = 48_000
 FRAME = 960  # 20 ms
 FRAME_SECONDS = FRAME / RATE
@@ -528,7 +530,11 @@ async def become_owner(core: OwnCore) -> int:
     """
     await prove(core)
     created = await request_json(core.url, "/api/control/people", "POST", {"name": OWNER, "role": "owner"})
-    return int(created["id"])
+    person = int(created["id"])
+    # The synthetic owner agrees to their own voice, as an owner does in the control centre.
+    agrees = {"voice_enabled": True, "agreed_to": AGREED_TO}
+    await request_json(core.url, f"/api/control/people/{person}", "PATCH", agrees)
+    return person
 
 
 async def confirm_voice(core: OwnCore, person: int) -> bool:
@@ -540,9 +546,11 @@ async def confirm_voice(core: OwnCore, person: int) -> bool:
     await named(core)
     confirmed = False
     for claim in await request_json(core.url, "/api/control/voice-claims"):
-        if str(claim.get("claimed_name", "")).casefold() != OWNER.casefold():
+        # The name is what was heard, so it can differ from the profile the core took it for.
+        nameless = claim.get("person_id") is None
+        if nameless and str(claim.get("claimed_name", "")).casefold() != OWNER.casefold():
             continue
-        if claim.get("person_id") not in (None, person):
+        if not nameless and claim["person_id"] != person:
             continue
         path = f"/api/control/voice-claims/{int(claim['id'])}/confirm"
         await request_json(core.url, path, "POST", {"person_id": person})

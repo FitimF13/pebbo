@@ -13,6 +13,7 @@ import { useReport, useSession, type Pairing } from '../session';
 import { useSingleRun } from '../singleRun';
 import { column, useTheme } from '../theme';
 import { DeliverySection } from './DeliverySection';
+import { VoiceSection } from './VoiceSection';
 
 type Connection = { state: 'connecting' } | { state: 'connected'; version: string } | { state: 'failed'; error: ErrorCode };
 
@@ -30,6 +31,7 @@ export function SettingsScreen() {
       >
         {demo ? <AboutDemo leave={demo.leave} /> : <PhoneAndConnection pairing={pairing} />}
         <DeliverySection />
+        <VoiceSection />
         <LanguageChoice />
         {pairing && <OtherPebbos />}
         {pairing && <Unpair pairing={pairing} />}

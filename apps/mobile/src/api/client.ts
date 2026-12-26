@@ -22,6 +22,7 @@ import type {
 } from '@pebbo/contracts';
 import { ACKNOWLEDGE_LIMIT } from '@pebbo/contracts';
 import { AppError, type ErrorCode } from '../errors';
+import { voiceCalls } from './voice';
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -184,5 +185,6 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
     changeDelivery: (change: DeliverySettingsChange) =>
       request<DeliveryView>('PUT', '/delivery/settings', change).catch(outdated),
     setAway: (change: AwayChange) => request<DeliveryView>('PUT', '/delivery/away', change).catch(outdated),
+    ...voiceCalls(request, outdated),
   };
 }

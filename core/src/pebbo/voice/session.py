@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from loguru import logger
 
+from pebbo import voice_consent
 from pebbo.delivery import delivery_for
 from pebbo.people.speaker import (
     LEARN_THRESHOLD,
@@ -282,6 +283,8 @@ class ConversationState:
     people_in_conversation: set[int] = field(default_factory=set)
     # The latest voice request made in this conversation for each name.
     claims: dict[str, VoiceClaim] = field(default_factory=dict)
+    # The newest of them and the turn it was made in.
+    newest_claim: tuple[int, int] | None = None
     # What the speaker said last, so tools can check what was really said.
     last_utterance: str = ""
     # The recognised person whose turns are in the language model's context. When someone else
@@ -426,6 +429,24 @@ class ConversationState:
     def awaits_confirmation(self) -> bool:
         """Whether a voice request made in this conversation is still open."""
         return any(self.store.voice_claim_state(claim.id) == "open" for claim in self.claims.values())
+
+    def claimed(self, name: str, claim: VoiceClaim) -> None:
+        self.claims[name] = claim
+        self.newest_claim = claim.id, self.turn_count
+
+    def take_back_claims(self, said: str) -> None:
+        """End the voice requests of this conversation if someone Pebbo does not know says no to them.
+
+        Right after a request any no ends that one. Which unknown voice it was does not matter: a
+        request that is gone can be made again.
+        """
+        if self.newest_claim is not None:
+            number, turn = self.newest_claim
+            if self.turn_count == turn + 1 and voice_consent.takes_back(said, right_after=True):
+                self.store.withdraw_voice_claim(number)
+        if self.claims and voice_consent.takes_back(said, right_after=False):
+            for claim in self.claims.values():
+                self.store.withdraw_voice_claim(claim.id)
 
     def surely(self, person_id: int, turn: SpokenTurn | None = None) -> bool:
         """Whether the last message, or that of ``turn``, is certainly from this person, not just carried
@@ -785,6 +806,7 @@ class ConversationState:
         # A new list: the decisions still under way keep the one of their own conversation.
         self.memory_changes = []
         self.claims.clear()
+        self.newest_claim = None
         self.last_utterance = ""
         self.history_owner = None
         self.history_guest = False

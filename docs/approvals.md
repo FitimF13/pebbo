@@ -166,7 +166,7 @@ A step that is held belongs to the run that asked for it, not to the number of t
 
 Some requests exist only because Pebbo recognised someone's voice: they asked aloud, or a routine ran because they were heard. The second kind is a routine that starts when they come or go, or one with the condition that they or someone are at home.
 
-- When that voice is reset, its recognition is switched off or the profile is removed, the request ends as `invalid` with the outcome `voice`, in the same database step that deletes the voice. Neither the outcome nor its log entry names the person. A request the person made themselves is removed with their profile, and only the log entry stays.
+- When that voice is reset, its recognition is paused or switched off or the profile is removed, the request ends as `invalid` with the outcome `voice`, in the same database step. Neither the outcome nor its log entry names the person. A request the person made themselves is removed with their profile, and only the log entry stays.
 - For the condition that someone is at home, everyone who was at home when the routine ran is enough alone. The request stays valid while one of these voices is left and ends with the last one. Whoever comes home later does not count. Every condition of a routine, and the voice that started it, needs a voice of its own: "Jonas is at home" ends with Jonas' voice, whoever else is there.
 - Voices that were stored in a way Pebbo cannot read count as gone.
 - A yes that already counted does not help: the last check before the call is sent finds the voice gone, and nothing is sent. A call that was sent stays sent.

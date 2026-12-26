@@ -34,6 +34,7 @@ from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
 from pebbo.delivery import NotPaired, delivery_for
 from pebbo.delivery.api import OutboxItemOut, ReminderNumber, delivery_routes, outbox_item
 from pebbo.store import PairingEnd, Person, Phone, PhonePairing, Role, Store, hash_of_token
+from pebbo.voice_api import voice_routes
 
 if TYPE_CHECKING:
     from pebbo.approvals.service import Approvals
@@ -426,6 +427,7 @@ def app_router(
         except NotPaired as error:
             raise not_paired() from error
 
+    router.include_router(voice_routes(reach, session, not_paired))
     router.include_router(delivery_routes(reach, session, not_paired))
     from pebbo.routines.app_api import add_app_routes as add_routine_routes
 

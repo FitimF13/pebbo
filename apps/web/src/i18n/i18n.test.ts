@@ -298,7 +298,11 @@ describe('errors of the core', () => {
     'Diese Anfrage gibt es nicht mehr.',
     'Diese Anfrage gilt für eine andere Person.',
     'Diese Anfrage ist zu alt. Lehne sie ab. Die Person stellt sich danach einfach noch einmal vor.',
-    'Stimmerkennung ist für diese Person ausgeschaltet.',
+    'Diese Person hat der Stimmerkennung nicht zugestimmt. Das kann nur sie selbst, im Gespräch oder an ihrem gekoppelten Handy.',
+    'Nur die Person selbst kann der Stimmerkennung zustimmen, im Gespräch oder an ihrem gekoppelten Handy.',
+    'Stimmen von Kindern werden nicht gespeichert.',
+    'Dafür fehlt die Zustimmung zur Stimmerkennung.',
+    'Wozu du zustimmst, hat sich geändert. Lies es noch einmal.',
   ])('about a new voice are translated and do not wake Pebbo: %s', (message) => {
     for (const [language, texts] of [['de', de], ['en', en]] as const) {
       const said = errorMessage(language, texts, new CoreError(409, message));

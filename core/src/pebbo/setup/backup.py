@@ -32,10 +32,11 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping
+from contextlib import closing
 from pathlib import Path
 from typing import TextIO
 
-from pebbo import archive, files, restored, settings, vault
+from pebbo import archive, files, restored, settings, vault, voice_consent
 from pebbo.setup import credentials
 from pebbo.setup.home import SetupError
 from pebbo.setup.install import DATABASE, prepare, replace_unusable
@@ -145,7 +146,12 @@ def _image(db: sqlite3.Connection) -> bytes:
     if content[18:20] == b"\x02\x02":
         # Marked as using a write-ahead log. SQLite documents this change for opening it in memory.
         content = content[:18] + b"\x01\x01" + content[20:]
-    return content
+    # No trigger goes into a backup. The running core adds its own again.
+    with closing(archive.open_database(content)) as copy:
+        with copy:
+            for name in voice_consent.TRIGGERS:
+                copy.execute(f"DROP TRIGGER IF EXISTS {name}")
+        return copy.serialize()
 
 
 def _notes(state: vault.Protection, environ: Mapping[str, str], report: Report) -> None:

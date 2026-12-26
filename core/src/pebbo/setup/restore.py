@@ -147,7 +147,7 @@ def _problem(error: BaseException) -> Item | None:
 
 def _bring_up_to_date(db: sqlite3.Connection) -> None:
     """Give a database every table and column this Pebbo uses, as starting the core does."""
-    from pebbo import briefing, mcp_names, models_router, store
+    from pebbo import briefing, mcp_names, models_router, store, voice_consent
     from pebbo.approvals import storage as approvals
     from pebbo.calendars import storage as calendars
     from pebbo.delivery import book as delivery
@@ -158,6 +158,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
 
     for schema in (
         store.SCHEMA,
+        voice_consent.SCHEMA,
         store.INTEGRATIONS_SCHEMA,
         store.PHONE_SCHEMA,
         routines.SCHEMA,
@@ -175,6 +176,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
     store.keep_only_hashes(db)
     routines.add_missing_columns(db)
     mcp_names.add_missing_columns(db)
+    voice_consent.add_missing_columns(db)
     models_router.add_missing_columns(db)
     calendars.add_missing_columns(db)
     approvals.add_missing_columns(db)
@@ -189,17 +191,27 @@ def _tables(db: sqlite3.Connection) -> dict[str, set[str]]:
     }
 
 
+def _triggers(db: sqlite3.Connection) -> dict[str, str]:
+    return dict(db.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'").fetchall())
+
+
 def _check_schema(db: sqlite3.Connection) -> None:
     """Refuse what this Pebbo does not know: it could neither be reviewed nor taken out."""
     with closing(sqlite3.connect(":memory:")) as empty:
         empty.row_factory = sqlite3.Row
         _bring_up_to_date(empty)
         known = _tables(empty)
+        own = _triggers(empty)
     known |= {name: {"since"} for name in vault.CLEANUP_TABLES}
     if any(not columns <= known.get(name, set()) for name, columns in _tables(db).items()):
         raise archive.Unsupported
+    # A backup of this version leaves its own triggers out. One of an earlier version that went on with
+    # this database holds them (docs/voices.md). They go before anything is written.
+    for name, sql in _triggers(db).items():
+        if own.get(name) == sql:
+            db.execute(f"DROP TRIGGER {name}")
     if db.execute("SELECT 1 FROM sqlite_master WHERE type NOT IN ('table', 'index')").fetchone():
-        # Pebbo has none. One could change what is written after it was reviewed.
+        # Any other one could change what is written after it was reviewed.
         raise archive.ArchiveError("The database in this backup holds parts that are not Pebbo's.")
     _bring_up_to_date(db)
     present = _tables(db)
@@ -615,8 +627,8 @@ def release(data_dir: Path, reviewed: str, without: Sequence[str] = ()) -> Repor
             "Never run it and the instance the backup was made of at the same time.",
             "Reload pages of the control centre that are still open. Pebbo refuses their changes.",
             "Pair phones, bodies and other instances again, and resume the routines you still want.",
-            "Voice recognition is off for everyone. Turn it on in the control centre only for people who "
-            "agree to it now. Each of them then introduces themselves to Pebbo and confirms the new voice.",
+            "Voice recognition is off for everyone. Each person agrees again for themselves, on their own "
+            "paired phone or when they introduce themselves to Pebbo, and then the new voice is confirmed.",
         ]
         if paths := [entry.item.id.removeprefix("setting-") for entry in seen.entries if entry.is_path]:
             report.notes.append(

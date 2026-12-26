@@ -232,7 +232,10 @@ def test_what_pebbo_keeps_never_leaves(home: Home, provider: FakeProvider) -> No
             "INSERT INTO handoffs (peer_name, direction, person_name, content, status, created_at) "
             "VALUES ('Observatorium', 'out', 'Noemi', 'Kompass einpacken', 'pending', 0)"
         )
-        db.execute("INSERT INTO voice_claims VALUES (1, 'Quirin', NULL, x'00', 0)")
+        db.execute(
+            "INSERT INTO voice_claims (id, claimed_name, embedding, created_at) "
+            "VALUES (1, 'Quirin', x'00', 0)"
+        )
         db.execute(
             "INSERT INTO phones (name, person_id, token_hash, created_at, notified_until, last_seen_at) "
             "VALUES ('Zeppelin', ?, 'x', 0, 0, 1)",

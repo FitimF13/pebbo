@@ -43,8 +43,6 @@ NOT_CLEAR = f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}"
 def back(room: Room, person: Person, how: str) -> Person:
     """Remove a person or their voice, and give the number a voice again. Returns who has it now."""
     now = end(room.store, person, how) or room.store.add_person("Mia", "adult")
-    if not now.voice_enabled:
-        room.store.update_person(now.id, voice_enabled=True)
     assert now.id == person.id
     return room.voices.enrol(room.store, now)
 

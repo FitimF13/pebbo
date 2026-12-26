@@ -16,6 +16,7 @@ from test_overlapping_turns import begin, say
 from test_routine_chat import Home, home, sara, store
 from test_taken_back import COFFEE, FORGET, KEEP, UNCLEAR, Weighing, after_restart, path, rows, slow
 from test_turn_speakers import GUEST, Room, scene
+from withdrawals import end
 
 from pebbo.store import Person, Store
 from pebbo.voice.assistant import FORGOT_TOO_LATE, told_later
@@ -99,7 +100,7 @@ def test_a_voice_that_was_not_surely_hers_leaves_no_note(slow: Weighing, who: st
     scene(play, slow)
 
 
-@pytest.mark.parametrize("how", ["voice deleted", "removed", "number reused"])
+@pytest.mark.parametrize("how", ["voice deleted", "voice paused", "removed", "number reused"])
 def test_the_note_ends_with_the_voice(slow: Weighing, how: str) -> None:
     async def play(room: Room) -> None:
         sara = room.sara
@@ -107,6 +108,9 @@ def test_the_note_ends_with_the_voice(slow: Weighing, how: str) -> None:
         await too_late(room, slow, "Vergiss das", forget("zuletzt"))
         if how == "voice deleted":
             room.store.reset_voice(sara.id)
+            room.voices.enrol(room.store, sara)
+        elif how == "voice paused":
+            end(room.store, sara, how)
             room.voices.enrol(room.store, sara)
         else:
             room.store.remove_person(room.alex.id)

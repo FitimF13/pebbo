@@ -6,6 +6,7 @@ export interface HealthResponse {
 
 export * from './approvals';
 export * from './delivery';
+export * from './voice';
 export * from './face';
 export * from './phone';
 export * from './relay';

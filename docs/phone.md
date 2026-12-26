@@ -125,6 +125,10 @@ The tab **Freigaben** lists the [requests](approvals.md) you asked for or are to
 
 **Einstellungen > Wie Pebbo dich erreicht** (**Settings > How Pebbo reaches you**) holds your own [delivery settings](delivery.md#settings-per-person): **Ich bin weg** (**I am away**), on request for 8 hours only, whether Pebbo may say your reminders out loud, after how long a spoken reminder also comes to the phone, and the quiet hours of the household, your own or none. It also says where Pebbo thinks you are. The app shows what the core answered, and asks again each time you open the settings or come back to them from another app. If a change fails, it says so, asks the core for the state and shows that, and the change can be made again. Quiet hours you typed stay in their fields.
 
+### Your own voice
+
+**Einstellungen > Deine Stimme** (**Settings > Your voice**) shows what Pebbo may do with your voice and since when you agreed. You read what is stored and agree there, pause recognition, resume it, or take it back, which asks once more and deletes the stored voice. After agreeing, introduce yourself to Pebbo once, so it can learn your voice. This is about your own voice only: nobody can decide for you, and you cannot decide for others. After an update from a version that recorded no consent, the app asks you to agree or to delete the stored voice. A child cannot agree, but can delete a voice that is still stored. See [consent](voices.md#consent-to-voice-recognition).
+
 ### Updating Pebbo and the app
 
 Update Pebbo on the computer first, then the app. With several Pebbos, update each of them before the app. The app speaks to each by what that one can do, so one that is not updated yet does not disturb the others.
@@ -179,7 +183,7 @@ An answer can take up to 15 seconds, for a decision about an approval up to 45, 
 - **Language:** what the app shows follows the current language, and what it has the screen reader say is in the language of the moment the answer arrives, whether the language was changed in the app or on the phone. This covers pairing, unpairing, removing an entry, the chat, errors, the connection check and due reminders. Pebbo's own words are never translated.
 - **Another tab:** the result of something the person started is said once, also if they have moved to another tab. The exception is an [unpairing that fails](#when-unpairing-fails).
 - **Coming back to a tab:** the settings, the reminders, the approvals and the memories ask again each time they are opened. Until the new answer arrives, the previous status or list stays on the screen, also a previous error. **Verbindung prüfen** shows **Verbinde …** instead. The good result of such a refresh is not said, an error is. The result of a check someone tapped is said.
-- **Coming back to the app:** it asks for due reminders and approvals at once, and for the delivery settings if they are open. An older question that ends after a newer one changes nothing.
+- **Coming back to the app:** it asks for due reminders and approvals at once, and for the delivery settings and the state of your voice if they are open. An older question that ends after a newer one changes nothing.
 - **After unpairing or a refusal:** nothing that was still on its way is shown, said or signalled by vibration, neither on the screen that follows nor in the next pairing. The only messages left are that the phone was unpaired or that Pebbo does not know it, each said once. A confirmation to unpair that was still open does not end the next pairing.
 - **After changing to another Pebbo** the same holds for the one before. If that one refuses the phone meanwhile, the app says so once it is shown again.
 - **While pairing:** if a QR code with another address or another code is scanned before an attempt has failed, the error of that attempt is neither shown nor said, because the form holds the new one. If the same QR code is scanned again, the error still applies and appears as usual.
@@ -234,6 +238,7 @@ All routes are under `/api/app/` and, except pairing, need `Authorization: Beare
 | `POST /chat` `{text}` | Pebbo's answer `{answer, emotion, actions}`. `actions` are the confirmations of what Pebbo did. `text` has 1 to 1000 characters after trimming. |
 | `GET /notifications` | The person's outbox of due reminders |
 | `POST /notifications/ack` `{ids}` | Acknowledge the entries with these numbers, as far as this phone was given them |
+| `GET /voice`, `POST /voice/agree`, `POST /voice/pause`, `POST /voice/resume`, `DELETE /voice` | What Pebbo may do with the person's own voice, with the types in [`voice.ts`](../packages/contracts/src/voice.ts). `agree` names the text the person read; the core refuses any other. `DELETE` takes the consent back and deletes the voice. Every change checks the pairing again as it is stored. |
 | `GET /delivery`, `PUT /delivery/settings`, `PUT /delivery/away`, `PUT /reminders/{id}/urgent` | The person's delivery settings, place, away switch and urgent reminders, see [delivering reminders](delivery.md#app-api) |
 | `GET /routines` | The person's routines, for the owner everyone's, with `version`, state, who may resume it and the last run |
 | `POST /routines/{id}/status` `{status, version}` | Set `active` or `paused`. `409` if the routine has another version by now, `403` if this person may not resume it, `404` if it is gone or someone else's. |
@@ -387,6 +392,7 @@ Also not in this first version: talking to Pebbo by voice in the app, the owner'
   - Late answers (`App.late.test.tsx`), held back until the test releases them: a change of language in both directions, another tab, the background, unpairing, also when it fails, removal, a new pairing and a QR code scanned during an attempt, with what is shown, what a screen reader is told and how the phone vibrates.
   - Approvals (`App.approvals.test.tsx`, `approvalText.test.ts`): what a request shows, the order of the core, only the allowed buttons, the second question, double taps, a list that moves or is replaced while someone decides, every refusal and reason, answers that are lost and made up for later, a second decision after a lost answer, unpairing during a decision, and an older core.
   - Delivery settings (`App.delivery.test.tsx`): away, saying out loud, waiting time and quiet hours, each also after an error, with an answer that was lost and with a late one. A stand-in keeps what was tapped, as the picker on iOS does.
+  - The own voice (`App.voice.test.tsx`, and `core/tests/test_voice_contract.py` for its types): agreeing, pausing, resuming and deleting, a voice from before an update, a child, a text this app does not know, an older core, and answers that are lost. With two Pebbos (`App.pebbos.test.tsx`): the state, a late answer and an open question stay with the one they came from. Over the relay (`core/tests/test_relay_channel.py`): every decision, and none after the pairing ended.
   - The demo (`App.demo.test.tsx`, `demo/client.test.ts`): what it says on every tab, that it makes no request and uses no store, leaving, a restart, pairing codes during it, late answers of an earlier pairing, and what is said on the way back to pairing after signing out.
   - The [store listing](store.md) (`store.test.ts`): the length of its texts, the question for the local network, and that the permissions switched off in `app.json` are those the page lists.
   - What the native buttons hand to SwiftUI and Compose (`NativeButton.test.tsx`), with stand-ins for the native views.
@@ -403,7 +409,7 @@ The tests do not compile or run any native view. The native tab bar, headers, bu
 3. Chat with the keyboard open: the input stays visible, there is no gap above the keyboard, and Return sends.
 4. Turn off Wi-Fi: every tab says so, and works again afterwards.
 5. Change the language in the app and in the phone's settings.
-6. VoiceOver and TalkBack: every control is reachable and named once, answers are announced, and the dialogs for deleting and unpairing can be used.
+6. VoiceOver and TalkBack: every control is reachable and named once, answers are announced, and the dialogs for deleting and unpairing can be used. Under **Your voice**, the text about what is stored is read before the button to agree.
 7. The largest text size: nothing is cut off or overlaps, also in the native buttons.
 8. Reduced motion, dark mode, and a tablet or landscape window.
 9. Unpair with Pebbo running and with Pebbo off.

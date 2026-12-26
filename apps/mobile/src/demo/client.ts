@@ -6,6 +6,7 @@
 import type { AppApproval, AppMemory, AppNotification, AppReminder, AppRoutine, ChatResponse, DeliverySettings, DeliveryView } from '@pebbo/contracts';
 import type { DataClient } from '../api/client';
 import type { Strings } from '../i18n/de';
+import { demoVoice } from './voice';
 
 type Demo = Strings['demo'];
 
@@ -198,5 +199,6 @@ export function createDemoClient(strings: () => Strings): DataClient {
     },
     setAway: async ({ away, minutes }) =>
       delivery({ away, away_until: away && minutes ? Date.now() / 1000 + minutes * 60 : null }),
+    ...demoVoice(),
   };
 }

@@ -28,6 +28,7 @@ from pebbo.remote import channel as channels
 from pebbo.remote.gate import Gate, may_pass
 from pebbo.remote.link import RelayLink
 from pebbo.remote.storage import RelayBook
+from pebbo.voice_consent import AGREED_TO
 
 
 @pytest.fixture
@@ -178,6 +179,46 @@ def test_a_phone_does_away_what_it_does_at_home(home: Household) -> None:
             assert (await mine.get("PUT", "/api/app/delivery/away", {"away": True, "minutes": 60}))[0] == 200
             assert await mine.get("DELETE", f"/api/app/memories/{at_home[0]['id']}") == (204, None)
             assert home.store.memories(home.owner.id) == []
+
+    run(test)
+
+
+def test_a_person_decides_away_about_their_own_voice_and_about_no_other(home: Household) -> None:
+    """The consent of decision 183: the same person, on the same paired phone, as at home."""
+    store = home.store
+    sara = store.add_person("Sara", "adult")
+    phone, token = home.phone(sara.id)
+
+    async def test() -> None:
+        async with reachable(home):
+            async with opened(home, token) as hers:
+                assert (await hers.get("GET", "/api/app/voice"))[1]["status"] == "off"
+                other = await hers.get("POST", "/api/app/voice/agree", {"agreed_to": "voice-0"})
+                assert other[0] == 409 and not store.voice_epoch(sara.id)
+                for method, path, status in (
+                    ("POST", "/agree", "on"),
+                    ("POST", "/pause", "paused"),
+                    ("POST", "/resume", "on"),
+                    ("DELETE", "", "off"),
+                    ("POST", "/agree", "on"),
+                ):
+                    body = {"agreed_to": AGREED_TO} if path == "/agree" else None
+                    code, view = await hers.get(method, f"/api/app/voice{path}", body)
+                    assert (code, view["status"]) == (200, status)
+                    people = {person.name: person.voice_status for person in store.people()}
+                    assert people == {"Alex": "off", "Sara": status}
+            # Away nobody hears her, so agreeing there stores no voice.
+            now = store.person(sara.id)
+            assert now is not None and now.voice_consent is not None
+            assert (now.voice_consent.via, now.voice_samples) == ("phone", 0)
+
+            store.withdraw_voice(sara.id)
+            async with opened(home, token) as hers:
+                # The pairing ends in the same moment, and nobody told the relay's side yet.
+                store.extension("")[0].execute("DELETE FROM phones WHERE id = ?", (phone.id,))
+                await hers.ask("POST", "/api/app/voice/agree", {"agreed_to": AGREED_TO})
+                assert await hers.hear() == {"type": "ended", "reason": "unpaired"}
+            assert [person.voice_status for person in store.people()] == ["off", "off"]
 
     run(test)
 

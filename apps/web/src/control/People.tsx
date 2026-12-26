@@ -1,5 +1,7 @@
 import { useState } from 'react';
+import { VOICE_TERMS } from '@pebbo/contracts';
 import { useI18n, type Messages } from '../i18n';
+import type { Format } from '../i18n/format';
 import { controlApi, type Person, type Role, type VoiceClaim } from './api';
 import { useDecisions, type Decisions } from './decisions';
 import { useShell } from './shell';
@@ -45,17 +47,23 @@ interface ClaimProps {
   decisions: Decisions;
 }
 
+const sameName = (one: string, other: string) => one.trim().toLowerCase() === other.trim().toLowerCase();
+
 function Claim({ claim, people, run, decisions: { locked, decide } }: ClaimProps) {
   const { t } = useI18n();
   const match = people.find((person) => person.id === claim.person_id);
   // Nobody is suggested: a voice belongs to someone only once a person says so.
   const [chosen, setChosen] = useState<number>();
   const person = match ?? people.find((candidate) => candidate.id === chosen);
-  const allowed = person?.voice_enabled ?? false;
+  const allowed = person !== undefined && claim.candidates.includes(person.id);
+  const candidates = people.filter((candidate) => claim.candidates.includes(candidate.id));
   const hintId = `claim-hint-${claim.id}`;
-  let hint = t.claims.onlyIfSure;
+  let hint = claim.agreed || !person ? t.claims.onlyIfSure : t.claims.agreedBefore(person.name);
   if (claim.outdated) hint = t.claims.outdated;
-  else if (match && !allowed) hint = t.claims.voiceOff(match.name);
+  else if (match && !allowed) hint = match.role === 'child' ? t.claims.child : t.claims.notAgreed(match.name);
+  else if (!match && candidates.length === 0) hint = t.claims.inviteFirst;
+  // Pebbo may have misheard the name, or someone else with a similar one spoke.
+  const differs = allowed && !claim.outdated && !sameName(claim.claimed_name, person.name);
 
   return (
     <div className="request">
@@ -64,10 +72,15 @@ function Claim({ claim, people, run, decisions: { locked, decide } }: ClaimProps
         {!match && !claim.outdated && ` ${t.claims.notInvited}`}
       </p>
       <p id={hintId} className="hint">
+        {differs && (
+          <>
+            <strong>{t.claims.differs(claim.claimed_name, person.name)}</strong>{' '}
+          </>
+        )}
         {hint}
       </p>
       <div className="actions">
-        {!match && !claim.outdated && (
+        {!match && !claim.outdated && candidates.length > 0 && (
           <select
             aria-label={t.claims.choose}
             aria-describedby={hintId}
@@ -75,16 +88,14 @@ function Claim({ claim, people, run, decisions: { locked, decide } }: ClaimProps
             onChange={(event) => setChosen(event.target.value === '' ? undefined : Number(event.target.value))}
           >
             <option value="">{t.claims.choose}</option>
-            {people
-              .filter((candidate) => candidate.voice_enabled)
-              .map((candidate) => (
-                <option key={candidate.id} value={candidate.id}>
-                  {candidate.name}
-                </option>
-              ))}
+            {candidates.map((candidate) => (
+              <option key={candidate.id} value={candidate.id}>
+                {candidate.name}
+              </option>
+            ))}
           </select>
         )}
-        {!claim.outdated && (!match || allowed) && (
+        {!claim.outdated && (match ? allowed : candidates.length > 0) && (
           <button
             type="button"
             className="button button-primary"
@@ -110,13 +121,31 @@ function Claim({ claim, people, run, decisions: { locked, decide } }: ClaimProps
   );
 }
 
-function voiceStatus(person: Person, t: Messages): string {
-  if (!person.voice_enabled) return t.people.voiceOff;
-  return person.voice_samples === 0 ? t.people.voiceUnknown : t.people.voiceKnown(person.voice_samples);
+/** Whether the person's own consent stands, recognised right now or paused. */
+const agreed = ({ voice_status: status }: Person) => status === 'on' || status === 'paused';
+
+function voiceStatus(person: Person, t: Messages, format: Format): string {
+  const texts = t.people;
+  const own = person.role === 'owner';
+  switch (person.voice_status) {
+    case 'on': {
+      const known = person.voice_samples === 0 ? texts.voiceUnknown : texts.voiceKnown(person.voice_samples);
+      const { voice_agreed_at: at, voice_agreed_via: via } = person;
+      return at === null || via === null ? known : `${known} · ${texts.agreed(format.dateTime(at), texts.ways[via])}`;
+    }
+    case 'paused':
+      return own ? texts.voicePaused : `${texts.voicePaused}. ${texts.resumesAlone}`;
+    case 'ask':
+      if (person.role === 'child') return texts.askChild;
+      return own ? texts.askOwner : `${texts.ask} ${texts.agreesAlone}`;
+    case 'off':
+      if (person.role === 'child') return `${texts.voiceOff}. ${texts.noChildren}`;
+      return own ? texts.voiceOff : `${texts.voiceOff}. ${texts.agreesAlone}`;
+  }
 }
 
 export function People({ people, claims, run }: { people: Person[]; claims: VoiceClaim[]; run: Run }) {
-  const { t } = useI18n();
+  const { t, format } = useI18n();
   const { confirm } = useShell();
   const [name, setName] = useState('');
   const [role, setRole] = useState<Role>('adult');
@@ -132,9 +161,20 @@ export function People({ people, claims, run }: { people: Person[]; claims: Voic
       const sure = await confirm({ text, action: t.people.turnOff });
       if (!sure) return;
     }
+    // Only the owner gets here, for their own voice. The core refuses it for anyone else.
+    if (enabled && !(await confirm({ text: t.people.agreeQuestion, action: t.people.agree }))) return;
     await run(
-      () => controlApi.updatePerson(person.id, { voice_enabled: enabled }),
+      () => controlApi.updatePerson(person.id, enabled ? { voice_enabled: true, agreed_to: VOICE_TERMS } : { voice_enabled: false }),
       enabled ? t.people.recogniseOn(person.name) : t.people.recogniseOff(person.name),
+    );
+  }
+
+  async function pause(person: Person, paused: boolean) {
+    // Like switching it off, this ends the requests of voices without a profile (decision 183).
+    if (paused && endsRequests && !(await confirm({ text: question(t.people.pauseQuestion), action: t.people.pause }))) return;
+    await run(
+      () => controlApi.updatePerson(person.id, { voice_paused: paused }),
+      paused ? t.people.pausedNow : t.people.resumedNow,
     );
   }
 
@@ -149,12 +189,24 @@ export function People({ people, claims, run }: { people: Person[]; claims: Voic
             badge={<Badge tone={person.role === 'owner' ? 'notice' : 'plain'}>{t.people.roles[person.role]}</Badge>}
             actions={
               <>
-                <Switch
-                  label={t.people.recognise}
-                  item={person.name}
-                  checked={person.voice_enabled}
-                  onChange={(enabled) => void recognise(person, enabled)}
-                />
+                {/* Nobody agrees for someone else, so for others the switch only turns off. */}
+                {(person.role === 'owner' || agreed(person)) && (
+                  <Switch
+                    label={t.people.recognise}
+                    item={person.name}
+                    checked={agreed(person)}
+                    onChange={(enabled) => void recognise(person, enabled)}
+                  />
+                )}
+                {person.role === 'owner' && agreed(person) && (
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={() => void pause(person, person.voice_status === 'on')}
+                  >
+                    {person.voice_status === 'on' ? t.people.pause : t.people.resume}
+                  </button>
+                )}
                 {person.voice_samples > 0 && (
                   <RemoveButton
                     label={t.people.forgetVoice}
@@ -174,7 +226,7 @@ export function People({ people, claims, run }: { people: Person[]; claims: Voic
               </>
             }
           >
-            <p className="entry-meta">{voiceStatus(person, t)}</p>
+            <p className="entry-meta">{voiceStatus(person, t, format)}</p>
           </Entry>
         ))}
       </ul>

@@ -25,6 +25,7 @@ import uvicorn
 import websockets
 from bodies import pair_body, token_of
 from clients import LOCAL_ADDRESS, LOCAL_URL, local_client
+from consents import known_by_voice
 from fastapi import FastAPI, WebSocket
 from loguru import logger
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer
@@ -1652,7 +1653,11 @@ def test_what_is_kept_about_people_changes_only_while_the_session_stands(
         else:
             home.arguments = {"name": "Tom"}
         line = await home.meet(device)
-        await home.ask("Ich mag Quittentee ohne Honig." if corrects else "Ich bin Tom.")
+        await home.ask(
+            "Ich mag Quittentee ohne Honig."
+            if corrects
+            else "Ich bin Tom, du darfst dir meine Stimme merken."
+        )
         await until(home.reached.is_set)
         await end(home, device, line, ending)
         home.go.set()
@@ -1749,7 +1754,7 @@ class Known:
     def __init__(self, home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
         self.home, self.store = home, home.store
         person = self.store.add_person("Sara", "adult")
-        self.store.save_voiceprint(person.id, SARAS_VOICE, 1)
+        known_by_voice(self.store, person, SARAS_VOICE)
         self.voice = home.voice.recognizer = Comparing(home)
         self.routines = RoutineScheduler(self.store, home.registry)
         routine_book(self.store).add(
