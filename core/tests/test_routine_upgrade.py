@@ -439,6 +439,27 @@ def test_unread_garage_step_is_held_each_time(
     assert paused.switched == [other, (intent, "done"), other]
 
 
+def test_a_blind_beside_a_garage_door_gets_a_way_back(paused: Home, sara: Person) -> None:
+    # The read-back names the garage door of the area, although the step only reaches the blind.
+    step = extra_step(paused, "HassTurnOff", {"area": "Hof", "device_class": ["blind"]})
+    paused.devices.devices["Store"] = {"domain": "cover", "device_class": "blind", "areas": "Hof"}
+    sql(
+        paused.store,
+        "UPDATE routines SET actions=?, status='active', needs_owner=0, approved_by=?",
+        json.dumps([step]),
+        sara.id,
+    )
+    assert view(paused)["needs_review"]
+    paused.at("16:00")
+    assert not paused.switched
+    review = preview(paused)
+    assert [target["name"] for target in review["steps"][0]["targets"]] == ["Store"]
+    decide(paused, review["preview"], 200)
+    assert not view(paused)["needs_review"]
+    paused.at("16:00", 2)
+    assert paused.switched == [("HassTurnOff", "done")]
+
+
 def test_resume_does_not_wait_for_an_integration(
     paused: Home, sara: Person, monkeypatch: pytest.MonkeyPatch
 ) -> None:

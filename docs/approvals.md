@@ -133,7 +133,7 @@ A routine is not a way around this. Its tool actions pass the same check on ever
 
 ### Reviewing an older routine
 
-An update leaves each routine's status unchanged. The control centre and chat show notices based on the last known devices. Resuming a routine that needs no owner decision also uses this list without waiting for a service. Resuming does not approve an unknown target. Before a run, Pebbo refreshes its device context. If an older step that Pebbo can read back now reaches a protected device without a record of that check, the routine waits for the owner's review. Even the last known list can show this when the service is offline.
+An update leaves each routine's status unchanged. The control centre and chat show notices based on the last known devices. Resuming a routine that needs no owner decision also uses this list without waiting for a service. Resuming does not approve an unknown target. Before a run, Pebbo refreshes its device context. If an older step that Pebbo can read back now reaches a protected device without a record of that check, the routine waits for the owner's review. The same goes for a step whose read-back names a protected device in the same room, for example a garage door beside the blinds it closes. Even the last known list can show this when the service is offline.
 
 Some actions always need their own approval when they reach a protected device. For example, Pebbo cannot read back Home Assistant's `HassCloseCover` action for a garage door. It asks for approval each time the step comes up and lets independent steps run. A preview for another step in the routine also shows which actions will ask each time. Approving the routine gives these actions no standing permission.
 

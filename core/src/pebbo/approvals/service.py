@@ -421,12 +421,10 @@ class Approvals:
                 continue
             arguments = action.get("arguments", {})
             targets = reached(info.intent, arguments, devices)
-            # Only steps whose read-back needs the owner can be renewed. The registry
+            # Only steps whose read-back needs the owner can be renewed, also if it names a lock
+            # beside the devices they reach: a run stops at the same read-back. The registry
             # holds other protected calls individually each time the routine runs.
-            if (
-                any(secured(target) for target in targets)
-                and self.registry.preview(tool.name, arguments).needs_owner
-            ):
+            if targets and self.registry.preview(tool.name, arguments).needs_owner:
                 return "required"
             if not targets:
                 result = "unavailable"
