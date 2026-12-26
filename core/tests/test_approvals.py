@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from bodies import pair_body
 from clients import local_client
 from fastapi.testclient import TestClient
 from loguru import logger
@@ -50,7 +51,7 @@ from pebbo.delivery import delivery_for
 from pebbo.presence import PresenceService
 from pebbo.routines.engine import Firing, RoutineScheduler, StateChange
 from pebbo.routines.storage import Routine, RoutineRun, routine_book
-from pebbo.store import Person, Store, hash_of_token
+from pebbo.store import Person, Store
 from pebbo.tools.mcp import device_preview
 from pebbo.tools.memory import register_memory_tools
 from pebbo.tools.registry import (
@@ -1940,10 +1941,9 @@ def test_a_request_ends_with_the_pairing_of_the_body_it_came_from(
     world: World, sara: Person, jonas: Person
 ) -> None:
     def pair(number: int) -> tuple[int, str]:
-        world.store.request_pairing(f"02:00:00:00:00:{number:02x}", "client", "box", f"{number:06d}", 1e12)
-        body = world.store.pair_device(f"{number:06d}", f"synthetic-body-{number}")
-        assert body is not None and body.token is not None
-        return body.id, hash_of_token(body.token)
+        body = pair_body(world.store, number)
+        assert body.token_hash is not None
+        return body.id, body.token_hash
 
     body, pairing = pair(1)
     lost = held(world.call(ON, LOCK, person=jonas, pairing=pairing))

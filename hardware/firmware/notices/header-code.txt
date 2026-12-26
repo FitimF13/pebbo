@@ -102,6 +102,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/atomic_wait.h
 	code	libmain.a(audio_service.cc.obj)	15
 	code	libmain.a(board.cc.obj)	14
 	code	libmain.a(circular_strip.cc.obj)	15
+	code	libmain.a(core_only_network.cc.obj)	15
 	code	libmain.a(custom_wake_word.cc.obj)	14
 	code	libmain.a(lcd_display.cc.obj)	14
 	code	libmain.a(lvgl_display.cc.obj)	42
@@ -125,7 +126,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.h
 	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	389
 	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	110
 	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	195
-	code	libmain.a(afe_audio_engine.cc.obj)	205
+	code	libmain.a(afe_audio_engine.cc.obj)	164
 	code	libmain.a(application.cc.obj)	786
 	code	libmain.a(assets.cc.obj)	351
 	code	libmain.a(audio_codec.cc.obj)	71
@@ -133,7 +134,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.h
 	code	libmain.a(backlight.cc.obj)	24
 	code	libmain.a(board.cc.obj)	1165
 	code	libmain.a(core_address.cc.obj)	54
-	code	libmain.a(core_only_network.cc.obj)	274
+	code	libmain.a(core_only_network.cc.obj)	733
 	code	libmain.a(custom_wake_word.cc.obj)	111
 	code	libmain.a(display.cc.obj)	85
 	code	libmain.a(emoji_collection.cc.obj)	74
@@ -159,13 +160,13 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.tcc
 	code	lib78__esp-ml307.a(web_socket.cc.obj)	152
 	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	165
 	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	34
-	code	libmain.a(afe_audio_engine.cc.obj)	110
+	code	libmain.a(afe_audio_engine.cc.obj)	87
 	code	libmain.a(application.cc.obj)	154
 	code	libmain.a(assets.cc.obj)	5
 	code	libmain.a(audio_codec.cc.obj)	5
 	code	libmain.a(board.cc.obj)	78
 	code	libmain.a(core_address.cc.obj)	68
-	code	libmain.a(core_only_network.cc.obj)	165
+	code	libmain.a(core_only_network.cc.obj)	172
 	code	libmain.a(custom_wake_word.cc.obj)	155
 	code	libmain.a(display.cc.obj)	38
 	code	libmain.a(emoji_collection.cc.obj)	17
@@ -187,19 +188,19 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/char_traits.h
 	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	27
 	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	3
 	code	lib78__esp-ml307.a(esp_udp.cc.obj)	3
-	code	lib78__esp-ml307.a(http_client.cc.obj)	236
+	code	lib78__esp-ml307.a(http_client.cc.obj)	213
 	code	lib78__esp-ml307.a(web_socket.cc.obj)	142
 	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	64
 	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	70
 	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	6
 	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	44
-	code	libmain.a(afe_audio_engine.cc.obj)	71
+	code	libmain.a(afe_audio_engine.cc.obj)	57
 	code	libmain.a(application.cc.obj)	132
 	code	libmain.a(assets.cc.obj)	85
 	code	libmain.a(audio_codec.cc.obj)	46
 	code	libmain.a(board.cc.obj)	39
 	code	libmain.a(core_address.cc.obj)	66
-	code	libmain.a(core_only_network.cc.obj)	77
+	code	libmain.a(core_only_network.cc.obj)	134
 	code	libmain.a(custom_wake_word.cc.obj)	34
 	code	libmain.a(display.cc.obj)	9
 	code	libmain.a(emoji_collection.cc.obj)	43
@@ -625,6 +626,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/string_view.tcc
 	copyright	Copyright (C) 2013-2025 Free Software Foundation, Inc.
 	code	libmain.a(afe_audio_engine.cc.obj)	5
 	code	libmain.a(core_address.cc.obj)	24
+	code	libmain.a(core_only_network.cc.obj)	61
 compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unique_lock.h
 	licence	GPL-3.0-or-later WITH GCC-exception-3.1
 	copyright	Copyright (C) 2008-2025 Free Software Foundation, Inc.
@@ -708,7 +710,6 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/expected
 	code	lib78__esp-ml307.a(esp_mqtt.cc.obj)	4
 	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	36
 	code	lib78__esp-ml307.a(esp_udp.cc.obj)	36
-	code	libmain.a(core_only_network.cc.obj)	7
 	code	libmain.a(mcp_server.cc.obj)	365
 	code	libmain.a(notify_player.cc.obj)	3
 	code	libmain.a(ota.cc.obj)	66
@@ -741,7 +742,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/optional
 	code	lib78__esp-ml307.a(http_client.cc.obj)	51
 	code	libmain.a(audio_service.cc.obj)	178
 	code	libmain.a(core_address.cc.obj)	8
-	code	libmain.a(core_only_network.cc.obj)	50
+	code	libmain.a(core_only_network.cc.obj)	47
 	code	libmain.a(mcp_server.cc.obj)	307
 compiler/xtensa-esp-elf/include/c++/15.2.0/string_view
 	licence	GPL-3.0-or-later WITH GCC-exception-3.1
@@ -751,7 +752,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/string_view
 	code	libmain.a(application.cc.obj)	126
 	code	libmain.a(audio_service.cc.obj)	6
 	code	libmain.a(core_address.cc.obj)	62
-	code	libmain.a(core_only_network.cc.obj)	37
+	code	libmain.a(core_only_network.cc.obj)	55
 	code	libmain.a(lvgl_display.cc.obj)	7
 	code	libmain.a(mcp_server.cc.obj)	62
 	code	libmain.a(ota.cc.obj)	12
@@ -1634,7 +1635,7 @@ xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/core_address.h
 	code	libmain.a(core_address.cc.obj)	8
 	code	libmain.a(core_only_network.cc.obj)	22
 xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/core_only_network.h
-	code	libmain.a(core_only_network.cc.obj)	76
+	code	libmain.a(core_only_network.cc.obj)	73
 	code	libmain.a(pebbo_box3_board.cc.obj)	11
 xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/touch_panel.h
 	code	libmain.a(pebbo_box3_board.cc.obj)	11
@@ -1699,12 +1700,12 @@ xiaozhi-esp32/main/protocols/protocol.h
 xiaozhi-esp32/main/settings.h
 	code	libmain.a(application.cc.obj)	21
 	code	libmain.a(board.cc.obj)	12
-	code	libmain.a(core_only_network.cc.obj)	14
+	code	libmain.a(core_only_network.cc.obj)	43
 	code	libmain.a(ota.cc.obj)	18
 	code	libmain.a(websocket_protocol.cc.obj)	12
 xiaozhi-esp32/managed_components/78__esp-ml307/include/http.h
-	code	lib78__esp-ml307.a(http_client.cc.obj)	57
-	code	libmain.a(core_only_network.cc.obj)	8
+	code	lib78__esp-ml307.a(http_client.cc.obj)	33
+	code	libmain.a(core_only_network.cc.obj)	24
 xiaozhi-esp32/managed_components/78__esp-ml307/include/http_client.h
 	code	lib78__esp-ml307.a(http_client.cc.obj)	122
 xiaozhi-esp32/managed_components/78__esp-ml307/include/mqtt.h
@@ -1715,6 +1716,7 @@ xiaozhi-esp32/managed_components/78__esp-ml307/include/network_error.h
 	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	19
 	code	lib78__esp-ml307.a(http_client.cc.obj)	46
 	code	lib78__esp-ml307.a(web_socket.cc.obj)	24
+	code	libmain.a(core_only_network.cc.obj)	17
 xiaozhi-esp32/managed_components/78__esp-ml307/include/tcp.h
 	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	16
 	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	14

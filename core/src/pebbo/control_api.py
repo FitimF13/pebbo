@@ -88,6 +88,10 @@ class DeviceOut(BaseModel):
     status: Literal["pending", "paired"]
     online: bool
     last_seen_at: float | None
+    # The name of the paired body whose place a waiting one would take.
+    replaces: str | None = None
+    # The names of further entries of that body, which go. Only an earlier version made such entries.
+    drops: list[str] = []
 
 
 class PairDevice(BaseModel):
@@ -160,7 +164,7 @@ def _device(store: Store, device: Device) -> DeviceOut:
         id=device.id,
         name=device.name,
         board=device.board,
-        status="paired" if device.status == "paired" else "pending",
+        status="paired",
         online=is_online(store, device),
         last_seen_at=device.last_seen_at,
     )
@@ -284,12 +288,30 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
 
     @router.get("/devices")
     def devices() -> list[DeviceOut]:
-        return [_device(store, device) for device in store.devices()]
+        paired = [_device(store, device) for device in store.devices()]
+        # Nothing can be done with a waiting body but enter its code, so its number names no device.
+        waiting = []
+        for body in store.waiting_bodies():
+            names = [earlier.name for earlier in store.replaced_by(body)]
+            waiting.append(
+                DeviceOut(
+                    id=-body.id,
+                    name="Pebbo",
+                    board=body.board,
+                    status="pending",
+                    online=False,
+                    last_seen_at=None,
+                    replaces=names[0] if names else None,
+                    drops=names[1:],
+                )
+            )
+        return paired + waiting
 
     @router.post("/devices/pair")
-    def pair_device(body: PairDevice) -> DeviceOut:
+    async def pair_device(body: PairDevice) -> DeviceOut:
         from pebbo.devices.gateway import pair
 
+        # Runs in the event loop, as the requests of the bodies do.
         device = pair(store, body.code)
         if device is None:
             raise HTTPException(404, "Kein Gerät zeigt diesen Code. Prüfe ihn oder starte das Gerät neu.")

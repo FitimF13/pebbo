@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from bodies import pair_body
 from fake_ollama import Kind, fake_ollama, tool_calls, verdict, words
 from voice_stage import Stage
 
 from pebbo import clock
 from pebbo.chat import ChatModel, NotPaired, TextChat
-from pebbo.devices import gateway
 from pebbo.store import Phone, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import (
@@ -312,9 +312,7 @@ def test_a_removed_body_cancels_nothing(monkeypatch: pytest.MonkeyPatch, moment:
 
     async def scene() -> None:
         stage = Stage(model, wake=False)
-        stage.store.request_pairing("02:00:00:00:00:01", "client-1", "box", "000001", 1e12)
-        body = gateway.pair(stage.store, "000001")
-        assert body is not None
+        body = pair_body(stage.store)
         stage.allowed = lambda: stage.store.is_paired(body)
         async with stage.running(monkeypatch):
             task = stage.store.add_reminder(stage.sara.id, "Tee", due(13))

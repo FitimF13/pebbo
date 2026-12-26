@@ -172,6 +172,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
         restored.SCHEMA,
     ):
         db.executescript(schema)
+    store.keep_only_hashes(db)
     routines.add_missing_columns(db)
     mcp_names.add_missing_columns(db)
     models_router.add_missing_columns(db)
@@ -194,7 +195,7 @@ def _check_schema(db: sqlite3.Connection) -> None:
         empty.row_factory = sqlite3.Row
         _bring_up_to_date(empty)
         known = _tables(empty)
-    known[vault.RESIDUE_TABLE] = {"since"}
+    known |= {name: {"since"} for name in vault.CLEANUP_TABLES}
     if any(not columns <= known.get(name, set()) for name, columns in _tables(db).items()):
         raise archive.Unsupported
     if db.execute("SELECT 1 FROM sqlite_master WHERE type NOT IN ('table', 'index')").fetchone():
@@ -202,7 +203,9 @@ def _check_schema(db: sqlite3.Connection) -> None:
         raise archive.ArchiveError("The database in this backup holds parts that are not Pebbo's.")
     _bring_up_to_date(db)
     present = _tables(db)
-    if any(not columns <= present[name] for name, columns in known.items() if name != vault.RESIDUE_TABLE):
+    if any(
+        not columns <= present[name] for name, columns in known.items() if name not in vault.CLEANUP_TABLES
+    ):
         raise archive.ArchiveError("The database in this backup is not one this Pebbo can use.")
 
 
@@ -229,7 +232,8 @@ def _prepared(contents: archive.Contents, now: float) -> tuple[bytes, list[Item]
                 ended = _take_out(db, contents.created_at, now)
             # What was removed is still in unused parts until the database is built again.
             db.execute("VACUUM")
-            db.execute(f"DROP TABLE IF EXISTS {vault.RESIDUE_TABLE}")
+            for mark in vault.CLEANUP_TABLES:
+                db.execute(f"DROP TABLE IF EXISTS {mark}")
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise archive.Damaged
             return db.serialize(), ended
@@ -258,6 +262,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
         for statement in (
             "DELETE FROM phone_pairings",
             "DELETE FROM devices",
+            "DELETE FROM body_pairings",
             "DELETE FROM peer_invites",
         )
     )
