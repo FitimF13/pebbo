@@ -1,8 +1,9 @@
 /**
- * Checks the layout of the built control centre in a real, headless Chromium: jsdom has none. It
- * looks at every section with very long names, open menus, questions and errors, in both languages,
- * and reports whatever leaves the page sideways, is cut off or cannot be reached with the Tab key.
- * It also presses what is next to the open menu with a mouse and a finger.
+ * Checks the layout of the built web app in a real, headless Chromium: jsdom has none. It looks at
+ * the face view with long captions and at every section of the control centre with very long names,
+ * open menus, questions and errors, in both languages, and reports whatever leaves the page sideways,
+ * is cut off or cannot be reached with the Tab key. It also presses what is next to the open menu
+ * with a mouse and a finger.
  *
  *   pnpm --filter @pebbo/web build
  *   node apps/web/tools/layout-check.mjs --browser <path to a Chromium> [--screenshots <folder>]
@@ -369,7 +370,7 @@ function standIns(language) {
   window.RTCPeerConnection = class {
     iceGatheringState = 'complete';
     connectionState = 'new';
-    createDataChannel = () => ({ send() {} });
+    createDataChannel = () => (window.channel = { send() {} });
     createOffer = async () => ({});
     setLocalDescription = async () => undefined;
     setRemoteDescription = async () => {
@@ -394,12 +395,13 @@ function measure() {
     const box = element.getBoundingClientRect();
     if (box.width === 0) continue;
     if (box.left < -1 || box.right > width + 1) found.set(element, `reaches from ${Math.round(box.left)} to ${Math.round(box.right)} of ${width} px`);
-    // Native fields scroll their own text.
-    const inner = element.matches('input') || style.display === 'inline' ? 0 : element.scrollWidth - element.clientWidth;
+    // Native fields scroll their own text. The desk of the face view is wider than the window on purpose.
+    const inner = element.matches('input, .stage, .console') || style.display === 'inline' ? 0 : element.scrollWidth - element.clientWidth;
     if (inner > 1) found.set(element, `has content ${inner} px wider than itself`);
   }
   const tray = document.querySelector('.tray');
-  if (tray.getBoundingClientRect().top < 0) found.set(tray, 'reaches beyond the top of the window');
+  // The face view has none.
+  if (tray?.getBoundingClientRect().top < 0) found.set(tray, 'reaches beyond the top of the window');
   // What contains them is too wide as well, which says nothing new.
   const causes = [...found].filter(([element]) => ![...found.keys()].some((other) => other !== element && element.contains(other)));
   return [
@@ -645,10 +647,27 @@ async function check(call, run) {
     await walk('menu');
   }
 
-  // The bar with the button to mute, which is there while Pebbo is awake.
+  // The face view, asleep and with the longest captions.
   await evaluate(() => void (location.hash = '#/'));
+  await until('the face view', () => evaluate(() => document.querySelector('.stage').checkVisibility()));
+  await look('face');
+  await walk('face');
   await click('.button-wake');
   await until('connected', () => evaluate(() => document.querySelector('.stage-controls [aria-pressed]') !== null));
+  await evaluate((text) => {
+    for (const type of ['heard', 'says']) window.channel.onmessage({ data: JSON.stringify({ label: 'rtvi-ai', type: 'server-message', data: { type, text } }) });
+  }, TEXT);
+  await until('the captions', () => evaluate((text) => document.querySelector('.captions')?.innerText.split(text).length === 3, TEXT));
+  await look('face with captions');
+  await walk('face with captions');
+  const moved = await evaluate(() => {
+    const stage = document.querySelector('.stage');
+    stage.scrollLeft = 500;
+    return stage.scrollLeft;
+  });
+  if (moved) problems.push(`${run.name}, face: the view can be moved ${moved} px aside`);
+
+  // The bar with the button to mute, which is there while Pebbo is awake.
   await evaluate(() => void (location.hash = '#/control/people'));
   await until('the button to mute', () => evaluate(() => document.querySelector('.rail-mute') !== null));
   await look('awake');

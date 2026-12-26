@@ -128,14 +128,14 @@ The direct uvicorn start above is for the health endpoint only. It skips the ser
 
 ## Layout check in a browser
 
-`apps/web/tools/layout-check.mjs` opens the built control centre in a headless Chromium that is already on the computer. It is not part of `pnpm check`, because that needs no browser:
+`apps/web/tools/layout-check.mjs` opens the built web app in a headless Chromium that is already on the computer. It is not part of `pnpm check`, because that needs no browser:
 
 ```sh
 pnpm --filter @pebbo/web build
 node apps/web/tools/layout-check.mjs --browser <path to a Chromium> --screenshots <folder>
 ```
 
-It fills every section with synthetic names of 60 characters without a space, long addresses and long errors, and reports everything that leaves the page sideways, scrolls sideways or does not fit into its own box. It then goes through the controls with the Tab key and back again, and reports each one that is covered or outside the window when it gets the focus. The states are: loaded, a question, an error, two errors with a notice, nothing loaded, empty, a pairing code, an open list to choose from, the open menu, and the bar with the mute button. For approvals: one that can only be turned down, two with an unclear answer, deciding anew, and both warnings in another section. At the end it removes an entry behind an open question and checks where the focus goes.
+It fills every section of the control centre with synthetic names of 60 characters without a space, long addresses and long errors, and reports everything that leaves the page sideways, scrolls sideways or does not fit into its own box. It then goes through the controls with the Tab key and back again, and reports each one that is covered or outside the window when it gets the focus. The states are: loaded, a question, an error, two errors with a notice, nothing loaded, empty, a pairing code, an open list to choose from, the open menu, the bar with the mute button, and the face view asleep and with long captions. For approvals: one that can only be turned down, two with an unclear answer, deciding anew, and both warnings in another section. At the end it removes an entry behind an open question and checks where the focus goes.
 
 Two more runs, 700 and 840 pixels wide, press the first button below the open menu with a real mouse and touch sequence and check that this button gets the click. Then the Tab key must close the menu exactly when it leaves it. If the menu closed as soon as the focus moved, the button would jump up by more than 400 pixels between pressing and letting go, and something else would get the click.
 
@@ -152,7 +152,7 @@ Measured on 2026-12-24, and again with the approvals on 2026-12-25, with Chromiu
 
 Before, the page was up to 1105 pixels wide at the first setting. What this does not show:
 
-- Other browsers and a real screen reader were not tried. The face view is not part of the check.
+- Other browsers and a real screen reader were not tried.
 - At 200 % long words break where the line ends, without a hyphen.
 - Text fields scroll their own text sideways, as everywhere. The closed list to choose from wraps a long name only in browsers that know `appearance: base-select`. Others cut it off there and show it in the open list.
 - Errors take up to 45 % of the height and scroll up and down in their place. A notice covers what is behind it for five seconds.
