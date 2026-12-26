@@ -356,7 +356,7 @@ def _only_spoken_of(before: list[str], after: list[str]) -> bool:
 
     In doubt it is the person's own goodbye, as in "Ich sag dann mal tschüss" or "Sag tschüss".
     """
-    if before and before[-1] in _AND:
+    if before and before[-1] in _AND and _SAID.isdisjoint(after[:1]):
         return False  # "Schreib Milch auf und tschüss"
     name = next((index for index, word in enumerate(after) if is_name(word)), len(after))
     after = [word for word in after[:name] if word not in _PLEASE]

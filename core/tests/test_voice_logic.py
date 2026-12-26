@@ -360,6 +360,7 @@ def test_recognises_farewells(text: str) -> None:
         "Speichere die Routine als Gute Nacht",
         "Neue Routine, Gute Nacht, alle Lichter aus",
         "Erstelle eine neue Routine, Gute Nacht, die alle Lichter ausmacht",
+        "Erstelle eine Routine, die um zehn das Licht ausmacht und gute Nacht sagt",
         "Starte die Routine Gute Nacht",
         "Erstelle eine Routine namens Gute Nacht und mach dann alle Lichter aus",
         "Starte Gute Nacht",
