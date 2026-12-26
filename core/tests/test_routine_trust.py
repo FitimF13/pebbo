@@ -445,7 +445,8 @@ def test_a_run_from_a_clock_that_was_ahead_does_not_block_the_next_ones(
     assert len(core.lights.calls) == 1 + len(ran_on)
     runs = routine_book(core.store).runs()
     assert [run.result for run in runs] == ["done"] * len(core.lights.calls)
-    assert all(run.started_at <= core.stamp for run in runs)
+    # The log keeps what the clock showed.
+    assert runs[-1].started_at == wrong.timestamp() + 2
     core.store.close()
 
 
@@ -496,6 +497,48 @@ def test_the_gap_and_the_daily_limit_hold_after_a_correction_and_then_end(
     assert core.comes_home(day(3, 10, 31)) == ["done"]
     assert core.comes_home(day(3, 12)) == ["limit"]
     assert core.comes_home(day(4, 9)) == ["done"]
+    core.store.close()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("limits", [{"cooldown_minutes": 60}, {"cooldown_minutes": 0, "daily_limit": 1}])
+def test_a_clock_that_was_wrong_for_a_moment_does_not_forget_a_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limits: dict[str, int], restart: bool
+) -> None:
+    refused = "cooldown" if limits["cooldown_minutes"] else "limit"
+    trigger = {"type": "arrive", "who": "anyone"}
+    core = Corrected(tmp_path / "home.sqlite3", monkeypatch, trigger=trigger, **limits)
+    assert core.comes_home(day(20, 12)) == ["done"]
+    # The clock is 17 days behind for five minutes.
+    core.tick(day(3, 12, 1))
+    if restart:
+        core.restart()
+    assert core.comes_home(day(3, 12, 2)) == [refused]
+    core.tick(day(3, 12, 6))
+
+    assert core.comes_home(day(20, 12, 10)) == [refused]
+    [ran] = [run for run in core.scheduler.book.runs() if run.result == "done"]
+    assert ran.started_at == day(20, 12).timestamp()
+    assert core.scheduler.book.routines()[0].last_run_at == day(20, 12).timestamp()
+    assert core.comes_home(day(21, 13)) == ["done"] and len(core.lights.calls) == 2
+    core.store.close()
+
+
+def test_a_full_log_does_not_reopen_the_daily_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    trigger = {"type": "arrive", "who": "anyone"}
+    core = Corrected(tmp_path / "home.sqlite3", monkeypatch, trigger=trigger, daily_limit=1)
+    assert core.comes_home(day(3, 12)) == ["done"]
+    book = core.scheduler.book
+    [routine] = book.routines()
+    for number in range(250):
+        stamp = day(3, 12, 1).timestamp() + number
+        book.record_run(routine, "Test", [], [], "skipped", started_at=stamp)
+    assert core.comes_home(day(3, 14)) == ["limit"]
+    # Once it counts for nothing any more, it goes like every other entry.
+    late = day(28, 12).timestamp()
+    for number in range(250):
+        book.record_run(routine, "Test", [], [], "skipped", started_at=late + number)
+    assert {run.result for run in book.runs(limit=1000)} == {"skipped"} and len(book.runs(limit=1000)) == 200
     core.store.close()
 
 

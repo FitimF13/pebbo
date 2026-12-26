@@ -42,9 +42,14 @@ RoutineStatus = Literal["draft", "active", "paused"]
 RunResult = Literal["done", "partial", "failed", "skipped", "cooldown", "limit", "test"]
 EXECUTED: tuple[RunResult, ...] = ("done", "partial", "failed")
 KEEP_RUNS = 200
+# Longer than the longest gap between two runs and than any day. A run that acted stays that long.
+COUNTS_SECONDS = 8 * 24 * 3600.0
 # The outcome of words that are still being said. It is only known to the running core: the database holds
 # INTERRUPTED meanwhile, which is true if the core stops before they were said.
 SAYING, INTERRUPTED = "saying", "interrupted"
+
+# A run that really did something, with the values of EXECUTED.
+_ACTED = f"dry_run = 0 AND result IN ({', '.join('?' for _ in EXECUTED)})"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS routines (
@@ -86,7 +91,9 @@ CREATE TABLE IF NOT EXISTS routine_runs (
     conditions TEXT NOT NULL,
     actions TEXT NOT NULL,
     result TEXT NOT NULL,
-    dry_run INTEGER NOT NULL DEFAULT 0
+    dry_run INTEGER NOT NULL DEFAULT 0,
+    -- The earliest time a clock showed that was set back behind the run. See RoutineBook.acted.
+    counted_at REAL
 );
 CREATE INDEX IF NOT EXISTS routine_runs_by_routine ON routine_runs (routine_id, started_at);
 """
@@ -335,18 +342,19 @@ class RoutineBook:
         return frozenset(str(row["version"]) for row in rows)
 
     def follow_clock(self, checked: float) -> None:
-        """Bring changes and runs that lie in the future back to now. ``checked`` is the time of the check.
+        """Notice changes and runs that lie in the future. ``checked`` is the time of the check.
 
-        That happens when the clock of the computer was ahead and was set back. Such a routine
-        would otherwise wait until the clock gets there again. How long ago a run really was nobody
-        knows, so its gap and its place in the daily limit count from now.
+        That happens when the clock of the computer was set back, because it was ahead or because it
+        is wrong now. Such a routine would otherwise wait until the clock gets there again. How long
+        ago a run really was nobody knows, so it also counts from now, see ``acted``.
         """
         with self._lock, self._db:
             now = time.time()
             self._db.execute("UPDATE routines SET changed_at = ? WHERE changed_at > ?", (now, now))
-            self._db.execute("UPDATE routines SET last_run_at = ? WHERE last_run_at > ?", (checked, checked))
             self._db.execute(
-                "UPDATE routine_runs SET started_at = ? WHERE started_at > ?", (checked, checked)
+                "UPDATE routine_runs SET counted_at = ? "
+                "WHERE started_at > ? AND (counted_at IS NULL OR counted_at > ?)",
+                (checked, checked, checked),
             )
 
     def expire_drafts(self, before: float) -> int:
@@ -454,9 +462,10 @@ class RoutineBook:
             if result in EXECUTED:
                 self._db.execute("UPDATE routines SET last_run_at = ? WHERE id = ?", (started_at, routine.id))
             self._db.execute(
-                "DELETE FROM routine_runs WHERE routine_id = ? AND id NOT IN (SELECT id FROM routine_runs "
-                "WHERE routine_id = ? ORDER BY started_at DESC, id DESC LIMIT ?)",
-                (routine.id, routine.id, KEEP_RUNS),
+                "DELETE FROM routine_runs WHERE routine_id = ? AND id NOT IN (SELECT id FROM routine_runs "  # noqa: S608
+                "WHERE routine_id = ? ORDER BY id DESC LIMIT ?) "
+                f"AND NOT ({_ACTED} AND MAX(started_at, COALESCE(counted_at, 0)) > ?)",
+                (routine.id, routine.id, KEEP_RUNS, *EXECUTED, started_at - COUNTS_SECONDS),
             )
             number = int(cursor.lastrowid or 0)
             run = RoutineRun(number, routine.id, started_at, trigger, conditions, actions, result, dry_run)
@@ -482,13 +491,13 @@ class RoutineBook:
                 del self._open[run.id]
 
     def runs(self, routine_id: int | None = None, limit: int = 50) -> list[RoutineRun]:
-        """The newest runs first, of one routine or all."""
+        """The newest runs first, of one routine or all, whatever the clock showed at each."""
         query = "SELECT * FROM routine_runs"
         values: list[object] = []
         if routine_id is not None:
             query += " WHERE routine_id = ?"
             values.append(routine_id)
-        query += " ORDER BY started_at DESC, id DESC LIMIT ?"
+        query += " ORDER BY id DESC LIMIT ?"
         values.append(limit)
         with self._lock:
             runs = [_run(row) for row in self._db.execute(query, values).fetchall()]
@@ -526,16 +535,20 @@ class RoutineBook:
                 > 0
             )
 
-    def executed_since(self, routine_id: int, since: float) -> int:
-        """How often the routine really acted since a point in time."""
-        marks = ", ".join("?" for _ in EXECUTED)
+    def acted(self, routine_id: int, now: float) -> list[float]:
+        """When the routine really acted, as its gap and its daily limit count it at ``now``.
+
+        A run counts from the time the clock showed. If the clock was behind that later, the run also
+        counts from there: a clock that was ahead then neither blocks the routine nor lets it act more
+        often than agreed. A time that lies in the future counts for nothing until the clock gets there.
+        """
         with self._lock:
-            row = self._db.execute(
-                f"SELECT COUNT(*) FROM routine_runs WHERE routine_id = ? AND started_at >= ? "  # noqa: S608
-                f"AND dry_run = 0 AND result IN ({marks})",
-                (routine_id, since, *EXECUTED),
-            ).fetchone()
-        return int(row[0])
+            rows = self._db.execute(
+                f"SELECT started_at, counted_at FROM routine_runs WHERE routine_id = ? AND {_ACTED}",  # noqa: S608
+                (routine_id, *EXECUTED),
+            ).fetchall()
+        past = ([at for at in row if at is not None and at <= now] for row in rows)
+        return [max(times) for times in past if times]
 
 
 def add_missing_columns(db: sqlite3.Connection) -> None:
@@ -562,6 +575,8 @@ def add_missing_columns(db: sqlite3.Connection) -> None:
                 db.execute(f"ALTER TABLE routines ADD COLUMN {column} {kind}")
                 if column == "reserved_start":
                     forget_starts_in(db, time.time())
+        if "counted_at" not in [row["name"] for row in db.execute("PRAGMA table_info(routine_runs)")]:
+            db.execute("ALTER TABLE routine_runs ADD COLUMN counted_at REAL")
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'routine_people'").fetchone():
             _bind_people_in(db)
     except BaseException:

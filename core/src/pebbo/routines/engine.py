@@ -240,10 +240,11 @@ class RoutineEngine:
         if current is None or current.status != "active":
             return None
         routine = current
-        if routine.last_run_at is not None and stamp - routine.last_run_at < routine.cooldown_minutes * 60:
+        acted = self.book.acted(routine.id, stamp)
+        if acted and stamp - max(acted) < routine.cooldown_minutes * 60:
             return self.book.record_run(routine, firing.text, [], [], "cooldown", started_at=stamp)
         midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
-        if self.book.executed_since(routine.id, midnight.timestamp()) >= routine.daily_limit:
+        if sum(at >= midnight.timestamp() for at in acted) >= routine.daily_limit:
             return self.book.record_run(routine, firing.text, [], [], "limit", started_at=stamp)
         return await self.run(routine, firing, moment)
 
