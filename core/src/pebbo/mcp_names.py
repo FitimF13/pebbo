@@ -112,6 +112,11 @@ def addresses(db: sqlite3.Connection) -> list[tuple[int, str, str]]:
     return [tuple(row) for row in db.execute("SELECT id, name, url FROM mcp_servers ORDER BY id")]
 
 
+def tightening(server: str) -> tuple[str, tuple[str]]:
+    """The statement of :func:`only_tighten`, for a release that collects its changes first."""
+    return "UPDATE approval_rules SET source = '' WHERE device != '' AND source = ?", (f"mcp:{server}",)
+
+
 def only_tighten(db: sqlite3.Connection, server: str) -> None:
     """Let the rules for the devices of the server with this name make things only stricter.
 
@@ -120,9 +125,7 @@ def only_tighten(db: sqlite3.Connection, server: str) -> None:
     source stays in the list as not current and relaxes nothing, see ``pebbo.approvals.policy``.
     """
     if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'approval_rules'").fetchone():
-        db.execute(
-            "UPDATE approval_rules SET source = '' WHERE device != '' AND source = ?", (f"mcp:{server}",)
-        )
+        db.execute(*tightening(server))
 
 
 def bind_older_steps(db: sqlite3.Connection, unique: dict[str, tuple[str, float]]) -> None:

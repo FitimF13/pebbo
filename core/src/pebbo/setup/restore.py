@@ -837,6 +837,7 @@ _BLOCKED = (
 
 
 def _integrations(db: sqlite3.Connection, has_names: bool) -> list[_Entry]:
+    from pebbo import mcp_names
     from pebbo.store import mcp_server
     from pebbo.tools.mcp import clear_address, every_entity, home_anchor, in_clear, refused_word
 
@@ -865,7 +866,8 @@ def _integrations(db: sqlite3.Connection, has_names: bool) -> list[_Entry]:
         names = ("DELETE FROM mcp_tool_names WHERE server_id = ?", (server.id,))
         remove = ("DELETE FROM mcp_servers WHERE id = ?", (server.id,))
         status = "warning" if server.enabled and (here or server.allow_public) else "ok"
-        without = (forget, names, remove) if has_names else (forget, remove)
+        rules = mcp_names.tightening(server.name)
+        without = (forget, rules, names, remove) if has_names else (forget, rules, remove)
         entries.append(_Entry(Item(f"integration-{number}", status, message), without))
         # With the address for every entity the word does not count, and leaving it out must not
         # turn the entry into a server that is asked for every entity. The whole entry can go.

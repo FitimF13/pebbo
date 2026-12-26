@@ -83,7 +83,9 @@ def test_an_open_page_changes_nothing_at_the_next_address(
     home.take_bearers(), elsewhere.take_bearers()
 
     shown = {} if page == "from before this rule" else {"shown": first}
-    late = client.request("PATCH" if change else "DELETE", path, json={**shown, **body})
+    # A page from before this rule removes an entry without any body.
+    sent = {**shown, **body} or None
+    late = client.request("PATCH" if change else "DELETE", path, json=sent)
     assert (late.status_code, late.json()["detail"]) == (409, MOVED)
     after = stored(store, entry.json()["id"])
     if page == "at the last moment":

@@ -10,6 +10,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -504,13 +505,15 @@ def test_setup_names_an_entry_the_owner_had_not_named(setup: Run, data_dir: Path
     assert statuses(setup(*arguments)[1])["home_assistant"] == "unchanged"
 
 
+@pytest.mark.parametrize("locked", [False, True], ids=["readable", "without the key"])
 @pytest.mark.parametrize("path", ["/b/api/mcp/assist", "/a/api/mcp/assist?home=b", "/a/api/mcp"])
-def test_setup_takes_no_token_along_to_another_address_on_the_same_host(path: str) -> None:
-    """Behind one proxy, another path can be another server."""
+def test_setup_takes_no_token_along_to_another_address_on_the_same_host(path: str, locked: bool) -> None:
+    """Behind one proxy, another path can be another server. The key of a token can come back."""
     store = Store(":memory:")
     server = store.add_mcp_server("Home Assistant", "https://proxy.test/a/api/mcp/assist", TOKEN)
+    entry = replace(server, token="", locked=True) if locked else server
     with pytest.raises(home.SetupError, match="needs its own"):
-        home.connect(store.mcp_servers(), f"https://proxy.test{path}", None)
+        home.connect([entry], f"https://proxy.test{path}", None)
     assert store.mcp_servers() == [server]
 
 
