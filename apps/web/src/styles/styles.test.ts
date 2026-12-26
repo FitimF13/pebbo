@@ -82,6 +82,12 @@ test('nothing in the control centre asks for more width than a narrow window wit
   expect(demands.map(([demand]) => demand)).toEqual([]);
 });
 
+test('the face view keeps long words in the window and cannot be scrolled sideways', () => {
+  const css = read('stage.css');
+  expect(css).toMatch(/^\.stage \{[^}]*overflow: clip;[^}]*overflow-wrap: anywhere;/m);
+  expect(css).toMatch(/\n\.console \{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+});
+
 test('an error of an action stays in view, wherever its button is', () => {
   const css = read('control.css');
   expect(css).toMatch(/\n\.tray \{[^}]*position: fixed/);

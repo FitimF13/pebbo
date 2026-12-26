@@ -97,14 +97,15 @@ def test_short_words_and_echo_do_not_cancel_what_was_asked_for(play: Play) -> No
     play(scene)
 
 
-def test_a_short_word_while_the_answer_still_plays_keeps_the_confirmation(play: Play) -> None:
+@pytest.mark.parametrize("word", ["Danke", "Thank you so much, Pebbo"])
+def test_a_short_word_while_the_answer_still_plays_keeps_the_confirmation(play: Play, word: str) -> None:
     async def scene(stage: Stage) -> None:
         stage.does(LIGHT)
         stage.sentence_seconds = 0.6
         await stage.say(stage.sara.id, "Mach das Küchenlicht an")
         await stage.until(lambda: stage.lit() == 1)
         assert stage.speaking and DONE not in stage.played
-        await stage.say(stage.sara.id, "Danke")
+        await stage.say(stage.sara.id, word)
         await stage.silence()
         assert stage.lit() == 1 and stage.played == ["Mach ich!", DONE]
 
@@ -491,7 +492,8 @@ def test_a_word_that_belongs_to_nothing_does_not_hold_up_a_request(
 
 @pytest.mark.parametrize("before_it", ["", "Später"], ids=["nothing before", "a word before"])
 @pytest.mark.parametrize(
-    "word", ["Später", "Mhm", "Thank you", "Vielen lieben Dank", "Danke, Pebbo", "Danke, später"]
+    "word",
+    ["Später", "Mhm", "Thank you", "Vielen lieben Dank", "Danke, Pebbo", "Thank you, Pebo", "Danke, später"],
 )
 def test_only_a_single_word_after_the_stop_counts_in_an_open_turn(
     play: Play, word: str, before_it: str
@@ -532,10 +534,11 @@ def test_what_pebbo_would_do_on_its_own_is_left_out_quietly_after_a_single_word(
     play(scene)
 
 
-def test_a_single_word_does_not_cancel_the_action_before_it(play: Play) -> None:
+@pytest.mark.parametrize("word", ["Prima", "Danke, Pebbo", "Thank you, Pebbo"])
+def test_a_single_word_does_not_cancel_the_action_before_it(play: Play, word: str) -> None:
     async def scene(stage: Stage) -> None:
         release = await ask_for_light(stage)
-        await stage.say(stage.sara.id, "Prima")
+        await stage.say(stage.sara.id, word)
         release()
         await stage.silence()
         assert stage.lit() == 1 and stage.played == ["Mach ich!", DONE]
@@ -543,7 +546,7 @@ def test_a_single_word_does_not_cancel_the_action_before_it(play: Play) -> None:
     play(scene)
 
 
-@pytest.mark.parametrize("stop", ["Stopp", "Warte mal"])
+@pytest.mark.parametrize("stop", ["Stopp", "Warte mal", "Wait"])
 def test_a_stop_still_clears_a_request_that_was_begun(play: Play, stop: str) -> None:
     async def scene(stage: Stage) -> None:
         release = await teach(stage)
@@ -1113,6 +1116,11 @@ def test_only_the_transcript_of_the_last_words_counts() -> None:
     [
         ("Danke schön", Utterance.BACKCHANNEL),
         ("Okay, dankeschön", Utterance.BACKCHANNEL),
+        ("Thank you, Pebbo", Utterance.BACKCHANNEL),
+        ("Okay, thank you so much, Pebo", Utterance.BACKCHANNEL),
+        ("Vielen lieben Dank dir, Pebbo", Utterance.BACKCHANNEL),
+        ("Thank you, Pebbo, louder please", Utterance.CONTENT),
+        ("Danke, Pebbo, noch lauter bitte", Utterance.CONTENT),
         ("Nee", Utterance.STOP),
         ("No", Utterance.STOP),
         ("Cancel", Utterance.STOP),
