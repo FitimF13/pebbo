@@ -310,7 +310,7 @@ def body(compile_board: Callable[..., Path], tmp_path: Path) -> Callable[..., Ca
     """The real network guard of a body, built for this core, with fakes below it."""
 
     def build(core: str) -> Callable[..., list[str]]:
-        headers = "esp_log esp_network http_client network_interface sdkconfig settings"
+        headers = "esp_log esp_network esp_random http_client network_interface sdkconfig settings"
         for header in headers.split():
             (tmp_path / f"{header}.h").write_text('#include "fakes.h"\n', encoding="utf-8")
         (tmp_path / "core.h").write_text(f'#define CONFIG_OTA_URL "{core}"\n', encoding="utf-8")
@@ -387,6 +387,67 @@ def test_the_image_for_checking_reaches_no_one_at_home(body: Callable[..., Calla
         "tcp 192.168.1.50 8100",
     )
     assert answers == ["done", "done", "refused", "refused", "done", "[]", "refused"]
+
+
+def test_a_pairing_has_a_secret_of_its_own(body: Callable[..., Callable[..., list[str]]]) -> None:
+    """The board code adds it to what the firmware asks the core, and hides nothing from the firmware."""
+    run = body(f"http://{CORE}/xiaozhi/ota/")
+
+    def asked(secret: str, reads: str, token: str = "") -> list[str]:
+        return [OPENS, f"secret {secret}", f"token [{token}]", f"reads {reads}"]
+
+    first, second = "01" * 32, "02" * 32
+    assert run(
+        "settings code {code}",
+        "saved pebbo pairing",
+        "activate - {}",
+        "settings code {code}",
+        "settings token {token}",
+        "saved pebbo pairing",
+        "save websocket token synthetic",
+        "settings none {address}",
+        "saved pebbo pairing",
+    ) == [
+        *asked(first, "{code}"),
+        f"[{first}]",
+        *asked(first, "{}"),
+        *asked(first, "{code}"),
+        *asked(first, "{token}"),
+        "[]",  # Over with the token, so the next pairing gets another one.
+        "done",
+        *asked(second, "{address}", "Bearer synthetic"),
+        "[]",
+    ]
+    # A restart between the code and the token keeps it.
+    assert run(f"save pebbo pairing {second}", "settings code {code}", "saved pebbo pairing") == [
+        "done",
+        *asked(second, "{code}"),
+        f"[{second}]",
+    ]
+
+
+def test_a_core_that_asks_for_no_secret_cannot_pair_a_body(
+    body: Callable[..., Callable[..., list[str]]],
+) -> None:
+    """It gives codes and tokens without the header. A body that has its token goes on with it."""
+    run = body(f"http://{CORE}/xiaozhi/ota/")
+    offers = '{"token":"synthetic"}'
+    answers = run(
+        f"settings - {offers}",
+        "activate - {}",
+        "save websocket token synthetic",
+        f"settings - {offers}",
+        'settings - {"token":"another"}',
+        'settings - {"code":"123456"}',
+        'settings code {"code":"123456"}',
+        "activate - {}",
+    )
+    reads = [line.removeprefix("reads ") for line in answers if line.startswith("reads ")]
+    refusal = json.loads(reads[0])
+    assert list(refusal) == ["activation"] and refusal["activation"]["code"] == ""
+    assert "Core ist zu alt" in refusal["activation"]["message"]
+    assert reads[1:] == [offers, reads[0], reads[0], '{"code":"123456"}', "{}"]
+    assert answers.count("refused") == 1  # Nothing to ask for until the core is newer.
 
 
 def test_a_start_keeps_the_pairing_with_this_core_only(

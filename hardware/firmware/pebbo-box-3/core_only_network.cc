@@ -4,9 +4,11 @@
 #include "settings.h"
 
 #include <esp_log.h>
+#include <esp_random.h>
 #include <http_client.h>
 
 #include <atomic>
+#include <cstdint>
 #include <utility>
 
 #define TAG "CoreOnlyNetwork"
@@ -85,6 +87,34 @@ private:
     std::string answer_;  // Used by the receive task once the request is on its way.
 };
 
+// Shows the core that the body which fetches the token is the one that showed the code. Made up
+// for one pairing and gone with its end. Until then it is in the flash, so that a restart in
+// between does not matter. The rest of the firmware knows nothing of it.
+//
+// Used by the activation task only, as is the variable below.
+std::string pairing_secret;
+
+const std::string& PairingSecret() {
+    if (pairing_secret.empty()) {
+        pairing_secret = Settings("pebbo").GetString("pairing");
+    }
+    if (pairing_secret.empty()) {
+        uint8_t random[32];  // From the chip's noise source, because the Wi-Fi is on by now.
+        esp_fill_random(random, sizeof(random));
+        for (uint8_t byte : random) {
+            pairing_secret += "0123456789abcdef"[byte >> 4];
+            pairing_secret += "0123456789abcdef"[byte & 15];
+        }
+    }
+    return pairing_secret;
+}
+
+// The core does not know the secret yet. This firmware is not paired with such a core.
+bool core_is_too_old = false;
+
+constexpr const char* kCoreIsTooOld =
+    R"({"activation":{"code":"","message":"Der Pebbo-Core ist zu alt zum Koppeln. Aktualisiere ihn."}})";
+
 // Asks the core for its settings and for the result of pairing, at these two addresses only.
 // So downloads of firmware, faces or announcements fail, even from the core.
 class CoreHttp : public HttpClient {
@@ -98,8 +128,41 @@ public:
             ESP_LOGE(TAG, "Refused a request that is not for the core");
             return Http::Fail(Refused());
         }
+        asks_for_settings_ = url == core;
+        if (!asks_for_settings_ && core_is_too_old) {
+            return Http::Fail(Refused());  // Its yes would lead back to the same answer at once.
+        }
+        SetHeader("Pairing-Secret", PairingSecret());
+        if (auto token = Settings("websocket").GetString("token"); !token.empty()) {
+            SetHeader("Authorization", "Bearer " + token);
+        }
         return HttpClient::Open(method, url);
     }
+
+    std::string ReadAll() override {
+        auto answer = HttpClient::ReadAll();
+        if (!asks_for_settings_ || answer.empty()) {
+            return answer;
+        }
+        // Which answer it is: "code", "token" or "none" of them.
+        auto kind = GetResponseHeader("Pebbo-Pairing");
+        if (kind == "code") {
+            Settings settings("pebbo", true);
+            if (settings.GetString("pairing") != PairingSecret()) {
+                settings.SetString("pairing", PairingSecret());
+            }
+        } else if (kind == "token") {
+            Settings("pebbo", true).EraseKey("pairing");
+            pairing_secret.clear();
+        }
+        // A core from before this exchange still talks to a body that has the right token.
+        auto token = Settings("websocket").GetString("token");
+        core_is_too_old = kind.empty() && (token.empty() || !answer.contains('"' + token + '"'));
+        return core_is_too_old ? kCoreIsTooOld : answer;
+    }
+
+private:
+    bool asks_for_settings_ = false;
 };
 
 class NoTcp : public Tcp {

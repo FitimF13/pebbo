@@ -104,7 +104,7 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
           question: routines.deleteQuestion,
         },
         calendar: calendarTexts,
-        devices: { renamed: devices.renamed, paired: devices.paired, waiting: devices.waiting, question: devices.removeQuestion },
+        devices: { renamed: devices.renamed, paired: devices.paired, waiting: devices.waiting, replaces: devices.replaces, question: devices.removeQuestion },
         phones: { unpaired: phones.unpaired, over: phones.codeEnded, question: phones.unpairQuestion, endQuestion: phones.endCodeQuestion, code: phones.codeFor },
         integrations: {
           added: integrations.added,

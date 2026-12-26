@@ -80,7 +80,7 @@ index 8577324..5fa43fb 100644
  if(CONFIG_XIAOZHI_NETWORK_ETHERNET AND CONFIG_XIAOZHI_ETH_PHY_IP101)
      list(APPEND MAIN_PRIV_REQUIRES_EXTRA espressif__ip101)
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..efc9dcc 100644
+index 300a36c..e5a1881 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -6,7 +6,6 @@
@@ -217,7 +217,17 @@ index 300a36c..efc9dcc 100644
  
      for (const auto& digit : code) {
          auto it = std::find_if(digit_sounds.begin(), digit_sounds.end(),
-@@ -815,6 +825,30 @@ void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT
+@@ -789,7 +799,8 @@ void Application::ShowActivationCode(const std::string& code, const std::string&
+ 
+ void Application::Alert(const char* status, const char* message, const char* emotion,
+                         const std::string_view& sound) {
+-    ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
++    // Pebbo: the text can be a pairing code. It is for the screen, not for the serial port.
++    ESP_LOGW(TAG, "Alert [%s]", emotion);
+     auto display = Board::GetInstance().GetDisplay();
+     display->SetStatus(status);
+     display->SetEmotion(emotion);
+@@ -815,6 +826,30 @@ void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT
  
  void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
  
@@ -248,7 +258,7 @@ index 300a36c..efc9dcc 100644
  void Application::HandleToggleChatEvent() {
      auto state = GetDeviceState();
  
-@@ -862,6 +896,10 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
+@@ -862,6 +897,10 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
      if (GetDeviceState() != kDeviceStateConnecting) {
          return;
      }
@@ -259,7 +269,7 @@ index 300a36c..efc9dcc 100644
  
      // Switch to performance mode before connecting to reduce latency
      auto& board = Board::GetInstance();
-@@ -933,7 +971,7 @@ void Application::HandleStopListeningEvent() {
+@@ -933,7 +972,7 @@ void Application::HandleStopListeningEvent() {
  }
  
  void Application::HandleWakeWordDetectedEvent() {
@@ -268,7 +278,7 @@ index 300a36c..efc9dcc 100644
          return;
      }
  
-@@ -998,6 +1036,10 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
+@@ -998,6 +1037,10 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
      if (GetDeviceState() != kDeviceStateConnecting) {
          return;
      }
@@ -279,7 +289,7 @@ index 300a36c..efc9dcc 100644
  
      // Switch to performance mode before connecting to reduce latency
      auto& board = Board::GetInstance();
-@@ -1177,7 +1219,7 @@ void Application::HideStartupWakeWordHint() {
+@@ -1177,7 +1220,7 @@ void Application::HideStartupWakeWordHint() {
  void Application::StartListeningAudio() {
      // Runs in the main loop, either directly from HandleStateChangedEvent or
      // deferred via MAIN_EVENT_PLAYBACK_DRAINED once the playback queue drains.

@@ -23,6 +23,7 @@ import numpy as np
 import pytest
 import uvicorn
 import websockets
+from bodies import pair_body, token_of
 from clients import LOCAL_ADDRESS, LOCAL_URL, local_client
 from fastapi import FastAPI, WebSocket
 from loguru import logger
@@ -61,7 +62,7 @@ from pebbo.reminders import ReminderScheduler
 from pebbo.routines.engine import RoutineScheduler
 from pebbo.routines.storage import routine_book
 from pebbo.routines.tools import register_routine_tools
-from pebbo.store import Device, Person, Store, hash_of_token
+from pebbo.store import Device, Person, Store
 from pebbo.timers import LocalTimers
 from pebbo.tools.memory import register_memory_tools
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult
@@ -181,13 +182,9 @@ class Core:
         finally:
             conversation.over = True
 
-    def pair(self, number: int = 1) -> Device:
+    def pair(self, number: int = 1, client: str = "") -> Device:
         """Body ``number`` shows a code and the owner enters it."""
-        code = f"{number:06d}"
-        self.store.request_pairing(f"02:00:00:00:00:{number:02x}", f"client-{number}", "box", code, 1e12)
-        device = gateway.pair(self.store, code)
-        assert device is not None
-        return device
+        return pair_body(self.store, number, client)
 
     def line(self, device: Device, **headers: str) -> "Line":
         line = Line(self, device, headers)
@@ -219,7 +216,7 @@ class Line:
 
     def __init__(self, core: Core, device: Device, headers: dict[str, str]) -> None:
         headers = {
-            "authorization": f"Bearer {device.token}",
+            "authorization": f"Bearer {token_of(device)}",
             "device-id": device.device_id,
             "client-id": device.client_id,
         } | {name.replace("_", "-"): value for name, value in headers.items()}
@@ -620,7 +617,7 @@ def test_the_same_body_paired_again_starts_afresh(scene: Callable[..., None]) ->
         line, _ = await core.talk(old)
         await core.remove(old)
         new = core.pair()
-        assert (new.id, new.device_id) == (old.id, old.device_id) and new.token != old.token
+        assert (new.id, new.device_id) == (old.id, old.device_id) and new.token_hash != old.token_hash
         stale = core.line(old)
         assert await stale.end() == sessions.NOT_PAIRED and not stale.accepted
         _, talk = await core.talk(new)
@@ -963,18 +960,37 @@ def test_a_connection_the_server_cancels_is_released(scene: Callable[..., None])
     scene(play)
 
 
+@pytest.mark.parametrize("client", ["", "client-after-erasing"])
+def test_pairing_a_body_again_ends_its_earlier_connection(scene: Callable[..., None], client: str) -> None:
+    async def play(core: Core) -> None:
+        old, other = core.pair(1), core.pair(2)
+        line, talk = await core.talk(old)
+        neighbour, _ = await core.talk(other)
+        core.store.request_pairing(old.device_id, client or old.client_id, "box", "999999", 1e12, "0" * 64)
+        core.sessions.end_unpaired()
+        assert core.sessions.online(old) and not line.served.done()  # Asking alone ends nothing.
+        new = core.pair(1, client)
+        assert new.id == old.id and new.token_hash != old.token_hash
+        assert await line.end() == sessions.NOT_PAIRED and talk.over
+        assert await core.line(old).end() == sessions.NOT_PAIRED
+        assert not neighbour.served.done()
+        await core.talk(new)
+
+    scene(play)
+
+
 def test_what_a_body_says_at_its_start_is_limited() -> None:
     store = Store(":memory:")
     client = local_client(create_app(store=store))
-    body = {"Device-Id": "02:00:00:00:00:01", "Client-Id": "client-1"}
+    body = {"Device-Id": "02:00:00:00:00:01", "Client-Id": "client-1", "Pairing-Secret": "5a" * 32}
     assert client.post("/xiaozhi/ota/", content=b" " * 40_000, headers=body).status_code == 413
-    for name in body:
+    for name in ("Device-Id", "Client-Id"):
         assert client.post("/xiaozhi/ota/", headers={**body, name: "a" * 65}).status_code == 400
-    assert not store.devices()
+    assert not store.waiting_bodies()
     for content in (b"", b"[]", b"\xff", b"[" * 10_000, b'{"application": 1, "board": []}'):
         assert "activation" in client.post("/xiaozhi/ota/", content=content, headers=body).json()
     client.post("/xiaozhi/ota/", json={"board": {"name": "b" * 5000}}, headers={**body, "Client-Id": "c"})
-    assert max(len(device.board) for device in store.devices()) == 64
+    assert max(len(each.board) for each in store.waiting_bodies()) == 64
 
 
 def test_a_start_that_is_never_finished_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -989,11 +1005,11 @@ def test_a_start_that_is_never_finished_is_given_up(monkeypatch: pytest.MonkeyPa
 
         network = httpx.ASGITransport(create_app(store=core.store), client=LOCAL_ADDRESS)
         async with httpx.AsyncClient(transport=network, base_url=LOCAL_URL) as client:
-            headers = {"Device-Id": "02:00:00:00:00:01", "Client-Id": "client-1"}
+            headers = {"Device-Id": "02:00:00:00:00:01", "Client-Id": "client-1", "Pairing-Secret": "5a" * 32}
             async with asyncio.timeout(3):
                 reply = await client.post("/xiaozhi/ota/", content=endless(), headers=headers)
         assert reply.status_code == 408
-        assert not core.store.devices()
+        assert not core.store.waiting_bodies()
 
     asyncio.run(play())
 
@@ -1318,7 +1334,7 @@ def test_what_was_asked_for_is_done_and_said_while_the_session_stands(
         other.go.set()
         await until(lambda: len(line.sound) > 4 and bool(other.registry.outcomes))
         assert (home.registry.outcomes, home.switched) == (["done"], 1)
-        assert home.pairings == [hash_of_token(device.token or "")]
+        assert home.pairings == [device.token_hash]
         assert (other.registry.outcomes, other.switched) == (["revoked"], 0)
         assert not gone.sound
         assert home.asked and "Mach das Licht an." in home.asked[0]
@@ -2186,7 +2202,7 @@ async def served(app: FastAPI) -> AsyncIterator[int]:
 
 def dial(port: int, device: Device, token: str | None = None) -> Any:
     """The WebSocket of a body, with its own token or another one."""
-    headers = {"Authorization": f"Bearer {token or device.token}", "Device-Id": device.device_id}
+    headers = {"Authorization": f"Bearer {token or token_of(device)}", "Device-Id": device.device_id}
     return websockets.connect(f"ws://127.0.0.1:{port}/xiaozhi/v1/", additional_headers=headers, proxy=None)
 
 
@@ -2250,7 +2266,11 @@ def test_a_core_without_voice_asks_a_paired_body_to_come_back_later() -> None:
                     with pytest.raises(websockets.ConnectionClosed) as closed:
                         await asyncio.wait_for(wire.recv(), 5)
                 assert closed.value.rcvd is not None and closed.value.rcvd.code == sessions.BUSY
-            for device, token in ((paired, "synthetic"), (removed, paired.token), (removed, removed.token)):
+            for device, token in (
+                (paired, "synthetic"),
+                (removed, token_of(paired)),
+                (removed, token_of(removed)),
+            ):
                 with pytest.raises(websockets.InvalidStatus) as refused:
                     await dial(port, device, token)
                 assert refused.value.response.status_code == 403

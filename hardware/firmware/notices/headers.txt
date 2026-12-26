@@ -573,7 +573,7 @@ esp-idf/components/esp_hw_support/include/esp_private/sleep_uart.h	Apache-2.0	1
 esp-idf/components/esp_hw_support/include/esp_private/sleep_usb.h	Apache-2.0	1
 esp-idf/components/esp_hw_support/include/esp_private/spi_share_hw_ctrl.h	Apache-2.0	9
 esp-idf/components/esp_hw_support/include/esp_private/systimer.h	Apache-2.0	3
-esp-idf/components/esp_hw_support/include/esp_random.h	Apache-2.0	95
+esp-idf/components/esp_hw_support/include/esp_random.h	Apache-2.0	96
 esp-idf/components/esp_hw_support/include/esp_rtc_time.h	Apache-2.0	4
 esp-idf/components/esp_hw_support/include/esp_sleep.h	Apache-2.0	9
 esp-idf/components/esp_hw_support/include/hal/soc_hal.h	Apache-2.0	1
