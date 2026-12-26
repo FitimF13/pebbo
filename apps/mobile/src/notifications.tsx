@@ -7,7 +7,7 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as Haptics from 'expo-haptics';
 import type { AppNotification } from '@pebbo/contracts';
-import type { ErrorCode } from './errors';
+import { isLost, type ErrorCode } from './errors';
 import { useLatestStrings } from './i18n';
 import { useNewestAnswer, usePolling } from './polling';
 import { useSession } from './session';
@@ -53,7 +53,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       const code = handle(error);
       if (!counts()) return;
-      const lost = code === 'offline' || code === 'timeout';
+      const lost = isLost(code);
       // Said once, not every few seconds.
       if (lost && connected.current) announce(strings.current.errors[code]);
       connected.current = !lost;

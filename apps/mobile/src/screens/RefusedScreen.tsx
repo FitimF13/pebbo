@@ -2,24 +2,27 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { announce } from '../accessibility';
-import { createClient, type Fetch } from '../api/client';
+import { createClient } from '../api/client';
 import { PebboBar } from '../components/Bars';
 import { Face } from '../components/Face';
 import { NativeButton } from '../components/NativeButton';
 import { Muted, Notice, Title } from '../components/ui';
 import { errorCode, type ErrorCode } from '../errors';
 import { useLatestStrings, useStrings } from '../i18n';
-import { unpairPhone } from '../pairing';
+import { forgetCredentials, unpairPhone } from '../pairing';
 import { usePebbos, type PairedPebbo } from '../pebbos';
+import { Way, type WayParts } from '../relay/way';
 import { column, useTheme } from '../theme';
 
 interface Props {
   pebbo: PairedPebbo;
-  fetch: Fetch;
+  services: WayParts;
   /** It knows this phone after all. */
   onAccepted(): void;
   /** The person removed the pairing. `told`: whether the core confirmed it. */
   onRemoved(told: boolean): void;
+  /** It said over the relay that the pairing is over. The access is deleted. */
+  onEnded(): void;
 }
 
 /**
@@ -27,12 +30,13 @@ interface Props {
  * same address in another Wi-Fi, so the access stays until the person decides. Nothing of the pairing but
  * its name is shown, and nothing is asked without a tap.
  */
-export function RefusedScreen({ pebbo: { credentials, store }, fetch, onAccepted, onRemoved }: Props) {
+export function RefusedScreen({ pebbo: { credentials, store }, services, onAccepted, onRemoved, onEnded }: Props) {
   const theme = useTheme();
   const strings = useStrings();
   const latest = useLatestStrings();
   const pebbos = usePebbos();
-  const client = useMemo(() => createClient({ ...credentials, fetch }), [credentials, fetch]);
+  const way = useMemo(() => new Way(credentials, credentials.relay, services), [credentials, services]);
+  const client = useMemo(() => createClient({ ...credentials, fetch: way.fetch }), [credentials, way]);
   const [busy, setBusy] = useState<'retry' | 'remove'>();
   const [error, setError] = useState<ErrorCode>();
   const left = useRef(false);
@@ -47,6 +51,8 @@ export function RefusedScreen({ pebbo: { credentials, store }, fetch, onAccepted
     };
   }, [latest]);
 
+  useEffect(() => () => way.close(), [way]);
+
   function failed(cause: unknown) {
     if (left.current) return;
     const code = errorCode(cause);
@@ -60,8 +66,14 @@ export function RefusedScreen({ pebbo: { credentials, store }, fetch, onAccepted
     setBusy('retry');
     setError(undefined);
     try {
+      way.unsure();
       await client.me();
     } catch (cause) {
+      if (errorCode(cause) === 'ended' && !left.current) {
+        await forgetCredentials(store, credentials.token).catch(() => undefined);
+        onEnded();
+        return;
+      }
       failed(cause);
       return;
     }

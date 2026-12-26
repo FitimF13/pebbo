@@ -21,6 +21,16 @@ export type ErrorCode =
   /** The core does not let this person do that. */
   | 'notAllowed'
   | 'failed'
+  /** Neither at home nor over the relay. */
+  | 'relayDown'
+  /** The core, or what the relay says about it, speaks another version of the relay's protocol. */
+  | 'relayVersion'
+  /** Whoever answered over the relay is not the Pebbo this phone was paired with. It was told nothing. */
+  | 'relayUntrusted'
+  /** The core does not take this over the relay. Nothing was sent. */
+  | 'onlyAtHome'
+  /** The Pebbo itself said over the relay that this phone is not paired any more. */
+  | 'ended'
   /** The core did not take the code. It does not say why, so that nobody can find out about codes. */
   | 'code'
   /** No answer to the code. Without it the phone has no access, whatever became of the code. */
@@ -34,7 +44,13 @@ export type ErrorCode =
   | 'addressInvalid'
   | 'addressScheme'
   | 'addressPublic'
-  | 'storage';
+  | 'storage'
+  /** The use of the relay is off, but the phone could not store that. */
+  | 'relayStored';
+
+/** Pebbo gave no answer at all. A screen that shows the state of the connection says it once. */
+export const isLost = (code: ErrorCode) => LOST.includes(code);
+const LOST: ErrorCode[] = ['offline', 'timeout', 'relayDown', 'relayVersion', 'relayUntrusted'];
 
 export class AppError extends Error {
   constructor(readonly code: ErrorCode) {

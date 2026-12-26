@@ -143,7 +143,7 @@ On the PC, Pebbo stays asleep during this card, so that it does not say the remi
 4. Turn Wi-Fi and mobile data back to how they were.
 5. Stop the test instance as described under [preparation](#preparation-by-the-owners-agent). It then no longer answers on the home network. Do not start it again with this setting.
 
-**Limit:** a closed app shows no reminder. It appears once the app is open again and reaches Pebbo. Push messages and use away from home do not exist yet. See [what is still open](phone.md#what-is-still-open).
+**Limit:** a closed app shows no reminder. It appears once the app is open again and reaches Pebbo. Push messages do not exist yet. Use [away from home](phone.md#away-from-home) needs a relay on a server and is not part of this card. See [what is still open](phone.md#what-is-still-open).
 
 | Result, card 2 | yes / no / not checked |
 | --- | --- |
