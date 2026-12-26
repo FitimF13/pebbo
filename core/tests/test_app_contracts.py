@@ -117,8 +117,11 @@ class Home:
         known = tool.startswith("zuhause_")
         return ToolInfo(tool.removeprefix("zuhause_").lower(), "made up", True) if known else None
 
-    async def overview(self, _source: str, *, fresh: bool = False) -> list[dict[str, str]]:
+    def cached_overview(self, _tool: str) -> list[dict[str, str]]:
         return [{"names": "Haustür", "domain": "lock", "areas": "Flur"}]
+
+    async def overview(self, _source: str, *, fresh: bool = False) -> list[dict[str, str]]:
+        return self.cached_overview("")
 
 
 class App:

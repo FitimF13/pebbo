@@ -1158,6 +1158,24 @@ class McpTools:
         await asyncio.wait({live.task}, timeout=LIVE_WAIT_SECONDS)
         return live.text
 
+    def cached_overview(self, tool: str) -> list[dict[str, str]] | None:
+        """For routine notices only. Share a background refresh with the live context."""
+        known = self._names.get(tool)
+        if known is None:
+            return None
+        server_id = known[0]
+        live = self._live.get(server_id)
+        if live is None:
+            return None
+        devices = live.overview if live.overview is not None else live.devices or None
+        if time.monotonic() - live.fetched_at >= LIVE_SECONDS and (live.task is None or live.task.done()):
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return devices
+            live.task = loop.create_task(self._fetch_live(server_id, live))
+        return devices
+
     async def _fetch_live(self, server_id: int, live: _Live) -> None:
         server = self._store.mcp_server(server_id)
         text, devices, overview = "", live.devices, None

@@ -386,6 +386,7 @@ class RoutineEngine:
                     allowed=allowed,
                     by_clock=firing.by_clock,
                     routine_version=routine.version,
+                    reviewed_step=action.get("reviewed_step", ""),
                     voices=outcome.voices,
                 )
                 result = await self.registry.call(action["tool"], dict(action.get("arguments", {})), context)

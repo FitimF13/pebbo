@@ -1214,6 +1214,19 @@ def test_public_addresses_need_the_owners_permission(store: Store) -> None:
         netguard.revoke(["8.8.8.8"])
 
 
+@pytest.mark.parametrize("removed", [False, True])
+def test_cached_overview_outside_the_event_loop(store: Store, server_url: str, removed: bool) -> None:
+    registry = ToolRegistry()
+    integrations = McpTools(store, registry)
+    server = store.add_mcp_server("Home Assistant", server_url, TOKEN)
+    asyncio.run(integrations.refresh_server(server.id))
+    tool = "home_assistant_HassTurnOn"
+    assert registry.get(tool)
+    if removed:
+        integrations.forget(server.id)
+    assert integrations.cached_overview(tool) is None
+
+
 def test_disabling_and_removing_a_server_removes_its_tools(store: Store, server_url: str) -> None:
     registry = ToolRegistry()
     integrations = McpTools(store, registry)
