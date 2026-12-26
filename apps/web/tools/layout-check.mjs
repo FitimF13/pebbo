@@ -151,6 +151,7 @@ const DATA = {
     { id: 5, name: 'Test', board: 'esp-box-3', status: 'pending', online: false, last_seen_at: null },
   ],
   '/phones': { phones: [{ id: 5, person_id: 1, name: LONG, created_at: 0, last_seen_at: null }], pairings: [{ id: 1, person_id: 1, seconds_left: 540 }, { id: 2, person_id: 1, seconds_left: 60 }], ended: [{ id: 3, person_id: 1, reason: 'unfinished' }] },
+  '/relay': { enabled: true, address: `wss://${LONG.toLowerCase()}.example.test`, state: 'refused', admission: LONG + LONG, identity: 'ready' },
   '/integrations': [
     {
       id: 1,
@@ -194,7 +195,7 @@ const DATA = {
     handoffs: [{ id: 4, peer: LONG, direction: 'out', person: LONG, content: TEXT, status: 'pending', created_at: soon }],
   },
 };
-const EMPTY = { '/people': DATA['/people'], '/calendar/zone': DATA['/calendar/zone'], '/phones': { phones: [], pairings: [], ended: [] }, '/instances': { ...DATA['/instances'], peers: [], handoffs: [] } };
+const EMPTY = { '/people': DATA['/people'], '/calendar/zone': DATA['/calendar/zone'], '/phones': { phones: [], pairings: [], ended: [] }, '/relay': { enabled: false, address: '', state: 'off', admission: '', identity: 'missing' }, '/instances': { ...DATA['/instances'], peers: [], handoffs: [] } };
 const PAIRING = { id: 1, person_id: 1, seconds_left: 540, code: '123456', addresses: [URL_LONG, 'http://192.0.2.7:8100'], reachable: false };
 /** What a provider would get, with a question that stays at home and says why. */
 const PREVIEW = {
@@ -234,7 +235,8 @@ function answer(request, response) {
     if (path === '/devices' && removed.has(run)) return json(200, DATA['/devices'].slice(1));
     return json(200, DATA[path] ?? []);
   }
-  if (request.method === 'DELETE') return json(409, { detail: `${TEXT}. ${TEXT}` });
+  // A relay is removed by saving an empty address.
+  if (request.method === 'DELETE' || path === '/relay') return json(409, { detail: `${TEXT}. ${TEXT}` });
   if (path === '/providers/1/preview') return json(200, PREVIEW);
   return json(200, path === '/phones/pairings' ? PAIRING : path.endsWith('/test') ? { say: TEXT, run: {} } : {});
 }
