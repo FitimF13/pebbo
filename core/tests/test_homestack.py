@@ -27,9 +27,10 @@ from urllib.parse import parse_qs
 
 import pytest
 from folders import move_folder
+from opened_stack import OpenedStack as HomeStack
 
 from pebbo import netguard, restored
-from pebbo.homestack import HomeStack, HomeStackError, Settings, helper, images, layout, lock
+from pebbo.homestack import HomeStackError, Settings, helper, images, layout, lock
 from pebbo.homestack import __main__ as cli
 from pebbo.homestack import docker as engine
 from pebbo.homestack import stack as stack_module
@@ -3249,10 +3250,13 @@ def test_an_instance_held_back_after_a_backup_restore_keeps_setup_and_doctor_fro
     managed = cast(SetupStack, stack)
     database = tmp_path / DATABASE
 
-    # A free instance: setup would ask the stack for its plan. Nothing is changed by a preview.
+    # A free instance: setup gets as far as the stack's address, which is not HTTPS yet, so it cannot
+    # be connected (decision 198). Nothing is changed.
     before = tree(tmp_path)
-    preview = run_setup(SetupOptions(tmp_path, managed_home=True, dry_run=True), {}, managed)
-    assert "managed_home" in [item.id for item in preview.items] and tree(tmp_path) == before
+    for dry_run in (True, False):
+        with pytest.raises(SetupError, match="no credentials over http://"):
+            run_setup(SetupOptions(tmp_path, managed_home=True, dry_run=dry_run), {}, managed)
+    assert tree(tmp_path) == before
 
     if standing == "held":
         # What a restored backup carries until its owner has reviewed and released it.

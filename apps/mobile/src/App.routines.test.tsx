@@ -53,6 +53,12 @@ describe('the list', () => {
     expect(button('Löschen: Tor')).toBeDefined();
   });
 
+  test('says that a step is blocked instead of calling the routine active', async () => {
+    await openRoutines([routine(1, { blocked: true })]);
+    expect(screen.getByText(texts.blocked)).toBeDefined();
+    expect(screen.queryByText(texts.states.active)).toBeNull();
+  });
+
   test('offers no resuming that the core would refuse, and says who can', async () => {
     await openRoutines([
       routine(1, { status: 'paused', resume: 'owner' }),

@@ -205,6 +205,7 @@ export const de = {
     confirm: 'Diese Routine löschen?',
     emptyTitle: 'Noch keine Routinen',
     empty: 'Bring Pebbo im Chat eine bei, zum Beispiel «Sag mir jeden Werktag um sieben guten Morgen».',
+    blocked: 'Gesperrt: Ein Schritt braucht eine gesperrte Integration. Was zu tun ist, steht im Kontrollzentrum.',
     states: { active: 'Aktiv', paused: 'Pausiert', waiting: 'Wartet auf die Freigabe des Besitzers im Kontrollzentrum.' },
     needs: {
       approval: 'Läuft erst, wenn der Besitzer sie im Kontrollzentrum freigibt.',

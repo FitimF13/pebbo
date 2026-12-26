@@ -32,6 +32,8 @@ export interface AppRoutine {
   person: RoutinePerson;
   /** `waiting`: the owner has not approved it yet. */
   status: 'active' | 'paused' | 'waiting';
+  /** A step needs an integration that is blocked, so it does nothing. Earlier versions of the core do not say so. */
+  blocked?: boolean;
   /** Whether this person can let it run, or what that takes: the owner's approval in the control centre, or the owner. */
   resume: 'allowed' | 'approval' | 'owner';
   last_run: RoutineLastRun | null;

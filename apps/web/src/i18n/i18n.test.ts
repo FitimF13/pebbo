@@ -111,6 +111,7 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
           addedOnly: integrations.addedOnly,
           nowConnected: integrations.nowConnected,
           stillNotConnected: integrations.stillNotConnected,
+          moved: integrations.moved,
           question: integrations.removeQuestion,
         },
         approvals: {
@@ -278,6 +279,22 @@ describe('errors of the core', () => {
     for (const [german, english] of Object.entries(sentences)) {
       expect(said('de', german)).toBe(german);
       expect(said('en', german)).toBe(english);
+    }
+  });
+
+  test('about an integration whose address changed or is not encrypted are known in both languages', () => {
+    const sentences = {
+      'Die Adresse dieser Integration ist nicht mehr die, die diese Seite zeigt. Es wurde nichts geändert. Lade die Seite neu, prüfe die Adresse und mach die Eingabe noch einmal.':
+        /^The address of this integration is no longer/,
+      'Zugangsdaten gehen nie über http://, darum wurde nichts gespeichert. Richte auf dem Server HTTPS ein und verwende seine https://-Adresse mit einem neuen Zugangstoken.':
+        /^Credentials never go over http:\/\/, so nothing was stored\./,
+    };
+    for (const [german, english] of Object.entries(sentences)) {
+      const error = new CoreError(409, german);
+      expect(errorMessage('de', de, error).text).toBe(german);
+      expect(errorMessage('en', en, error).text).toMatch(english);
+      for (const [t, language] of [[de, 'de'], [en, 'en']] as const)
+        expect(wakesPebbo(`${t.control.sections.integrations.label}: ${errorMessage(language, t, error).text}`)).toBe(false);
     }
   });
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from clients import change_shown
 from known_presence import everyone_away
 from routine_probe import TURN_OFF
 from test_backup import clean_process, data_dir, database, password_file, target
@@ -99,7 +100,7 @@ def test_the_phone_cannot_renew_an_older_routine(
     phone = {"Authorization": f"Bearer {owner}"}
     with closing(Store(database)) as store:
         house = House(store, stand_in, monkeypatch)
-        assert house.client.patch("/api/control/integrations/1", json={"home_assistant": True}).is_success
+        assert change_shown(house.client, "/api/control/integrations/1", {"home_assistant": True}).is_success
         house.connect()
 
         def shown() -> dict[str, Any]:
@@ -132,7 +133,7 @@ def test_upgrade_restart_and_restore(
         row = view(house)
         assert row["status"] == "active" and row["review_unavailable"]
         assert "guarded" not in row["actions"][0]
-        assert house.client.patch("/api/control/integrations/1", json={"home_assistant": True}).is_success
+        assert change_shown(house.client, "/api/control/integrations/1", {"home_assistant": True}).is_success
         house.connect()
         assert view(house)["needs_review"]
         assert house.decide_routine("active").status_code == 409
@@ -194,7 +195,7 @@ def test_stale_overview_blocks_only_a_known_lock(
         step = {"type": "tool", "tool": LOCK_UP, "arguments": {"name": device}}
         actions = [step, {"type": "remind", "text": "Tee"}]
         sql(store, "UPDATE routines SET actions = ?", json.dumps(actions))
-        assert house.client.patch("/api/control/integrations/1", json={"home_assistant": True}).is_success
+        assert change_shown(house.client, "/api/control/integrations/1", {"home_assistant": True}).is_success
         house.connect()
         monkeypatch.setattr("test_held_steps.LIVE", "Not available")
         monkeypatch.setattr("pebbo.tools.mcp.LIVE_SECONDS", 0)
@@ -212,7 +213,7 @@ def test_restart_after_a_reviewed_step_does_not_repeat_it(
         house = House(store, stand_in, monkeypatch)
         actions = [*house.routine().actions, {"type": "remind", "text": "Tee"}]
         sql(store, "UPDATE routines SET actions = ?", json.dumps(actions))
-        assert house.client.patch("/api/control/integrations/1", json={"home_assistant": True}).is_success
+        assert change_shown(house.client, "/api/control/integrations/1", {"home_assistant": True}).is_success
         house.connect()
         decide(house, preview(house)["preview"], 200)
 

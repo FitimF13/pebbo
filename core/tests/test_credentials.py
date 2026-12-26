@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from clients import local_client
+from clients import change_entry, change_shown, local_client, remove_shown
 from folders import move_folder
 from loguru import logger
 
@@ -45,7 +45,7 @@ SECRETS = (TOKEN, OTHER_TOKEN, FEED, PEER_TOKEN)
 # Parts of credentials that only the tests about the bytes of the database file store.
 LONG_MARK, BULK_MARK, GONE_MARK = "synthetic-long-feed-0005", "synthetic-bulk-token-", "synthetic-gone-0006"
 PEER_HASH = hashlib.sha256(b"synthetic-incoming-token").hexdigest()
-SERVER_URL = "http://127.0.0.1:9/api/mcp/assist"
+SERVER_URL = "https://127.0.0.1:9/api/mcp/assist"
 ADDRESS = "http://192.168.1.10:8100"
 
 Run = Callable[..., tuple[int, dict[str, Any]]]
@@ -117,7 +117,7 @@ def fill(store: Store) -> None:
     """Store one credential of each kind, and an integration without a token."""
     store.add_person("Alex", "owner")
     store.add_mcp_server("Home Assistant", SERVER_URL, TOKEN)
-    store.add_mcp_server("Offen", "http://127.0.0.1:9/mcp", "")
+    store.add_mcp_server("Offen", "https://127.0.0.1:9/mcp", "")
     book = calendar_book(store)
     book.allow_external(book.add_source(None, "Familie", FEED, "calendar.test", external=True).id, True)
     peers = Peers(store, "Zuhause", ADDRESS, transport=unreachable)
@@ -143,7 +143,7 @@ def legacy_instance(database: Path) -> None:
             (SERVER_URL, TOKEN),
         )
         db.execute(
-            "INSERT INTO mcp_servers (name, url, created_at) VALUES ('Offen', 'http://127.0.0.1:9', 0)"
+            "INSERT INTO mcp_servers (name, url, created_at) VALUES ('Offen', 'https://127.0.0.1:9', 0)"
         )
         db.execute(
             "INSERT INTO calendar_sources (name, url, host, external, allow_external, created_at) "
@@ -245,7 +245,7 @@ def add_many(database: Path) -> None:
     with closing(sqlite3.connect(database)) as db, db:
         db.executemany(
             "INSERT INTO mcp_servers (name, url, token, created_at) "
-            "VALUES (?, 'http://127.0.0.1:9/bulk', ?, 0)",
+            "VALUES (?, 'https://127.0.0.1:9/bulk', ?, 0)",
             [(f"Dienst {number}", f"{BULK_MARK}{number:04d}" + "-" * 300) for number in range(100)],
         )
 
@@ -312,7 +312,7 @@ def test_a_fresh_instance_stores_credentials_encrypted_and_reads_them_after_a_re
     database: Path, data_dir: Path
 ) -> None:
     store = Store(database)
-    store.add_mcp_server("Ohne Token", "http://127.0.0.1:9/none", "")
+    store.add_mcp_server("Ohne Token", "https://127.0.0.1:9/none", "")
     assert not (data_dir / "keys").exists()  # No key before the first credential.
     store.close()
 
@@ -361,11 +361,11 @@ def test_changing_and_removing_a_token(database: Path) -> None:
     store = Store(database)
     server = store.add_mcp_server("Home Assistant", SERVER_URL, TOKEN)
 
-    store.update_mcp_server(server.id, name="Zuhause")
+    change_entry(store, server.id, name="Zuhause")
     assert store.mcp_servers()[0].token == TOKEN
-    store.update_mcp_server(server.id, token=OTHER_TOKEN)
+    change_entry(store, server.id, token=OTHER_TOKEN)
     assert store.mcp_servers()[0].token == OTHER_TOKEN and vault.is_sealed(stored(database)[0])
-    store.update_mcp_server(server.id, token="")
+    change_entry(store, server.id, token="")
     assert store.mcp_servers()[0].token == "" and stored(database) == []
     store.close()
 
@@ -405,9 +405,9 @@ def test_an_earlier_instance_keeps_working_and_nothing_is_converted_on_its_own(
 
     assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
     store = Store(database)
-    store.add_mcp_server("Musik", "http://127.0.0.1:9/music", OTHER_TOKEN)
+    store.add_mcp_server("Musik", "https://127.0.0.1:9/music", OTHER_TOKEN)
     with pytest.raises(vault.VaultError):
-        store.add_mcp_server("Falsch", "http://127.0.0.1:9/x", f"{vault.PREFIX}looks-sealed")
+        store.add_mcp_server("Falsch", "https://127.0.0.1:9/x", f"{vault.PREFIX}looks-sealed")
     store.close()
     code, report = run("setup")
 
@@ -548,12 +548,12 @@ def test_a_running_core_follows_a_migration_and_a_new_key(database: Path, run: R
 
     run("secrets", "migrate")
     assert store.mcp_servers()[0].token == TOKEN
-    store.add_mcp_server("Musik", "http://127.0.0.1:9/music", OTHER_TOKEN)
+    store.add_mcp_server("Musik", "https://127.0.0.1:9/music", OTHER_TOKEN)
     assert all(vault.is_sealed(value) for value in stored(database))
 
     run("secrets", "rotate")
     assert [server.token for server in store.mcp_servers()] == [TOKEN, "", OTHER_TOKEN]
-    store.update_mcp_server(store.mcp_servers()[0].id, token=OTHER_TOKEN)
+    change_entry(store, store.mcp_servers()[0].id, token=OTHER_TOKEN)
     assert vault.inspect(database) == vault.Protection("ready", current=4)
     store.close()
 
@@ -561,7 +561,7 @@ def test_a_running_core_follows_a_migration_and_a_new_key(database: Path, run: R
 def test_setup_encrypts_a_new_home_assistant_token(tmp_path: Path, database: Path, run: Run) -> None:
     token_file = tmp_path / "token.txt"
     token_file.write_text(TOKEN, encoding="utf-8")
-    arguments = ("setup", "--home-assistant-url", "http://127.0.0.1:8123", "--home-assistant-token-file")
+    arguments = ("setup", "--home-assistant-url", "https://127.0.0.1:8123", "--home-assistant-token-file")
 
     code, _report = run(*arguments, str(token_file))
     assert code == 0 and vault.is_sealed(stored(database)[0])
@@ -595,18 +595,18 @@ def test_without_its_key_an_instance_runs_but_uses_and_stores_no_credential(
     assert calendar_book(store).sources()[0].last_error == LOCKED
     assert sent_token(store) == (None, "failed")
     with pytest.raises(vault.KeyMissing):
-        store.add_mcp_server("Musik", "http://127.0.0.1:9/music", OTHER_TOKEN)
+        store.add_mcp_server("Musik", "https://127.0.0.1:9/music", OTHER_TOKEN)
     with pytest.raises(vault.KeyMissing):
-        store.update_mcp_server(server.id, token=OTHER_TOKEN)
+        change_entry(store, server.id, token=OTHER_TOKEN)
 
     client = local_client(create_app(store=store))
     listed = {entry["name"]: entry for entry in client.get("/api/control/integrations").json()}
     assert listed["Home Assistant"]["has_token"] and not listed["Offen"]["has_token"]
     refreshed = client.post(f"/api/control/integrations/{server.id}/refresh").json()
     assert refreshed["status"] == {**refreshed["status"], "state": "error", "message": TOKEN_LOCKED}
-    body = {"name": "Musik", "url": "http://127.0.0.1:9/music", "token": OTHER_TOKEN}
+    body = {"name": "Musik", "url": "https://127.0.0.1:9/music", "token": OTHER_TOKEN}
     assert client.post("/api/control/integrations", json=body).status_code == 409
-    patched = client.patch(f"/api/control/integrations/{server.id}", json={"token": OTHER_TOKEN})
+    patched = change_shown(client, f"/api/control/integrations/{server.id}", {"token": OTHER_TOKEN})
     assert patched.status_code == 409
     feed = {"person_id": None, "name": "Arbeit", "url": "https://calendar.test/other.ics"}
     assert client.post("/api/control/calendar/sources", json=feed).status_code == 409
@@ -660,23 +660,25 @@ def test_without_its_key_nothing_is_named_the_homes_home_assistant_by_halves(
     # The token cannot be read, but there is one, and the owner's word does not depend on it.
     assert before == {
         "Home Assistant": (True, True, SERVER_URL),
-        "Offen": (False, False, "http://127.0.0.1:9/mcp"),
+        "Offen": (False, False, "https://127.0.0.1:9/mcp"),
     }
-    new = {"name": "Neu", "url": "http://127.0.0.1:9/new", "token": OTHER_TOKEN, "home_assistant": True}
+    new = {"name": "Neu", "url": "https://127.0.0.1:9/new", "token": OTHER_TOKEN, "home_assistant": True}
     refused = [
         client.post(route, json=new),
-        client.patch(f"{route}/{plain.id}", json={"token": OTHER_TOKEN, "home_assistant": True}),
-        client.patch(f"{route}/{named.id}", json={"token": OTHER_TOKEN, "home_assistant": False}),
-        client.patch(f"{route}/{named.id}", json={"token": OTHER_TOKEN, "url": "http://127.0.0.1:9/moved"}),
+        change_shown(client, f"{route}/{plain.id}", {"token": OTHER_TOKEN, "home_assistant": True}),
+        change_shown(client, f"{route}/{named.id}", {"token": OTHER_TOKEN, "home_assistant": False}),
+        change_shown(
+            client, f"{route}/{named.id}", {"token": OTHER_TOKEN, "url": "https://127.0.0.1:9/moved"}
+        ),
     ]
     assert [answer.status_code for answer in refused] == [409] * 4
     assert {answer.json()["detail"] for answer in refused} == {vault.NOT_STORED}
     assert listed() == before
 
     # What needs no key still works, and only the server that was meant changes.
-    taken = client.patch(f"{route}/{named.id}", json={"home_assistant": False})
+    taken = change_shown(client, f"{route}/{named.id}", {"home_assistant": False})
     assert taken.status_code == 200 and taken.json()["has_token"] and not taken.json()["home_assistant"]
-    given = client.patch(f"{route}/{named.id}", json={"home_assistant": True}).json()
+    given = change_shown(client, f"{route}/{named.id}", {"home_assistant": True}).json()
     assert given["home_assistant"] and given["status"]["message"] == TOKEN_LOCKED
     assert listed() == before
     store.close()
@@ -722,7 +724,7 @@ def test_a_lost_key_is_replaced_only_once_nothing_depends_on_it(database: Path, 
     store = Store(database)
     client = local_client(create_app(store=store))
     for server in store.mcp_servers():
-        assert client.delete(f"/api/control/integrations/{server.id}").status_code == 204
+        assert remove_shown(client, f"/api/control/integrations/{server.id}").status_code == 204
     with pytest.raises(vault.KeyMissing):  # The calendar and the other instance still need the old key.
         store.add_mcp_server("Home Assistant", SERVER_URL, OTHER_TOKEN)
     [source] = calendar_book(store).sources()
@@ -750,7 +752,7 @@ def test_the_key_of_another_instance_opens_nothing_and_is_not_used(tmp_path: Pat
     store = Store(office_db)
     assert [server.locked for server in store.mcp_servers()] == [True, False]
     with pytest.raises(vault.WrongKey):
-        store.add_mcp_server("Musik", "http://127.0.0.1:9/music", OTHER_TOKEN)
+        store.add_mcp_server("Musik", "https://127.0.0.1:9/music", OTHER_TOKEN)
     assert sent_token(store) == (None, "failed")
     store.close()
 
@@ -787,7 +789,7 @@ def test_a_damaged_key_file_is_kept_and_blocks_storing(
     store = Store(database)
     assert [server.locked for server in store.mcp_servers()] == [True, False]
     with pytest.raises(vault.KeyDamaged):
-        store.add_mcp_server("Musik", "http://127.0.0.1:9/music", OTHER_TOKEN)
+        store.add_mcp_server("Musik", "https://127.0.0.1:9/music", OTHER_TOKEN)
     store.close()
     for action in ("migrate", "rotate"):
         code, report = run("secrets", action)
@@ -808,7 +810,7 @@ def test_a_damaged_key_file_is_not_replaced_even_when_nothing_is_stored(
     store = Store(database)
     with pytest.raises(vault.KeyDamaged):
         store.add_mcp_server("Home Assistant", SERVER_URL, TOKEN)
-    assert store.add_mcp_server("Offen", "http://127.0.0.1:9/mcp", "").token == ""
+    assert store.add_mcp_server("Offen", "https://127.0.0.1:9/mcp", "").token == ""
     store.close()
 
     assert (data_dir / "keys" / "keyring.json").read_bytes() == b"damaged" and stored(database) == []
@@ -1028,7 +1030,7 @@ def test_after_the_migration_the_database_file_holds_no_credential_as_entered(
         )
         db.executemany(  # Enough rows that encrypting them moves rows between pages.
             "INSERT INTO mcp_servers (name, url, token, created_at) "
-            "VALUES (?, 'http://127.0.0.1:9/bulk', ?, 0)",
+            "VALUES (?, 'https://127.0.0.1:9/bulk', ?, 0)",
             [(f"Dienst {number}", f"{BULK_MARK}{number:04d}") for number in range(60)],
         )
     marks = [mark.encode() for mark in (TOKEN, FEED, PEER_TOKEN, LONG_MARK, BULK_MARK)]
@@ -1061,13 +1063,13 @@ def test_a_database_file_that_could_not_be_rewritten_is_remembered_and_finished_
     with closing(sqlite3.connect(database)) as db, db:
         db.executemany(
             "INSERT INTO mcp_servers (name, url, token, created_at) "
-            "VALUES (?, 'http://127.0.0.1:9/bulk', ?, 0)",
+            "VALUES (?, 'https://127.0.0.1:9/bulk', ?, 0)",
             [(f"Dienst {number}", f"{BULK_MARK}{number:04d}") for number in range(60)],
         )
     with closing(sqlite3.connect(database)) as db:
         # An earlier version removed this credential without overwriting it.
         db.execute("PRAGMA secure_delete = OFF")
-        row = ("Weg", "http://127.0.0.1:9/gone", f"{GONE_MARK}-" * 5000)
+        row = ("Weg", "https://127.0.0.1:9/gone", f"{GONE_MARK}-" * 5000)
         db.execute("INSERT INTO mcp_servers (name, url, token, created_at) VALUES (?, ?, ?, 0)", row)
         db.commit()
         db.execute("DELETE FROM mcp_servers WHERE name = 'Weg'")
@@ -1119,10 +1121,10 @@ def test_a_changed_or_removed_credential_does_not_stay_in_the_database_file(
 ) -> None:
     legacy_instance(database)  # Stores credentials as they are entered, until it is migrated.
     store = Store(database)
-    gone = store.add_mcp_server("Musik", "http://127.0.0.1:9/music", f"{GONE_MARK}-token")
+    gone = store.add_mcp_server("Musik", "https://127.0.0.1:9/music", f"{GONE_MARK}-token")
     assert GONE_MARK.encode() in instance_bytes(data_dir)
 
-    store.update_mcp_server(gone.id, token=OTHER_TOKEN)
+    change_entry(store, gone.id, token=OTHER_TOKEN)
     assert GONE_MARK.encode() not in instance_bytes(data_dir)
     store.remove_mcp_server(gone.id)
     assert OTHER_TOKEN.encode() not in instance_bytes(data_dir)
@@ -1237,7 +1239,7 @@ def test_a_running_core_waits_for_a_migration_and_then_stores_encrypted(
     assert pause.reached.wait(30)
     assert store.mcp_servers()[0].token == TOKEN  # Reading goes on while the migration works.
     adding, _added = background(
-        lambda: store.add_mcp_server("Musik", "http://127.0.0.1:9/music", OTHER_TOKEN)
+        lambda: store.add_mcp_server("Musik", "https://127.0.0.1:9/music", OTHER_TOKEN)
     )
     adding.join(0.5)
     assert adding.is_alive()  # Not stored as entered behind the back of the migration.
@@ -1265,7 +1267,7 @@ def test_a_command_waits_for_what_a_running_core_is_storing(
         assert command.is_alive()
         store._db.execute(
             "INSERT INTO mcp_servers (name, url, token, created_at) "
-            "VALUES ('Musik', 'http://127.0.0.1:9', ?, 0)",
+            "VALUES ('Musik', 'https://127.0.0.1:9', ?, 0)",
             (value,),
         )
 
@@ -1306,7 +1308,7 @@ def test_a_command_that_is_stopped_halfway_leaves_everything_readable(
     assert vault.inspect(database) == halfway
     keys = key_material(data_dir)
     store = Store(database)  # A core that starts now stores new credentials with the key that is there.
-    store.add_mcp_server("Musik", "http://127.0.0.1:9/music", OTHER_TOKEN)
+    store.add_mcp_server("Musik", "https://127.0.0.1:9/music", OTHER_TOKEN)
     store.close()
 
     first, second = credentials.run(action, data_dir), credentials.run(action, data_dir)
@@ -1325,7 +1327,7 @@ def test_a_change_that_fails_while_storing_is_undone_completely(database: Path) 
         store._db.execute("DELETE FROM peer_invites")
         store._db.execute(
             "INSERT INTO mcp_servers (name, url, token, created_at) "
-            "VALUES ('Musik', 'http://127.0.0.1:9', ?, 0)",
+            "VALUES ('Musik', 'https://127.0.0.1:9', ?, 0)",
             (seal(TOKEN),),
         )
         store._db.execute("INSERT INTO mcp_servers (name, url, token, created_at) VALUES (NULL, NULL, '', 0)")

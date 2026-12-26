@@ -21,6 +21,7 @@ const readRoutines = async () => {
 };
 
 function statusOf(routine: Routine, t: Messages): { text: string; tone: Tone } {
+  if (routine.status === 'active' && routine.blocked?.length) return { text: t.routines.status.blocked, tone: 'notice' };
   if (routine.status === 'active') return { text: t.routines.status.active, tone: 'good' };
   if (routine.status === 'paused') return { text: t.routines.status.paused, tone: 'plain' };
   return routine.waiting_for_owner
@@ -162,6 +163,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
           }
         />
       )}
+      {!!routine.blocked?.length && <p className="answer">{t.routines.blocked(routine.blocked.join(', '))}</p>}
       {routine.review_unavailable && <p className="answer">{t.routines.reviewUnavailable}</p>}
       {routine.needs_review && <DeviceReview key={routine.version} routine={routine} run={run} />}
       {answer && (
