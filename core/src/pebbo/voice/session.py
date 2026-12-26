@@ -66,9 +66,10 @@ class VoiceRequests:
     def __init__(self, store: Store) -> None:
         self._store = store
         self._thread = ThreadPoolExecutor(1, thread_name_prefix="voice-requests")
-        # Only changed in the thread: the latest request for each name, and the newest with its turn.
+        # Only changed in the thread: the latest request for each name, and what a no right after a
+        # turn ends, with that turn.
         self._made: dict[str, VoiceClaim] = {}
-        self._newest: tuple[int, int] | None = None
+        self._newest: tuple[set[int], int] | None = None
         # How often somebody said no, and how many of these the thread has dealt with.
         self._refusals = self._settled = 0
 
@@ -86,7 +87,9 @@ class VoiceRequests:
         ``stands`` says whether the body it was heard at is still paired and connected. Returns how the
         log calls the outcome. Nobody in the conversation may learn it.
         """
-        return self._thread.submit(self._keep, name, voice, revision, turn, stands)
+        kept = self._thread.submit(self._keep, name, voice, revision, turn, stands)
+        self._store.finish_before_end(kept)
+        return kept
 
     def _keep(
         self, name: str, voice: np.ndarray, revision: int | None, turn: int, stands: Callable[[], bool]
@@ -94,21 +97,25 @@ class VoiceRequests:
         before = {claim.id for claim in self._made.values()}
         try:
             if not stands():
+                self._newest = before, turn  # As below.
                 return "refused"
             claim = self._store.add_voice_claim(
                 name, voice, revision=revision, agreed_to=voice_consent.AGREED_TO, earlier=self._made
             )
             if claim.id not in before and not stands():  # Removed while this waited for the database.
+                self._newest = before, turn
                 self._store.withdraw_voice_claims({claim.id})
                 return "refused"
         except LookupError:
             logger.info("Introduction heard, but no voice is kept for this name")
             return "refused"
         except sqlite3.Error as error:
+            # Which open request this sentence repeats is unknown, so a no right after it means each.
+            self._newest = before, turn
             logger.error("A voice request could not be stored: {}", type(error).__name__)
             return "failed"
         # Also for a request that was open already: a no right after this sentence takes it back.
-        self._newest = claim.id, turn
+        self._newest = {claim.id}, turn
         # A no that was said meanwhile comes right after this and decides. A later one finds it above.
         if self._refusals == self._settled:
             self._store.show_voice_claim(claim.id)
@@ -130,12 +137,14 @@ class VoiceRequests:
         # place, and then only the thread knows which request this no means. Until then all are hidden.
         self._store.hide_voice_claims([claim.id for claim in list(self._made.values())])
         self._store.end_voice_claims(self._meant(turn, newest, every))
-        return self._thread.submit(self._take_back, turn, newest, every)
+        taken_back = self._thread.submit(self._take_back, turn, newest, every)
+        self._store.finish_before_end(taken_back)
+        return taken_back
 
     def _meant(self, turn: int, newest: bool, every: bool) -> set[int]:
         meant = {claim.id for claim in list(self._made.values())} if every else set()
         if newest and (latest := self._newest) is not None and turn == latest[1] + 1:
-            meant.add(latest[0])
+            meant |= latest[0]
         return meant
 
     def _take_back(self, turn: int, newest: bool, every: bool) -> None:

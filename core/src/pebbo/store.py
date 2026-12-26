@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import Future, wait
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
@@ -376,6 +377,8 @@ class Store:
         self._withdrawn_claims: set[int] = set()
         # Those of which it is not sure yet that nobody said no and that the body is still paired.
         self._held_claims: set[int] = set()
+        # What the conversations still have to do with them.
+        self._voice_work: set[Future[Any]] = set()
         self._memory_generations: dict[int, int] = {}
         # Until when each open phone pairing lasts, measured by ``steady``.
         self._pairings_until: dict[int, float] = {}
@@ -914,8 +917,8 @@ class Store:
         """Remove a request and its voice for good. ``False`` if it is no longer open."""
         with self._lock, self._db:
             row = self._db.execute("SELECT person_id FROM voice_claims WHERE id = ?", (claim_id,)).fetchone()
-            if row is None:
-                return False
+            if row is None or self._claim_hidden(claim_id):
+                return False  # Also if the voice took it back. That is no rejection: it may agree again.
             self._db.execute("DELETE FROM voice_claims WHERE id = ?", (claim_id,))
             self._rejected_claims[claim_id] = row["person_id"]
         return True
@@ -933,8 +936,19 @@ class Store:
         with self._writing(beside=True):
             pass  # It deletes them, and whatever could not be deleted earlier.
 
+    def finish_before_end(self, work: Future[Any]) -> None:
+        """Have :meth:`finish_withdrawals` wait for something a conversation does with its requests."""
+        self._voice_work.add(work)
+        work.add_done_callback(self._voice_work.discard)
+
     def finish_withdrawals(self) -> None:
         """Before Pebbo ends: delete what a voice took back while the database could not be written."""
+        # A no that still waits for its turn knows only then which request it means.
+        if wait(tuple(self._voice_work), timeout=2 * BUSY_SECONDS).not_done:
+            logger.error(
+                "The database is still busy, so a voice request that was taken back may stay stored. "
+                "Check the open requests in the control centre after the next start."
+            )
         if not self._withdrawn_claims:
             return
         try:

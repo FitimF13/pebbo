@@ -13,7 +13,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -390,14 +390,16 @@ def test_nobody_confirms_a_request_once_the_voice_said_no(
         busy.execute("ROLLBACK")
     row = "SELECT count(*) FROM voice_claims"
     assert store._db.execute(row).fetchone()[0] == 1  # The deletion failed.
-    assert store.confirm_voice_claim(claim.id, mia.id, lambda _old, _n, new: (new, 1)) == "gone"
     if then == "the core ends":
         with local_client(create_app(store=store)):
             pass
+        assert store._db.execute(row).fetchone()[0] == 0  # Before anything else writes or closes it.
         store.close()
         store = Store(tmp_path / "state.db")
         assert store.voice_claims() == [] and store._db.execute(row).fetchone()[0] == 0
-    else:  # With the next write the earlier request goes, and the voice may agree again.
+    else:  # An old page can neither confirm nor reject it. With the next write it goes.
+        assert not store.reject_voice_claim(claim.id)
+        assert store.confirm_voice_claim(claim.id, mia.id, lambda _old, _n, new: (new, 1)) == "gone"
         talk.voice_requests.keep("Mia", voice(1), revision=None, turn=3)
         settled(talk)
         [new] = store.voice_claims()
@@ -448,6 +450,65 @@ def test_a_no_to_a_repeated_request_that_still_waits_counts_at_once(store: Store
     go_on.set()
     settled(talk)
     assert repeated.result(20) == "pending" and store.voice_claims() == ([] if no else [claim])
+
+
+@pytest.mark.parametrize("fails", ["the database is busy", "the body is gone"])
+def test_a_no_after_a_repeated_request_that_failed_ends_the_earlier_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    monkeypatch.setattr("pebbo.store.BUSY_SECONDS", 0.2)
+    store = Store(tmp_path / "state.db")
+    store.add_person("Mia", "adult")
+    talk = conversation(store)
+    talk.voice_requests.keep("Mia", voice(1), revision=None, turn=1)
+    settled(talk)
+    assert len(store.voice_claims()) == 1
+    with closing(sqlite3.connect(tmp_path / "state.db", isolation_level=None)) as busy:
+        if fails == "the database is busy":
+            busy.execute("BEGIN IMMEDIATE")
+        repeated = talk.voice_requests.keep(
+            "Mia", voice(1), revision=None, turn=5, stands=lambda: fails != "the body is gone"
+        )
+        assert repeated.result(20) in ("failed", "refused")
+    talk.voice_requests.take_back("Nein, doch nicht", turn=6)
+    assert store.voice_claims() == []
+    settled(talk)
+    assert store._db.execute("SELECT count(*) FROM voice_claims").fetchone()[0] == 0
+    store.close()
+
+
+def test_the_end_waits_for_a_no_that_still_waits_for_its_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Which request it means is only known once that request is stored."""
+    store = Store(tmp_path / "state.db")
+    talk, go_on = conversation(store), threading.Event()
+    withdraw = store.withdraw_voice_claims
+    failed: list[set[int]] = []
+
+    def fails_once(claims: Iterable[int]) -> None:
+        if not failed:
+            failed.append(set(claims))
+            store.end_voice_claims(failed[0])
+            raise sqlite3.OperationalError("database is locked")
+        withdraw(claims)
+
+    monkeypatch.setattr(store, "withdraw_voice_claims", fails_once)
+    finish = store.finish_withdrawals
+
+    def ends() -> None:
+        threading.Timer(0.3, go_on.set).start()
+        finish()
+
+    monkeypatch.setattr(store, "finish_withdrawals", ends)
+    talk.voice_requests._thread.submit(go_on.wait, 20)
+    talk.voice_requests.keep("Mia", voice(1), revision=None, turn=1)
+    talk.voice_requests.take_back("Nein, doch nicht", turn=2)
+    with local_client(create_app(store=store)):
+        pass
+    assert len(failed) == 1 and len(failed[0]) == 1  # The deletion failed once while Pebbo ended.
+    assert store._db.execute("SELECT count(*) FROM voice_claims").fetchone()[0] == 0
+    store.close()
 
 
 def test_all_requests_of_a_conversation_are_taken_back_at_once(store: Store) -> None:
