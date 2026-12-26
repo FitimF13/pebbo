@@ -207,6 +207,7 @@ def register_reminder_tools(registry: ToolRegistry) -> None:
                 "required": ["text"],
             },
             run=set_reminder,
+            revocable="undoable",
         )
     )
     registry.register(

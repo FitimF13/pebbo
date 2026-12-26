@@ -8,14 +8,15 @@ what is its own. All people are synthetic, and the models are stand-ins.
 from __future__ import annotations
 
 import pytest
-from test_change_chains import LITTLE, MILK, MUCH, NAMING, PLAYS, SPICED, corrections, shown
+from test_change_chains import LITTLE, MUCH, NAMING, PLAYS, SPICED, corrections, shown
 from test_late_requests import COFFEE, QUOTE, back, keep, kept
 from test_overlapping_turns import FORGET_IT, Slow, agree, begin, decided, forget, remember, say, slow
-from test_profile_changes import CINNAMON, HONEY, NO_CINNAMON, PLAIN, SWEET, fact
+from test_profile_changes import CINNAMON, HONEY, MILK, NO_CINNAMON, PLAIN, SWEET, fact
 from test_turn_speakers import DENTIST, SEASIDE, TENNIS, Actions, Room, scene
 from withdrawals import WAYS
 
 from pebbo.store import QUOTED_SUMMARY, WITHDRAWN_SUMMARY
+from pebbo.voice.assistant import FORGOT_TOO_LATE
 
 __all__ = ["slow"]  # Fixture.
 
@@ -157,9 +158,12 @@ def test_the_last_one_from_before_the_end_deletes_nothing(slow: Slow) -> None:
 
 
 @pytest.mark.parametrize("then", ["alex", "the same person"])
-def test_a_bare_request_decided_after_the_end_keeps_the_fact_and_says_nothing(slow: Slow, then: str) -> None:
-    """The fact was stored before, only the request was still open. It stays, and nobody is told
-    (docs/forgetting.md). The quotes of then are given up all the same. Named, it can go later."""
+def test_a_bare_request_decided_after_the_end_keeps_the_fact_and_only_she_hears_so(
+    slow: Slow, then: str
+) -> None:
+    """The fact was stored before, only the request was still open. It stays, and only she is told
+    that nothing was deleted (docs/forgetting.md). The quotes of then are given up all the same. Named,
+    it can go later."""
 
     async def talk(room: Room) -> None:
         await remember(room, slow, room.sara.id, "Mag Tee")
@@ -170,7 +174,11 @@ def test_a_bare_request_decided_after_the_end_keeps_the_fact_and_says_nothing(sl
         await say(room, speaks.id, TENNIS)
         room.frames.clear()
         await decided(slow, request)
-        assert await room.acted() == []
+        # Which answer is the first one after the late decision depends on the timing. It is said once.
+        said = await room.acted()
+        await say(room, speaks.id, "Wie wird das Wetter morgen?")
+        said += await room.acted()
+        assert said == ([] if then == "alex" else [FORGOT_TOO_LATE["de"]])
         assert set(room.facts(room.sara)) == {DENTIST, "Mag Tee"}
         assert SEASIDE not in room.quotes(room.sara)
         slow.scripts["Vergiss das mit dem Tee"] = (forget("Mag Tee"), None)

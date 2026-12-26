@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -73,6 +74,7 @@ from pebbo.approvals.storage import (
     Approval,
     ApprovalBook,
     AuditEntry,
+    NumberUnavailable,
     Policy,
     Rule,
     Status,
@@ -161,10 +163,64 @@ class Approvals:
         self._sources: list[ToolSource] = [source] if source is not None else []
         self._now = now
         self._lifetime = lifetime
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._timer: asyncio.TimerHandle | None = None
+        # Each request ends at its displayed time or after its original duration, whichever
+        # comes first. Remember only numbers and deadlines, never arguments.
+        self._deadlines: dict[int, tuple[float, float]] = {}
+        self._end_open()
+
+    def _end_open(self) -> None:
         for approval in self.book.end_open(self._now()):
             # Either the core stopped while this call ran and nobody knows whether it took effect,
             # or it was still waiting, perhaps in a backup older than its decision.
             self._log(approval.status, approval, detail=approval.outcome)
+
+    def start(self) -> None:
+        """Keep one alarm for the earliest waiting request, even on an otherwise idle core."""
+        self._loop = asyncio.get_running_loop()
+        self._schedule()
+
+    def stop(self) -> None:
+        self._loop = None
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        self._end_open()
+        self._deadlines.clear()
+
+    def _ticks(self) -> float:
+        return self._loop.time() if self._loop is not None else time.monotonic()
+
+    def _schedule(self, *, retry: bool = False) -> None:
+        if self._loop is None:
+            return
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        if retry:
+            self._timer = self._loop.call_later(1, self._wake, True)
+            return
+        deadlines = self._deadlines.copy()
+        if deadlines:
+            now, ticks = self._now(), self._ticks()
+            delay = min(min(wall - now, end - ticks) for wall, end in deadlines.values())
+            # The loop clock cannot signal a jump of the system clock. Compare the clocks
+            # once a second only while waiting, without opening the database until due.
+            self._timer = self._loop.call_later(min(1, max(0, delay)), self._wake)
+
+    def _wake(self, retrying: bool = False) -> None:
+        self._timer = None
+        retry = True
+        try:
+            now, ticks = self._now(), self._ticks()
+            if retrying or any(now >= wall or ticks >= end for wall, end in self._deadlines.copy().values()):
+                self._expire(now)
+            retry = False
+        except sqlite3.Error:
+            logger.warning("Could not expire approvals, retrying")
+        finally:
+            self._schedule(retry=retry)
 
     def add_source(self, source: ToolSource) -> None:
         """Use another source of tools that knows its tools and devices."""
@@ -175,10 +231,50 @@ class Approvals:
     async def check(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult | None:
         """Let a harmless call run, refuse a forbidden one and hold a sensitive one for approval."""
         fresh, context.look_again = context.look_again, False
+        context.still_free = None
+        context.check_devices = None
         info = self._info(tool)
         # Whether a player is available changes at any time, so an earlier reading does not count.
         fresh = fresh or bool(context.reviewed_step) or (info is not None and info.plays_at_home)
-        devices = context.devices = await self._devices(tool, fresh=fresh)
+        if info is not None and info.reads_before_send and by_device(info):
+            # A current list is enough for an ordinary lamp. When we need a reading, finish
+            # the guard in the sending session. No second connection or second reading.
+            cached = info.cached
+            if cached is None or fresh:
+
+                def check_devices(devices: list[dict[str, str]] | None) -> ToolResult | None:
+                    context.check_devices = None
+                    if self._info(tool) != info:
+                        return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+                    # Music goes to one player. If another one is meant now, whoever asked did not mean it.
+                    if cached is not None and info.plays_at_home and devices is not None:
+                        before = self._verdict(tool, arguments, cached)
+                        after = self._verdict(tool, arguments, devices)
+                        if (
+                            before.targets
+                            and after.targets
+                            and before.targets != after.targets
+                            and after.policy != "refuse"
+                        ):
+                            return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+                    return self._check(tool, arguments, context, devices)
+
+                context.check_devices = check_devices
+                return None
+            return self._check(tool, arguments, context, cached, cached=True)
+        devices = await self._devices(tool, fresh=fresh)
+        return self._check(tool, arguments, context, devices)
+
+    def _check(
+        self,
+        tool: Tool,
+        arguments: dict[str, Any],
+        context: ToolContext,
+        devices: list[dict[str, str]] | None,
+        *,
+        cached: bool = False,
+    ) -> ToolResult | None:
+        context.devices = devices
         # Reading the devices took a moment. Nothing is awaited from here until the call runs or
         # is held, so the tool, the people and their roles are judged as they are now.
         if self.registry.get(tool.name) is not tool:
@@ -203,6 +299,18 @@ class Approvals:
                 return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
             return None
         if (approver := self._routine_covers(tool, arguments, verdict, context)) is not None:
+            if cached:
+                # The routine's approval only covers the devices as they are at dispatch.
+                def refresh(devices: list[dict[str, str]] | None) -> ToolResult | None:
+                    context.check_devices = None
+                    context.devices = devices
+                    if devices is None:
+                        return ToolResult(
+                            "Ich kann die Geräte gerade nicht lesen.", ok=False, outcome="no overview"
+                        )
+                    return None
+
+                context.check_devices = refresh
             self.book.log(
                 "covered",
                 tool=tool.name,
@@ -218,11 +326,12 @@ class Approvals:
             return ToolResult(ok=False, outcome="denied")
         if verdict.policy == "refuse":
             return self._refuse(tool, verdict, requester, context.origin)
-        if tool.prepare is not None:
+        if not tool.can_defer:
             # Nobody could approve what was selected, so nothing is asked for that cannot happen.
             person_id = requester.id if requester else None
             self._refused(tool, verdict, person_id, context.origin, NOT_APPROVABLE)
-            return ToolResult(tool.not_approvable, ok=False, outcome="refused")
+            english = context.language == "en" and tool.not_approvable_en
+            return ToolResult(english or tool.not_approvable, ok=False, outcome="refused")
         if actor is None or requester is None:
             self._refused(tool, verdict, None, context.origin, "guest")
             return ToolResult(GUEST, ok=False, outcome="refused")
@@ -242,6 +351,7 @@ class Approvals:
             return ToolResult(NO_APPROVER, ok=False, outcome="refused")
         now = self._now()
         self._expire(now)
+        end = self._ticks() + self._lifetime
         try:
             approval, new = self.book.add(
                 tool=tool.name,
@@ -262,6 +372,8 @@ class Approvals:
                 expires_at=now + self._lifetime,
                 max_open=MAX_OPEN,
             )
+        except NumberUnavailable:
+            return ToolResult("Ich konnte keine Freigabe anfragen.", ok=False, outcome="failed")
         except LookupError:
             return ToolResult(ok=False, outcome=REVOKED)
         if approval is None:
@@ -269,6 +381,12 @@ class Approvals:
             return ToolResult(TOO_MANY, ok=False, outcome="refused")
         if not new:
             return ToolResult(STILL_WAITING, ok=False, outcome="held", data={"approval_id": approval.id})
+        self._deadlines[approval.id] = (approval.expires_at, end)
+        if self._loop is not None:
+            if self._loop is asyncio.get_running_loop():
+                self._schedule()
+            else:
+                self._loop.call_soon_threadsafe(self._schedule)
         self._log("requested", approval, person_id=requester.id, via=context.origin, detail=verdict.reason)
         logger.info("Approval {} requested for {}", approval.id, tool.name)
         if binding.approver.id != requester.id:
@@ -633,11 +751,11 @@ class Approvals:
         if not self.may_approve(approval, decider):
             raise ApprovalError("forbidden")
         listed = self.registry.get(approval.tool)
-        devices = await self._devices(listed, fresh=True) if listed is not None else None
-        # Reading the devices took a moment. Nothing is awaited from here until the approval is
-        # used up and the call starts, so everything is read again now and is what holds then:
-        # the phone the decision came from, the people and their roles, the rules, the tool as
-        # it is registered at this moment with its source, and the devices just read.
+        info = self._info(listed) if listed is not None else None
+        pending = info is not None and info.reads_before_send and by_device(info)
+        devices = await self._devices(listed, fresh=True) if listed is not None and not pending else None
+        # For a source that reads in the sending session, check the stored binding first.
+        # Its targets and policy must still match the final reading before sending.
         decider = self._decider(by, pairing)
         if decider is None:
             # The phone was removed in the meantime. Its yes does not count, and the request
@@ -645,24 +763,31 @@ class Approvals:
             raise ApprovalError("missing")
         tool = self.registry.get(approval.tool)
         actor, requester = self.store.person(approval.actor_id), self.store.person(approval.requester_id)
-        problem = self._changed(approval, tool, listed, devices, decider, actor, requester)
+        problem = self._changed(approval, tool, listed, devices, decider, actor, requester, pending=pending)
         if problem or tool is None or actor is None or requester is None:
             if not self.book.close(approval.id, "invalid", self._now(), decider.id, via, problem):
                 raise ApprovalError("closed")
             self._log("invalid", approval, person_id=decider.id, via=via, detail=problem)
             return self._closed(approval.id)
+        deadline = self._deadlines.get(approval.id)
+        if deadline is not None and self._ticks() >= deadline[1]:
+            self._expire(self._now())
+            raise ApprovalError("closed")
         if not self.book.claim(approval.id, decider.id, via, self._now()):
             # Someone else decided in the same moment, or the time just ran out.
             raise ApprovalError("closed")
         self._log("approved", approval, person_id=decider.id, via=via)
         logger.info("Approval {} given, running {}", approval.id, tool.name)
 
-        def ended(devices: list[dict[str, str]] | None) -> str:
+        def ended(context: ToolContext) -> str:
             """Why the approved call must not be sent any more, or "". Waits for nothing."""
-            if self.book.approval(approval.id) is None:
+            running = self.book.approval(approval.id)
+            if running is None:
                 # It went with one of its people, whose number may be someone else's by now.
                 return "person"
-            if self._now() >= approval.expires_at:
+            if running.status != "executing":
+                return "restart"
+            if self._now() >= approval.expires_at or (deadline is not None and self._ticks() >= deadline[1]):
                 # The yes came in time, but the call has to leave in time as well.
                 return "expired"
             decider = self._decider(by, pairing)
@@ -670,9 +795,18 @@ class Approvals:
                 return "approver"
             actor, requester = self.store.person(approval.actor_id), self.store.person(approval.requester_id)
             current = self.registry.get(approval.tool)
-            return self._changed(approval, current, tool, devices, decider, actor, requester)
+            return self._changed(
+                approval,
+                current,
+                tool,
+                context.devices,
+                decider,
+                actor,
+                requester,
+                pending=context.check_devices is not None,
+            )
 
-        await self._run(tool, approval, actor, requester, devices, ended)
+        await self._run(tool, approval, actor, requester, devices, ended, pending=pending)
         return self._closed(approval.id)
 
     def _changed(
@@ -684,6 +818,8 @@ class Approvals:
         decider: Person,
         actor: Person | None,
         requester: Person | None,
+        *,
+        pending: bool = False,
     ) -> str:
         """Why an approval no longer covers what would run now, as a code, or "" if it still does.
 
@@ -692,7 +828,7 @@ class Approvals:
         """
         if tool is None or tool is not listed:
             return "tool"
-        if tool.prepare is not None:
+        if not tool.can_defer:
             return NOT_APPROVABLE
         if actor is None or requester is None:
             return "person"
@@ -704,7 +840,14 @@ class Approvals:
         if not self._routine_stands(approval.origin, approval.routine):
             # Asked for by a run of a routine: that routine must still be active as it ran.
             return "routine"
-        verdict = self._verdict(tool, approval.arguments, devices)
+        if pending:
+            # Check the existing binding before claiming and while fetching the inventory.
+            # Only the reading in the sending session can clear the device check.
+            verdict = Verdict(approval.policy, approval.reason, approval.targets)
+        elif devices is None and by_device(self._info(tool)):
+            return "no overview"
+        else:
+            verdict = self._verdict(tool, approval.arguments, devices)
         if verdict.policy != approval.policy:
             # Someone else may be meant to approve now, but only because the call needs something else.
             return "changed"
@@ -748,28 +891,34 @@ class Approvals:
         actor: Person,
         requester: Person,
         devices: list[dict[str, str]] | None,
-        problem: Callable[[list[dict[str, str]] | None], str],
+        problem: Callable[[ToolContext], str],
+        *,
+        pending: bool,
     ) -> None:
         """Run the approved call once. A failure is final: the approval is used up either way.
 
-        ``devices`` are those the approval was just checked by. A tool that waits before it acts asks
-        ``problem`` again, with the devices if it read them again. If that stops the call, it was
-        not sent, and the approval ends as invalid rather than failed.
+        A tool that connects first checks again with its final device list. A stop before
+        dispatch invalidates the approval. After dispatch the action may have taken effect.
         """
         stopped, reason = ToolResult(ok=False, outcome=REVOKED), ""
 
         def still_stands() -> ToolResult | None:
             nonlocal reason
-            reason = problem(context.devices)
+            reason = problem(context)
             return stopped if reason else None
+
+        def read(devices: list[dict[str, str]] | None) -> None:
+            context.devices = devices
+            context.check_devices = None
 
         context = ToolContext(
             self.store,
             actor,
             origin=f"approval:{approval.id}",
             requester=requester,
-            allowed=lambda: not problem(context.devices),
+            allowed=lambda: not problem(context),
             devices=devices,
+            check_devices=read if pending else None,
         )
         context.still_stands = still_stands
         try:
@@ -1009,12 +1158,16 @@ class Approvals:
     def _expire(self, now: float) -> None:
         """Close what nobody can approve any more: requests whose time is up, and those of a
         routine that is no longer active as it ran."""
-        for approval in self.book.expire(now):
-            self._log("expired", approval)
+        ticks = self._ticks()
+        due = {key for key, (wall, end) in self._deadlines.copy().items() if wall <= now or end <= ticks}
+        self.book.expire(now, due)
         for approval in self.book.pending_of_routines():
-            stands = self._routine_stands(approval.origin, approval.routine)
-            if not stands and self.book.close(approval.id, "invalid", now, outcome="routine"):
-                self._log("invalid", approval, detail="routine")
+            if not self._routine_stands(approval.origin, approval.routine):
+                self.book.end_with_routine(approval, now)
+                self._deadlines.pop(approval.id, None)
+        # Leave the alarm armed until every part of the sweep has succeeded.
+        for key in due:
+            self._deadlines.pop(key, None)
 
     def _refuse(self, tool: Tool, verdict: Verdict, person: Person | None, origin: str) -> ToolResult:
         """Log a call that is refused and answer it. A call a rule forbids always gets the same answer."""
@@ -1035,6 +1188,8 @@ class Approvals:
     def _log(
         self, event: str, approval: Approval, *, person_id: int | None = None, via: str = "", detail: str = ""
     ) -> None:
+        if event != "requested":
+            self._deadlines.pop(approval.id, None)
         self.book.log(
             event,
             approval_id=approval.id,

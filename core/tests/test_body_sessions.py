@@ -1636,7 +1636,7 @@ def test_what_is_kept_about_people_changes_only_while_the_session_stands(
         else:
             home.arguments = {"name": "Tom"}
         line = await home.meet(device)
-        await home.ask("Merk dir: ohne Honig." if corrects else "Ich bin Tom.")
+        await home.ask("Ich mag Quittentee ohne Honig." if corrects else "Ich bin Tom.")
         await until(home.reached.is_set)
         await end(home, device, line, ending)
         home.go.set()

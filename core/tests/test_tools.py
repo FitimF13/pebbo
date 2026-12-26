@@ -296,6 +296,7 @@ def test_a_variant_of_a_stored_fact_updates_it(store: Store) -> None:
 
     assert runner.call("remember", text="Trinkt Kaffee mit Milch, aber ohne Zucker", explicit=True).say == (
         "Alles klar, geändert: Trinkt Kaffee mit Milch, aber ohne Zucker."
+        " Dafür habe ich «Trinkt Kaffee mit Milch und Zucker» gelöscht."
     )
     assert runner.call("remember", text="Mag Kaffee", explicit=True).say == "Hab ich mir gemerkt: Mag Kaffee."
     assert sorted(m.text for m in store.memories(alex.id)) == [

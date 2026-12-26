@@ -368,6 +368,9 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
     once. What the tools then still do about the sentence before is theirs to decide. A new call
     begins the next conversation in the same moment.
 
+    ``on_last_words`` is told a transcript that ends the conversation while that still goes on: it may
+    take back what was asked for there (decision 176).
+
     ``on_end`` ends a conversation, however it came to its end. It runs before the next transcript is
     looked at, so the words of a new call that is already there are not taken away with the old ones.
 
@@ -397,6 +400,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         owes: Callable[[], bool] = lambda: False,
         changes_nothing: Callable[[str], bool] = lambda _text: False,
         on_only_work_left: Callable[[], None] = lambda: None,
+        on_last_words: Callable[[str], None] = lambda _text: None,
         on_end: Callable[[], None] = lambda: None,
     ) -> None:
         super().__init__(phrases=["hey pebbo"], timeout=timeout)
@@ -405,6 +409,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         self._on_dropped = on_dropped
         self._owes, self._changes_nothing = owes, changes_nothing
         self._on_only_work_left, self._on_end = on_only_work_left, on_end
+        self._on_last_words = on_last_words
         self._fragment = ""
         self._fragment_at = 0.0
         self._fragment_seconds = fragment_seconds
@@ -419,12 +424,15 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
                 said = ""
             if is_sleep_command(said):
                 logger.info("Sleep command heard")
+                self._on_last_words(said)
                 await self.broadcast_frame(InterruptionFrame)
                 await self.trigger_reset_aggregation()
                 self.go_to_sleep()
                 self._on_stop(said)
                 return None
             if self._goodbye_ends_with(frame, said):
+                if said:
+                    self._on_last_words(said)
                 self.go_to_sleep()
                 if isinstance(frame, TranscriptionFrame):
                     # It was no call. Looked at once more, it would be half of one, or its own echo.

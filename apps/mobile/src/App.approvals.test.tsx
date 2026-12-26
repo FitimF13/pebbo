@@ -226,14 +226,36 @@ describe('deciding', () => {
     expect(vibrations).toEqual(['error']);
   });
 
-  test('an unpaired approver is back at pairing, and nothing is sent again', async () => {
+  test.each([
+    ['not_sent', 'notSent'],
+    ['rejected', 'rejected'],
+    ['unknown', 'failed'],
+    [undefined, 'failed'],
+  ] as const)('reports the dispatch result %s without repeating the call', async (dispatch, state) => {
+    const { pebbo } = await openApprovals(approval(7));
+    const ended = approval(7, { status: 'failed', ...(dispatch && { dispatch }) });
+    pebbo.decision = () => {
+      pebbo.approvals = [ended];
+      return Response.json(ended);
+    };
+    await tapOnceFree(APPROVE);
+    await answerDialog('Freigeben');
+    expect(await result()).toBe(`${OPEN}. ${de.approvals.states[state]}`);
+    setPhoneLanguage('en-GB');
+    expect(await result()).toContain(en.approvals.states[state]);
+    await askAgain();
+    expect(pebbo.decided).toEqual([[7, true]]);
+  });
+
+  test('an approver whom Pebbo refuses sees nothing of it any more, and nothing is sent again', async () => {
     const { pebbo } = await openApprovals(approval(7));
     pebbo.decision = () => Response.json({}, { status: 401 });
     await tapOnceFree(APPROVE);
     await answerDialog('Freigeben');
-    expect(await screen.findByText('Hoi! Ich bin Pebbo.')).toBeDefined();
+    expect(await screen.findByText(de.refused.text)).toBeDefined();
+    expect(screen.queryByText(/Haustür/)).toBeNull();
     expect(pebbo.decided).toHaveLength(1);
-    expect(announced).toEqual([de.notices.removed]);
+    expect(announced).toEqual([de.refused.text]);
   });
 });
 
@@ -476,8 +498,8 @@ describe('an answer that is lost', () => {
     expect(announced).toEqual([de.errors.failed]);
     openTab('Freigaben');
     expect(await result()).toBe(`${OPEN}. Freigegeben und ausgeführt.`);
-    // The core knows of the unpairing, so the next question leads back to pairing.
-    expect(await screen.findByText(de.notices.removed)).toBeDefined();
+    // The core knows of the unpairing, so it refuses the next question.
+    expect(await screen.findByText(de.refused.text)).toBeDefined();
   });
 
   test('after unpairing nothing of it is shown or said, and an open question sends nothing', async () => {

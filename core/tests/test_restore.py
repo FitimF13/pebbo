@@ -226,7 +226,7 @@ def lived_in(database: Path, services: Services) -> SimpleNamespace:
             tool="unlock_door",
             source="synthetic",
             arguments={"code": "1234"},
-            targets=[{"name": "Haustür", "domain": "lock", "area": ""}],
+            targets=[{"name": "Haustür", "domain": "lock", "area": "", "kind": ""}],
             policy="owner",
             reason="",
             origin="chat",
@@ -464,6 +464,23 @@ def test_nothing_a_client_kept_from_before_works_at_the_same_address(
     store.close()
 
 
+def test_an_unavailable_rule_number_does_not_mean_a_damaged_backup(
+    database: Path,
+    data_dir: Path,
+    target: Path,
+    into: Path,
+    cli: Cli,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = lived_in(database, services)
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+    monkeypatch.setattr("pebbo.approvals.storage.new_id", lambda: old.rule)
+    code, report = cli("restore", target, "--into", into)
+    assert code == 1 and not into.exists()
+    assert "rule number" in text(report) and "damaged" not in text(report)
+
+
 def test_open_decisions_end_and_nothing_interrupted_runs_again(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, services: Services
 ) -> None:
@@ -491,6 +508,12 @@ def test_open_decisions_end_and_nothing_interrupted_runs_again(
 
     client = local_client(create_app(store=store))
     mark = {HEADER: client.get("/api/control/routines").headers[HEADER]}
+    history = client.get("/api/control/approvals").json()
+    assert {entry["status"] for entry in history} == {"failed"}
+    assert {entry["id"]: entry["dispatch"] for entry in history} == {
+        old.pending: "unknown",
+        old.running: "unknown",
+    }
     view = next(view for view in client.get("/api/control/routines").json() if view["name"] == "Aktiv")
     decided = {"status": "active", "version": view["version"]}
     answer = client.post(f"/api/control/routines/{view['id']}/status", json=decided, headers=mark)
@@ -1071,7 +1094,7 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
     ended |= {"approval_grants", "served_deliveries", "handoff_people", "provider_consents"}
     ended |= {"relay"}
     changed = {"approvals", "approval_audit", "handoffs", "routines", "open_deliveries", "urgent_reminders"}
-    changed |= {"providers"}
+    changed |= {"providers", "approval_ids"}
     shown = {"people", "approval_rules", "approval_homes", "mcp_servers", "calendar_sources"}
     shown |= {"compute_devices"}
     # What people told Pebbo, and what follows from it.

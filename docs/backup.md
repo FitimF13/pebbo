@@ -61,7 +61,7 @@ What does not come back:
 | Routines | Kept, but every one is paused, and what the owner approved with it is gone. For older device steps the owner must [review the devices](approvals.md#reviewing-an-older-routine) again. Resuming another routine in the control centre decides about it as it is then, and starts it only at its next planned time. In the night the clocks go back, a routine resumed between the two equal times waits for the next day, unless the backup was made twenty minutes or more after the first of them and holds no start for it: then it starts at the second. The backup of a restored copy and a backup from a Pebbo that did not store starts yet cannot tell, so there the routine waits for the next day as well. See [after a restore](routines.md#when-a-routine-is-due). A draft without its person's yes is removed. |
 | Reminders due by the release time | Not said aloud, because the earlier Pebbo has probably said them. They wait in the phone app of their person once a phone is paired. Pebbo records the release time after it has the database write lock and has checked the review, so this includes reminders that fell due while it waited. |
 
-People with their roles, memories, later reminders, calendars, integrations with their credentials, compute devices, approval rules with new numbers, the log and the settings come back as they were.
+People with their roles, memories, later reminders, calendars, integrations with their credentials, compute devices, approval rules with new numbers, the log and the settings come back as they were. The copy also keeps the [numbers already issued](approvals.md#what-an-approval-is-bound-to) for requests and rules, as far as the backup knows them.
 
 #### Voices need a new yes
 

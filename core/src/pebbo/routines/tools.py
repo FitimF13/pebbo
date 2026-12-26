@@ -146,6 +146,26 @@ def saved_routines(book: RoutineBook, person: Person) -> list[Routine]:
     return [r for r in routines if r.status != "draft" or r.confirmed_at is not None]
 
 
+Resume = Literal["allowed", "approval", "owner"]
+
+
+def review_state(guard: object, routine: Routine) -> Review | None:
+    """Whether the owner has to look at the devices of an older routine first (decision 196)."""
+    return guard.routine_review(routine) if isinstance(guard, Approvals) else None
+
+
+def may_resume(store: Store, guard: object, routine: Routine, person: Person, *, by_phone: bool) -> Resume:
+    """Whether a person can let a paused routine run again, or what that takes.
+
+    approval: the owner's approval is missing or lapsed, and only the control centre gives a new one,
+    whoever asks here. owner: only the owner, on their own paired phone or in the control centre. They
+    may have paused it on purpose.
+    """
+    if review_state(guard, routine) == "required" or not approved(store, routine):
+        return "approval"
+    return "owner" if routine.needs_owner and not (by_phone and person.role == "owner") else "allowed"
+
+
 def _shared(text: str, query: str) -> int:
     """How many telling words of ``query`` are in ``text``, also as the start of a longer word."""
     known = set(_WORD.findall(text.lower()))
@@ -320,7 +340,7 @@ def _unsure_yes(context: ToolContext) -> ToolResult:
     question = talk.waits()
     if question is None or question.kind == "forget":
         return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
-    talk.ask(replace(question, asked_at=time.time()))
+    talk.ask(replace(question, asked_at=time.time()), context.sentence)
     whole = "speichere" if question.kind == "save" else "lösch"
     return ToolResult(
         f"{UNSURE} Sag bitte im ganzen Satz: Ja, {whole} die Routine.", ok=False, outcome="unsure"
@@ -331,9 +351,13 @@ def _unsure_change(_context: ToolContext) -> ToolResult:
     return ToolResult(UNSURE, ok=False, outcome="unsure")
 
 
+def _by_phone(context: ToolContext) -> bool:
+    return getattr(context.state, "by_phone", False) is True
+
+
 def _may_approve(context: ToolContext, person: Person) -> bool:
     """Whether the person can approve in this conversation: only the owner on their own paired phone."""
-    return person.role == "owner" and getattr(context.state, "by_phone", False) is True
+    return person.role == "owner" and _by_phone(context)
 
 
 def register_routine_tools(registry: ToolRegistry, structure: Structurer | None = None) -> None:
@@ -368,7 +392,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         spelled_out = all(plan.text and not plan.problem for plan in plans)
         approves = routine.needs_owner and spelled_out and _may_approve(context, person)
         text = routine_text(routine, context.store, person)
-        talk_of(context).ask(question_about("save", routine, person, text, approves=approves))
+        question = question_about("save", routine, person, text, approves=approves)
+        talk_of(context).ask(question, context.sentence)
         if approves:
             return APPROVE_QUESTION
         if not routine.needs_owner:
@@ -383,7 +408,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         text = routine_text(routine, context.store, person)
         if question.kind == "delete":
             talk_of(context).ask(
-                replace(question, name=routine.name, text=text, asked_at=time.time(), direct=True)
+                replace(question, name=routine.name, text=text, asked_at=time.time(), direct=True),
+                context.sentence,
             )
             ask = f"{text} Soll ich «{routine.name}» wirklich löschen?"
         else:
@@ -582,7 +608,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 return gone(context, question)
             return ToolResult(DISCARDED, outcome="discarded")
         if consent == "unsure":
-            talk.ask(replace(question, asked_at=time.time()))
+            talk.ask(replace(question, asked_at=time.time()), context.sentence)
             whole = "speichere" if question.kind == "save" else "lösch"
             return ToolResult(
                 f"{UNSURE} Sag bitte im ganzen Satz: Ja, {whole} die Routine.", ok=False, outcome="unsure"
@@ -671,13 +697,10 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             book.delete(draft)
             dropped = f"Den Entwurf «{draft.name}» speichere ich nicht. "
         text = routine_text(routine, store, person)
-        talk.ask(question_about("delete", routine, person, text))
+        talk.ask(question_about("delete", routine, person, text), context.sentence)
         return ToolResult(
             f"{dropped}{text} Soll ich {label(routine, store, person)} wirklich löschen?", outcome="asked"
         )
-
-    def review_state(routine: Routine) -> Review | None:
-        return registry.guard.routine_review(routine) if isinstance(registry.guard, Approvals) else None
 
     async def list_all(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
@@ -689,7 +712,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             state = {"active": " (aktiv)", "paused": " (pausiert)"}.get(
                 routine.status, " (wartet auf Freigabe)"
             )
-            review = review_state(routine)
+            review = review_state(registry.guard, routine)
             if review == "unavailable":
                 state += " (Geräte noch nicht prüfbar)"
             elif review == "required":
@@ -725,13 +748,12 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return ToolResult(NOT_FOUND, ok=False, outcome="missing")
         if current.version != routine.version:
             return ToolResult(ROUTINE_CHANGED, ok=False, outcome="changed")
-        if resume and (review_state(current) == "required" or not approved(store, current)):
-            # Only the control centre approves again, whoever asks here.
+        allowed = may_resume(store, registry.guard, current, speaker(context), by_phone=_by_phone(context))
+        if resume and allowed == "approval":
             return ToolResult(
                 f"{name} muss zuerst der Besitzer im Kontrollzentrum freigeben.", ok=False, outcome="waiting"
             )
-        if resume and current.needs_owner and not _may_approve(context, speaker(context)):
-            # The owner may have paused it on purpose.
+        if resume and allowed == "owner":
             return ToolResult(
                 f"{name} darf nur der Besitzer wieder laufen lassen, im Chat auf dem eigenen Handy oder im "
                 "Kontrollzentrum.",

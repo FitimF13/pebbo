@@ -21,10 +21,11 @@ import {
   type,
   vibrations,
 } from './test/phone';
+import { de } from './i18n/de';
 import { en } from './i18n/en';
 
 const WRONG_QR = 'pebbo://pair?address=http://192.168.1.20:8100&code=111111';
-const REMOVED = 'Dieses Handy ist nicht mehr mit Pebbo gekoppelt. Kopple es neu, um weiter mit Pebbo zu chatten.';
+const REFUSED = de.refused.text;
 const READ = 'Der QR-Code ist gelesen. Prüf den Namen und tipp auf «Koppeln».';
 const UNREACHABLE = 'Pebbo ist gerade nicht erreichbar. Bist du im gleichen WLAN wie Pebbo?';
 const PAIRED = 'Gekoppelt. Hoi Sara!';
@@ -244,7 +245,7 @@ describe('the language changes while an answer is on its way', () => {
     pebbo.offline = true;
     await answer.arrive();
     const notice = (await screen.findByRole('alert')).textContent;
-    expect(notice).toMatch(/^The phone has deleted its access, but Pebbo could not be reached/);
+    expect(notice).toBe(en.notices.unpairedHereOnly);
     expect(announced).toEqual([notice]);
   });
 });
@@ -298,10 +299,10 @@ describe('answers to a session that has ended', () => {
     openTab('Einstellungen');
     await screen.findByLabelText('Status: Verbunden');
     fireEvent.click(button('Entkoppeln'));
-    // Meanwhile the owner removes the phone in the control centre.
+    // Meanwhile the owner removes the phone in the control centre, and the screen with the question goes.
     pebbo.status = 401;
     fireEvent.click(button('Verbindung prüfen'));
-    expect((await screen.findByRole('alert')).textContent).toBe(REMOVED);
+    expect((await screen.findByRole('alert')).textContent).toBe(REFUSED);
     const stale = [...dialog.buttons];
     const confirm = () => {
       dialog.buttons = stale;
@@ -310,19 +311,23 @@ describe('answers to a session that has ended', () => {
 
     await confirm();
     await settle();
-    expect(screen.getByRole('alert').textContent).toBe(REMOVED);
-    expect(announced).toEqual([REMOVED]);
+    expect(screen.getByRole('alert').textContent).toBe(REFUSED);
+    expect(announced).toEqual([REFUSED]);
+    expect(services.credentials.value).toContain('"token":"tok"');
 
     pebbo.status = undefined;
+    fireEvent.click(button(de.refused.remove));
+    await answerDialog(de.refused.remove);
+    await screen.findByText('Hoi! Ich bin Pebbo.');
     await pairAgain(pebbo);
     await confirm();
     await settle();
     expect(screen.getByText('Hoi Sara!')).toBeDefined();
-    expect(announced).toEqual([REMOVED, READ, PAIRED]);
+    expect(announced).toEqual([REFUSED, 'Handy entkoppelt', READ, PAIRED]);
     expect(JSON.parse(services.credentials.value ?? '')).toMatchObject({ token: 'new' });
   });
 
-  test('several refusals at once say only once that the phone was removed', async () => {
+  test('several refusals at once are said only once', async () => {
     const { pebbo } = await startApp();
     const late = hold(pebbo);
     openTab('Erinnerungen');
@@ -333,7 +338,7 @@ describe('answers to a session that has ended', () => {
     await late.arrive();
     await settle();
     const notice = (await screen.findByRole('alert')).textContent;
-    expect(notice).toMatch(/^This phone is no longer paired with Pebbo/);
+    expect(notice).toBe(en.refused.text);
     expect(announced).toEqual([notice]);
   });
 
@@ -409,16 +414,16 @@ describe('answers to a session that has ended', () => {
       expect(announced).toEqual([FAILED]);
     });
 
-    test('the phone counts as removed if Pebbo did hear of the unpairing', async () => {
+    test('Pebbo refuses the phone if it did hear of the unpairing', async () => {
       const { pebbo, cleared } = await startUnpairing(false);
       pebbo.notifications = [due(4, 'Tee trinken')];
       await comeBack();
       await cleared.arrive();
       expect((await screen.findByRole('alert')).textContent).toBe(FAILED);
       await comeBack();
-      expect(screen.getByRole('alert').textContent).toBe(REMOVED);
+      expect(screen.getByRole('alert').textContent).toBe(REFUSED);
       expect(screen.queryByText('Tee trinken')).toBeNull();
-      expect(announced).toEqual([FAILED, REMOVED]);
+      expect(announced).toEqual([FAILED, REFUSED]);
       expect(vibrations).toEqual([]);
     });
   });

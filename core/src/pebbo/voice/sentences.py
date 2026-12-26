@@ -19,6 +19,11 @@ _KEPT = 50
 _ticks = count(1)
 
 
+def next_moment() -> int:
+    """A number for this moment, larger than that of every sentence said before it."""
+    return next(_ticks)
+
+
 @dataclass(eq=False)
 class Sentence:
     """One sentence, whom it is from, and the memories it led to."""

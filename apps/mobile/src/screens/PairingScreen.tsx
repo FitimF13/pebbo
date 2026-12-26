@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, ScrollView, StyleSheet, View, type TextInputInstance } from 'react-native';
+import { Alert, KeyboardAvoidingView, ScrollView, StyleSheet, View, type TextInputInstance } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import type { PairingTarget } from '@pebbo/contracts';
@@ -12,7 +12,7 @@ import { errorCode, type ErrorCode } from '../errors';
 import { useLatestStrings, useStrings } from '../i18n';
 import type { Strings } from '../i18n/de';
 import { confirmPairing, dropPairing, isAttemptWith, pairPhone, UnconfirmedPairing, type Credentials } from '../pairing';
-import type { ValueStore } from '../storage';
+import type { PairedPebbo, Place } from '../pebbos';
 import { column, radius, useTheme } from '../theme';
 
 export type NoticeReason = keyof Strings['notices'];
@@ -27,18 +27,26 @@ export interface PairingNotice {
 interface Props {
   /** Address and code from a scanned QR code. */
   target: PairingTarget | undefined;
-  /** Why the app is back at pairing, for example because the phone was removed. */
+  /** Why the app is back at pairing, for example because Pebbo did not confirm an unpairing. */
   notice: PairingNotice | undefined;
   fetch: Fetch;
-  store: ValueStore;
-  onPaired(credentials: Credentials): void;
+  /** Where the access is stored. */
+  place: Place;
+  /** The name of a Pebbo this phone is already paired with at an address. */
+  nameAt(address: string): string | undefined;
+  onPaired(pebbo: PairedPebbo): void;
   onDemo(): void;
+  /** The Pebbo to go back to, if there is one. A pairing that is not confirmed yet stays stored. */
+  back: { name: string; leave(unconfirmed?: PairedPebbo): void } | undefined;
 }
 
-export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }: Props) {
+export function PairingScreen({ target, notice, fetch, place: free, nameAt, onPaired, onDemo, back }: Props) {
   const theme = useTheme();
   const strings = useStrings();
   const texts = strings.pairing;
+  // The same one until this screen is left, also if another gets free meanwhile.
+  const [place] = useState(free);
+  const { store } = place;
   const [address, setAddress] = useState(target?.address ?? '');
   const [code, setCode] = useState(target?.code ?? '');
   const [name, setName] = useState('');
@@ -75,8 +83,18 @@ export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }
   // The code was used up by the first attempt. With another one, a new attempt begins.
   const checking = unconfirmed !== undefined && isAttemptWith(unconfirmed.target, { address, code });
 
-  async function submit() {
+  function submit() {
     if (!ready) return;
+    const known = checking ? undefined : nameAt(address);
+    if (known === undefined) return void attempt();
+    // Two networks can give their Pebbos the same address, so only the person can tell.
+    Alert.alert(strings.pebbos.sameTitle, strings.pebbos.same(known), [
+      { text: strings.common.cancel, style: 'cancel' },
+      { text: texts.submit, onPress: () => void attempt() },
+    ]);
+  }
+
+  async function attempt() {
     setBusy(true);
     setError(undefined);
     try {
@@ -89,7 +107,7 @@ export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }
         : pairPhone({ address, code, name: name.trim() || texts.defaultName }, { fetch, store }));
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       announce(latest.current.pairing.done(credentials.person.name));
-      onPaired(credentials);
+      onPaired({ ...place, credentials });
     } catch (cause) {
       const pending = cause instanceof UnconfirmedPairing ? cause : undefined;
       // The demo was opened in the same moment. It must not hear of an attempt that failed.
@@ -170,13 +188,22 @@ export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }
               placeholder={texts.defaultName}
               maxLength={40}
               returnKeyType="go"
-              onSubmitEditing={() => void submit()}
+              onSubmitEditing={submit}
             />
             {error && <Notice>{strings.errors[error]}</Notice>}
-            <NativeButton wide label={busy ? texts.busy : checking ? texts.check : texts.submit} disabled={!ready} onPress={() => void submit()} />
+            <NativeButton wide label={busy ? texts.busy : checking ? texts.check : texts.submit} disabled={!ready} onPress={submit} />
           </Card>
           <Muted centred>{texts.privacy}</Muted>
-          {!target && (
+          {back && (
+            <NativeButton
+              kind="quiet"
+              wide
+              label={strings.pebbos.back(back.name)}
+              disabled={busy}
+              onPress={() => back.leave(unconfirmed && { ...place, credentials: unconfirmed.credentials })}
+            />
+          )}
+          {!target && !back && (
             <Card>
               <Title>{strings.demo.offerTitle}</Title>
               <Muted>{strings.demo.offer}</Muted>

@@ -10,6 +10,7 @@ import type {
   AppMemory,
   AppNotification,
   AppReminder,
+  AppRoutine,
   ApprovalDecision,
   AwayChange,
   ChatResponse,
@@ -17,6 +18,7 @@ import type {
   DeliveryView,
   MeResponse,
   PairResponse,
+  RoutineStatusChange,
 } from '@pebbo/contracts';
 import { ACKNOWLEDGE_LIMIT } from '@pebbo/contracts';
 import { AppError, type ErrorCode } from '../errors';
@@ -100,6 +102,18 @@ function outdated(error: unknown): never {
   throw error instanceof ApiError && error.status === 404 ? new ApiError('outdated', 404) : error;
 }
 
+/** An older core wants another body for this. It then closes nothing, and neither does the app by another way. */
+function notAcknowledged(error: unknown): never {
+  throw error instanceof ApiError && [404, 405, 422].includes(error.status) ? new ApiError('outdated', error.status) : error;
+}
+
+/** Why the core did not carry out a decision about an entry it had listed. */
+function notDecided(error: unknown): never {
+  const status = error instanceof ApiError ? error.status : 0;
+  if (status === 403) throw new ApiError('notAllowed', status);
+  throw status === 404 || status === 409 ? new ApiError('changed', status) : error;
+}
+
 export interface ClientOptions {
   address: string;
   token: string;
@@ -136,7 +150,7 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
       // outbox and comes back with the next question.
       for (let start = 0; start < ids.length; start += ACKNOWLEDGE_LIMIT) {
         const part = { ids: ids.slice(start, start + ACKNOWLEDGE_LIMIT) } satisfies AcknowledgeRequest;
-        await request<void>('POST', '/notifications/ack', part);
+        await request<void>('POST', '/notifications/ack', part).catch(notAcknowledged);
       }
     },
     /** In the order of the core. */
@@ -152,6 +166,20 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
       if (decided?.id !== id) throw new ApiError('failed', 0);
       return decided;
     },
+    routines: async () => {
+      const listed = await request<AppRoutine[]>('GET', '/routines').catch(outdated);
+      if (!Array.isArray(listed)) throw new ApiError('failed', 0);
+      return listed;
+    },
+    /** Counts only for the version that was shown, like the removal. */
+    setRoutine: async ({ id, version }: AppRoutine, status: RoutineStatusChange['status']) => {
+      const change = { status, version } satisfies RoutineStatusChange;
+      const changed = await request<AppRoutine>('POST', `/routines/${id}/status`, change).catch(notDecided);
+      if (changed?.id !== id) throw new ApiError('failed', 0);
+      return changed;
+    },
+    deleteRoutine: ({ id, version }: AppRoutine) =>
+      remove(`/routines/${id}?version=${encodeURIComponent(version)}`).catch(notDecided),
     delivery: () => request<DeliveryView>('GET', '/delivery').catch(outdated),
     changeDelivery: (change: DeliverySettingsChange) =>
       request<DeliveryView>('PUT', '/delivery/settings', change).catch(outdated),

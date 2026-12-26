@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Coroutine, Iterator
+from functools import partial
 from typing import Any
 
 import pytest
@@ -29,11 +30,12 @@ from pebbo.store import Store
 from pebbo.tools.mcp import DONE
 from pebbo.tools.registry import LISTEN_FIRST, NOT_HEARD, ToolContext
 from pebbo.voice import assistant, backchannel, floor
-from pebbo.voice.assistant import LEFT_UNDONE, PARTLY_UNDONE, WORD_MISSING
+from pebbo.voice.assistant import LEFT_UNDONE, PARTLY_UNDONE, WORD_MISSING, told_later
 from pebbo.voice.backchannel import Utterance, classify
 from pebbo.voice.floor import Floor
 from pebbo.voice.session import ConversationState
 from pebbo.voice.turn_end import UNFINISHED_PAUSE_SECONDS
+from pebbo.voice.untold import Done
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
@@ -604,9 +606,16 @@ REMIND: Call = ("set_reminder", {"text": "Quittenmus einkochen", "in_minutes": 7
 REMEMBER: Call = ("remember", {"text": "Mag Quittenmus", "explicit": True})
 
 
-@pytest.mark.parametrize("done", [TIMER, REMIND, REMEMBER], ids=lambda call: call[0])
-def test_the_same_person_hears_that_only_a_part_was_left_undone(play: Play, done: Call) -> None:
-    """What was already done, or runs, is not said to be undone with the rest."""
+@pytest.mark.parametrize("sooner", ["the first", "the second"])
+@pytest.mark.parametrize(
+    ("done", "kinds"), [(TIMER, []), (REMIND, ["reminder set"]), (REMEMBER, ["remembered"])]
+)
+def test_the_same_person_hears_that_only_a_part_was_left_undone(
+    play: Play, done: Call, kinds: list[Done], sooner: str
+) -> None:
+    """What was already done, or runs, is not said to be undone with the rest. ``sooner`` is which of
+    her two sentences is decided first. Nobody heard what was stored, so that is said once, with the
+    first answer that is decided after it. A timer is heard by itself."""
 
     async def scene(stage: Stage) -> None:
         stage.does(done, LIGHT)
@@ -615,14 +624,33 @@ def test_the_same_person_hears_that_only_a_part_was_left_undone(play: Play, done
         await stage.while_thinking("consent")
         stage.quiet()
         stage.answer = "Morgen wird es schön."
+        deciding = stage.hold("decide")
         await stage.say(stage.sara.id, "Wie wird morgen eigentlich das Wetter?")
-        release.set()
+        await stage.while_thinking("decide")
+        personal: Any = getattr(stage.floor.owes, "__self__", None)
+
+        def fewer(before: int) -> bool:
+            return len(personal._deciding) < before
+
+        for decision in (release, deciding) if sooner == "the first" else (deciding, release):
+            open_before = len(personal._deciding)
+            decision.set()
+            await stage.until(partial(fewer, open_before))
         await stage.silence()
         assert stage.state.timers is not None
         kept = [memory for memory in stage.store.all_memories() if memory.kind == "fact"]
         assert len(stage.state.timers.status()) + len(stage.store.reminders()) + len(kept) == 1
         assert stage.lit() == 0
-        assert stage.played[-1] == PARTLY_UNDONE and LEFT_UNDONE not in stage.played
+        assert LEFT_UNDONE not in " ".join(stage.played)
+        note = told_later(kinds)
+        now = f"{note} {PARTLY_UNDONE}".strip() if sooner == "the first" else PARTLY_UNDONE
+        assert stage.played[-1] == now
+        stage.does()
+        for later in (note if sooner == "the second" else "", ""):
+            before = len(stage.played)
+            await stage.say(stage.sara.id, "Und wie wird es denn übermorgen?")
+            await stage.silence()
+            assert stage.played[before:] == [stage.answer, *([later] if later else [])]
 
     play(scene)
 
@@ -1086,6 +1114,10 @@ def test_only_the_transcript_of_the_last_words_counts() -> None:
         ("Danke schön", Utterance.BACKCHANNEL),
         ("Okay, dankeschön", Utterance.BACKCHANNEL),
         ("Nee", Utterance.STOP),
+        ("No", Utterance.STOP),
+        ("Cancel", Utterance.STOP),
+        ("Okay, nope", Utterance.STOP),
+        ("There is no milk", Utterance.CONTENT),
         ("Nicht!", Utterance.STOP),
         ("Ja, falsch", Utterance.STOP),
         ("Das ist nicht schlecht", Utterance.CONTENT),

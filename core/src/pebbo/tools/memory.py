@@ -22,7 +22,7 @@ from pebbo.routines.talk import (
     talk_of,
 )
 from pebbo.store import Memory, MemoryChanged, Person, Store
-from pebbo.tools.corrections import only_numbers_differ, same_text
+from pebbo.tools.corrections import names_differ, only_numbers_differ, same_text
 from pebbo.tools.registry import (
     CUT_OFF,
     NOT_HEARD,
@@ -44,7 +44,7 @@ from pebbo.voice.forgetting import (
     says_only_that,
     subject_words,
 )
-from pebbo.voice.named_fact import refers_back, says_exactly
+from pebbo.voice.named_fact import refers_back, says_exactly, says_instead, says_of_themselves
 from pebbo.voice.summary import withdraw_outdated
 
 # From here on (0 to 1) two different texts are almost the same: what differs may be a typing error
@@ -64,6 +64,14 @@ FACT_CHANGED = "Der Eintrag hat sich inzwischen geändert."
 # Said when a stored fact may no longer hold, but it is not clear that it does or which one. It is
 # just as true when the person meant no correction, and beside what else happened in the turn.
 UNCLEAR_OLD_FACT = "Dafür habe ich keinen bisherigen Eintrag geändert."
+# Said when a fact took the place of another one: of the one that was named, or of one Pebbo chose.
+_CHANGED = {
+    "changed": {"de": "Alles klar, geändert: {new}."},
+    "guessed": {
+        "de": "Alles klar, geändert: {new}. Dafür habe ich «{old}» gelöscht.",
+        "en": "Got it, changed: {new}. I deleted «{old}» for it.",
+    },
+}
 _WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
 _MEMORY_SUBJECT = re.compile(
     r"^\s*(?:die person|der nutzer|die nutzerin|der benutzer|die benutzerin|der user|die userin)\s+",
@@ -144,7 +152,7 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     store = context.store
     # Every fact, not only those a prompt shows: the fact that is meant may be older than these.
     facts = store.facts(person.id)
-    old = memory_text(text_argument(arguments, "replaces"))
+    old = memory_text(text_argument(arguments, "replaces")) or _no_longer(context.utterance, facts, fact)
     view = context.facts_in_view()
     context.remembers.append(fact)
     # What else this decision remembers, new or stored before. A call may name one of these as outdated.
@@ -159,7 +167,17 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     if settled is None:
         # Someone else stored, edited or deleted it during the wait, or its number was reused.
         return ToolResult(ok=False, outcome="changed")
+    if not old and settled.replaced is not None and any(same_fact(m.text, fact) for m in context.guessed()):
+        # The person says again what Pebbo had replaced on its own. Guessing again would cost the next one.
+        settled = Settled(unclear=True)
     replaced = settled.replaced
+    said = context.utterance
+    if replaced is not None and said and not says_of_themselves(said, fact, replaced.text, context.remembers):
+        # Also if the call names the old fact. Without a sentence the caller decided.
+        settled, replaced = Settled(unclear=True), None
+        if known := next((m for m in facts if same_fact(m.text, fact)), None):
+            context.sentence.note(known)
+            return ToolResult(outcome="known")
     # No entry with the old text stays among the person's facts, and the new one is stored once.
     removed = [
         m
@@ -192,9 +210,10 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
         return ToolResult(ok=False, outcome="revoked")
     # What the answer says is what happened. The confirmation of a turn does not word it anew.
     if replaced is not None:
-        return ToolResult(
-            f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact, "replaced": replaced.text}
-        )
+        # Whoever did not name the old fact has to hear which one went, or nobody notices a wrong guess.
+        kind = "changed" if old and same_fact(replaced.text, old) else "guessed"
+        say = _CHANGED[kind].get(context.language, _CHANGED[kind]["de"]).format(new=fact, old=replaced.text)
+        return ToolResult(say, outcome="stored", data={"text": fact, "replaced": replaced.text})
     if settled.unclear and (old or not quiet):
         # In passing, it is said only when the call named an old fact: the person may take that one
         # for corrected. Otherwise nobody asked for a change, and a remark would only disturb.
@@ -270,7 +289,17 @@ def _rules(facts: list[Memory], new: str, old: str = "") -> Settled:
     if any(similarity(m.text, new) >= ALMOST_SAME for m in facts):
         # A changed name, a negation and a typing error look the same.
         return Settled(unclear=True)
-    return Settled(replaced=_variant(facts, new))
+    variant = _variant(facts, new)
+    if variant is not None and names_differ(memory_text(variant.text), new):
+        # Two cats, or one with a new name. Nothing goes, also no neighbour that is less alike.
+        return Settled(unclear=True)
+    return Settled(replaced=variant)
+
+
+def _no_longer(sentence: str, facts: list[Memory], new: str) -> str:
+    """The fact that the speaker says ``new`` holds instead of, if the call did not name it: "Ich wohne
+    nicht mehr in Bern, sondern in Basel" (decision 176)."""
+    return next((memory_text(m.text) for m in facts if says_instead(sentence, m.text, new)), "")
 
 
 def _in_view(
@@ -358,6 +387,9 @@ def _meant(
     facts = [m for m in (*gone, *facts) if request.permits(m.text) and not request.protects(m.text)]
     facts = [m for m in facts if not _said(m, remembers)]
     about = [m for m in facts if request.covers(m.text)]
+    # A fact with the very word ("Kennt viele Fussballer") rather than one that only has a part of it
+    # ("Spielt Fussball"), whichever the agent named (issue 141).
+    about = [m for m in about if request.states(m.text) or content_words(m.text) & request.topic] or about
     fitting = about if about or (request.names_topic and not request.everything) else facts
     if last in fitting or (last is not None and not about):
         return last if last in fitting else None
@@ -490,8 +522,8 @@ def _ask_to_forget(context: ToolContext, fact: Memory, why: str = "") -> ToolRes
     """Name the fact and ask. Only a yes to this question deletes it, see :func:`_answered`."""
     talk = talk_of(context)
     if talk.ended:
-        return ToolResult(ok=False, outcome=CUT_OFF)
-    talk.ask(question_to_forget(fact, speaker(context).id))
+        return ToolResult(ok=False, outcome=CUT_OFF, data={"ended": True})
+    talk.ask(question_to_forget(fact, speaker(context).id), context.sentence)
     ask = f"Soll ich «{fact.text}» vergessen?"
     return ToolResult(f"{why} {ask}".strip(), ok=False, outcome="asked", data={"fact": fact.id})
 
@@ -535,11 +567,12 @@ async def _answered(
     if any(same_fact(m.text, what) for m in facts if m != fact):
         # The agent took the answer for one about another fact.
         return _ask_to_forget(context, fact, NOT_CLEAR)
-    if not question.direct:
+    if not question.direct and not (context.answers is question and context.only_others_spoke()):
         return _ask_to_forget(context, fact, READ_AGAIN)
-    consent = await agreed(context, f"den Eintrag «{fact.text}» für immer vergessen")
+    plan = f"den Eintrag «{fact.text}» für immer vergessen"
+    consent = await agreed(context, plan, others_may_speak=True)
     if consent == "cut off":
-        return ToolResult(ok=False, outcome=CUT_OFF)
+        return ToolResult(ok=False, outcome=CUT_OFF, data={"ended": talk.ended})
     if consent == "not heard":
         return ToolResult(NOT_HEARD, ok=False, outcome="not heard")
     if talk.question is not question or consent == "question":
@@ -574,7 +607,7 @@ def _unsure_yes(context: ToolContext) -> ToolResult:
     question = talk.waits()
     if question is None or question.kind != "forget":
         return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
-    talk.ask(replace(question, asked_at=time.time()))
+    talk.ask(replace(question, asked_at=time.time()), context.sentence)
     return ToolResult(
         f"{UNSURE} Sag bitte im ganzen Satz: Ja, vergiss den Eintrag.", ok=False, outcome="unsure"
     )
@@ -675,6 +708,7 @@ def register_memory_tools(registry: ToolRegistry) -> None:
                 "required": ["text", "explicit"],
             },
             run=remember,
+            revocable="undoable",
         )
     )
     registry.register(
@@ -696,7 +730,11 @@ def register_memory_tools(registry: ToolRegistry) -> None:
                 "required": ["what"],
             },
             run=forget,
+            revocable="careful",
             unsure=_unsure_yes,
+            requires_turn=True,
+            not_approvable="Das kann ich nicht später freigeben lassen. Bitte lösch den Eintrag in der App.",
+            not_approvable_en="I can't ask for approval later. Please delete the entry in the app.",
         )
     )
     registry.register(

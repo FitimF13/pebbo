@@ -67,7 +67,7 @@ class Talk:
         return results
 
     def correct(self, new: str, old: str) -> None:
-        (result,) = self.say(f"Merk dir: {new}.", remember(new, old))
+        (result,) = self.say(SAID_FOR[new], remember(new, old))
         assert result.outcome == "stored" and old not in self.facts
 
     def forget(self, text: str, what: str) -> ToolResult:
@@ -95,6 +95,26 @@ def remember(text: str, replaces: str = "") -> tuple[str, dict[str, Any]]:
 
 
 # (what was stored first, what it was corrected to, the request to forget the first)
+# How somebody says of themselves what takes the place of the old fact below. Nothing less replaces it.
+SAID_FOR = {
+    PLAIN: "Ich trinke Kaffee ohne Zucker.",
+    SWEET: "Ich trinke Kaffee mit Zucker.",
+    "Nimmt um 9 Uhr Ibuprofen": "Ich nehme um 9 Uhr Ibuprofen.",
+    "Nimmt um 8:45 Uhr Ibuprofen": "Ich nehme um 8:45 Uhr Ibuprofen.",
+    "Tochter Mia hat am 13. Mai Geburtstag": "Meine Tochter Mia hat am 13. Mai Geburtstag.",
+    "Trinkt keinen Kaffee": "Ich trinke keinen Kaffee mehr.",
+    "Trinkt Kaffee": "Ich trinke jetzt Kaffee.",
+    "Mag Hunde nicht": "Ich mag Hunde nicht.",
+    "Isst nie Fleisch": "Ich esse nie Fleisch.",
+    "Isst Fleisch": "Ich esse jetzt Fleisch.",
+    "Raucht nicht": "Ich rauche nicht mehr.",
+    "Drinks coffee without sugar": "I drink coffee without sugar.",
+    "Drinks coffee with sugar": "I drink coffee with sugar.",
+    "Takes ibuprofen at 9": "I take ibuprofen at 9.",
+    "Does not like dogs": "I don't like dogs.",
+    "Eats meat": "I eat meat now.",
+    "Drinks no coffee": "I drink no coffee.",
+}
 CORRECTED = [
     (SWEET, PLAIN, "Vergiss, dass ich Kaffee mit Zucker trinke"),
     (SWEET, PLAIN, "Kannst du bitte vergessen, dass ich meinen Kaffee mit Zucker trinke?"),
