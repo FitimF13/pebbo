@@ -1,11 +1,14 @@
 /** Which way a request takes: at home directly, otherwise over the relay, and never another one. */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { myMessage } from '../chat';
 import type { Fetch } from '../api/client';
 import { createClient } from '../api/client';
 import { errorCode } from '../errors';
 import { FakeRelay, random, RelayedPebbo } from '../test/relay';
 import { readAccess } from './access';
 import { Way } from './way';
+
+vi.mock('expo', () => ({ uuid: { v4: () => crypto.randomUUID() } }));
 
 const ADDRESS = 'http://192.168.1.20:8100';
 const TOKEN = 'synthetic-token';
@@ -144,7 +147,7 @@ describe('away from home', () => {
     slow = undefined;
     there = 'nobody';
     way.unsure();
-    const chat = client.chat('Hallo');
+    const chat = client.chat(myMessage('Hallo'));
     await vi.waitFor(() => expect(relay.opened).toHaveLength(1));
     arrive(Response.json(['late']));
     expect(await before).toEqual(['late']);
@@ -173,10 +176,11 @@ describe('away from home', () => {
     there = 'home';
     way.unsure();
     await client.reminders();
+    await client.chat(myMessage('Hoi')); // Only the first one asks for the count before.
     there = 'nobody';
-    expect(await code(client.chat('Hoi'))).toBe('offline');
+    expect(await code(client.chat(myMessage('Hoi')))).toBe('offline');
     expect(pebbo.calls).toEqual(['GET /reminders']);
-    await client.chat('Hoi');
+    await client.chat(myMessage('Hoi'));
     expect(pebbo.calls).toEqual(['GET /reminders', 'POST /chat']);
   });
 
@@ -189,9 +193,9 @@ describe('away from home', () => {
   });
 
   test('is not taken for home because something else answers a message, which is sent only once', async () => {
-    await client.reminders();
+    await client.chat(myMessage('Hoi'));
     there = 'router';
-    expect(await code(client.chat('Hallo'))).toBe('failed');
+    expect(await code(client.chat(myMessage('Hallo')))).toBe('failed');
     expect(way.state.place).toBeUndefined();
     expect(relay.opened).toHaveLength(0);
   });
@@ -210,14 +214,14 @@ describe('another Pebbo at the same address', () => {
 
   test('is told from the own one, which answers over the relay', async () => {
     expect(await client.reminders()).toEqual(['/api/app/reminders']);
-    await client.chat('Hoi');
+    await client.chat(myMessage('Hoi'));
     clock += 31_000;
     await client.reminders();
     await settle();
     await client.reminders();
     // The token went there once, as without the relay, and not again.
     expect(direct.filter((call) => call.endsWith('with token'))).toHaveLength(1);
-    expect(pebbo.calls).toHaveLength(4);
+    expect(pebbo.calls).toEqual(['GET /reminders', 'GET /me', 'POST /chat', 'GET /reminders', 'GET /reminders']);
   });
 
   test('is forgotten when this network is left', async () => {
@@ -249,7 +253,7 @@ describe('no weaker way', () => {
   test('a wrong Pebbo at the relay is an error, and nothing is tried instead', async () => {
     there = 'nobody';
     pebbo.forged = (offer) => offer.map((byte, at) => (at === 80 ? byte ^ 1 : byte));
-    expect(await code(client.chat('Geheimnis'))).toBe('relayUntrusted');
+    expect(await code(client.chat(myMessage('Geheimnis')))).toBe('relayUntrusted');
     expect(way.state).toEqual({ place: undefined, problem: 'relayUntrusted' });
     expect(direct).toEqual(['GET /me']);
     expect(relay.seen.join()).not.toContain('Geheimnis');

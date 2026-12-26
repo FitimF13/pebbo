@@ -31,6 +31,7 @@ import pytest
 from bodies import ENDED, earlier_bodies
 from clients import local_client
 from consents import agree, known_by_voice
+from number_reuse import give_numbers_again
 from test_backup import (
     LINKED,
     PEER_TOKEN,
@@ -335,7 +336,7 @@ def test_a_backup_becomes_an_instance_only_after_its_review(
         "computer-1": "warning",
         "settings": "ok",
     }
-    assert services.url in message(review, "home-1")
+    assert services.secure_url in message(review, "home-1")
     assert message(review, "person-2") == "Mia, role adult. Voice recognition is off for this person."
     assert release(cli, into)[0] == 0
 
@@ -583,7 +584,8 @@ def introduced(store: Store, name: str, spoken: np.ndarray) -> int:
     state.turns = [SpokenTurn({"role": "user"}, [voice])]
     said = asyncio.run(introduce(ToolContext(store, state.person, state), {"name": name}))
     assert said.outcome == "claimed"
-    return store.voice_claims()[-1].id
+    [only] = store.voice_claims()
+    return only.id
 
 
 def voices_in(content: bytes) -> list[str]:
@@ -735,6 +737,7 @@ def test_voices_start_anew_after_a_restore_until_the_number_belongs_to_someone_e
 
     # The next person gets her number, and nothing of her voice or her consent.
     assert client.delete(f"/api/control/people/{mia.id}").status_code == 204
+    give_numbers_again(store)
     tom = client.post("/api/control/people", json={"name": "Tom", "role": "adult"}).json()
     assert (tom["id"], tom["voice_status"], tom["voice_samples"]) == (mia.id, "off", 0)
     assert [confirm(number, tom["id"]) for number in (old[0].id, old[1].id, claim, waiting)] == [404] * 4
@@ -1234,9 +1237,9 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
         "voice_claims",
     }
     ended |= {"approval_grants", "served_deliveries", "handoff_people", "provider_consents", "voice_consents"}
-    ended |= {"relay"}
+    ended |= {"relay", "sent_messages"}
     changed = {"approvals", "approval_audit", "handoffs", "routines", "open_deliveries", "urgent_reminders"}
-    changed |= {"providers", "approval_ids"}
+    changed |= {"providers", "approval_ids", "used_numbers"}
     shown = {"people", "approval_rules", "approval_homes", "mcp_servers", "calendar_sources"}
     shown |= {"compute_devices"}
     # What people told Pebbo, and what follows from it.
@@ -1507,7 +1510,7 @@ def waiting_copy(database: Path, data_dir: Path, target: Path, into: Path, cli: 
         person = store.add_person("Sam", "owner")
         store.add_reminder(person.id, "During release", 150)
         store.add_reminder(person.id, "After release", 201)
-        store.add_mcp_server("Test", "http://127.0.0.1:9001/mcp", "synthetic-only")
+        store.add_mcp_server("Test", "https://127.0.0.1:9001/mcp", "synthetic-only")
         ModelRouter(store, ComputeDevice(0, "", "", "", 0)).add("Test", "http://127.0.0.1:9002", "m")
     backed_up_and_restored(cli, data_dir, target, into)
     return into
@@ -1821,6 +1824,24 @@ def test_leaving_out_the_home_assistant_forgets_that_it_was_the_home(
     assert sql(into / "pebbo.sqlite3", "SELECT * FROM mcp_tool_names") == []
 
 
+def test_an_entry_left_out_hands_no_device_rule_to_the_next_one_with_its_name(
+    held: tuple[Path, SimpleNamespace], cli: Cli
+) -> None:
+    into, _old = held
+    copy = into / "pebbo.sqlite3"
+    columns = "id, device, policy, domain, source, updated_at"
+    rule = f"INSERT INTO approval_rules ({columns}) VALUES (?, ?, ?, ?, ?, 0)"  # noqa: S608
+    sql(copy, rule, 9001, "sirene", "allow", "siren|flur", "mcp:Licht")
+    sql(copy, rule, 9002, "werkbank", "allow", "siren|werkstatt", "mcp:Werkstatt")
+    assert release(cli, into, "--without", "integration-1")[0] == 0
+
+    store = Store(copy)
+    store.add_mcp_server("Licht", "https://new-home.test/api/mcp/assist", "")
+    sources = {rule.device: rule.source for rule in approval_book(store).rules()}
+    assert (sources["sirene"], sources["werkbank"]) == ("", "mcp:Werkstatt")
+    store.close()
+
+
 def test_setup_cannot_change_the_address_under_a_release(
     held: tuple[Path, SimpleNamespace],
     cli: Cli,
@@ -2047,7 +2068,7 @@ def test_an_interrupted_ordinary_instance_waits_as_well_and_recovers_by_starting
     monkeypatch.setattr("pebbo.voice.ollama_setup.warm_up", lambda *_model: None)
     for module in ("models", "actions", "assistant"):
         monkeypatch.setattr(f"pebbo.voice.{module}.warm_up", lambda *_args: None)
-    monkeypatch.setattr("uvicorn.run", lambda *_app, **_options: started.append("served"))
+    monkeypatch.setattr("pebbo.serving.run", lambda *_app, **_options: started.append("served"))
     assert main(["serve", "--data-dir", str(data_dir)]) == 0 and started == ["router", "models", "served"]
     assert stored(database) == before and restored.standing(database) == "free"
 

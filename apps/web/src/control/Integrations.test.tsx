@@ -46,6 +46,19 @@ test('a connected server shows its tool name warning alongside usable tools', as
   expect(screen.getByText(/2 tools/)).toBeDefined();
 });
 
+test.each(['https://203.0.113.9/mcp?…', 'https://…@203.0.113.9/mcp'])('an address with a hidden part is used as the core shows it and says what to do: %s', async (shown) => {
+  const message = 'Gesperrt: Die Adresse enthält vor dem @ oder hinter ? oder # einen Teil, der ein Schlüssel sein kann. Pebbo sendet ihn nicht und zeigt ihn nicht an. Trage die https://-Adresse ohne diesen Teil ein und einen neuen Schlüssel als Zugangstoken. Lösche danach den alten auf dem Server.';
+  const entry: Integration = { ...broken, url: shown, public_host: null, status: { ...broken.status, message } };
+  const core = mockCore({ '/integrations': [entry], 'PATCH /integrations/2': entry });
+  renderPanel(<Integrations />, 'en');
+  expect(await screen.findByText(/^Blocked: the address has a part before the @ or after \? or # that can be a key/)).toBeDefined();
+  expect(screen.getByText(`${shown} · No token`)).toBeDefined();
+  fireEvent.click(button('Change address: Werkstatt'));
+  fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: 'https://203.0.113.9/mcp' } });
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/2', { shown, url: 'https://203.0.113.9/mcp' });
+});
+
 test('shows status, permission and allowed public hosts, never a token', async () => {
   mockCore({ '/integrations': [homeAssistant, broken] });
   renderPanel(<Integrations />);
@@ -65,9 +78,9 @@ test('names a server as the Home Assistant of the household only when the owner 
   renderPanel(<Integrations />);
 
   fireEvent.click(await screen.findByRole('button', { name: 'Als Home Assistant führen: Werkstatt' }));
-  await core.received('PATCH', '/integrations/2', { home_assistant: true });
+  await core.received('PATCH', '/integrations/2', { shown: broken.url, home_assistant: true });
   fireEvent.click(button('Nicht mehr als Home Assistant führen: Home Assistant'));
-  await core.received('PATCH', '/integrations/1', { home_assistant: false });
+  await core.received('PATCH', '/integrations/1', { shown: homeAssistant.url, home_assistant: false });
 });
 
 test('translates what the core says about an integration', async () => {
@@ -184,7 +197,7 @@ test('corrects the address of an entry that an earlier version stored', async ()
   expect(button('Save').disabled).toBe(true);
   fireEvent.change(address, { target: { value: ' http://192.168.1.20:8123/api/mcp/assist ' } });
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/1', { url: 'http://192.168.1.20:8123/api/mcp/assist' });
+  await core.received('PATCH', '/integrations/1', { shown: savedEarlier.url, url: 'http://192.168.1.20:8123/api/mcp/assist' });
   await waitFor(() => expect(screen.queryByLabelText('New address for this integration')).toBeNull());
 });
 
@@ -202,7 +215,7 @@ test('never sends an address elsewhere with the stored token unnoticed', async (
   expect(token.value).toBe('');
   fireEvent.change(address, { target: { value: 'http://192.168.1.99:8123/api/mcp/assist' } });
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/1', { url: 'http://192.168.1.99:8123/api/mcp/assist' });
+  await core.received('PATCH', '/integrations/1', { shown: homeAssistant.url, url: 'http://192.168.1.99:8123/api/mcp/assist' });
   expect((await screen.findByRole('alert')).textContent).toContain('Enter the access token for the new address again.');
   expect(address.value).toBe('http://192.168.1.99:8123/api/mcp/assist');
 
@@ -210,7 +223,7 @@ test('never sends an address elsewhere with the stored token unnoticed', async (
   delete core.answers['PATCH /integrations/1'];
   fireEvent.change(token, { target: { value: ' new-token ' } });
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/1', { url: 'http://192.168.1.99:8123/api/mcp/assist', token: 'new-token' });
+  await core.received('PATCH', '/integrations/1', { shown: homeAssistant.url, url: 'http://192.168.1.99:8123/api/mcp/assist', token: 'new-token' });
   await waitFor(() => expect(screen.queryByLabelText('New address for this integration')).toBeNull());
   fireEvent.click(button('Change address: Home Assistant'));
   expect((screen.getByLabelText('Access token for the new address of Home Assistant') as HTMLInputElement).value).toBe('');
@@ -236,7 +249,7 @@ test('allows a public address only for the host it was allowed for', async () =>
   fireEvent.change(address, { target: { value: 'https://198.51.100.7/mcp' } });
   expect(allowed().checked).toBe(false);
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: 'https://198.51.100.7/mcp', allow_public: false });
+  await core.received('PATCH', '/integrations/2', { shown: broken.url, url: 'https://198.51.100.7/mcp', allow_public: false });
 
   // Switched on for one host, it is off again as soon as the address names another one.
   fireEvent.click(button('Change address: Werkstatt'));
@@ -248,7 +261,7 @@ test('allows a public address only for the host it was allowed for', async () =>
   expect(allowed().checked).toBe(false);
   fireEvent.click(allowed());
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: 'https://198.51.100.8/mcp', allow_public: true });
+  await core.received('PATCH', '/integrations/2', { shown: broken.url, url: 'https://198.51.100.8/mcp', allow_public: true });
 
   // A choice for one host is not sent for another host that is typed after it.
   fireEvent.click(button('Change address: Werkstatt'));
@@ -258,13 +271,13 @@ test('allows a public address only for the host it was allowed for', async () =>
   fireEvent.change(third, { target: { value: 'https://198.51.100.9/mcp' } });
   expect(allowed().checked).toBe(false);
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: 'https://198.51.100.9/mcp', allow_public: false });
+  await core.received('PATCH', '/integrations/2', { shown: broken.url, url: 'https://198.51.100.9/mcp', allow_public: false });
   // On the host the core lets through, the page leaves it to the core.
   fireEvent.click(button('Change address: Werkstatt'));
   fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: 'https://203.0.113.9/other' } });
   expect(allowed().checked).toBe(true);
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: 'https://203.0.113.9/other' });
+  await core.received('PATCH', '/integrations/2', { shown: broken.url, url: 'https://203.0.113.9/other' });
 
   // The address as it is can be allowed, or no longer allowed, on its own.
   fireEvent.click(button('Change address: Werkstatt'));
@@ -272,7 +285,7 @@ test('allows a public address only for the host it was allowed for', async () =>
   fireEvent.click(allowed());
   expect(button('Save').disabled).toBe(false);
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: 'https://203.0.113.9/mcp', allow_public: false });
+  await core.received('PATCH', '/integrations/2', { shown: broken.url, url: 'https://203.0.113.9/mcp', allow_public: false });
 
   // A server at home starts with the switch off.
   fireEvent.click(button('Change address: Home Assistant'));
@@ -295,14 +308,14 @@ test.each([
   fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: corrected } });
   expect(allowed().checked).toBe(false);
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: corrected, allow_public: false });
+  await core.received('PATCH', '/integrations/2', { shown: old.url, url: corrected, allow_public: false });
 
   // Switched on for the corrected address, on is sent.
   fireEvent.click(button('Change address: Werkstatt'));
   fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: corrected } });
   fireEvent.click(allowed());
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: corrected, allow_public: true });
+  await core.received('PATCH', '/integrations/2', { shown: old.url, url: corrected, allow_public: true });
 });
 
 const off: Integration['status'] = { state: 'disabled', message: '', tools: [], live_context: false, checked_at: 0 };
@@ -330,20 +343,20 @@ test.each<[string, Integration, string]>([
   fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: sameHost } });
   expect(allowed().checked).toBe(true);
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: sameHost });
+  await core.received('PATCH', '/integrations/2', { shown: entry.url, url: sameHost });
 
   // Another host starts without it, and off is what is sent.
   fireEvent.click(button('Change address: Werkstatt'));
   fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: 'https://198.51.100.7/mcp' } });
   expect(allowed().checked).toBe(false);
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: 'https://198.51.100.7/mcp', allow_public: false });
+  await core.received('PATCH', '/integrations/2', { shown: entry.url, url: 'https://198.51.100.7/mcp', allow_public: false });
 
   // Taken back for the host it was stored for, that is sent as well.
   fireEvent.click(button('Change address: Werkstatt'));
   fireEvent.click(allowed());
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: entry.url, allow_public: false });
+  await core.received('PATCH', '/integrations/2', { shown: entry.url, url: entry.url, allow_public: false });
 });
 
 test.each([
@@ -366,13 +379,13 @@ test.each([
   // Only another path: nothing is said about what was allowed, so the core keeps it.
   fireEvent.change(address, { target: { value: 'https://[2001:db8::1]/other' } });
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: 'https://[2001:db8::1]/other' });
+  await core.received('PATCH', '/integrations/2', { shown: entry.url, url: 'https://[2001:db8::1]/other' });
 
   fireEvent.click(button('Change address: Werkstatt'));
   fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: 'https://[2001:db8::2]/mcp' } });
   expect(allowed().checked).toBe(false);
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: 'https://[2001:db8::2]/mcp', allow_public: false });
+  await core.received('PATCH', '/integrations/2', { shown: entry.url, url: 'https://[2001:db8::2]/mcp', allow_public: false });
 });
 
 test('changes permission, reconnects, switches off and removes', async () => {
@@ -380,17 +393,47 @@ test('changes permission, reconnects, switches off and removes', async () => {
   renderPanel(<Integrations />);
 
   fireEvent.change(await screen.findByLabelText('Wer darf Home Assistant benutzen'), { target: { value: 'owner' } });
-  await core.received('PATCH', '/integrations/1', { permission: 'owner' });
+  await core.received('PATCH', '/integrations/1', { shown: homeAssistant.url, permission: 'owner' });
   fireEvent.click(button('Neu verbinden: Home Assistant'));
   await core.received('POST', '/integrations/1/refresh');
   fireEvent.click(button('Ausschalten: Home Assistant'));
-  await core.received('PATCH', '/integrations/1', { enabled: false });
+  await core.received('PATCH', '/integrations/1', { shown: homeAssistant.url, enabled: false });
   fireEvent.click(button('Token ändern: Home Assistant'));
   fireEvent.change(screen.getByLabelText('Neuer Token für diese Integration'), { target: { value: 'new-token' } });
   fireEvent.click(button('Speichern'));
-  await core.received('PATCH', '/integrations/1', { token: 'new-token' });
+  await core.received('PATCH', '/integrations/1', { shown: homeAssistant.url, token: 'new-token' });
   // Once it is stored, the token is gone from the page.
   await waitFor(() => expect(screen.queryByLabelText('Neuer Token für diese Integration')).toBeNull());
   clickAndConfirm('Entfernen: Home Assistant');
-  await core.received('DELETE', '/integrations/1');
+  await core.received('DELETE', '/integrations/1', { shown: homeAssistant.url });
+});
+
+test('discards a token that was typed for an address the entry no longer has', async () => {
+  vi.useFakeTimers();
+  const core = mockCore({ '/integrations': [homeAssistant] });
+  renderPanel(<Integrations />, 'en');
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  fireEvent.click(button('Change token: Home Assistant'));
+  fireEvent.change(screen.getByLabelText('New token for this integration'), { target: { value: 'for-the-first' } });
+  fireEvent.click(button('Change address: Home Assistant'));
+  fireEvent.change(screen.getByLabelText('Access token for the new address of Home Assistant'), { target: { value: 'for-the-first' } });
+
+  // Another page changes the address, and this one reads the list again.
+  const moved = { ...homeAssistant, url: 'https://home.example:8123/api/mcp/assist' };
+  core.answers['/integrations'] = [moved];
+  await act(() => vi.advanceTimersByTimeAsync(5100));
+  expect(screen.getByRole('alert').textContent).toContain('The address has changed in the meantime.');
+  expect(screen.queryByLabelText('New token for this integration')).toBeNull();
+  expect(screen.queryByLabelText('New address for this integration')).toBeNull();
+
+  // Opened again, the fields are empty and belong to the address that is shown now.
+  for (const form of ['Cancel: Home Assistant', 'Cancel: Home Assistant']) fireEvent.click(screen.getAllByRole('button', { name: form })[0]!);
+  expect(screen.queryByRole('alert')).toBeNull();
+  fireEvent.click(button('Change token: Home Assistant'));
+  const token = screen.getByLabelText('New token for this integration') as HTMLInputElement;
+  expect(token.value).toBe('');
+  fireEvent.change(token, { target: { value: 'for-the-second' } });
+  vi.useRealTimers();
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/1', { shown: moved.url, token: 'for-the-second' });
 });

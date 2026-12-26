@@ -23,8 +23,8 @@ Each step is written to the database before it happens. After a restart nothing 
 second time, and whatever was not finished continues from where it was. Saying a reminder
 never holds up the others: the router starts it and looks at the outcome on a later round.
 
-What is being said belongs to one reminder, not to its number, which the database gives to
-a later reminder once a person was removed. If its reminder is gone, it is stopped, and
+What is being said belongs to one reminder, not to its number, which an earlier version gave
+to a later reminder once a person was removed. If its reminder is gone, it is stopped, and
 nothing it still reports counts for another one.
 """
 

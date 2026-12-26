@@ -38,6 +38,9 @@ SERVER_OPTIONS: dict[str, Any] = {
     "ws_max_size": 64 * 1024,
     "ws_ping_interval": 20.0,
     "ws_ping_timeout": 20.0,
+    # A conversation runs as long as its page is open. Ctrl+C must end Pebbo without waiting for that:
+    # until then it would listen, remind and run routines although the owner stopped it.
+    "timeout_graceful_shutdown": 3,
 }
 
 # Paths a body on the home network may use.

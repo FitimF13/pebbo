@@ -30,6 +30,8 @@ export const de = {
     unavailable: 'Pebbo kann gerade nicht nachdenken. Prüf am Computer, ob sein Sprachmodell läuft.',
     outdated: 'Dein Pebbo ist älter als diese App und kennt das noch nicht. Aktualisiere Pebbo auf dem Computer, auf dem es läuft.',
     changed: 'Das wurde inzwischen geändert oder gelöscht. Es ist nichts passiert. Schau dir den neuen Stand an.',
+    unclear:
+      'Ob Pebbo das getan hat, ist unklar. Darum macht er es nicht nochmals. Schau nach, zum Beispiel bei deinen Erinnerungen, im Gedächtnis, auf der Liste oder am Gerät zu Hause. Fehlt es, schreib es neu.',
     notAllowed: 'Das darfst du nicht. Es ist nichts passiert.',
     failed: 'Das hat nicht geklappt.',
     relayDown: 'Dein Pebbo ist gerade nicht erreichbar, weder direkt noch über das Relay.',
@@ -187,6 +189,7 @@ export const de = {
     placeholder: 'Nachricht an Pebbo',
     send: 'Senden',
     resend: 'Nochmals senden',
+    rewrite: 'Neu schreiben',
     me: 'Du',
     done: 'Erledigt',
   },
@@ -210,6 +213,7 @@ export const de = {
     confirm: 'Diese Routine löschen?',
     emptyTitle: 'Noch keine Routinen',
     empty: 'Bring Pebbo im Chat eine bei, zum Beispiel «Sag mir jeden Werktag um sieben guten Morgen».',
+    blocked: 'Gesperrt: Ein Schritt braucht eine gesperrte Integration. Was zu tun ist, steht im Kontrollzentrum.',
     states: { active: 'Aktiv', paused: 'Pausiert', waiting: 'Wartet auf die Freigabe des Besitzers im Kontrollzentrum.' },
     needs: {
       approval: 'Läuft erst, wenn der Besitzer sie im Kontrollzentrum freigibt.',

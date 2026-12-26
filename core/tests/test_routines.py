@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from clients import local_client
 from known_presence import everyone_away
+from number_reuse import give_numbers_again
 
 from pebbo import clock
 from pebbo.app import create_app
@@ -751,6 +752,7 @@ def test_device_routines_get_the_device_list_fitting_arguments_and_proper_german
 def replace_person(store: Store, person: Person) -> Person:
     """Someone new gets the number of a person who was removed."""
     store.remove_person(person.id)
+    give_numbers_again(store)
     new = store.add_person("Noah", person.role)
     assert new.id == person.id
     return new

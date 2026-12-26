@@ -188,8 +188,44 @@ const KNOWN = new Map<string, Translation>([
   ['An event needs a title.', { de: 'Der Termin braucht einen Titel.', en: 'The appointment needs a title.' }],
   // Integrations
   same('Diese Integration gibt es nicht.', 'This integration does not exist.'),
+  same(
+    'Die Adresse dieser Integration ist nicht mehr die, die diese Seite zeigt. Es wurde nichts geändert. Lade die Seite neu, prüfe die Adresse und mach die Eingabe noch einmal.',
+    'The address of this integration is no longer the one this page shows. Nothing was changed. Reload the page, check the address and enter it again.',
+  ),
   same('Eine Integration mit diesem Namen gibt es schon.', 'There is already an integration with this name.'),
   same('Der Server hat den Zugangstoken abgelehnt.', 'The server rejected the access token.'),
+  same(
+    'Gesperrt: Pebbo sendet keine Zugangsdaten über http://. Richte auf dem Server HTTPS ein und trage seine https://-Adresse mit einem neuen Zugangstoken ein. Lösche danach den alten auf dem Server.',
+    'Blocked: Pebbo sends no credentials over http://. Set up HTTPS on the server and enter its https:// address with a new access token. Then delete the old one on the server.',
+  ),
+  same(
+    'Gesperrt: Die Adresse enthält vor dem @ oder hinter ? oder # einen Teil, der ein Schlüssel sein kann. Pebbo sendet ihn nicht und zeigt ihn nicht an. Trage die https://-Adresse ohne diesen Teil ein und einen neuen Schlüssel als Zugangstoken. Lösche danach den alten auf dem Server.',
+    'Blocked: the address has a part before the @ or after ? or # that can be a key. Pebbo does not send it and does not show it. Enter the https:// address without that part and a new key as the access token. Then delete the old one on the server.',
+  ),
+  same(
+    'In einer Adresse steht vor dem @ und hinter ? oder # oft ein Schlüssel, darum wurde nichts gespeichert. Lass diesen Teil weg und trage einen Schlüssel als Zugangstoken ein.',
+    'In an address there is often a key before the @ and after ? or #, so nothing was stored. Leave that part out and enter a key as the access token.',
+  ),
+  same(
+    'Gesperrt: Eine öffentliche Adresse erreicht Pebbo nur über https://.',
+    'Blocked: Pebbo reaches a public address over https:// only.',
+  ),
+  same(
+    'Zugangsdaten gehen nie über http://, darum wurde nichts gespeichert. Richte auf dem Server HTTPS ein und verwende seine https://-Adresse mit einem neuen Zugangstoken.',
+    'Credentials never go over http://, so nothing was stored. Set up HTTPS on the server and use its https:// address with a new access token.',
+  ),
+  same(
+    'Das ist der bisherige Zugangstoken. Erstelle auf dem Server einen neuen für die https://-Adresse und lösche dort den alten.',
+    'This is the previous access token. Create a new one on the server for the https:// address and delete the old one there.',
+  ),
+  same(
+    'Das Zertifikat des Servers ist nicht gültig, nicht vertrauenswürdig oder gehört nicht zu dieser Adresse. Pebbo hat die Verbindung abgebrochen, bevor der Zugangstoken gesendet wurde.',
+    'The server’s certificate is not valid, not trusted or not for this address. Pebbo ended the connection before the access token was sent.',
+  ),
+  same(
+    'Der Server leitet auf eine andere Adresse um, und Pebbo folgt dem nicht. Trage die Adresse ein, unter der er direkt antwortet.',
+    'The server redirects to another address, and Pebbo does not follow. Enter the address at which it answers directly.',
+  ),
   same(
     'Diese Adresse liegt nicht im Heimnetz. Erlaube die öffentliche Adresse ausdrücklich, wenn du ihr vertraust.',
     'This address is not on the home network. Allow the public address explicitly if you trust it.',
@@ -211,6 +247,14 @@ const KNOWN = new Map<string, Translation>([
   same(
     'Nicht erreichbar. Läuft der Server und stimmt die Adresse?',
     'Not reachable. Is the server running and is the address correct?',
+  ),
+  same(
+    'Nicht erreichbar. Läuft der Server und stimmt die Adresse? Über http:// verbindet Pebbo nach einem Ausfall nicht von selbst: Wähle dann «Neu verbinden».',
+    'Not reachable. Is the server running and is the address correct? Over http:// Pebbo does not connect again by itself after an outage. Choose “Reconnect” then.',
+  ),
+  same(
+    'Diese Adresse finde ich nicht. Über http:// verbindet Pebbo nach einem Ausfall nicht von selbst: Wähle dann «Neu verbinden».',
+    'This address cannot be found. Over http:// Pebbo does not connect again by itself after an outage. Choose “Reconnect” then.',
   ),
   same('Ausgeschaltet.', 'Turned off.'),
   same('Noch nicht verbunden.', 'Not connected yet.'),

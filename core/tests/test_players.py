@@ -14,10 +14,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clients import change_entry
 from mcp.types import CallToolResult, TextContent
+from number_reuse import give_numbers_again
 from test_approvals import give_phone, pairing_of, set_role
 
-from pebbo.approvals.policy import PLAYER_PROBLEMS
+from pebbo.approvals.policy import PLAYER_PROBLEMS, away
 from pebbo.approvals.service import (
     APPROVAL_SECONDS,
     ASK_OWNER,
@@ -84,7 +86,7 @@ class Home:
         self.approvals = self.registry.guard = Approvals(
             store, self.registry, self.tools, now=lambda: self.clock[0]
         )
-        self.server = store.add_mcp_server("Home", "http://127.0.0.1:9/mcp", "stand-in-token")
+        self.server = store.add_mcp_server("Home", "https://127.0.0.1:9/mcp", "stand-in-token")
         set_home(store, self.server, named)
         asyncio.run(self.tools.refresh_server(self.server.id))
 
@@ -321,7 +323,7 @@ def test_the_player_is_looked_up_again_right_before_the_request(
 def test_a_permission_withdrawn_in_the_last_moment_is_not_answered_with_the_state_of_a_player(
     home: Home, owner: Person, revoked: str, say: str
 ) -> None:
-    home.store.update_mcp_server(home.server.id, permission="owner")
+    change_entry(home.store, home.server.id, permission="owner")
     asyncio.run(home.tools.refresh_server(home.server.id))
     paired = [True]
 
@@ -338,7 +340,7 @@ def test_a_permission_withdrawn_in_the_last_moment_is_not_answered_with_the_stat
         elif revoked == "home":
             set_home(home.store, home.server, False)
         elif revoked == "disabled":
-            home.store.update_mcp_server(home.server.id, enabled=False)
+            change_entry(home.store, home.server.id, enabled=False)
         else:
             home.store.remove_mcp_server(home.server.id)
 
@@ -412,8 +414,10 @@ def test_an_approved_request_needs_both_phones_until_it_is_sent(
     def pair_again() -> None:
         person, phone = (adult, asking) if ended == "the phone that asked" else (owner, deciding)
         assert home.store.remove_phone(phone)
-        # The same person at once pairs a phone again. It is not the one the request rests on.
-        give_phone(home.store, person, 2)
+        # The same person at once pairs a phone again. It is not the one the request rests on, not even
+        # with its number, which the last phone of the list can get.
+        give_numbers_again(home.store)
+        assert (give_phone(home.store, person, 2) == phone) == (phone == deciding)
 
     if ended != "nothing":
         home.before_reads = [pair_again]
@@ -497,7 +501,7 @@ def take_too_long() -> Awaitable[None]:
 
 @pytest.mark.parametrize("fails", [break_off, take_too_long])
 @pytest.mark.parametrize("approved", [False, True])
-def test_a_final_reading_that_fails_is_answered_like_a_list_that_cannot_be_read(
+def test_a_final_reading_that_fails_refuses_the_call_and_names_the_outage(
     home: Home, adult: Person, monkeypatch: pytest.MonkeyPatch, fails: Callable[[], object], approved: bool
 ) -> None:
     monkeypatch.setattr(mcp, "CALL_TIMEOUT", 1.0)
@@ -511,7 +515,7 @@ def test_a_final_reading_that_fails_is_answered_like_a_list_that_cannot_be_read(
     else:
         home.before_reads = [fails]
         result = home.ask(adult, name="Desk Speaker")
-        assert (result.say, result.outcome) == (UNREADABLE, "refused")
+        assert (result.say, result.outcome) == (away("Home", nothing_done=True), "refused")
         expected = ("refused", "no player overview")
     assert (home.sent, home.before_reads) == ([], [])
     # Logged once, although the last check was asked more than once.

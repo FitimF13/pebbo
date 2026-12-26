@@ -30,6 +30,13 @@ def test_context_hides_personal_data_from_guests(store: Store) -> None:
     assert "Alex" in known and "Kaffee" in known and "Ersatzschlüssel" in known
 
 
+def test_a_guest_is_never_promised_to_be_recognised_soon(store: Store) -> None:
+    """Without the person's own consent more sentences change nothing (decision 183)."""
+    guest = context_message(ConversationState(store, recognizer=None))
+    assert "selbst erlaubt und bestätigt" in guest and "nur mit der eigenen Erlaubnis" in guest
+    assert "Versprich nie, dass du sie bald erkennst" in guest and "weiteren Sätzen" not in guest
+
+
 def test_context_speaks_about_the_speaker_in_the_second_person(store: Store) -> None:
     # Ministral answered "Ich bin's, Sara!" to "Weisst du, wer ich bin?" and talked about its own
     # coffee when asked "Wie trinke ich meinen Kaffee?".

@@ -250,9 +250,11 @@ def context_for(
         return "\n".join([*lines, *UNSURE_RULES, TIMER_RULE, KNOWLEDGE_RULE])
     if person is None:
         lines += [
-            "Du erkennst die Menschen im Haushalt an ihrer Stimme. Diese Stimme hast du gerade nicht "
-            "sicher erkannt, du sprichst also mit einem Gast. Wenn jemand fragt, ob du ihn erkennst, sag das "
-            "ehrlich und dass du die Stimme nach ein, zwei weiteren Sätzen meist erkennst.",
+            # Pebbo cannot tell here whether this voice may be recognised at all, so it promises nothing.
+            "Du erkennst nur Stimmen von Menschen, die dir das selbst erlaubt und bestätigt haben. Diese "
+            "Stimme hast du gerade nicht sicher erkannt, du sprichst also mit einem Gast. Wenn jemand fragt, "
+            "ob du ihn erkennst, sag ehrlich, dass du die Stimme gerade nicht erkennst und dass das nur mit "
+            "der eigenen Erlaubnis geht. Versprich nie, dass du sie bald erkennst.",
             "Wenn sich jemand mit Namen vorstellt, begrüsse die Person mit Namen. Wie es mit der Stimme "
             "weitergeht, wird danach von selbst gesagt.",
             "Gästen gibst du keine persönlichen Informationen, Erinnerungen oder Termine weiter. "
@@ -715,6 +717,8 @@ class ActionAgent:
         # Where the person's words come from: a voice, or "phone:<id>" for the text chat. With the
         # hash of the token of the phone or body they came through.
         self._origin, self._pairing = origin, pairing
+        # Whether a tool was started, whatever became of it.
+        self.called = False
 
     async def source_context(self, person: Person | None) -> list[str]:
         """What the tool sources add to a person's context, for example device states. Never for guests."""
@@ -929,6 +933,7 @@ class ActionAgent:
         for index, (name, arguments) in enumerate(chosen):
             result, before = CUT_OFF, talk.question
             if not (talk.ended and name in ROUTINE_TOOLS):
+                self.called = True
                 result = await self._registry.call(name, arguments, context)
             if name == "remember":
                 kept = kept and result.outcome in ("stored", "known")

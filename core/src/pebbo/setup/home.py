@@ -18,10 +18,10 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from pebbo import vault
+from pebbo import netguard, vault
 from pebbo.settings import local_url
 from pebbo.setup.report import Item
-from pebbo.store import McpServer, Store, mcp_server
+from pebbo.store import AddressChanged, McpServer, Store, mcp_server
 
 NAME = "Home Assistant"
 # The same path as ``pebbo.tools.mcp.ASSIST_PATH``.
@@ -176,7 +176,8 @@ def check_local(url: str) -> None:
 
     candidate = McpServer(0, NAME, url, "", "household", True, False, 0.0)
     try:
-        asyncio.run(check_address(candidate))
+        with netguard.looking_up(urlsplit(url).hostname or ""):
+            asyncio.run(check_address(candidate))
     except HostNotAllowed as error:
         if str(error) == NOT_FOUND:
             raise SetupError(
@@ -186,6 +187,30 @@ def check_local(url: str) -> None:
             "The Home Assistant address is not on the home network. A public address can only be "
             "allowed by the owner in the control centre."
         ) from None
+
+
+USE_HTTPS = (
+    "Set up HTTPS in Home Assistant, then give its https:// address and a new access token. "
+    "See docs/smart-home.md."
+)
+MOVED = (
+    "The Home Assistant entry was changed or removed while setup ran. Nothing was sent to it. Check its "
+    "address in the control centre and run setup again."
+)
+PART_BLOCKED = (
+    "The stored Home Assistant entry is blocked: its address has a part before the @ or after ? or # that "
+    "can be a key. Nothing was sent or changed. Give its https:// address without that part and a new access "
+    "token with --home-assistant-token-file, then delete the old key in Home Assistant."
+)
+NOT_ENCRYPTED = f"Pebbo sends no credentials over http://. Nothing was stored. {USE_HTTPS}"
+
+
+def check_encrypted(url: str) -> None:
+    """Refuse to store an access token for an address without HTTPS."""
+    from pebbo.tools.mcp import keeps_back
+
+    if keeps_back(url, token=True):
+        raise SetupError(NOT_ENCRYPTED)
 
 
 def connect(
@@ -199,12 +224,13 @@ def connect(
     (``homes`` are the entries named so far, see :func:`saved_homes`). Pebbo then judges its
     device tools by the devices they reach instead of holding each call for an approval.
     """
-    from pebbo.tools.mcp import home_anchor
+    from pebbo.tools.mcp import blocked, corrected, hidden_part, home_anchor, keeps_back, used_before
 
     entry = existing_entry(servers, url)
     if entry is None:
         if token is None:
             raise SetupError("A new Home Assistant needs an access token. Use --home-assistant-token-file.")
+        check_encrypted(url)
         new_token = token
         return (
             "created",
@@ -212,35 +238,61 @@ def connect(
             lambda store: _add(store, url, new_token),
         )
     moved = entry.url.rstrip("/") != url
-    if moved and token is None and _origin(entry.url) != _origin(url):
-        # Never send a stored token to a different host.
+    # Another path can be another server too. Only the correction to Assist's keeps the token.
+    kept = (entry.token or entry.locked) and not corrected(entry.url, url)
+    if token is None and hidden_part(entry.url):
+        raise SetupError(PART_BLOCKED)
+    if moved and token is None and (kept or _origin(entry.url) != _origin(url)):
         raise SetupError("A different Home Assistant address needs its own --home-assistant-token-file.")
+    if not moved and token is None and blocked(entry):
+        return (
+            "unchanged",
+            f"{NAME} at {url} is stored but blocked: Pebbo sends no credentials over http://. {USE_HTTPS}",
+            None,
+        )
+    if keeps_back(url, bool(token) or bool(entry.token) or entry.locked):
+        raise SetupError(NOT_ENCRYPTED)
+    if token is not None and used_before(entry, token):
+        raise SetupError(
+            "This is the token of the blocked address. Create a new one in Home Assistant for the "
+            "https:// address and delete the old one there."
+        )
     if not moved and token in (None, entry.token):
         if (homes or {}).get(entry.id) == home_anchor(entry):
             return "unchanged", f"{NAME} at {url} is already connected.", None
         return (
             "changed",
             f"Name the entry for {url} as the home's {NAME}, so its devices are judged one by one.",
-            lambda store: _name_home(store, entry.id),
+            lambda store: _name_home(store, entry.id, entry.url),
         )
     what = f"Use {url} for the existing entry" if moved else f"Replace the access token for {url}"
 
     def change(store: Store) -> None:
-        store.update_mcp_server(
-            entry.id, url=url if moved else None, token=token, allow_public=False if moved else None
-        )
-        _name_home(store, entry.id)
+        try:
+            store.update_mcp_server(
+                entry.id,
+                url=url if moved else None,
+                token=token,
+                allow_public=False if moved else None,
+                same_server=corrected(entry.url, url),
+                shown=entry.url,
+            )
+        except AddressChanged:
+            raise SetupError(MOVED) from None
+        _name_home(store, entry.id, url if moved else entry.url)
 
     return "changed", f"{what}. Its name, permission and on/off switch stay.", change
 
 
 def _add(store: Store, url: str, token: str) -> None:
-    _name_home(store, store.add_mcp_server(NAME, url, token).id)
+    _name_home(store, store.add_mcp_server(NAME, url, token).id, url)
 
 
-def _name_home(store: Store, server_id: int) -> None:
+def _name_home(store: Store, server_id: int, url: str) -> None:
+    """Name the entry at this address. The word is tied to it, so it never counts for another one."""
     from pebbo.tools.mcp import set_home
 
     server = store.mcp_server(server_id)
-    if server is not None:
-        set_home(store, server, True)
+    if server is None or server.url != url:
+        raise SetupError(MOVED)
+    set_home(store, server, True)

@@ -173,7 +173,7 @@ export function createDemoClient(strings: () => Strings): DataClient {
   }
 
   return {
-    chat: async (text) => chat(text),
+    chat: async ({ text }) => chat(text),
     reminders: async () => open().map((reminder): AppReminder => ({ ...shown(reminder), person_id: PERSON_ID })),
     cancelReminder: async (id) => {
       reminders = reminders.filter((reminder) => reminder.id !== id);

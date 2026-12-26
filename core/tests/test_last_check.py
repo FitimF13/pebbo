@@ -18,8 +18,10 @@ from typing import Any
 
 import pytest
 import test_mcp
+from clients import change_entry
 from httpcore2._async.http11 import AsyncHTTP11Connection
 from mcp_server import mcp_url
+from number_reuse import give_numbers_again
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from test_approvals import give_phone, pairing_of, set_role
 from test_mcp import fake_home_assistant
@@ -53,6 +55,8 @@ class Watched:
         self.happens: Callable[[], object] | None = None
         # Every message that arrives here, also one that is only sent on to another address.
         self.messages: list[str] = []
+        # Every request of any kind.
+        self.requests = 0
         # Send messages to ``location`` instead of answering them, all of them or only one kind.
         self.redirect = 0
         self.location = "/mcp/"
@@ -61,6 +65,7 @@ class Watched:
         self.where_answered = False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        self.requests += scope["type"] == "http"
         if scope["type"] != "http" or scope["method"] != "POST":
             await self._app(scope, receive, send)
             return
@@ -114,6 +119,11 @@ class House:
     phones: dict[str, int]
     # The time as the approvals see it.
     clock: list[float]
+
+    def stored(self) -> McpServer:
+        server = self.store.mcp_server(self.server.id)
+        assert server is not None
+        return server
 
     def rule(self, policy: Policy, tool: str = TURN_ON) -> None:
         asyncio.run(self.approvals.set_rule(tool, "", policy))
@@ -191,7 +201,9 @@ def nothing(_house: House) -> None:
 
 def lose_the_asking_phone(house: House) -> None:
     house.store.remove_phone(house.phones["Jonas"])
-    give_phone(house.store, house.jonas, 2)  # Another pairing does not make up for it.
+    give_numbers_again(house.store)
+    # Another pairing does not make up for it, not even with the same number.
+    assert give_phone(house.store, house.jonas, 2) == house.phones["Jonas"]
 
 
 def lose_the_approving_phone(house: House) -> None:
@@ -223,7 +235,7 @@ def register_again(house: House) -> None:
 
 
 def switch_off(house: House) -> None:
-    house.store.update_mcp_server(house.server.id, enabled=False)
+    change_entry(house.store, house.server.id, enabled=False)
 
 
 def let_the_time_run_out(house: House) -> None:
@@ -268,6 +280,7 @@ def test_an_approved_call_ends_with_its_person_even_if_someone_gets_their_number
 ) -> None:
     def replace_the_requester(house: House) -> None:
         house.store.remove_person(house.jonas.id)
+        give_numbers_again(house.store)
         assert house.store.add_person("Mia", "adult").id == house.jonas.id
 
     house.rule("owner")
@@ -854,6 +867,7 @@ def the_teacher_leaves(house: House) -> None:
 
 def the_teacher_is_replaced(house: House) -> None:
     house.store.remove_person(house.jonas.id)
+    give_numbers_again(house.store)
     assert house.store.add_person("Mia", "adult").id == house.jonas.id
 
 
@@ -878,7 +892,7 @@ def test_a_step_that_needs_no_approval_ends_with_the_people_of_its_routine(
     house: House, moment: str, everyone: bool, change: Callable[[House], None], approved: bool
 ) -> None:
     if everyone:
-        house.store.update_mcp_server(house.server.id, permission="everyone")
+        change_entry(house.store, house.server.id, permission="everyone")
         asyncio.run(house.integrations.refresh_server(house.server.id))
         assert asyncio.run(house.integrations.overview("mcp:Home Assistant"))
     book = routine_book(house.store)

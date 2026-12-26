@@ -147,7 +147,16 @@ def _problem(error: BaseException) -> Item | None:
 
 def _bring_up_to_date(db: sqlite3.Connection) -> None:
     """Give a database every table and column this Pebbo uses, as starting the core does."""
-    from pebbo import briefing, lists, mcp_names, models_router, store, voice_consent
+    from pebbo import (
+        briefing,
+        lists,
+        mcp_names,
+        models_router,
+        row_ids,
+        sent_messages,
+        store,
+        voice_consent,
+    )
     from pebbo.approvals import storage as approvals
     from pebbo.calendars import storage as calendars
     from pebbo.delivery import book as delivery
@@ -161,6 +170,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
         voice_consent.SCHEMA,
         store.INTEGRATIONS_SCHEMA,
         store.PHONE_SCHEMA,
+        row_ids.SCHEMA,
         routines.SCHEMA,
         calendars.SCHEMA,
         approvals.SCHEMA,
@@ -171,6 +181,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
         remote.SCHEMA,
         briefing.SCHEMA,
         lists.SCHEMA,
+        sent_messages.SCHEMA,
         restored.SCHEMA,
     ):
         db.executescript(schema)
@@ -258,6 +269,7 @@ def _prepared(contents: archive.Contents, now: float) -> tuple[bytes, list[Item]
 
 def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item]:
     """Remove what must not have an effect any more. What people told Pebbo stays."""
+    from pebbo import row_ids
     from pebbo.approvals.storage import void_in
     from pebbo.delivery.book import adopt_earlier_in
     from pebbo.providers.storage import end_all_in
@@ -267,6 +279,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     def ended(statement: str) -> int:
         return db.execute(statement).rowcount
 
+    row_ids.skip_ahead(db)
     adopt_earlier_in(db)  # Looks at the paired phones one last time.
     phones, bodies = ended("DELETE FROM phones"), ended("DELETE FROM devices WHERE status = 'paired'")
     instances = ended("DELETE FROM peers")
@@ -831,12 +844,35 @@ _UNCLEAR = (
 )
 
 
+_BLOCKED = (
+    "Pebbo does not connect to it: its credentials would go over http://. After the release, enter its "
+    "https:// address with a new access token in the control centre and delete the old token on the server."
+)
+
+
+_BLOCKED_PART = (
+    "Pebbo does not connect to it: its address has a part before the @ or after ? or # that can be a key. "
+    "After the release, enter its https:// address without that part and a new key as the access token "
+    "in the control centre, and delete the old key on the server."
+)
+
+
 def _integrations(db: sqlite3.Connection, has_names: bool) -> list[_Entry]:
+    from pebbo import mcp_names
     from pebbo.store import mcp_server
-    from pebbo.tools.mcp import clear_address, every_entity, home_anchor, refused_word
+    from pebbo.tools.mcp import (
+        clear_address,
+        every_entity,
+        hidden_part,
+        home_anchor,
+        keeps_back,
+        refused_word,
+    )
 
     homes = {row["server_id"]: str(row["anchor"]) for row in db.execute("SELECT * FROM approval_homes")}
-    servers = [mcp_server(row, "", False) for row in db.execute("SELECT * FROM mcp_servers ORDER BY id")]
+    rows = db.execute("SELECT * FROM mcp_servers ORDER BY id").fetchall()
+    servers = [mcp_server(row, "", False) for row in rows]
+    with_token = {row["id"] for row in rows if row["token"]}
     used_by = {"everyone": "everyone, also guests", "household": "the household", "owner": "the owner"}
     entries, named = [], []
     for number, server in enumerate(servers, 1):
@@ -852,11 +888,14 @@ def _integrations(db: sqlite3.Connection, has_names: bool) -> list[_Entry]:
             message += f" {_NOT_ASKED}"
         elif not clear_address(server.url):
             message += f" {_UNCLEAR}"
+        elif keeps_back(server.url, server.id in with_token):
+            message += f" {_BLOCKED_PART if hidden_part(server.url) else _BLOCKED}"
         forget = ("DELETE FROM approval_homes WHERE server_id = ?", (server.id,))
         names = ("DELETE FROM mcp_tool_names WHERE server_id = ?", (server.id,))
         remove = ("DELETE FROM mcp_servers WHERE id = ?", (server.id,))
         status = "warning" if server.enabled and (here or server.allow_public) else "ok"
-        without = (forget, names, remove) if has_names else (forget, remove)
+        rules = mcp_names.tightening(server.name)
+        without = (forget, rules, names, remove) if has_names else (forget, rules, remove)
         entries.append(_Entry(Item(f"integration-{number}", status, message), without))
         # With the address for every entity the word does not count, and leaving it out must not
         # turn the entry into a server that is asked for every entity. The whole entry can go.

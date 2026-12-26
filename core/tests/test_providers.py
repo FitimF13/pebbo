@@ -20,6 +20,7 @@ from clients import local_client
 from fake_provider import ADDRESS, HOST, KEY, MODEL, OTHER_HOST, FakeProvider, fake_provider, says, trusting
 from fastapi.testclient import TestClient
 from loguru import logger
+from number_reuse import give_numbers_again
 
 from pebbo import local_http, netguard, vault
 from pebbo.app import create_app
@@ -188,7 +189,8 @@ def test_a_consent_needs_the_preview_of_exactly_this_provider(home: Home) -> Non
 
     seen = home.preview(number)["seen"]
     assert home.client.delete(f"{CONTROL}/{number}").status_code == 204
-    # The database gives the number away again, to a provider nobody has looked at.
+    # An earlier version gave the number away again, to a provider nobody has looked at.
+    give_numbers_again(home.store)
     other = {"name": "Extern", "base_url": "https://other.example/v1", "model": MODEL}
     assert home.client.post(CONTROL, json=other).json()["id"] == number
     assert home.client.put(person, json={"key": KEY, "seen": seen}).status_code == 409

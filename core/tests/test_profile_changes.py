@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 from clients import local_client
 from consents import known_by_voice
+from number_reuse import give_numbers_again
 from pipecat.frames.frames import (
     Frame,
     LLMFullResponseEndFrame,
@@ -616,6 +617,7 @@ def test_a_person_replaced_while_a_fact_is_written_leaves_the_next_one_alone(
         found = facts(person_id)
         if not replaced:
             store.remove_person(alex.id)
+            give_numbers_again(store)
             replaced.append(store.add_person("Mia", "adult"))
             assert replaced[0].id == alex.id
             assert store.add_memory(alex.id, "fact", coffee.text).id == coffee.id
@@ -648,7 +650,8 @@ def test_a_number_given_away_while_the_right_is_checked_is_not_the_person_who_as
         reads += 1
         if reads == 2:  # Directly before the tool runs.
             store.remove_person(alex.id)
-            store.add_person("Mia", "adult")
+            give_numbers_again(store)
+            assert store.add_person("Mia", "adult").id == alex.id
         return person(person_id)
 
     monkeypatch.setattr(store, "person", read)
@@ -679,6 +682,7 @@ def test_a_correction_in_two_calls_belongs_to_one_decision(decisions: Decisions,
         elif change in ("deleted", "reused"):
             assert room.store.delete_memory(old.id)
             if change == "reused":
+                give_numbers_again(room.store)
                 assert room.store.add_memory(room.alex.id, "fact", old.text).id == old.id
         before = room.store.facts(room.alex.id)
         deciding.set()
@@ -711,6 +715,7 @@ def test_a_correction_requires_the_selected_fact_at_write_time(
         else:
             assert store.delete_memory(old.id)
             if change == "reused":
+                give_numbers_again(store)
                 assert add(room.alex.id, "fact", old.text).id == old.id
         before.extend(store.facts(room.alex.id))
         return add(*args, **kwargs)
@@ -847,6 +852,7 @@ def test_a_fact_the_decision_stored_is_only_its_own_while_nobody_else_changed_it
     else:
         assert store.delete_memory(own.id)
         if change == "reused":
+            give_numbers_again(store)
             assert store.add_memory(room.alex.id, "fact", SWEET).id == own.id
     before = store.facts(room.alex.id)
     result = asyncio.run(registry.call(*fact(PLAIN, SWEET if named else ""), context))
@@ -906,6 +912,7 @@ def test_a_sentence_corrects_what_the_one_before_it_stored_meanwhile(
             elif change != "none":
                 assert store.delete_memory(own.id)
                 if change == "reused":
+                    give_numbers_again(store, "memories", own.id)
                     assert store.add_memory(room.alex.id, "fact", SWEET).id == own.id
             before.extend(store.facts(room.alex.id))
 
@@ -1098,6 +1105,7 @@ def test_a_fact_stored_next_to_the_successor_never_overwrites_a_later_change(mea
     else:
         assert store.delete_memory(successor.id)
         if meanwhile == "reused":
+            give_numbers_again(store, "memories", successor.id)
             assert store.add_memory(room.alex.id, "fact", PLAIN).id == successor.id
     before = store.facts(room.alex.id)
     result = asyncio.run(builtin_tools().call(*fact(MILK), context))
@@ -1124,6 +1132,7 @@ def test_a_further_correction_needs_the_successor_as_the_conversation_stored_it(
     else:
         assert store.delete_memory(successor.id)
         if meanwhile == "reused":
+            give_numbers_again(store, "memories", successor.id)
             assert store.add_memory(room.alex.id, "fact", PLAIN).id == successor.id
     before = store.facts(room.alex.id)
     result = asyncio.run(builtin_tools().call(*further(names), context))
@@ -1368,6 +1377,7 @@ def test_a_sentence_corrects_what_the_one_before_it_put_in_place_meanwhile(
             elif change != "none":
                 assert store.delete_memory(successor.id)
                 if change == "reused":
+                    give_numbers_again(store, "memories", successor.id)
                     assert store.add_memory(room.alex.id, "fact", PLAIN).id == successor.id
             before.extend(store.facts(room.alex.id))
 
@@ -1551,12 +1561,13 @@ def test_a_confirmation_that_waits_for_a_pause_ends_with_the_voice(
 def test_a_deleted_voice_can_be_introduced_again_in_the_same_conversation(decisions: Decisions) -> None:
     async def talk(room: Room) -> None:
         introduce = [("introduce", {"name": "Alex"})]
-        await room.ask(9, "Ich bin Alex", introduce, seconds=4.0)
+        agrees = "Ich bin Alex und du darfst dir meine Stimme merken"
+        await room.ask(9, agrees, introduce, seconds=4.0)
         [claim] = room.store.voice_claims()
         assert room.store.reject_voice_claim(claim.id)
         await room.ask(room.alex.id, TENNIS, [])
         room.store.reset_voice(room.alex.id)
-        await room.ask(9, "Ich bin Alex", introduce, seconds=4.0)
+        await room.ask(9, agrees, introduce, seconds=4.0)
         assert [claim.claimed_name for claim in room.store.voice_claims()] == ["Alex"]
 
     scene(talk, decisions)
@@ -1645,6 +1656,7 @@ def test_an_introduction_needs_the_same_person_from_speech_start(decisions: Deci
 
         def replace() -> None:
             room.store.remove_person(room.alex.id)
+            give_numbers_again(room.store, "people", room.alex.id)
             assert room.store.add_person("Alex", "adult").id == room.alex.id
 
         held = room.hold(9)
@@ -1788,6 +1800,7 @@ def test_an_introduction_can_expire_even_before_the_next_turn(decisions: Decisio
             await room.speak(8, 4.0)
         elif change == "same name":
             room.store.remove_person(room.alex.id)
+            give_numbers_again(room.store, "people", room.alex.id)
             assert room.store.add_person("Alex", "adult").id == room.alex.id
         elif change == "closer match":
             assert room.store.find_similar_person(name) == room.alex
@@ -1913,6 +1926,7 @@ def test_forget_the_last_one_respects_edits_before_the_request(
         store.update_memory(old.id, "Mag Tee")
     elif change == "reused":
         assert store.delete_memory(old.id)
+        give_numbers_again(store)
         assert store.add_memory(room.alex.id, "fact", old.text).id == old.id
     asking = ToolContext(store, room.alex, room.state)
     if change == "edited after":
@@ -1940,6 +1954,7 @@ def test_forget_the_last_one_cannot_take_a_newer_fact(deleted: bool) -> None:
     asking = ToolContext(room.store, room.sara, room.state)
     if deleted:
         assert room.store.delete_memory(old.id)
+        give_numbers_again(room.store)
     new = remember("Spielt Tennis")
     assert (old.id == new.id) is deleted
     result = asyncio.run(registry.call("forget", {"what": "zuletzt"}, asking))
