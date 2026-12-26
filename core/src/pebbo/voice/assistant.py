@@ -72,7 +72,7 @@ from pebbo.voice.ollama_setup import llm_request
 from pebbo.voice.persona import SYSTEM_PROMPT
 from pebbo.voice.sentences import begin, next_moment
 from pebbo.voice.session import ConversationState, SpokenTurn, confirmed
-from pebbo.voice.summary import quotes_of, withdraw_if_asked
+from pebbo.voice.summary import outdated_messages, quotes_of, withdraw_if_asked
 from pebbo.voice.untold import Done, NotDone, untold_for
 
 CONTEXT_MARKER = "[Pebbo-Kontext]"
@@ -1123,6 +1123,8 @@ class PersonalContext(FrameProcessor):
         # Which part of the conversation each message in the context belongs to. Kept with the
         # message itself, so the number it is filed under stays its own.
         self._parts: dict[int, tuple[Any, _Part]] = {}
+        # The latest edit of a fact that what was said before this turn was checked against.
+        self._edits_seen = 0
         # The part the handled turn belongs to.
         self._part: _Part = _NOBODY
         # The part of the turn before.
@@ -1210,6 +1212,7 @@ class PersonalContext(FrameProcessor):
             self._note_what_pebbo_said()
             self._restore_interrupted_answer(context)
             just_heard = self._foreign.just_answered(context.get_messages())
+            self._let_go_of_edited(context)
             self._keep_history_private(context)
             self._file_turn(context)
             if self._turn is not None and not leftovers:
@@ -1275,6 +1278,7 @@ class PersonalContext(FrameProcessor):
         if self._gone(context):
             return
         self._let_go_of_removed(context)
+        self._let_go_of_edited(context, again=True)
         text = context_for(self._state.store, self._speaker, unsure=self._unsure, extra=extra)
         # Nothing waits from here to the push, so the model gets what was just put together.
         self._underway = False
@@ -1329,6 +1333,26 @@ class PersonalContext(FrameProcessor):
         self._state.turns = [turn for turn in self._state.turns if id(turn.message) not in ended]
         for key in ended:
             del self._parts[key]
+
+    def _let_go_of_edited(self, context: LLMContext, *, again: bool = False, over: bool = False) -> None:
+        """Remove what repeats a fact as it was before someone edited it on a screen (decision 182).
+
+        Else the model would go on with the old value, and the summary would bring it back. The turn
+        being handled stays: it may be newer than the edit. The next look comes back to it, so
+        ``again`` marks a second look in the same turn, and ``over`` the last one.
+        """
+        people = {part[0] for _, part in self._parts.values() if isinstance(part, tuple)}
+        latest, edits = self._state.store.edits_since(self._edits_seen, people)
+        if not again:
+            self._edits_seen = latest
+        messages = [m for m in context.get_messages() if not _is_context(m)]
+        now = next((i for i, m in enumerate(messages) if m is self._turn and not over), len(messages))
+        ended = outdated_messages(messages[:now], edits) if edits else set()
+        if not ended:
+            return
+        context.set_messages([m for m in context.get_messages() if id(m) not in ended])
+        self._state.turns = [turn for turn in self._state.turns if id(turn.message) not in ended]
+        self._parts = {key: part for key, part in self._parts.items() if key not in ended}
 
     def _for_a_guess(self, frame: LLMContextFrame) -> LLMContextFrame:
         """A guess at a turn that is not over is answered like a turn that is nobody's for sure."""
@@ -1453,6 +1477,7 @@ class PersonalContext(FrameProcessor):
             if self._underway:
                 self._gone(context)  # A turn that will be given up has to be known as such by now.
             self._let_go_of_removed(context)
+            self._let_go_of_edited(context, over=True)
             person = self._state.history_person()
             if person is not None:
                 messages = self._with_speakers(context.get_messages(), person)

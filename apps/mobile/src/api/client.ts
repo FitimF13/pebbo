@@ -19,6 +19,7 @@ import type {
   DeliveryView,
   ListEntryChange,
   MeResponse,
+  MemoryChange,
   PairResponse,
   RoutineStatusChange,
 } from '@pebbo/contracts';
@@ -150,6 +151,9 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
     cancelReminder: (id: number) => remove(`/reminders/${id}`),
     memories: () => request<AppMemory[]>('GET', '/memories'),
     deleteMemory: (id: number) => remove(`/memories/${id}`),
+    /** Counts only for the fact as it was shown. */
+    changeMemory: ({ id, version = '' }: AppMemory, text: string) =>
+      request<void>('PUT', `/memories/${id}`, { text, version } satisfies MemoryChange).catch(notDecided),
     chat: (text: string) => request<ChatResponse>('POST', '/chat', { text }, CHAT_TIMEOUT_MS),
     notifications: () => request<AppNotification[]>('GET', '/notifications'),
     acknowledge: async (ids: number[]) => {

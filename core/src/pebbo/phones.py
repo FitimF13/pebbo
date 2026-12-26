@@ -30,7 +30,14 @@ from pebbo import __version__, identity
 from pebbo.chat import ChatUnavailable, TextChat
 from pebbo.chat import NotPaired as ChatNotPaired
 from pebbo.config import ServerConfig
-from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
+from pebbo.control_api import (
+    MemoryOut,
+    MemoryPatch,
+    ReminderOut,
+    _memory,
+    _reminder,
+    change_shown_fact,
+)
 from pebbo.delivery import NotPaired, delivery_for
 from pebbo.delivery.api import OutboxItemOut, ReminderNumber, delivery_routes, outbox_item
 from pebbo.store import PairingEnd, Person, Phone, PhonePairing, Role, Store, hash_of_token
@@ -389,6 +396,17 @@ def app_router(
     @router.get("/memories")
     def memories(current: Session) -> list[MemoryOut]:
         return [_memory(memory) for memory in store.memories(current.person.id, limit=1000)]
+
+    @router.put("/memories/{memory_id}", status_code=204)
+    def change_memory(memory_id: RowId, body: MemoryPatch, current: Session) -> None:
+        memory = store.memory_by_id(memory_id)
+        own = memory if memory is not None and memory.person_id == current.person.id else None
+        try:
+            change_shown_fact(
+                store, own, body, origin=f"phone:{current.phone.id}", pairing=current.token_hash
+            )
+        except LookupError as error:
+            raise not_paired() from error
 
     @router.delete("/memories/{memory_id}", status_code=204)
     def delete_memory(memory_id: RowId, current: Session) -> None:

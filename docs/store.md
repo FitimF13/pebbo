@@ -75,7 +75,7 @@ Das kannst du mit der App:
 • Chatten: Schreib Pebbo, was du wissen, planen oder loswerden willst.
 • Erinnerungen: Sieh, was offen ist, und sag ab, was sich erledigt hat.
 • Freigaben: Sag Ja oder Nein, bevor Pebbo etwas Heikles tut, zum Beispiel die Haustür aufschliessen.
-• Gedächtnis: Sieh, was Pebbo über dich weiss, und lösche, was es vergessen soll.
+• Gedächtnis: Sieh, was Pebbo über dich weiss, korrigiere es und lösche, was es vergessen soll.
 • Listen: Sieh deine Listen, Aufgaben und Pläne, hake sie ab und ändere sie.
 
 Gut zu wissen:
@@ -101,7 +101,7 @@ What you can do with the app:
 • Chat: write to Pebbo what you want to know, plan or get off your chest.
 • Reminders: see what is open, and cancel what is done.
 • Approvals: say yes or no before Pebbo does something sensitive, such as unlocking the front door.
-• Memory: see what Pebbo knows about you, and delete what it should forget.
+• Memory: see what Pebbo knows about you, correct it, and delete what it should forget.
 • Lists: see your lists, tasks and plans, tick them off and change them.
 
 Good to know:
@@ -194,7 +194,7 @@ What the code does, as the basis for the privacy policy and the stores' forms:
 | Everything in the rows below for the person's own Pebbo, when used from elsewhere | Encrypted through that relay, which its operator cannot read. They see when and from which internet address the phone connects, and how much it sends | `src/relay/` |
 | Chosen language | Stays on the phone, in the same place | `src/i18n/index.tsx`, `src/storage.ts` |
 | Pairing code and name of the phone | To the person's own Pebbo, once | `pair` in `src/api/client.ts` |
-| Chat messages, which reminders and memories were deleted or seen, changes to the person's lists, decisions about approvals and routines, and the person's delivery settings such as "I am away" | To the person's own Pebbo | `createClient` in `src/api/client.ts` |
+| Chat messages, which reminders and memories were deleted or seen, changes to the person's facts and lists, decisions about approvals and routines, and the person's delivery settings such as "I am away" | To the person's own Pebbo | `createClient` in `src/api/client.ts` |
 | Chat on the screen | Only in the app's memory, gone when it closes | `src/screens/ChatScreen.tsx`, `src/chat.ts` |
 | Demo | Nowhere, only in the app's memory | `src/demo/` |
 

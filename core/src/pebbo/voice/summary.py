@@ -15,7 +15,7 @@ from typing import Any
 
 from loguru import logger
 
-from pebbo.store import QUOTED_SUMMARY, Memory, Person, Store
+from pebbo.store import QUOTED_SUMMARY, Edit, Memory, Person, Store
 from pebbo.voice.brevity import split_sentences
 from pebbo.voice.forgetting import gives_up_quotes, is_everyday_request, is_outdated
 from pebbo.voice.wake import GREETINGS, KNOWN_SPELLINGS
@@ -109,6 +109,35 @@ def withdraw_outdated(
     outdated = [quote for quote in quotes if is_outdated(_quoted(quote.text), old, new)]
     if outdated:
         store.withdraw_summaries(person_id, outdated, epoch=epoch)
+
+
+def edit_fact(store: Store, fact: Memory, text: str, *, origin: str = "", pairing: str = "") -> None:
+    """Change a fact as it was shown on a screen, for the control centre and the phone alike.
+
+    An old quote must not bring back what was just corrected. Raises like ``Store.update_memory``.
+    """
+
+    def outdated(summary: str) -> bool:
+        return is_outdated(_quoted(summary), fact.text, text)
+
+    store.update_memory(fact.id, text, seen=fact, outdated=outdated, origin=origin, pairing=pairing)
+
+
+def outdated_messages(messages: Sequence[Any], edits: Sequence[Edit]) -> set[int]:
+    """The ``id()`` of the messages that repeat a fact as it was before an edit.
+
+    A question goes with its answer. Without one of them the other would say something else.
+    """
+    found: set[int] = set()
+    exchange: list[dict[str, Any]] = []
+    for message in [*(m for m in messages if isinstance(m, dict)), {"role": "user"}]:
+        if message.get("role") == "user":
+            said = [str(m.get("content") or "") for m in exchange if m.get("role") in ("user", "assistant")]
+            if any(is_outdated(text, edit.old, edit.new) for text in said for edit in edits):
+                found |= {id(m) for m in exchange}
+            exchange = []
+        exchange.append(message)
+    return found
 
 
 def _quoted(summary: str) -> str:

@@ -8,6 +8,9 @@ import { useSession } from '../session';
 import { EntryList } from './EntryList';
 import { ListScreen } from './ListScreen';
 
+/** As long as the core allows (core/src/pebbo/control_api.py). */
+const MAX_TEXT = 500;
+
 function origin({ kind, source }: AppMemory, origins: Strings['memories']['origins']): string {
   // Only summaries in the person's own words are still used (decision 101).
   if (kind === 'summary') return source === 'quoted' ? origins.summary : origins.unusedSummary;
@@ -29,6 +32,12 @@ export function MemoriesScreen() {
       load={load}
       toItem={(memory) => ({ id: memory.id, title: memory.text, meta: origin(memory, texts.origins) })}
       remove={(memory) => client.deleteMemory(memory.id)}
+      editing={{
+        // A summary holds the person's own words. An older core does not say which version it shows.
+        start: ({ kind, version, text }) => (kind === 'summary' || version === undefined ? undefined : { text, day: '' }),
+        save: (memory, { text }) => client.changeMemory(memory, text.trim()),
+        maxLength: MAX_TEXT,
+      }}
       area="memories"
       header={
         <>

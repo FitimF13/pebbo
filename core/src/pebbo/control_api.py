@@ -16,8 +16,8 @@ from pydantic import BaseModel, Field, model_validator
 from pebbo import clock, voice_consent
 from pebbo.delivery import delivery_for
 from pebbo.people.speaker import merged
-from pebbo.store import ClaimAnswer, Device, Memory, Person, Reminder, Role, Store, VoiceClaim
-from pebbo.voice.summary import withdraw_outdated
+from pebbo.store import ClaimAnswer, Device, Memory, MemoryChanged, Person, Reminder, Role, Store, VoiceClaim
+from pebbo.voice.summary import edit_fact
 
 
 class PersonOut(BaseModel):
@@ -59,6 +59,8 @@ class PersonPatch(BaseModel):
 
 class MemoryOut(BaseModel):
     id: int
+    # Names exactly what is shown here. A change has to send it back.
+    version: str
     person_id: int | None
     kind: Literal["fact", "preference", "summary"]
     text: str
@@ -77,6 +79,8 @@ class MemoryIn(BaseModel):
 
 class MemoryPatch(BaseModel):
     text: str = Field(min_length=1, max_length=500)
+    # The version of the entry that was shown.
+    version: str = Field(max_length=100)
 
 
 class ReminderOut(BaseModel):
@@ -141,12 +145,37 @@ def _person(person: Person) -> PersonOut:
 def _memory(memory: Memory) -> MemoryOut:
     return MemoryOut(
         id=memory.id,
+        version=memory.version,
         person_id=memory.person_id,
         kind=memory.kind,
         text=memory.text,
         source=memory.source,
         created_at=memory.created_at,
     )
+
+
+def change_shown_fact(
+    store: Store, memory: Memory | None, change: MemoryPatch, *, origin: str = "", pairing: str = ""
+) -> None:
+    """Change a fact only while it is as it was shown, for the control centre and the phone alike.
+
+    Raises ``LookupError`` if the phone's pairing ended.
+    """
+    if memory is None:
+        raise HTTPException(404, "Diesen Eintrag gibt es nicht mehr.")
+    if memory.kind == "summary":
+        # It holds the person's own words.
+        raise HTTPException(422, "Eine Gesprächszusammenfassung lässt sich nicht ändern.")
+    if not change.text.strip():
+        raise HTTPException(422, "Der Eintrag ist leer.")
+    try:
+        if memory.version != change.version:
+            raise MemoryChanged
+        edit_fact(store, memory, change.text, origin=origin, pairing=pairing)
+    except MemoryChanged as error:
+        raise HTTPException(
+            409, "Dieser Eintrag wurde inzwischen geändert. Es ist nichts passiert."
+        ) from error
 
 
 def _reminder(reminder: Reminder) -> ReminderOut:
@@ -316,14 +345,7 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
 
     @router.patch("/memories/{memory_id}", status_code=204)
     def update_memory(memory_id: int, body: MemoryPatch) -> None:
-        before = store.memory_by_id(memory_id)
-        store.update_memory(memory_id, body.text)
-        after = store.memory_by_id(memory_id)
-        if before is None or after is None or before.text == after.text:
-            return
-        if before.person_id is not None and before.kind != "summary":
-            # An old quote must not bring back what was just corrected.
-            withdraw_outdated(store, before.person_id, before.text, after.text)
+        change_shown_fact(store, store.memory_by_id(memory_id), body)
 
     @router.delete("/memories/{memory_id}", status_code=204)
     def delete_memory(memory_id: int) -> None:

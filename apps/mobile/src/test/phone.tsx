@@ -260,6 +260,14 @@ export class FakePebbo {
         return done;
       case 'GET /memories':
         return Response.json(this.memories);
+      case 'PUT /memories': {
+        const found = this.memories.find((memory) => memory.id === id);
+        if (!found) return Response.json({ detail: 'Weg.' }, { status: 404 });
+        if (found.version !== body.version) return Response.json({ detail: 'Geändert.' }, { status: 409 });
+        const next = { ...found, text: body.text ?? '', version: `${body.version}+` };
+        this.memories = this.memories.map((memory) => (memory.id === id ? next : memory));
+        return done;
+      }
       case 'DELETE /memories':
         this.memories = this.memories.filter((memory) => memory.id !== id);
         return done;

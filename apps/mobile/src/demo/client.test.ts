@@ -43,6 +43,8 @@ describe('the made-up Pebbo of the demo', () => {
     const reminder = (await client.reminders()).find(({ text }) => text === 'Paket');
     await client.cancelReminder(reminder!.id);
     const memory = (await client.memories()).find(({ text }) => text === 'Trinkt Kaffee ohne Zucker');
+    await client.changeMemory(memory!, 'Trinkt Tee');
+    expect(texts(await client.memories())).toContain('Trinkt Tee');
     await client.deleteMemory(memory!.id);
     expect(texts(await client.reminders())).not.toContain('Paket');
     expect(texts(await client.memories())).not.toContain('Trinkt Kaffee ohne Zucker');

@@ -53,7 +53,7 @@ from pebbo.voice.forgetting import read_request
 from pebbo.voice.honesty import HonestSpeech, sentences
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speech_text import clean_for_speech
-from pebbo.voice.summary import withdraw_if_asked
+from pebbo.voice.summary import outdated_messages, withdraw_if_asked
 from pebbo.voice.untold import untold_for
 
 if TYPE_CHECKING:
@@ -182,6 +182,22 @@ class _Session:
     # Which of the answers a provider gave. What decides never gets those.
     foreign: Foreign = field(default_factory=Foreign)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # The latest edit of a fact that the history was checked against.
+    edits_seen: int = 0
+
+    def let_go_of_edited(self, store: Store, person_id: int, *, again: bool = False) -> None:
+        """Remove what repeats a fact as it was before someone edited it on a screen (decision 182).
+
+        ``again`` marks a second look at the same message. The next message comes back to it.
+        """
+        latest, edits = store.edits_since(self.edits_seen, {person_id})
+        if not again:
+            self.edits_seen = latest
+        ended = outdated_messages(self.history, edits) if edits else set()
+        if ended:
+            kept = [message for message in self.history if id(message) not in ended]
+            self.history.clear()
+            self.history.extend(kept)
 
 
 class TextChat:
@@ -279,7 +295,7 @@ class TextChat:
             if read_request(text).asks:
                 untold_for(self._store).asked_again(person)
             turn = {"role": "user", "content": text}
-            messages = [*session.history, turn]
+            session.let_go_of_edited(self._store, person.id)
             model = self._model()
             agent = ActionAgent(
                 state,
@@ -290,13 +306,15 @@ class TextChat:
                 origin=f"phone:{phone_id}",
                 pairing=pairing,
             )
-            initial: list[Any] = [dict(message) for message in session.foreign.marked(messages)]
-            context = LLMContext(messages=initial)
             extra = await agent.source_context(person)
             current = require_pairing()
             if current.role != person.role:
                 extra = []  # Sources may have included devices only the owner can see.
             person = state.person = current
+            session.let_go_of_edited(self._store, person.id, again=True)
+            messages = [*session.history, turn]
+            initial: list[Any] = [dict(message) for message in session.foreign.marked(messages)]
+            context = LLMContext(messages=initial)
             refresh(context, context_message(state, extra=extra, channel="app"))
             prompt = [dict(message) for message in context.get_messages() if isinstance(message, dict)]
 

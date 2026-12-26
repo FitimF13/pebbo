@@ -21,6 +21,7 @@ interface Memory {
   text: keyof Demo['memories'];
   kind: AppMemory['kind'];
   source: string;
+  written?: string;
 }
 
 export const PERSON_ID = 0;
@@ -179,17 +180,21 @@ export function createDemoClient(strings: () => Strings): DataClient {
     },
     memories: async () =>
       memories.map(
-        ({ id, text, kind, source }): AppMemory => ({
+        ({ id, text, kind, source, written }): AppMemory => ({
           id,
+          version: '',
           person_id: PERSON_ID,
           kind,
-          text: strings().demo.memories[text],
+          text: written ?? strings().demo.memories[text],
           source,
           created_at: 0,
         }),
       ),
     deleteMemory: async (id) => {
       memories = memories.filter((memory) => memory.id !== id);
+    },
+    changeMemory: async ({ id }, text) => {
+      memories = memories.map((memory) => (memory.id === id ? { ...memory, written: text } : memory));
     },
     notifications: async () =>
       reminders.filter(isDue).map((reminder): AppNotification => ({ ...shown(reminder), kind: 'reminder' })),

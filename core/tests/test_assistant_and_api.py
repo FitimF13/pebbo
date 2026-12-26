@@ -66,10 +66,8 @@ def test_control_api_manages_people_memories_reminders_and_claims(store: Store) 
     memory = client.post(
         "/api/control/memories", json={"person_id": sara["id"], "text": "Spielt Tennis"}
     ).json()
-    assert (
-        client.patch(f"/api/control/memories/{memory['id']}", json={"text": "Spielt Squash"}).status_code
-        == 204
-    )
+    change = {"text": "Spielt Squash", "version": memory["version"]}
+    assert client.patch(f"/api/control/memories/{memory['id']}", json=change).status_code == 204
     assert client.get("/api/control/memories").json()[0]["text"] == "Spielt Squash"
     assert client.delete(f"/api/control/memories/{memory['id']}").status_code == 204
 

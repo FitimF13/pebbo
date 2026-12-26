@@ -1,11 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useI18n } from '../i18n';
 import { controlApi, type Memory, type Person } from './api';
 import { OwnerField } from './owner';
-import { Badge, Entry, Field, FormCard, Panel, RemoveButton } from './ui';
-import { useResource } from './useResource';
+import { ActionButton, Badge, Entry, Field, FormCard, Panel, RemoveButton } from './ui';
+import { useResource, type Run } from './useResource';
 
 const REFRESH_MS = 4000;
+/** As long as the core allows. */
+const MAX_TEXT = 500;
 
 /** What Pebbo remembers, grouped by the person it belongs to. */
 export function Memories({ people }: { people: Person[] }) {
@@ -24,7 +26,7 @@ export function Memories({ people }: { people: Person[] }) {
               key={group.id ?? 'household'}
               name={group.name}
               items={items.filter((memory) => memory.person_id === group.id)}
-              onForget={(memory) => memories.run(() => controlApi.deleteMemory(memory.id), t.memories.deleted)}
+              run={memories.run}
             />
           ))}
           <FormCard
@@ -36,7 +38,7 @@ export function Memories({ people }: { people: Person[] }) {
           >
             <OwnerField people={people} value={owner} onChange={setOwner} />
             <Field label={t.memories.entry} grow>
-              <input value={text} onChange={(event) => setText(event.target.value)} maxLength={500} placeholder={t.memories.example} />
+              <input value={text} onChange={(event) => setText(event.target.value)} maxLength={MAX_TEXT} placeholder={t.memories.example} />
             </Field>
           </FormCard>
         </>
@@ -45,7 +47,7 @@ export function Memories({ people }: { people: Person[] }) {
   );
 }
 
-function MemoryGroup({ name, items, onForget }: { name: string; items: Memory[]; onForget(memory: Memory): Promise<boolean> }) {
+function MemoryGroup({ name, items, run }: { name: string; items: Memory[]; run: Run }) {
   const { t } = useI18n();
   const quoted = items.some((memory) => memory.kind === 'summary' && memory.source === 'quoted');
 
@@ -64,29 +66,78 @@ function MemoryGroup({ name, items, onForget }: { name: string; items: Memory[];
       ) : (
         <ul className="entries">
           {items.map((memory) => (
-            <Entry
-              key={memory.id}
-              title={memory.text}
-              badge={
-                memory.kind === 'summary' ? (
-                  // Only summaries that quote the person are still used, see decision 101.
-                  <Badge>{memory.source === 'quoted' ? t.memories.summary : t.memories.unusedSummary}</Badge>
-                ) : memory.source === 'learned' ? (
-                  <Badge>{t.memories.learned}</Badge>
-                ) : undefined
-              }
-              actions={
-                <RemoveButton
-                  label={t.common.delete}
-                  item={memory.text}
-                  question={questionFor(memory)}
-                  onRemove={() => onForget(memory)}
-                />
-              }
-            />
+            <MemoryEntry key={memory.id} memory={memory} question={questionFor(memory)} run={run} />
           ))}
         </ul>
       )}
     </section>
+  );
+}
+
+function MemoryEntry({ memory, question, run }: { memory: Memory; question: string; run: Run }) {
+  const { t } = useI18n();
+  /** What the person typed, for the entry as it was shown. `seen` is missing after a refusal. */
+  const [edit, setEdit] = useState<{ seen?: Memory; text: string }>();
+  const summary = memory.kind === 'summary';
+
+  // After a refusal the entry shows how it is now. Saving again is a decision about that one.
+  useEffect(() => {
+    if (edit && !edit.seen) setEdit({ ...edit, seen: memory });
+  }, [edit, memory]);
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    const text = edit?.text.trim();
+    const seen = edit?.seen;
+    if (!seen || !text) return;
+    const worked = await run(() => controlApi.updateMemory(seen, text), t.memories.changed);
+    setEdit((current) => (worked || !current ? undefined : { text: current.text }));
+  }
+
+  return (
+    <Entry
+      title={memory.text}
+      badge={
+        summary ? (
+          // Only summaries that quote the person are still used, see decision 101.
+          <Badge>{memory.source === 'quoted' ? t.memories.summary : t.memories.unusedSummary}</Badge>
+        ) : memory.source === 'learned' ? (
+          <Badge>{t.memories.learned}</Badge>
+        ) : undefined
+      }
+      actions={
+        <>
+          {!summary && (
+            <ActionButton
+              label={edit ? t.common.cancel : t.memories.change}
+              item={memory.text}
+              expanded={edit !== undefined}
+              onClick={() => setEdit(edit ? undefined : { seen: memory, text: memory.text })}
+            />
+          )}
+          <RemoveButton
+            label={t.common.delete}
+            item={memory.text}
+            question={question}
+            onRemove={() => run(() => controlApi.deleteMemory(memory.id), t.memories.deleted)}
+          />
+        </>
+      }
+    >
+      {edit && (
+        <form className="inline-form" onSubmit={(event) => void save(event)}>
+          <input
+            aria-label={t.memories.changedText}
+            value={edit.text}
+            onChange={(event) => setEdit({ ...edit, text: event.target.value })}
+            maxLength={MAX_TEXT}
+            autoFocus
+          />
+          <button type="submit" className="button button-primary" disabled={!edit.text.trim()}>
+            {t.common.save}
+          </button>
+        </form>
+      )}
+    </Entry>
   );
 }

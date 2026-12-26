@@ -534,10 +534,11 @@ def test_correcting_a_fact_through_the_control_api_also_replaces_old_quotes(chat
     fact = store.add_memory(sara.id, "fact", "Trinkt Kaffee mit Zucker")
     household = store.add_memory(None, "fact", "Der Kaffee steht im Schrank")
     quote(store, sara, COFFEE)
-    for memory_id, text in ((fact.id, fact.text), (household.id, "Der Kaffee mit Zucker ist im Regal")):
-        assert chat.client.patch(f"/api/control/memories/{memory_id}", json={"text": text}).status_code == 204
+    for memory, text in ((fact, fact.text), (household, "Der Kaffee mit Zucker ist im Regal")):
+        patch = {"text": text, "version": memory.version}
+        assert chat.client.patch(f"/api/control/memories/{memory.id}", json=patch).status_code == 204
     assert COFFEE in used(store, sara)
-    patch = {"text": "Trinkt Kaffee ohne Zucker"}
+    patch = {"text": "Trinkt Kaffee ohne Zucker", "version": fact.version}
     assert chat.client.patch(f"/api/control/memories/{fact.id}", json=patch).status_code == 204
     assert COFFEE in withdrawn(store, sara) and FOOTBALL in used(store, sara)
 

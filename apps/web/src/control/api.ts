@@ -17,6 +17,8 @@ export interface Person {
 
 export interface Memory {
   id: number;
+  /** Names exactly what is shown here. A change sends it back. */
+  version: string;
   person_id: number | null;
   kind: 'fact' | 'preference' | 'summary';
   text: string;
@@ -117,7 +119,8 @@ export const controlApi = {
   memories: () => request<Memory[]>('/memories'),
   addMemory: (personId: number | null, text: string) =>
     request<Memory>('/memories', send('POST', { person_id: personId, text })),
-  updateMemory: (id: number, text: string) => request<void>(`/memories/${id}`, send('PATCH', { text })),
+  /** Counts only for the entry as it was shown. */
+  updateMemory: ({ id, version }: Memory, text: string) => request<void>(`/memories/${id}`, send('PATCH', { text, version })),
   deleteMemory: (id: number) => request<void>(`/memories/${id}`, send('DELETE')),
   reminders: () => request<Reminder[]>('/reminders'),
   cancelReminder: (id: number) => request<void>(`/reminders/${id}`, send('DELETE')),
