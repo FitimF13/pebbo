@@ -314,8 +314,10 @@ async def show_entries(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     name, kind = shown_name(text_argument(arguments, "list")), _kind(arguments)
     entries = entry_book(context.store).entries(person.id)
     if list_key(name) not in _JUST_A_LIST:
-        entries = [e for e in entries if stands_on(e, name)]
-        if not entries and nameless_kind(name) is None:
+        # Asked for "my tasks", those on a list count too. They are read out under its name.
+        nameless = nameless_kind(name)
+        entries = [e for e in entries if stands_on(e, name) or e.kind == nameless]
+        if not entries and nameless is None:
             return ToolResult(_text(context, "no list", name=f"«{name}»"), outcome="listed")
     elif kind is not None:
         entries = [e for e in entries if e.kind == kind or nameless_kind(e.list_name) == kind]

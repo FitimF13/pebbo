@@ -56,7 +56,9 @@ _CALLED_LIST = re.compile(r"(?<=\w)(?:s?[\s-]*liste|s?[\s-]+list)$")
 
 # What people call the tasks and plans that stand on no list of their own, and the one key for it.
 _NAMELESS: dict[str, tuple[str, EntryKind]] = {
-    **dict.fromkeys(("aufgabe", "aufgaben", "task", "to do", "todo"), ("aufgaben", "task")),
+    **dict.fromkeys(
+        ("aufgabe", "aufgaben", "task", "tasklist", "to do", "todo", "todolist"), ("aufgaben", "task")
+    ),
     **dict.fromkeys(("plan", "pläne"), ("pläne", "plan")),
 }
 
@@ -139,13 +141,12 @@ def nameless_kind(name: str) -> EntryKind | None:
 
 
 def stands_on(entry: ListEntry, name: str) -> bool:
-    """Whether the entry is on the list of this name. "Aufgabenliste" are all tasks, and what an older
-    Pebbo kept on a list with such a name."""
-    if entry.list_name and list_key(entry.list_name) == list_key(name):
-        return True
+    """Whether the entry is on the list of this name. On the "Aufgabenliste" are the tasks without a list,
+    and what an older Pebbo kept on a list with such a name."""
+    if entry.list_name:
+        return list_key(entry.list_name) == list_key(name)
     # A list entry without a list is shown with the tasks.
-    kind = "task" if entry.kind == "list" and not entry.list_name else entry.kind
-    return kind == nameless_kind(name)
+    return nameless_kind(name) == ("task" if entry.kind == "list" else entry.kind)
 
 
 class EntryBook:

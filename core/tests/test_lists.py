@@ -383,6 +383,8 @@ OPEN_TASKS = [
     ("de", "meine To-do-Liste", "Deine Aufgaben: Fenster putzen."),
     ("en", "to-do list", "Your tasks: Fenster putzen."),
     ("en", "my task list", "Your tasks: Fenster putzen."),
+    ("en", "my todolist", "Your tasks: Fenster putzen."),
+    ("en", "tasklist", "Your tasks: Fenster putzen."),
     ("en", "tasks", "Your tasks: Fenster putzen."),
 ]
 
@@ -458,6 +460,32 @@ def test_an_older_list_called_like_the_tasks_is_not_lost(
     sentence = "Keller auf der Aufgabenliste" if language == "de" else "Keller on my to-do list"
     done = ask(store, sara, "finish_entry", sentence, language=language, what="Keller", list="Aufgaben")
     assert done.ok, done.say
+
+
+@pytest.mark.parametrize("given", [True, False], ids=["with the list", "only the sentence"])
+@pytest.mark.parametrize(
+    ("language", "own", "kind", "name", "sentence"),
+    [
+        ("de", "Haushalt", "task", "Aufgabenliste", "Milch auf der Aufgabenliste"),
+        ("en", "Garden", "task", "to-do list", "Milch on my to-do list"),
+        ("de", "Ferien", "plan", "Pläne", "Milch auf der Liste Pläne"),
+        ("en", "Holidays", "plan", "my plans", "Milch on my plans list"),
+    ],
+)
+def test_what_stands_on_a_list_of_its_own_is_not_meant_by_the_tasks(
+    store: Store, sara: Person, language: str, own: str, kind: str, name: str, sentence: str, given: bool
+) -> None:
+    add(store, sara, "Milch", name=own, kind=kind)
+    before = entry_book(store).entries(sara.id)
+    assert [(e.kind, e.list_name) for e in before] == [(kind, own)]
+    named = {"what": "Milch", **({"list": name} if given else {})}
+    for tool, more in (("finish_entry", {}), ("change_entry", {"text": "Brot"}), ("remove_entry", {})):
+        result = ask(store, sara, tool, sentence, language=language, **named, **more)
+        assert not result.ok, (tool, result.say)
+        assert entry_book(store).entries(sara.id) == before
+    # Reading them out leaves nothing out and says where it stands.
+    said = ask(store, sara, "show_entries", language=language, list=name).say
+    assert "Milch" in said and own in said
 
 
 @pytest.mark.parametrize("language", ["de", "en"])
