@@ -58,6 +58,8 @@ const routine = {
   // Six separate days make the longest line of days.
   trigger: { type: 'time', at: '07:30', weekdays: [0, 1, 2, 3, 4, 5] },
   conditions: [{ type: 'weekday', days: [0, 1, 2, 3, 4, 5] }],
+  // Two spoken steps, so that the form to edit has a named field for each.
+  actions: [{ type: 'say', text: TEXT }, { type: 'tool', tool: LONG, arguments: {} }, { type: 'remind', text: LONG, in_minutes: 5 }],
   cooldown_minutes: 15,
   daily_limit: 6,
   created_at: 0,
@@ -554,7 +556,14 @@ async function check(call, run) {
     await look(section);
     await walk(section);
     if (section === 'routines') {
-      await click('.entry-actions [aria-expanded]');
+      // The first button that opens something edits the routine, the last one shows its history.
+      const row = '.entry:first-child .entry-actions [aria-expanded]';
+      await click(row);
+      await until('the form to edit', () => evaluate(() => document.querySelector('.entry .card input[type=time]') !== null));
+      await look(`${section} edit`);
+      await walk(`${section} edit`);
+      await click(row);
+      await click(row, -1);
       await look(`${section} history`);
     }
     if (section === 'memories' && run.width < 800) {
