@@ -1,15 +1,17 @@
 """Conversations in the browser begin and end although another page closes at the same moment.
 
-On real UDP ports of this computer. Without ``pebbo.voice.webrtc``, Python 3.12 on Windows fails the first two
-tests every time and Pipecat 1.16 the third one on every system.
+On real UDP ports of this computer. Without ``pebbo.voice.webrtc``, Python 3.12 on Windows fails the tests of
+the ports, except the one with the packet that is too long, and Pipecat 1.16 the next one on every system.
 """
 
 from __future__ import annotations
 
 import asyncio
+import gc
 import socket
 import sys
 import time
+import tracemalloc
 from collections.abc import Iterator
 
 import aioice.ice
@@ -40,6 +42,7 @@ class Receiver:
 @pytest.fixture(autouse=True)
 def sound(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for owner, name in (
+        (aioice.ice.StunProtocol, "connection_made"),
         (aioice.ice.StunProtocol, "error_received"),
         (aioice.ice.StunProtocol, "close"),
         (SmallWebRTCConnection, "_close"),
@@ -88,6 +91,58 @@ def test_a_port_goes_on_reading_after_a_page_closed() -> None:
         return [await play() for _ in range(10)]
 
     assert asyncio.run(often()) == [4] * 10
+
+
+@only_windows
+def test_packets_to_a_page_that_is_gone_keep_no_memory() -> None:
+    """asyncio keeps the buffer of a read that fails. 200 of them would be 50 MB."""
+
+    async def play() -> int:
+        receiver, protocol = await port()
+        here = protocol.transport.get_extra_info("sockname")
+        with (
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other,
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as gone,
+        ):
+            gone.bind(("127.0.0.1", 0))
+            nobody = gone.getsockname()
+            gone.close()
+            gc.collect()
+            before = tracemalloc.get_traced_memory()[0]
+            for _ in range(200):
+                await protocol.send_data(b"check", nobody)
+                await asyncio.sleep(0.001)
+            gc.collect()
+            kept = tracemalloc.get_traced_memory()[0] - before
+            other.sendto(b"\xffdata", here)
+            await asyncio.sleep(0.05)
+        await protocol.close()
+        assert receiver.got == 1
+        return kept
+
+    tracemalloc.start()
+    try:
+        kept = asyncio.run(play())
+    finally:
+        tracemalloc.stop()
+    assert kept < 200 * 2 * webrtc.DATAGRAM_BYTES
+
+
+@only_windows
+def test_a_port_goes_on_reading_after_a_packet_that_is_too_long() -> None:
+    """Windows cuts such a packet, which no browser sends. The next ones arrive whole."""
+
+    async def play() -> int:
+        receiver, protocol = await port()
+        here = protocol.transport.get_extra_info("sockname")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+            for size in (webrtc.DATAGRAM_BYTES + 1, 60_000, webrtc.DATAGRAM_BYTES, 1_500):
+                other.sendto(b"\xff" * size, here)
+                await asyncio.sleep(0.02)
+        await protocol.close()
+        return receiver.got
+
+    assert asyncio.run(play()) == 4
 
 
 @only_windows
