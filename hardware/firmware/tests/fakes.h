@@ -3,6 +3,8 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
+#include <cstring>
 #include <expected>
 #include <functional>
 #include <iostream>
@@ -14,6 +16,12 @@
 
 #define ESP_LOGE(...)
 #define ESP_LOGW(...)
+
+// Never the same twice, and easy to recognise.
+inline void esp_fill_random(void* buffer, size_t size) {
+    static uint8_t next = 0;
+    std::memset(buffer, ++next, size);
+}
 
 struct NetworkError {
     static NetworkError NetworkUnavailable() { return {}; }
@@ -27,6 +35,9 @@ class Settings {
 public:
     explicit Settings(const std::string& space, bool write = false) : space_(space), write_(write) {}
     std::string GetString(const std::string& key) { return flash[space_][key]; }
+    void SetString(const std::string& key, const std::string& value) {
+        if (write_) flash[space_][key] = value;
+    }
     void EraseKey(const std::string& key) {
         if (write_) flash[space_].erase(key);
     }
@@ -77,6 +88,9 @@ class Http {
 public:
     virtual ~Http() = default;
     virtual NetworkResult<> Open(const std::string& method, const std::string& url) = 0;
+    virtual void SetHeader(const std::string& key, const std::string& value) = 0;
+    virtual std::string GetResponseHeader(const std::string& key) const = 0;
+    virtual std::string ReadAll() = 0;
 
 protected:
     NetworkResult<> Fail(NetworkError error) { return std::unexpected(error); }
@@ -108,6 +122,13 @@ public:
     NetworkResult<> Open(const std::string&, const std::string& url) override {
         return OpenUrl(network_, url);
     }
+    void SetHeader(const std::string& key, const std::string& value) override { sent[key] = value; }
+    std::string GetResponseHeader(const std::string&) const override { return pairing_answer; }
+    std::string ReadAll() override { return settings_answer; }
+
+    // The headers of the last request, and what the core answers to the next one.
+    static inline std::map<std::string, std::string> sent;
+    static inline std::string pairing_answer, settings_answer;
 
 private:
     NetworkInterface* network_;

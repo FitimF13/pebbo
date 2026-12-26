@@ -26,6 +26,21 @@ int main() {
             continue;
         } else if (command == "http") {
             ok = network.CreateHttp(0)->Open(a, b).has_value();
+        } else if (command == "settings" || command == "activate") {
+            // "settings code TEXT": asks for the settings, and the core answers with this pairing
+            // header and text. Prints what the body sent along and what the firmware gets to read.
+            HttpClient::sent.clear();
+            HttpClient::pairing_answer = a == "-" ? "" : a;
+            HttpClient::settings_answer = b;
+            auto http = network.CreateHttp(0);
+            auto url = CoreOnlyNetwork::CoreUrl() + (command == "activate" ? "activate" : "");
+            if (http->Open("POST", url)) {
+                std::cout << "secret " << HttpClient::sent["Pairing-Secret"] << "\n"
+                          << "token [" << HttpClient::sent["Authorization"] << "]\n"
+                          << "reads " << http->ReadAll() << "\n";
+                continue;
+            }
+            ok = false;
         } else if (command == "websocket") {
             ok = network.CreateWebSocket(1)->Connect(a.c_str()).has_value();
         } else if (command == "tcp") {

@@ -1652,7 +1652,7 @@
     },
     {
       "about": "Header files",
-      "known": "740 of the 1371 objects were compiled in the checked build. The compiler read 1830 headers for them, listed in headers.txt with the licences they state. The line tables of the build name 222 of the 1830 headers as the origin of instructions in the image, 151336 bytes in 361 objects, listed in header-code.txt with their notices. 54 of them are the compiler's own C++ headers, 59 state neither licence nor holder and belong to a package or project with an entry. Each of the 222 is covered by an entry with its licence, and its copyright lines are in the texts here or, under Apache-2.0, its holder is named in the entry.",
+      "known": "740 of the 1371 objects were compiled in the checked build. The compiler read 1830 headers for them, listed in headers.txt with the licences they state. The line tables of the build name 222 of the 1830 headers as the origin of instructions in the image, 151877 bytes in 361 objects, listed in header-code.txt with their notices. 54 of them are the compiler's own C++ headers, 59 state neither licence nor holder and belong to a package or project with an entry. Each of the 222 is covered by an entry with its licence, and its copyright lines are in the texts here or, under Apache-2.0, its holder is named in the entry.",
       "missing": "For the 631 objects from compiled libraries the headers are unknown; their line tables name 28 headers on the makers' build machines, which were not read.",
       "who": [
         "the maker"
