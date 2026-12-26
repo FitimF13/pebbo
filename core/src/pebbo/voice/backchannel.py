@@ -91,11 +91,12 @@ STOP_WORDS = frozenset(
 # These stop Pebbo when nothing else is said: "Falsch!" is a stop, "Das ist nicht schlecht" is not.
 LONE_STOP_WORDS = frozenset({"nicht", "falsch", "abbrechen", "abbruch", "nee", "nö", "lass"})
 # "Warte mal", "Moment bitte", "Hold on": Pebbo stops and listens. "Nein" is an answer, not a hold.
-# "Second" is missing, because "the second one" is an answer too.
-HOLD_WORDS = frozenset({"warte", "wart", "moment", "momentchen", "sekunde", "wait", "hold", "hang"})
+# "Second" only goes with one of them, because "the second one" is an answer.
+_ENGLISH_HOLD_WORDS = frozenset({"wait", "hold", "hang"})
+HOLD_WORDS = _ENGLISH_HOLD_WORDS | {"warte", "wart", "moment", "momentchen", "sekunde"}
 _HOLD_FILLERS = frozenset(
     {"mal", "bitte", "kurz", "eine", "einen", "ganz", "doch", "noch", "pebbo"}
-    | {"on", "a", "one", "just", "minute", "please"}
+    | {"on", "a", "one", "just", "minute", "second", "sec", "please"}
 )
 _HOLD_MAX_WORDS = 4
 
@@ -114,8 +115,9 @@ PRIVATE_GONE_SECONDS = 3.0
 # settles its own piece and every one before it, so only a noise that nobody ever follows with a
 # word adds to them. Speech recognition that is this far behind is of no use to anyone.
 _PIECES_AT_MOST = 256
-# Every word that can be a stop when it is heard together with a private announcement.
-_ANY_STOP = STOP_WORDS | SLEEP_WORDS | HOLD_WORDS
+# Every word that can be a stop when it is heard together with a private announcement. The English
+# ones to hold on are none: "Wait until Anna is home" is a sentence that asks for something.
+_ANY_STOP = STOP_WORDS | SLEEP_WORDS | (HOLD_WORDS - _ENGLISH_HOLD_WORDS)
 
 _WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
 
