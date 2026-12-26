@@ -640,17 +640,27 @@ def test_routine_identity_survives_an_edit_but_a_missing_name_is_unavailable(sto
     routine = older_routine(store)
     assert routine.actions[0].get("binding")
     engine = RoutineEngine(store, registry)
-    store.update_mcp_server(
-        server.id, url="http://127.0.0.1/moved", name="My.Home", token=TOKEN, permission="owner"
-    )
+    store.update_mcp_server(server.id, name="My.Home", token=TOKEN, permission="owner")
     asyncio.run(tools.refresh())
     run = asyncio.run(engine.run(routine, Firing("Clock", by_clock=True)))
     assert run and run.result == "done" and listing.calls == [listing.name]
+    # Another address is another server: the step stays tied to the entry but waits for the owner.
+    store.update_mcp_server(server.id, url="http://127.0.0.1/moved")
+    asyncio.run(tools.refresh())
+    assert asyncio.run(engine.run(routine, Firing("Clock", by_clock=True))) is None
+    waits = routine_book(store).routine(routine.id)
+    assert waits and waits.waiting_for_owner and waits.actions == routine.actions
+    assert listing.calls == [listing.name]
+    owner = next(person for person in store.people() if person.role == "owner")
+    approved = routine_book(store).activate(waits, owner.id)
+    assert approved
+    run = asyncio.run(engine.run(approved, Firing("Clock", by_clock=True)))
+    assert run and run.result == "done" and listing.calls == [listing.name] * 2
     store.update_mcp_server(server.id, name="Workshop")
     asyncio.run(tools.refresh())
-    run = asyncio.run(engine.run(routine, Firing("Clock", by_clock=True)))
+    run = asyncio.run(engine.run(approved, Firing("Clock", by_clock=True)))
     assert run and run.actions[0]["outcome"] == "unknown"
-    assert listing.calls == [listing.name]
+    assert listing.calls == [listing.name] * 2
 
 
 def previous_tool_rule(path: Path, policy: Policy = "allow") -> tuple[str, int]:
