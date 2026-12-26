@@ -71,7 +71,7 @@ export function Compute() {
                         <ActionButton
                           label={t.compute.moveUp}
                           item={device.name}
-                          onClick={() => void resource.run(() => computeApi.moveUp(device.id), t.compute.movedUp(device.name))}
+                          onClick={() => void resource.run(() => computeApi.move(device.id, index - 1), t.compute.movedUp(device.name))}
                         />
                       )}
                       {device.removable && (

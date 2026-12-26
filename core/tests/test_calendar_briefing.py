@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+import urllib.error
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,7 +12,7 @@ from typing import Any
 import pytest
 from clients import local_client
 
-from pebbo import clock
+from pebbo import clock, netguard
 from pebbo.app import create_app
 from pebbo.briefing import briefing_hint, briefing_text
 from pebbo.calendars.ics import day_window, occurrences, parse_ics
@@ -142,6 +143,80 @@ def feed() -> Iterator[str]:
     thread.start()
     yield f"http://127.0.0.1:{server.server_address[1]}/family.ics"
     server.shutdown()
+
+
+def test_a_feed_redirect_never_reaches_the_second_server(store: Store) -> None:
+    contacted: list[str] = []
+
+    class Target(_Feed):
+        def do_GET(self) -> None:
+            contacted.append(self.path)
+            super().do_GET()
+
+    class Redirect(_Feed):
+        def do_GET(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_port}/other")
+            self.end_headers()
+
+    with (
+        ThreadingHTTPServer(("127.0.0.1", 0), Target) as target,
+        ThreadingHTTPServer(("127.0.0.1", 0), Redirect) as origin,
+    ):
+        for server in (target, origin):
+            threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{origin.server_port}/private"
+            book = calendar_book(store)
+            source = book.add_source(None, "Club", url, "127.0.0.1", external=False)
+            with pytest.raises(urllib.error.HTTPError) as error:
+                sync_source(store, source)
+            assert error.value.code == 302
+            assert contacted == [] and not book.events()
+        finally:
+            origin.shutdown()
+            target.shutdown()
+
+
+@pytest.mark.parametrize("change", ["withdraw", "remove", "replace"])
+@pytest.mark.parametrize("when", ["before", "during", "failed"])
+def test_a_stale_subscription_cannot_fetch_or_store(store: Store, change: str, when: str) -> None:
+    book = calendar_book(store)
+    url, host, _ = check_address("https://club.example/private")
+    number = book.add_source(None, "Club", url, host, external=True).id
+    book.allow_external(number, True)
+    source = book.source(number)
+    assert source
+    requests: list[str] = []
+
+    def stop() -> None:
+        if change == "withdraw":
+            book.allow_external(number, False)
+        else:
+            book.delete_source(number)
+            if change == "replace":
+                book.add_source(None, "New", "http://nas.local/feed", "nas.local", external=False)
+
+    def fetch(address: str) -> str:
+        requests.append(address)
+        if when != "before":
+            stop()
+        if when == "failed":
+            raise OSError("Synthetic failure")
+        return ICS
+
+    if when == "before":
+        stop()
+    try:
+        with pytest.raises(PermissionError):
+            sync_source(store, source, fetch)
+        assert requests == ([] if when == "before" else [url])
+        assert not book.events()
+        assert all(s.last_synced_at is None and s.last_error is None for s in book.sources())
+        if when == "before":
+            assert host not in netguard._allowed_hosts
+    finally:
+        netguard.revoke((host,))
 
 
 def test_a_subscription_on_the_home_network_is_synced(store: Store, feed: str) -> None:

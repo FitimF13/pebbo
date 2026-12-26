@@ -31,6 +31,7 @@ from dataclasses import replace
 from typing import Any, Literal
 
 from pebbo import clock
+from pebbo.approvals.service import Approvals, Review
 from pebbo.routines.engine import Firing, RoutineEngine, approved
 from pebbo.routines.model import (
     ACTION_TYPES,
@@ -676,6 +677,9 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             f"{dropped}{text} Soll ich {label(routine, store, person)} wirklich löschen?", outcome="asked"
         )
 
+    def review_state(routine: Routine) -> Review | None:
+        return registry.guard.routine_review(routine) if isinstance(registry.guard, Approvals) else None
+
     async def list_all(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
         routines = saved_routines(routine_book(context.store), person)
@@ -683,7 +687,14 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return ToolResult("Du hast noch keine Routinen.", outcome="empty")
         lines = []
         for routine in routines[:8]:
-            state = {"active": "", "paused": " (pausiert)"}.get(routine.status, " (wartet auf Freigabe)")
+            state = {"active": " (aktiv)", "paused": " (pausiert)"}.get(
+                routine.status, " (wartet auf Freigabe)"
+            )
+            review = review_state(routine)
+            if review == "unavailable":
+                state += " (Geräte noch nicht prüfbar)"
+            elif review == "required":
+                state += " (läuft erst, wenn der Besitzer die Geräte im Kontrollzentrum prüft und freigibt)"
             lines.append(f"«{routine.name}»{state}: {routine_text(routine, context.store, person)}")
         count = len(routines)
         head = "Du hast eine Routine." if count == 1 else f"Du hast {count} Routinen."
@@ -715,7 +726,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return ToolResult(NOT_FOUND, ok=False, outcome="missing")
         if current.version != routine.version:
             return ToolResult(ROUTINE_CHANGED, ok=False, outcome="changed")
-        if resume and not approved(store, current):
+        if resume and (review_state(current) == "required" or not approved(store, current)):
             # Only the control centre approves again, whoever asks here.
             return ToolResult(
                 f"{name} muss zuerst der Besitzer im Kontrollzentrum freigeben.", ok=False, outcome="waiting"

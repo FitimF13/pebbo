@@ -48,10 +48,17 @@ CREATE TABLE IF NOT EXISTS calendar_events (
     time_zone TEXT,
     rrule TEXT,
     exdates TEXT NOT NULL DEFAULT '[]',
+    nominal_days INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS calendar_events_start ON calendar_events (starts_at);
 """
+
+
+def add_missing_columns(db: sqlite3.Connection) -> None:
+    """Older subscriptions acquire nominal durations on the next successful sync."""
+    if not any(row[1] == "nominal_days" for row in db.execute("PRAGMA table_info(calendar_events)")):
+        db.execute("ALTER TABLE calendar_events ADD COLUMN nominal_days INTEGER NOT NULL DEFAULT 0")
 
 
 @dataclass(frozen=True)
@@ -67,6 +74,7 @@ class CalendarEvent:
     time_zone: str | None
     rrule: str | None
     exdates: tuple[float, ...]
+    nominal_days: int
     created_at: float
 
     @property
@@ -115,6 +123,7 @@ class CalendarView:
 @dataclass(frozen=True)
 class CalendarSource:
     id: int
+    created_at: float
     person_id: int | None
     name: str
     url: str
@@ -134,6 +143,8 @@ class CalendarBook:
 
     def __init__(self, store: Store) -> None:
         self._db, self._lock = store.extension(SCHEMA)
+        with self._lock, self._db:
+            add_missing_columns(self._db)
         # Not the store itself: ``_books`` must not keep a closed store alive.
         self._vault = store.vault
         self._store = weakref.ref(store)
@@ -274,32 +285,15 @@ class CalendarBook:
         zone = start.tzinfo or clock.timezone()
         found: list[Occurrence] = []
         for event in events:
-            if event.source_id is None:
-                found.extend(_local_occurrences(event, start, end, zone, require_complete=require_complete))
-                continue
-            event_zone = _zone(event.time_zone)
-            first = datetime.fromtimestamp(event.starts_at, event_zone)
-            duration = timedelta(seconds=(event.ends_at - event.starts_at)) if event.ends_at else timedelta(0)
-            skipped = tuple(datetime.fromtimestamp(stamp, event_zone) for stamp in event.exdates)
-            for moment in occurrences(
-                first,
-                event.rrule,
-                start,
-                end,
-                duration=duration,
-                exdates=skipped,
-                require_complete=require_complete,
-            ):
-                local = moment.astimezone(zone)
-                found.append(Occurrence(event, local, local + duration if event.ends_at else None))
+            found.extend(_occurrences(event, start, end, zone, require_complete=require_complete))
         return sorted(found, key=lambda o: (not o.all_day, o.start.timestamp()))
 
-    def replace_source_events(self, source_id: int, person_id: int | None, events: list[IcsEvent]) -> int:
+    def replace_source_events(self, source: CalendarSource, events: list[IcsEvent]) -> int:
         """Swap the events of a subscription for freshly read ones."""
         rows = [
             (
-                person_id,
-                source_id,
+                source.person_id,
+                source.id,
                 event.uid,
                 event.title,
                 event.start.timestamp(),
@@ -308,16 +302,24 @@ class CalendarBook:
                 getattr(event.start.tzinfo, "key", None),
                 event.rrule,
                 json.dumps([moment.timestamp() for moment in event.exdates]),
+                event.nominal_days,
                 time.time(),
             )
             for event in events
         ]
         with self._lock, self._db:
-            self._db.execute("DELETE FROM calendar_events WHERE source_id = ?", (source_id,))
+            self._db.execute("BEGIN IMMEDIATE")
+            self._require_source(source)
+            self._db.execute("DELETE FROM calendar_events WHERE source_id = ?", (source.id,))
             self._db.executemany(
                 "INSERT INTO calendar_events (person_id, source_id, uid, title, starts_at, ends_at, all_day, "
-                "time_zone, rrule, exdates, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "time_zone, rrule, exdates, nominal_days, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
+            )
+            self._db.execute(
+                "UPDATE calendar_sources SET last_synced_at = ?, last_error = NULL WHERE id = ?",
+                (time.time(), source.id),
             )
         return len(rows)
 
@@ -354,17 +356,33 @@ class CalendarBook:
                 "UPDATE calendar_sources SET allow_external = ? WHERE id = ?", (int(allowed), source_id)
             )
 
-    def synced(self, source_id: int, error: str | None) -> None:
+    def _require_source(self, source: CalendarSource) -> None:
+        """Under the store lock. A deleted subscription's number can be reused."""
+        row = self._db.execute(
+            "SELECT * FROM calendar_sources WHERE id = ? AND created_at = ?",
+            (source.id, source.created_at),
+        ).fetchone()
+        if row is None:
+            raise PermissionError("Diesen Kalender gibt es nicht mehr.")
+        current = self._source(row)
+        if (current.external and not current.allow_external) or (
+            current.person_id,
+            current.url,
+            current.host,
+            current.external,
+            current.locked,
+        ) != (source.person_id, source.url, source.host, source.external, source.locked):
+            raise PermissionError("Externer Host nicht freigegeben.")
+
+    def check_source(self, source: CalendarSource) -> None:
+        with self._lock:
+            self._require_source(source)
+
+    def sync_failed(self, source: CalendarSource, error: str) -> None:
         with self._lock, self._db:
-            if error is None:
-                self._db.execute(
-                    "UPDATE calendar_sources SET last_synced_at = ?, last_error = NULL WHERE id = ?",
-                    (time.time(), source_id),
-                )
-            else:
-                self._db.execute(
-                    "UPDATE calendar_sources SET last_error = ? WHERE id = ?", (error, source_id)
-                )
+            self._db.execute("BEGIN IMMEDIATE")
+            self._require_source(source)
+            self._db.execute("UPDATE calendar_sources SET last_error = ? WHERE id = ?", (error, source.id))
 
     def delete_source(self, source_id: int) -> bool:
         with self._lock, self._db:
@@ -374,6 +392,7 @@ class CalendarBook:
         url, locked = self._vault.read(row["url"])
         return CalendarSource(
             id=row["id"],
+            created_at=row["created_at"],
             person_id=row["person_id"],
             name=row["name"],
             url=url,
@@ -390,7 +409,7 @@ def _midnight(moment: datetime) -> datetime:
     return datetime.combine(moment.date(), wall_time(), moment.tzinfo)
 
 
-def _local_occurrences(
+def _occurrences(
     event: CalendarEvent, start: datetime, end: datetime, zone: tzinfo, *, require_complete: bool = False
 ) -> list[Occurrence]:
     """Keep stored instants for single appointments and civil starts for a series."""
@@ -411,13 +430,15 @@ def _local_occurrences(
     event_zone = _zone(event.time_zone)
     first = datetime.fromtimestamp(event.starts_at, event_zone)
     skipped = tuple(datetime.fromtimestamp(stamp, event_zone) for stamp in event.exdates)
-    duration = timedelta(seconds=finish - event.starts_at) if finish is not None else timedelta()
+    days = timedelta(days=event.nominal_days)
     if event.all_day and finish is not None:
-        duration = datetime.fromtimestamp(finish, event_zone).date() - first.date()
-    # Ask the recurrence engine for starts, including those before the window that
-    # could still overlap it. Only whole days advance on the local clock.
-    basis = event_zone if event.all_day else UTC
-    earliest = start.astimezone(basis) - duration
+        days = datetime.fromtimestamp(finish, event_zone).date() - first.date()
+    after_days = (first + days).timestamp() if days else event.starts_at
+    elapsed = timedelta(seconds=finish - after_days) if finish is not None else timedelta()
+    # Reverse the two parts of the duration to include starts before the window.
+    earliest = start.astimezone(UTC) - elapsed
+    if days:
+        earliest = earliest.astimezone(event_zone) - days
     found = []
     for moment in occurrences(
         first,
@@ -427,8 +448,9 @@ def _local_occurrences(
         exdates=skipped,
         require_complete=require_complete,
     ):
-        until = (moment.astimezone(basis) + duration).astimezone(zone) if finish is not None else None
-        if until is not None and duration > timedelta() and until.timestamp() <= lower:
+        shifted = moment + days if days else moment
+        until = (shifted.astimezone(UTC) + elapsed).astimezone(zone) if finish is not None else None
+        if until is not None and until.timestamp() > moment.timestamp() and until.timestamp() <= lower:
             continue
         found.append(Occurrence(event, moment.astimezone(zone), until))
     return found
@@ -456,6 +478,7 @@ def _event(row: sqlite3.Row) -> CalendarEvent:
         time_zone=row["time_zone"],
         rrule=row["rrule"],
         exdates=tuple(json.loads(row["exdates"] or "[]")),
+        nominal_days=row["nominal_days"],
         created_at=row["created_at"],
     )
 

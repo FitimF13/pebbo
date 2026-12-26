@@ -16,7 +16,7 @@ import contextlib
 import functools
 import threading
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, cast
@@ -53,6 +53,7 @@ from pipecat.services.tts_service import TTSService
 from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import TransportParams
 from pipecat.turns import user_turn_controller
+from pipecat.turns.user_start import wake_phrase_user_turn_start_strategy
 from pipecat.turns.user_stop import turn_analyzer_user_turn_stop_strategy
 from routine_probe import TURN_ON, SimulatedHome
 from test_turn_speakers import Voices
@@ -68,7 +69,7 @@ from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
 from pebbo.store import Person, Role, Store
 from pebbo.tools import builtin_tools
-from pebbo.voice import assistant, backchannel, elsewhere, floor, pipeline, timer_stop, turn_end
+from pebbo.voice import announce, assistant, backchannel, elsewhere, floor, pipeline, timer_stop, turn_end
 from pebbo.voice import wake as wake_module
 from pebbo.voice.announce import Announcements, AnnouncementStartFrame, DiscreetTTSService
 from pebbo.voice.backchannel import SpokenTextMemory
@@ -92,6 +93,8 @@ class Clock:
     def __init__(self) -> None:
         self._stopped: float | None = None
         self._changed = asyncio.Event()
+        # The limits that were set on the stopped clock, with the time at which they run out.
+        self._limits: list[tuple[float, asyncio.Timeout]] = []
 
     def now(self) -> float:
         return time.monotonic() if self._stopped is None else self._stopped
@@ -108,7 +111,20 @@ class Clock:
         self._stopped += seconds
         self._changed.set()
         self._changed = asyncio.Event()
+        for due, limit in self._limits:
+            # A limit that was lifted meanwhile does not run out, and one that is over cannot.
+            if due <= self._stopped and limit.when() is not None:
+                with contextlib.suppress(RuntimeError):
+                    limit.reschedule(asyncio.get_running_loop().time())
+        self._limits = [each for each in self._limits if each[0] > self._stopped]
         await asyncio.sleep(0.03)
+
+    def timeout(self, seconds: float) -> asyncio.Timeout:
+        if self._stopped is None:
+            return asyncio.timeout(seconds)
+        limit = asyncio.timeout(1e6)
+        self._limits.append((self._stopped + seconds, limit))
+        return limit
 
     async def sleep(self, seconds: float) -> None:
         due = self.now() + seconds
@@ -133,10 +149,11 @@ class Clock:
 
     def rules(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Put this clock where the pipeline measures and waits for the end of a turn, where it
-        waits whether a stop word for a timer goes on, and where a goodbye ends the conversation."""
+        waits whether a stop word for a timer goes on, where a goodbye or a long silence ends the
+        conversation, and where a public announcement waits for its beginning."""
 
         class Waits:
-            sleep, wait_for = self.sleep, self.wait_for
+            sleep, wait_for, timeout = self.sleep, self.wait_for, self.timeout
 
             def __getattr__(self, name: str) -> Any:
                 return getattr(asyncio, name)
@@ -153,7 +170,14 @@ class Clock:
         for module in measuring:
             monkeypatch.setattr(module, "time", self)
         # Pebbo's own safety window at the end of a turn waits in ``turn_end``.
-        waiting = (turn_end, turn_analyzer_user_turn_stop_strategy, user_turn_controller, timer_stop)
+        waiting = (
+            turn_end,
+            turn_analyzer_user_turn_stop_strategy,
+            user_turn_controller,
+            timer_stop,
+            wake_phrase_user_turn_start_strategy,
+            announce,
+        )
         for module in waiting:
             monkeypatch.setattr(module, "asyncio", Waits())
         # How long an effect waits to learn who spoke. When a question was asked stays the wall clock's.
@@ -275,6 +299,7 @@ class _Voice(DiscreetTTSService, TTSService):
             raise RuntimeError(f"cannot say {text}")
         tone = np.full(int(_RATE * self._stage.sentence_seconds), 8000, dtype=np.int16).tobytes()
         yield TTSAudioRawFrame(tone, _RATE, 1, context_id=context_id)
+        self._stage.finished_speech.update(part for part in self._stage.slow if part in text)
 
 
 class _Loudspeaker(BaseOutputTransport):
@@ -372,10 +397,15 @@ class Stage:
         # The running conversation, as the core started it.
         self.conversing: asyncio.Task[None] | None = None
         self.started: set[str] = set()
+        self.finished_speech: set[str] = set()
         # What the conversation model was given, once for each answer.
         self.seen: list[str] = []
         # Says something private, as the reminder scheduler does. Set once a client is connected.
         self.announce: Announcer | None = None
+        # Says something to everyone, as a routine does.
+        self.speak: Callable[[str], Coroutine[Any, Any, bool]] | None = None
+        # The client stopped playing on its own, for example because its wake word fired.
+        self.abort: Callable[[], None] = lambda: None
         # How many private announcements were let go to the loudspeaker.
         self.announced = 0
         self.played: list[str] = []
@@ -663,6 +693,12 @@ class Stage:
                 await super().push_frame(frame, direction)
 
         monkeypatch.setattr(pipeline, "HeardConfirmation", Heard)
+
+        def answer_gate(*parts: Any) -> assistant.ActionGate:
+            self.gate = assistant.ActionGate(*parts)
+            return self.gate
+
+        monkeypatch.setattr(pipeline, "ActionGate", answer_gate)
         config = replace(
             VoiceConfig(), require_wake_phrase=self.wake, conversation_timeout=60.0, tts_pitch=1.0
         )
@@ -673,8 +709,13 @@ class Stage:
         async def nothing_due() -> None:
             return None
 
-        def connect(_speak: object, _source: object, announce: Announcer) -> None:
-            self.announce = announce
+        def aborts(stopped: Callable[[], None]) -> None:
+            self.abort = stopped
+
+        def connect(
+            speak: Callable[[str], Coroutine[Any, Any, bool]], _source: object, announce: Announcer
+        ) -> None:
+            self.speak, self.announce = speak, announce
 
         services = SimpleNamespace(
             config=config,
@@ -687,7 +728,7 @@ class Stage:
             device=lambda: ComputeDevice(0, "Test", self._url, "test", 0),
             stt=self.recognition,
             llm=lambda _device, outside=None: _Answers(self, outside),
-            tts=lambda honest, announcements: _Voice(self, honest, announcements),
+            tts=self._speech_synthesis,
         )
         ready = asyncio.Event()
 
@@ -700,6 +741,7 @@ class Stage:
                 cast(Any, self._transport),
                 cast(Any, services),
                 on_event if self.body else None,
+                on_abort_handler=aborts,
                 allowed=self.allowed,
             )
 
@@ -718,13 +760,17 @@ class Stage:
             await asyncio.wait({task}, timeout=10)
             assert task.done()
 
+    def _speech_synthesis(self, honest: HonestSpeech, announcements: Announcements) -> _Voice:
+        self.voice = _Voice(self, honest, announcements)
+        return self.voice
+
     def _note(self, frame: Frame, direction: FrameDirection) -> None:
         if direction != FrameDirection.DOWNSTREAM:
             return
         if isinstance(frame, _Marker):
             self._markers.pop(frame.id).set()
         elif isinstance(frame, AnnouncementStartFrame):
-            self.announced += 1
+            self.announced += not frame.public
         elif isinstance(frame, TTSTextFrame):
             self.played.append(frame.text)
         elif isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):

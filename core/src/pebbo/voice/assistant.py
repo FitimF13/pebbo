@@ -57,7 +57,13 @@ from pebbo.tools.registry import (
     text_argument,
 )
 from pebbo.voice.actions import GUEST, check_consent, choose_actions
-from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame, AnnouncementStopFrame
+from pebbo.voice.announce import (
+    AnnouncementEndFrame,
+    Announcements,
+    AnnouncementStartFrame,
+    AnnouncementStopFrame,
+    SpeechResumesFrame,
+)
 from pebbo.voice.floor import Floor
 from pebbo.voice.forgetting import asks_to_cancel, read_request
 from pebbo.voice.honesty import HonestSpeech, promises
@@ -414,14 +420,14 @@ class HeardConfirmation(FrameProcessor):
     """Sits after the output and tells the gate that a confirmation was played to its end.
 
     An interruption drops the frames that wait for the output, so a confirmation that was cut
-    off is never reported. Neither is one of which no audio came: a private announcement that was
-    let go in between is not its audio.
+    off is never reported. Neither is one of which no audio came: an announcement that was let go
+    in between is not its audio.
     """
 
     def __init__(self, gate: ActionGate) -> None:
         super().__init__()
         self._gate = gate
-        self._audible = self._private = False
+        self._audible = self._announced = False
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -431,8 +437,8 @@ class HeardConfirmation(FrameProcessor):
             self._audible = False
             return
         if isinstance(frame, (AnnouncementStartFrame, AnnouncementEndFrame, InterruptionFrame)):
-            self._private = isinstance(frame, AnnouncementStartFrame)
-        elif isinstance(frame, OutputAudioRawFrame) and not self._private:
+            self._announced = isinstance(frame, AnnouncementStartFrame)
+        elif isinstance(frame, OutputAudioRawFrame) and not self._announced:
             self._audible = True
         await self.push_frame(frame, direction)
 
@@ -446,11 +452,20 @@ class ActionGate(FrameProcessor):
     the tools have really run. A confirmation of an answer the person interrupted is dropped,
     and Pebbo does not start one while the person is speaking or before it understood what they
     said (see :class:`~pebbo.voice.floor.Floor`).
+
+    The stop of a private announcement clears what waits to be played, on its way from the output up
+    to here. Until it has arrived nothing is handed over, because nobody could tell whether the stop
+    still removes it. What was handed over before is surely gone (see ``AnnouncementHold``) and is
+    said again. So a confirmation is heard exactly once, however the two meet.
     """
 
-    def __init__(self, floor: Floor | None = None) -> None:
+    def __init__(self, floor: Floor | None = None, announcements: Announcements | None = None) -> None:
         super().__init__()
         self._floor = floor or Floor()
+        self._announcements = announcements or Announcements()
+        self._announcements.resumes = True
+        # The number of the last stop of an announcement that has arrived here.
+        self._stop = 0
         # Called when a confirmation was played to its end, with whether nothing was said into it
         # that Pebbo failed to understand.
         self.on_heard: Callable[[bool], None] = lambda _clearly: None
@@ -561,8 +576,8 @@ class ActionGate(FrameProcessor):
         if not self._after and self._if_dropped and self.drops_all(self._answer):
             self._after = self._if_dropped
         self._if_promised = self._if_dropped = ""
-        if self._person_speaking or not self._after:
-            return
+        if self._person_speaking or not self._after or self._stop < self._announcements.stops:
+            return  # The end of their speech, or the stop that is on its way here, takes it up again.
         if self._floor.open:
             self._say_later(0.0)
             return
@@ -576,6 +591,7 @@ class ActionGate(FrameProcessor):
     def _announcement_stopped(self) -> None:
         """A private announcement was stopped, and with it everything Pebbo was about to play.
 
+        That includes a confirmation that was not played yet: it was handed over before the stop.
         Nobody cut this turn off, so what its tools did is still said. Its answer is not: whatever
         was missing of it does not come any more.
         """
@@ -604,6 +620,8 @@ class ActionGate(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if isinstance(frame, AnnouncementStopFrame):
+            self._stop = max(self._stop, frame.number)
+            await self.push_frame(SpeechResumesFrame(frame.number))
             self._announcement_stopped()
         elif isinstance(frame, InterruptionFrame) and self._answer_started:
             # The interruption that begins a turn can arrive after begin(), but always before
@@ -617,6 +635,9 @@ class ActionGate(FrameProcessor):
                 self._say_later(_CONFIRMATION_PAUSE_SECONDS)
         if direction == FrameDirection.DOWNSTREAM and isinstance(frame, LLMFullResponseStartFrame):
             self._answer_started = True
+            if self._stop < self._announcements.stops:
+                # A new answer does not wait for the stop, and is not from before it either.
+                await self.push_frame(SpeechResumesFrame(self._announcements.stops))
         elif direction == FrameDirection.DOWNSTREAM and isinstance(frame, LLMTextFrame):
             self._answer += frame.text
         await self.push_frame(frame, direction)
@@ -1148,7 +1169,11 @@ class PersonalContext(FrameProcessor):
             self._speaker = confirmed(person, spoken)
             # Words from before the last conversation ended are not a guest's in this one either.
             leftovers = spoken is not None and spoken.leftovers
-            self._unsure = self._speaker is None and (person is not None or leftovers)
+            # A guest's part of the conversation goes on through a short word, like a person's.
+            doubtful = spoken is not None and (
+                spoken.doubtful or (spoken.unclear and not self._state.history_guest)
+            )
+            self._unsure = self._speaker is None and (person is not None or doubtful)
             if self._unsure:
                 logger.info("The voice of this turn is not surely the person's, nothing personal is used")
             self._part = _NOBODY if self._unsure else _GUESTS
@@ -1167,7 +1192,11 @@ class PersonalContext(FrameProcessor):
             self._file_turn(context)
             if self._turn is not None and not leftovers:
                 # Also when the voice was unclear: not using a quote any more is the safe side.
-                withdraw_if_asked(self._state.store, person, self._turn["content"])
+                asking = [self._speaker]
+                if self._unsure and spoken is not None:
+                    asking = [*self._state.may_have_asked(spoken)]
+                for each in asking:
+                    withdraw_if_asked(self._state.store, each, self._turn["content"])
                 if self._speaker is not None and read_request(str(self._turn["content"])).asks:
                     untold_for(self._state.store).asked_again(self._speaker)
             self._busy = True
@@ -1392,11 +1421,26 @@ class PersonalContext(FrameProcessor):
         Only a recognised person's conversation is kept. Guests' small talk is not, and neither
         is the conversation of someone who was removed, whoever has their number now.
         """
-        if self._underway:
-            self._gone(context)  # A turn that will be given up has to be known as such by now.
-        self._let_go_of_removed(context)
-        person = self._state.history_person()
-        messages = self._with_speakers(context.get_messages(), person) if person is not None else []
+        person, messages = None, []
+        try:
+            if self._underway:
+                self._gone(context)  # A turn that will be given up has to be known as such by now.
+            self._let_go_of_removed(context)
+            person = self._state.history_person()
+            if person is not None:
+                messages = self._with_speakers(context.get_messages(), person)
+        finally:
+            # Whatever went wrong, the next conversation knows nothing of this one.
+            self._forget_conversation(context)
+        if person is not None and messages and self.on_history_dropped is not None:
+            self.on_history_dropped(person, messages)
+        # What is still being decided goes by the quotes there are now, not by those of the next
+        # conversations.
+        for sentence in self._state.sentences:
+            if sentence.person_id is not None and sentence.quotes is None:
+                sentence.quotes = quotes_of(self._state.store, sentence.person_id)
+
+    def _forget_conversation(self, context: LLMContext) -> None:
         context.set_messages([])
         self._parts.clear()
         self._foreign.forget()
@@ -1409,13 +1453,6 @@ class PersonalContext(FrameProcessor):
         if self._gate is not None:
             self._gate.drop()
         self._state.reset()
-        if person is not None and messages and self.on_history_dropped is not None:
-            self.on_history_dropped(person, messages)
-        # What is still being decided goes by the quotes there are now, not by those of the next
-        # conversations.
-        for sentence in self._state.sentences:
-            if sentence.person_id is not None and sentence.quotes is None:
-                sentence.quotes = quotes_of(self._state.store, sentence.person_id)
 
     def _with_speakers(self, messages: Sequence[Any], person: Person) -> list[dict[str, Any]]:
         spoken = [m for m in messages if isinstance(m, dict) and not _is_context(m)]

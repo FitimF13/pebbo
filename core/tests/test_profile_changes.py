@@ -58,7 +58,15 @@ from pebbo.routines.tools import NOTHING_OPEN
 from pebbo.store import QUOTED_SUMMARY, Memory, Person, Reminder, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import SAME_TOPIC, similarity
-from pebbo.tools.registry import GUEST_UNKNOWN, ContextSource, Tool, ToolContext, ToolRegistry, ToolResult
+from pebbo.tools.registry import (
+    GUEST_UNKNOWN,
+    VOICE_UNSURE,
+    ContextSource,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+)
 from pebbo.voice import assistant, sentences, summary
 from pebbo.voice.assistant import FROM_BEFORE, WHERE_TO_LOOK
 from pebbo.voice.summary import keep_summary
@@ -230,7 +238,7 @@ def test_a_voice_being_identified_while_its_person_is_removed_is_nobodys(
         decisions.next = [("switch_light", {})]
         room.write(SAID)
         await room.handle()
-        assert await room.acted() == [GUEST_UNKNOWN]
+        assert await room.acted() == [VOICE_UNSURE]
         assert decisions.told[-1] == ("Gast", [])
         room.end()
 

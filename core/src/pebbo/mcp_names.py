@@ -1,0 +1,86 @@
+"""Public MCP names and the older routine steps that recorded only those names."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+
+
+def slug(name: str) -> str:
+    """A short ASCII prefix for tool names, for example ``home_assistant`` for "Home Assistant"."""
+    text = name.lower()
+    for umlaut, plain in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
+        text = text.replace(umlaut, plain)
+    text = re.sub(r"[^a-z0-9]+", "_", text).strip("_")
+    return text[:24].rstrip("_") or "mcp"
+
+
+def tool_name(server_name: str, name: str) -> str:
+    """The name the action agent sees. Check for collisions after shortening it."""
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", f"{slug(server_name)}_{name}")[:64]
+
+
+def add_missing_columns(db: sqlite3.Connection) -> None:
+    """Older databases only recorded names that the server successfully reserved."""
+    if not any(row[1] == "listed_tools" for row in db.execute("PRAGMA table_info(mcp_servers)")):
+        db.execute("ALTER TABLE mcp_servers ADD COLUMN listed_tools TEXT")
+
+
+def unique_bindings(db: sqlite3.Connection, active: set[str]) -> dict[str, tuple[str, float]]:
+    """Match live tools to older steps, including evidence from currently offline servers."""
+    unknown: list[str] = []
+    owners: dict[str, set[int]] = {}
+    for server_id, server, listed in db.execute("SELECT id, name, listed_tools FROM mcp_servers"):
+        if listed is None:
+            # Before full listings were stored, only successful reservations survived a restart.
+            names = [
+                row[0]
+                for row in db.execute("SELECT name FROM mcp_tool_names WHERE server_id = ?", (server_id,))
+            ]
+            if not names:
+                unknown.append(tool_name(server, ""))
+        else:
+            names = json.loads(listed)
+        for name in names:
+            owners.setdefault(name, set()).add(server_id)
+
+    unique = {}
+    for name, binding, server_id, server, created_at in db.execute(
+        "SELECT t.name, t.binding, s.id, s.name, s.created_at FROM mcp_tool_names t "
+        "JOIN mcp_servers s ON s.id = t.server_id"
+    ):
+        if name not in active or owners.get(name) != {server_id}:
+            continue
+        # A known list outweighs a guessed shorter prefix. An equally specific or longer
+        # unknown prefix still needs a listing before we can attribute this step.
+        prefix = tool_name(server, "")
+        if not any(len(prefix) <= len(other) < len(name) and name.startswith(other) for other in unknown):
+            unique[name] = (binding, created_at)
+    return unique
+
+
+def record_listing(db: sqlite3.Connection, server_id: int, offered: set[str]) -> None:
+    """Keep even empty lists and rejected duplicates. A listing can settle another server's step."""
+    db.execute(
+        "UPDATE mcp_servers SET listed_tools = ? WHERE id = ?", (json.dumps(sorted(offered)), server_id)
+    )
+
+
+def bind_older_steps(db: sqlite3.Connection, unique: dict[str, tuple[str, float]]) -> None:
+    if not unique or not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'routines'").fetchone():
+        return
+    updates = []
+    for row in db.execute("SELECT id, actions, created_at FROM routines"):
+        actions = json.loads(row["actions"])
+        changed = False
+        for action in actions:
+            if action.get("type") != "tool" or "binding" in action:
+                continue
+            match = unique.get(action.get("tool", ""))
+            if match and match[1] <= row["created_at"]:
+                action["binding"] = match[0]
+                changed = True
+        if changed:
+            updates.append((json.dumps(actions, ensure_ascii=False), row["id"]))
+    db.executemany("UPDATE routines SET actions = ? WHERE id = ?", updates)

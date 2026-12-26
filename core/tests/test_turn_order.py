@@ -160,12 +160,11 @@ class LiveRoom(Room):
             on_history_dropped=self._keep,
             floor=self.floor,
         )
-        self.wake = PebboWakeStrategy(timeout=60, on_dropped=self.state.words_dropped)
-
-        async def on_sleep(_strategy: object) -> None:
-            self.personal.end_conversation(self.context)  # As in ``run_conversation``.
-
-        self.wake.add_event_handler("on_wake_phrase_timeout", on_sleep)
+        self.wake = PebboWakeStrategy(
+            timeout=60,
+            on_dropped=self.state.words_dropped,
+            on_end=lambda: self.personal.end_conversation(self.context),  # As in ``run_conversation``.
+        )
         user, assistant = LLMContextAggregatorPair(
             self.context,
             user_params=LLMUserAggregatorParams(

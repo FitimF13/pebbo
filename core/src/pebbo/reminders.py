@@ -7,9 +7,12 @@ of the PC app and the bodies to it and runs it every second.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import asyncio
+from collections.abc import Callable, Coroutine
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from loguru import logger
 
 from pebbo import clock
 from pebbo.store import Person, Reminder, Store
@@ -17,7 +20,23 @@ from pebbo.store import Person, Reminder, Store
 if TYPE_CHECKING:
     from pebbo.delivery import Announcer, Delivery
 
-Speaker = Callable[[str], Awaitable[None]]
+# Whether what it said was heard to its end.
+Speaker = Callable[[str], Coroutine[Any, Any, bool]]
+
+
+class NotHeardError(Exception):
+    """An announcement was said, but nowhere to its end."""
+
+
+async def _heard(speak: Speaker, text: str) -> bool:
+    """An error in one conversation says nothing about the others."""
+    try:
+        return await speak(text)
+    except Exception as error:
+        logger.error("An announcement failed in a conversation: {}", type(error).__name__)
+        return False
+
+
 LATE_AFTER_SECONDS = 120
 
 
@@ -39,6 +58,7 @@ class ReminderScheduler:
         self._delivery: Delivery = delivery_for(store)
         self._interval = interval
         self._speakers: dict[Speaker, Announcer | None] = {}
+        self._saying: set[asyncio.Task[bool]] = set()
 
     def connect(
         self, speaker: Speaker, source: object | None = None, private: Announcer | None = None
@@ -64,21 +84,37 @@ class ReminderScheduler:
         self._delivery.router.start(self._interval)
 
     async def stop(self) -> None:
+        saying = list(self._saying)
+        for task in saying:
+            task.cancel()
+        await asyncio.gather(*saying, return_exceptions=True)
         await self._delivery.router.stop()
 
-    async def announce(self, text: str, allowed: Callable[[], bool] = lambda: True) -> int:
+    async def announce(self, text: str, allowed: Callable[[], bool] = lambda: True) -> bool:
         """Say something in every connected conversation, for example for a routine.
 
-        One conversation follows the other, and ``allowed`` is asked before each. Returns in how
-        many it was said, 0 when no PC app or body is connected.
+        They do not wait for each other, and ``allowed`` is asked before each. Returns ``True`` as soon
+        as one of them has said all of it. The others go on. ``False``: it was said nowhere, for example
+        because no PC app or body is connected.
+
+        Raises:
+            NotHeardError: It was said, but nobody can have heard all of it.
         """
-        said = 0
+        saying: list[asyncio.Task[bool]] = []
         for speak in list(self._speakers):
             if not allowed():
                 break
-            await speak(text)
-            said += 1
-        return said
+            # It begins now, not after the next question.
+            task = asyncio.Task(_heard(speak, text), loop=asyncio.get_running_loop(), eager_start=True)
+            self._saying.add(task)
+            task.add_done_callback(self._saying.discard)
+            saying.append(task)
+        for said in asyncio.as_completed(saying):
+            if await said:
+                return True
+        if saying:
+            raise NotHeardError
+        return False
 
     async def deliver_due(self, now: float | None = None) -> None:
         """Route every due reminder now, without waiting for the next round."""

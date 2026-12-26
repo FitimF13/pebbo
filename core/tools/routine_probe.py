@@ -107,6 +107,9 @@ class SimulatedHome:
         prefix = tool_name(SERVER, "")
         return ToolInfo(tool[len(prefix) :].lower(), SERVER, True) if tool.startswith(prefix) else None
 
+    def cached_overview(self, tool: str) -> list[dict[str, str]]:
+        return live_devices(self.live())
+
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         """The devices of this home as an approval sees them."""
         return live_devices(self.live()) if source == f"mcp:{SERVER}" else None
@@ -202,9 +205,9 @@ class Household:
         self.store.touch_phone(phone.id)  # Like the app, so that the pairing lasts for the whole run.
         return phone.id, person, pairing
 
-    async def _speak(self, text: str, _allowed: Callable[[], bool]) -> int:
+    async def _speak(self, text: str, _allowed: Callable[[], bool]) -> bool:
         self.spoken.append(text)
-        return 1
+        return True
 
     def routines(self) -> list[Routine]:
         return routine_book(self.store).routines()

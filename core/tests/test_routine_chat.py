@@ -103,9 +103,9 @@ class Home:
         self.scheduler = RoutineScheduler(store, self.registry, self._speak)
         self.book: RoutineBook = routine_book(store)
 
-    async def _speak(self, text: str, _allowed: Callable[[], bool]) -> int:
+    async def _speak(self, text: str, _allowed: Callable[[], bool]) -> bool:
         self.spoken.append(text)
-        return 1
+        return True
 
     def _think(self, kind: Kind, _body: dict[str, Any]) -> dict[str, Any]:
         value = getattr(self.script, kind)

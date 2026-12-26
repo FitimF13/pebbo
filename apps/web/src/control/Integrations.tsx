@@ -178,6 +178,9 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
       }
     >
       <p className={status.state === 'error' ? 'entry-problem' : 'entry-meta'}>{statusText(integration, t)}</p>
+      {status.state === 'connected' && status.message && (
+        <p className="entry-problem"><CoreMessage text={status.message} /></p>
+      )}
       <p className="entry-meta">
         {integration.url} · {integration.has_token ? t.integrations.hasToken : t.integrations.noToken}
       </p>

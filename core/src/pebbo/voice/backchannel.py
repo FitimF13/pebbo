@@ -36,7 +36,7 @@ from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnS
 from pebbo.voice.floor import Floor
 from pebbo.voice.speaker_tap import JOIN_SECONDS
 from pebbo.voice.speech_order import names_speech, speech_of
-from pebbo.voice.wake import SLEEP_WORDS, is_sleep_command
+from pebbo.voice.wake import NAME, SLEEP_WORDS, is_sleep_command, without_thanks
 
 BACKCHANNELS = frozenset(
     {
@@ -525,7 +525,11 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             self._floor.cut(stop=kind is Utterance.STOP, text=text)
             await self._keep_words()
         elif not self._turn_has_words:
-            if kind is Utterance.BACKCHANNEL and not BACKCHANNELS.union(spoken).issuperset(words(text)):
+            # "Thank you" and "Danke, Pebbo" are no beginning of a request, unlike a single "später".
+            said = " ".join(words(text))
+            rest = without_thanks(said)
+            harmless = BACKCHANNELS.union(spoken, () if rest == said else (NAME,))
+            if kind is Utterance.BACKCHANNEL and not harmless.issuperset(rest.split()):
                 self._word_dropped = True
             await self._drop()
 

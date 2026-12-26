@@ -20,7 +20,7 @@ export const computeApi = {
   list: () => request<ComputeDevice[]>('/compute'),
   add: (name: string, baseUrl: string, model: string) =>
     request<ComputeDevice>('/compute', send('POST', { name, base_url: baseUrl, model })),
-  moveUp: (id: number) => request<void>(`/compute/${id}`, send('PATCH', { position: -1 })),
+  move: (id: number, position: number) => request<void>(`/compute/${id}`, send('PATCH', { position })),
   setAddress: (id: number, baseUrl: string) => request<ComputeDevice>(`/compute/${id}/address`, send('PUT', { base_url: baseUrl })),
   remove: (id: number) => request<void>(`/compute/${id}`, send('DELETE')),
 };

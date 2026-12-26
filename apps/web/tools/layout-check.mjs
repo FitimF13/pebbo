@@ -37,10 +37,10 @@ const RUNS = ['de', 'en'].flatMap((language) => [
   { name: `${language} 1280px light`, language, scheme: 'light', width: 1280, height: 900, font: 16, walk: true },
   { name: `${language} 1280px dark`, language, scheme: 'dark', width: 1280, height: 900, font: 16 },
 ]);
-/** Wide enough to see something below the open menu. */
+/** Large enough to see something below the open menu, also with a notice above the first list. */
 const POINTER_RUNS = [
-  { name: 'de 700px pointer', language: 'de', scheme: 'light', width: 700, height: 1000, font: 16 },
-  { name: 'en 840px pointer', language: 'en', scheme: 'light', width: 840, height: 1000, font: 16 },
+  { name: 'de 700px pointer', language: 'de', scheme: 'light', width: 700, height: 1200, font: 16 },
+  { name: 'en 840px pointer', language: 'en', scheme: 'light', width: 840, height: 1200, font: 16 },
 ];
 
 // A synthetic core ---------------------------------------------------------
