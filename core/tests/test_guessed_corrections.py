@@ -285,6 +285,10 @@ OWN = [
     (LIVED, LIVES, "That's wrong, I live in Basel."),
     (LIVED, LIVES, "That isn't true any more, I live in Basel now."),
     ("Does not like dogs", "Likes dogs", "That's not right, I like dogs."),
+    (SWEET, PLAIN, "Korrigiere das bitte: ich trinke Kaffee ohne Zucker."),
+    (BERN, BASEL, "Das stimmt nicht mehr – ich wohne in Basel."),
+    (BERN, BASEL, "Das stimmt doch nicht, ich wohne in Basel."),
+    (LIVED, LIVES, "That's wrong - I live in Basel."),
 ]
 IN_DOUBT = [
     # Somebody else.
@@ -364,6 +368,15 @@ IN_DOUBT = [
     (BERN, BASEL, "Korrigiere das bitte nicht, ich wohne in Basel."),
     (BERN, BASEL, "Korrigiere das bitte, wohne ich in Basel?"),
     (LIVED, LIVES, "That's wrong, that I live in Basel."),
+    (LIVED, LIVES, "That's wrong - that I live in Basel."),
+    (LIVED, LIVES, "It's not true I live in Basel."),
+    (LIVED, LIVES, "Please correct that I live in Basel."),
+    ("Does not like dogs", "Likes dogs", "It's not true I like dogs."),
+    (BERN, BASEL, "Das stimmt nicht - dass ich in Basel wohne."),
+    (BERN, BASEL, "Das ist falsch – dass ich in Basel wohne."),
+    (BERN, BASEL, "Das stimmt nicht, Pebbo, dass ich in Basel wohne."),
+    (BERN, BASEL, "Das ist falsch, also dass ich in Basel wohne."),
+    (BERN, BASEL, "Korrigiere das ich in Basel wohne"),
     (LIVED, LIVES, "Please correct that, Alex lives in Basel now."),
     (LIVED, LIVES, "That's wrong, I live in Bern."),
     (LIVED, LIVES, "I want to live in Basel."),

@@ -417,6 +417,9 @@ NOT_IN_FULL = [
     ("Alarm code is 4711", "Forget my alarm code"),
     ("Tom likes black tea", "Forget Tom likes tea"),
     ("Trinkt Kaffee mit Zucker", "Hey Pebbo, vergiss, dass ich Kaffee trinke"),
+    # Pebbo is who they are about.
+    ("Raucht", "Pebbo raucht nicht mehr."),
+    ("Wohnt in Bern", "Pebbo wohnt nicht mehr in Bern."),
     ("Schwester heisst Mia", "Vergiss, wie meine Schwester heisst"),
     ("Schwester heisst Mia", "Vergiss das mit meiner Schwester und Lea"),
     ("Trinkt Kaffee ohne Zucker", "Vergiss, dass ich dir von meinem Kaffee erzählt habe"),

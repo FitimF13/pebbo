@@ -80,18 +80,22 @@ _LEADS_IN = re.compile(
 )
 # "Korrigiere das bitte, ich ..." and "That's wrong, I ..." say no more than "Nein, ich ...". They are not
 # part of the statement, so their "nicht" denies nothing. "Das stimmt nicht, dass ich ..." is another thing:
-# there the rest is what is wrong.
+# there the rest is what is wrong, as in "It's not true I ...". So only German goes without a mark.
 _SAYS_WRONG = re.compile(
     r"^(?:(?:nein|no|hey|hallo|pebbo|oh|ach|sorry|entschuldigung)[,.!]? )*"
     r"(?:(?:bitte |please )?(?:korrigiere?|ändere?|ändre|berichtige?|correct|change|fix|update)"
-    r" (?:das|es|that|it)(?: (?:bitte|mal|doch|noch|please))*"
-    r"|(?:das|es) stimmt(?: (?:so|jetzt|leider|aber))* nicht(?: (?:mehr|ganz))*"
-    r"|das ist(?: (?:so|jetzt|leider|aber))* (?:falsch|veraltet|nicht (?:mehr )?(?:richtig|wahr))"
+    r" (?:das|es|that|it)(?: (?:bitte|mal|doch|noch|please))*:?"
+    r"|(?:das|es) stimmt(?: (?:so|jetzt|leider|aber|doch))* nicht(?: (?:mehr|ganz))*"
+    r"|das ist(?: (?:so|jetzt|leider|aber|doch))* (?:falsch|veraltet|nicht (?:mehr )?(?:richtig|wahr))"
     r"|(?:that|it)(?:'s| is) (?:wrong|outdated|(?:not|no longer) (?:right|true|correct)(?: any ?more)?))"
-    r"(?=, (?!(?:dass|das|that|wenn|if|ob|whether|weil|because|was|what|wie|how)\b)| [-–—] | (?:ich|i)\b)",
+    r"(?=(?:(?:,|(?<=:)| [-–—]) (?!(?:das|wenn|if|ob|whether|weil|because|was|what|wie|how)\b)| (?=ich\b))"
+    r"(?!(?:(?!(?:ich|i)\b)\w+[, ]+)*(?:dass|that)\b))",
     re.IGNORECASE,
 )
-_CALLS_PEBBO = re.compile(r"^(?:(?:hey|hallo|okay|ok),? )?pebbo[,:.!]? ")
+# Without a mark after it, the name can also be who the sentence is about: "Pebbo raucht nicht mehr".
+_CALLS_PEBBO = re.compile(
+    rf"^(?:(?:hey|hallo|okay|ok),? )?pebbo(?:[,:.!] | (?=(?:(?:bitte|please),? )?{_REQUEST}\b|(?:ich|i)\b))"
+)
 # Subjects that a part without a statement of its own can have.
 _SUBJECT = re.compile(r"ich|er|sie|wir|ihr|du|man|i|he|she|they|we|you")
 # "Ich wohne auch in Basel" speaks for both. "Also, ich wohne ..." only leads in, "Also, I live ..." does not.
