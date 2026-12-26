@@ -167,10 +167,6 @@ FAREWELLS = (
     "tschau",
     "ciao",
     "bye",
-    "goodbye",
-    "good bye",
-    "good night",
-    "goodnight",
     "ade",
     "adieu",
     "gute nacht",
@@ -197,6 +193,7 @@ _MORE_FAREWELLS = (
     r"(?:schönen (?:tag|abend)|schöne (?:nacht|träume)|schönes wochenende)",
     r"auf wiederhören",
     r"mach es gut",
+    r"good ?(?:bye|night)",
     rf"(?:see|catch|talk to) (?:you|ya)(?:{_WHEN})?",
     r"sleep (?:well|tight)",
     r"sweet dreams",
@@ -212,56 +209,60 @@ _THANKS = re.compile(
 )
 _FAREWELL = re.compile(rf"\b(?:{'|'.join((*_MORE_FAREWELLS, *map(re.escape, FAREWELLS)))})\b")
 _LEAVES = re.compile(rf"\b(?:{'|'.join(map(re.escape, FAREWELLS))})\b")
-# Where a goodbye is only spoken of. Quotation marks, colons and hyphens end no clause: what they set
-# apart belongs to the words before it ("Sag Anna: «Gute Nacht»", "Gute-Nacht-Routine").
+# Counts only if nothing else is said between the commas. These words are often the name of a routine
+# or a part of one, and then a question follows that needs an answer: "Good night should turn off
+# everything", "Every evening at ten, say good night".
+_ENGLISH_LEAVES = re.compile(r"\bgood ?(?:bye|night)\b")
+# Quotation marks, colons and hyphens end no clause: what they set apart belongs to the words before it
+# ("Sag Anna: «Gute Nacht»", "Gute-Nacht-Routine").
 _CLAUSE_END = re.compile(r"[.,;!?…\n]+|\s[-–—]+\s")
-_SAID = frozenset(
-    {"sage", "sagst", "sagt", "sagen", "sagte", "gesagt", "wünsche", "wünscht", "wünschen", "gewünscht"}
-)
-_SAYING = _SAID | frozenset(
-    {"sag", "wünsch", "schreib", "schreibe", "schick", "schicke", "richte", "antworte"}
-    | {"say", "says", "said", "saying", "tell", "tells", "told", "wish", "wishes", "write", "text", "send"}
-    | {"answer", "reply"}
-)
 # What a comma parts from the goodbye that belongs to it: "Sag Anna, gute Nacht", "Neue Routine, gute Nacht".
 _GOES_ON = re.compile(
     r"(?:(?:bitte|please|und|and|dann|then) )*(?:sage?|wünsche?|say|tell|wish)"
     r"(?: (?:to|the|my|de[mnr]|meine[mnr]?|unsere[mnr]?))* \w+"
-    r"|(?:(?:erstelle?|mach|create|make|add) )?(?:eine |a )?(?:neue|new) (?:routine|szene|scene)"
+    r"|(?:(?:erstelle?|mach) )?(?:eine )?neue (?:routine|szene)"
+    r"|(?:(?:create|make|add) )?(?:an? )?(?:new )?(?:routine|scene)"
+    r"|(?:when(?:ever)?|if) \w+ says?"
 )
+# Where a German goodbye is only spoken of.
+_SAID = frozenset(
+    {"sage", "sagst", "sagt", "sagen", "sagte", "gesagt", "wünsche", "wünscht", "wünschen", "gewünscht"}
+)
+_SAYING = _SAID | {"sag", "wünsch", "schreib", "schreibe", "schick", "schicke", "richte", "antworte"}
 _MOST_ADDRESSED = 6  # "Sag mir jeden Abend um zehn Uhr gute Nacht"
-_I = frozenset({"ich", "wir", "mich", "i", "we", "me"})
-_TO_PEBBO = frozenset({"mir", "uns", "us", "dir", "euch", "you"})
+_I = frozenset({"ich", "wir", "mich"})
+_TO_PEBBO = frozenset({"mir", "uns", "dir", "euch"})
 # After these words the sentence says something else, and the goodbye after it is the person's own.
 _NOBODY_ELSE = frozenset(
-    {"bescheid", "was", "etwas", "something", "hallo", "hi", "hello", "danke", "thanks"}
-    | {"ist", "sind", "hat", "is", "are", "has", "dass", "that", "liste", "einkaufsliste", "list"}
+    {"bescheid", "was", "etwas", "hallo", "hi", "danke", "ist", "sind", "hat", "dass"}
+    | {"liste", "einkaufsliste"}
 )
 _CONDITIONS = frozenset(
     {"wenn", "falls", "sobald", "dass", "ob", "nachdem", "bevor", "jeden", "jede", "jedes", "täglich"}
-    | {"when", "whenever", "if", "that", "after", "before", "once", "soon", "each", "every", "daily"}
 )
 _ARTICLES = frozenset(
     {"der", "die", "das", "den", "dem", "ein", "eine", "einen", "einer", "neue", "sie", "es"}
-    | {"mein", "meine", "meinen", "meiner", "unsere", "a", "an", "the", "my", "our", "new", "it"}
+    | {"mein", "meine", "meinen", "meiner", "unsere"}
 )
-_ROUTINES = frozenset(
-    {"routine", "routinen", "routines", "szene", "szenen", "scene", "scenes"}
-    | {"automation", "automations", "automatisierung"}
-)
-# What stands right before a name. No request ends with "to", "as", "für" or "als".
+_ROUTINES = frozenset({"routine", "routinen", "szene", "szenen", "automation", "automatisierung"})
 _NAMED_BEFORE = _ROUTINES | frozenset(
-    {"für", "als", "in", "zu", "zur", "bei", "for", "as", "to", "into"}
+    {"für", "als", "in", "zur", "bei"}
     | {"heißt", "heisst", "namens", "name", "namen", "nenn", "nenne", "wort", "worten", "satz", "befehl"}
-    | {"called", "named", "call", "word", "words", "phrase", "command"}
-    | {"starte", "aktiviere", "deaktiviere", "lösche", "ändere", "lerne", "spiel", "spiele"}
-    | {"start", "run", "activate", "disable", "enable", "delete", "change", "learn", "play"}
+    | {"starte", "aktiviere", "deaktiviere", "lösche", "ändere", "lerne", "vergiss", "entferne"}
+    | {"spiel", "spiele"}
 )
-_NAMED_AFTER = _ROUTINES | frozenset(
-    {"geschichte", "lied", "musik", "modus", "heißt", "heisst", "soll", "sollte", "ist"}
-    | {"story", "song", "music", "mode", "should", "is", "means"}
-)
-_PLEASE = frozenset({"bitte", "please", "jetzt", "now"})
+_NAMED_AFTER = _ROUTINES | {
+    "geschichte",
+    "lied",
+    "musik",
+    "modus",
+    "heißt",
+    "heisst",
+    "soll",
+    "sollte",
+    "ist",
+}
+_ADDS_NOTHING = frozenset({"bitte", "jetzt", "zusammen", "allerseits"})
 _UNTIL_AN_HOUR = re.compile(r"\b(bis|until|till)(?: um)? \d{1,2}(?:[:.]\d{2})?(?: uhr)?\b(?! grad)")
 _THAT_WAS_ALL = re.compile(r"\b(?:das wars?(?: s)?(?: alles)?|that(?: s| is| was) all|für heute|for today)\b")
 # What else a goodbye may hold. No request can be made of these words alone.
@@ -324,8 +325,10 @@ def is_farewell(text: str) -> bool:
     before = ""
     for clause in _CLAUSE_END.split(text.lower()):
         said = " ".join(_WORD.findall(clause))
-        if _GOES_ON.fullmatch(before):
-            said = f"{before} {said}"  # "Sag Anna, gute Nacht"
+        if _GOES_ON.fullmatch(before) or _is_said_when(before, said):
+            said = f"{before} {said}"  # "Sag Anna, gute Nacht", "Wenn ich ins Bett gehe, sag gute Nacht"
+        if _ENGLISH_LEAVES.search(said) and _says_nothing_else(said.split()):
+            return True
         start = 0
         for match in _LEAVES.finditer(said):
             if not _only_spoken_of(said[start : match.start()].split(), said[match.end() :].split()):
@@ -335,6 +338,12 @@ def is_farewell(text: str) -> bool:
     return False
 
 
+def _is_said_when(before: str, said: str) -> bool:
+    """Whether the words before a comma tell when Pebbo is to say what follows it."""
+    verb = next((word for word in said.split() if word not in {"dann"} | _ADDS_NOTHING), "")
+    return verb in _SAYING and not _CONDITIONS.isdisjoint(before.split())
+
+
 def _only_spoken_of(before: list[str], after: list[str]) -> bool:
     """Whether a goodbye between these words is a name, a quote or a message for someone else.
 
@@ -342,15 +351,15 @@ def _only_spoken_of(before: list[str], after: list[str]) -> bool:
     taken for one in doubt, as in "Ich sag dann mal tschüss" or "Sag tschüss".
     """
     name = next((index for index, word in enumerate(after) if is_name(word)), len(after))
-    after = [word for word in after[:name] if word not in _PLEASE]
+    after = [word for word in after[:name] if word not in _ADDS_NOTHING]
     verb = after[1:2] if after[:1] == ["zu"] else after[:1]
     reported = not _CONDITIONS.isdisjoint(before)
     if before and not _SAID.isdisjoint(verb):
         return reported or _I.isdisjoint(before)  # "Kannst du Anna gute Nacht sagen?"
-    if before and before[-1] in ("und", "and"):
+    if before and before[-1] == "und":
         return False  # "Schreib Milch auf und tschüss"
     if not _says_nothing_else(before) and not _says_nothing_else(after):
-        return True  # "Erstelle eine Gute-Nacht-Routine", "Say good night to Anna"
+        return True  # "Erstelle eine Gute-Nacht-Routine", "Sag gute Nacht im Kinderzimmer"
     while before and before[-1] in _ARTICLES:
         before = before[:-1]
     if (before and before[-1] in _NAMED_BEFORE) or not _NAMED_AFTER.isdisjoint(after[:1]):
@@ -372,7 +381,8 @@ def _only_spoken_of(before: list[str], after: list[str]) -> bool:
 
 def _says_nothing_else(words: list[str]) -> bool:
     """Whether these words beside a goodbye are only thanks, another goodbye or a short remark."""
-    return _asks_for_nothing(_FAREWELL.sub(" ", without_thanks(" ".join(words))).split())
+    rest = _THAT_WAS_ALL.sub(" ", _FAREWELL.sub(" ", without_thanks(" ".join(words)))).split()
+    return _asks_for_nothing([word for word in rest if word not in ("und", "and") and not is_name(word)])
 
 
 def without_thanks(text: str) -> str:
