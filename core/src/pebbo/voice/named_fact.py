@@ -89,7 +89,7 @@ _SAYS_WRONG = re.compile(
     r"|das ist(?: (?:so|jetzt|leider|aber|doch))* (?:falsch|veraltet|nicht (?:mehr )?(?:richtig|wahr))"
     r"|(?:that|it)(?:'s| is) (?:wrong|outdated|(?:not|no longer) (?:right|true|correct)(?: any ?more)?))"
     r"(?=(?:(?:,|(?<=:)| [-–—]) (?!(?:das|wenn|if|ob|whether|weil|because|was|what|wie|how)\b)| (?=ich\b))"
-    r"(?!(?:(?!(?:ich|i)\b)\w+[, ]+)*(?:dass|that)\b))",
+    r"(?!(?:(?!(?:ich|i)\b)\w+\W+)*(?:dass|that)\b))",
     re.IGNORECASE,
 )
 # Without a mark after it, the name can also be who the sentence is about: "Pebbo raucht nicht mehr".

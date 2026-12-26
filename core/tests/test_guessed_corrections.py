@@ -376,6 +376,8 @@ IN_DOUBT = [
     (BERN, BASEL, "Das ist falsch – dass ich in Basel wohne."),
     (BERN, BASEL, "Das stimmt nicht, Pebbo, dass ich in Basel wohne."),
     (BERN, BASEL, "Das ist falsch, also dass ich in Basel wohne."),
+    (BERN, BASEL, "Das stimmt nicht, Pebbo – dass ich in Basel wohne."),
+    (LIVED, LIVES, "It's not true, Pebbo - that I live in Basel."),
     (BERN, BASEL, "Korrigiere das ich in Basel wohne"),
     (LIVED, LIVES, "Please correct that, Alex lives in Basel now."),
     (LIVED, LIVES, "That's wrong, I live in Bern."),
