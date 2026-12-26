@@ -295,6 +295,10 @@ IN_DOUBT = [
     (LIVED, LIVES, "I also live in Basel."),
     (LIVED, LIVES, "I live in Basel too."),
     (LIVED, LIVES, "I live in Basel as well."),
+    (LIVED, LIVES, "Also, I live in Basel."),
+    (LIVED, LIVES, "I sometimes live in Basel."),
+    (BERN, BASEL, "Ich wohne ausserdem in Basel."),
+    (BERN, BASEL, "Ich wohne manchmal in Basel."),
     # A quote, or what somebody says.
     (BERN, BASEL, "«Ich wohne nicht mehr in Bern, sondern in Basel»"),
     (BERN, BASEL, "Alex sagt: Ich wohne jetzt in Basel."),

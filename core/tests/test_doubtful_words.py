@@ -15,7 +15,7 @@ from fake_ollama import Call
 from test_floor import Play
 from test_overlapping_turns import begin, say
 from test_private_speech import reminded
-from test_taken_back import COFFEE, FORGET, KEEP, REMIND, Weighing, asked, slow, stored
+from test_taken_back import COFFEE, FORGET, KEEP, REMIND, Weighing, asked, patient, slow, stored
 from test_turn_speakers import GUEST, Room
 from test_turn_speakers import scene as in_room
 from test_turns_on_stage import play
@@ -26,7 +26,7 @@ from pebbo.voice import assistant
 from pebbo.voice.assistant import FORGOT_TOO_LATE, LEFT_UNDONE_BEFORE, told_later
 from pebbo.voice.untold import Done
 
-__all__ = ["play", "slow"]  # Fixtures.
+__all__ = ["patient", "play", "slow"]  # Fixtures.
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 

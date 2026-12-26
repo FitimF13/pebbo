@@ -80,8 +80,10 @@ _LEADS_IN = re.compile(
 )
 # Subjects that a part without a statement of its own can have.
 _SUBJECT = re.compile(r"ich|er|sie|wir|ihr|du|man|i|he|she|they|we|you")
-# "Ich wohne auch in Basel" speaks for both. "Also, ich wohne ..." only leads in.
-_AS_WELL = re.compile(r"\b(?:auch|also|ebenfalls|too|as well)\b")
+# "Ich wohne auch in Basel" speaks for both. "Also, ich wohne ..." only leads in, "Also, I live ..." does not.
+_AS_WELL = re.compile(
+    r"\b(?:auch|also|ebenfalls|ausserdem|außerdem|zudem|manchmal|too|as well|besides|sometimes)\b"
+)
 _BEFORE_VERB = ("now", "do", "does", "not", "never")
 # What may stand with a word of the fact before "ich": "In Basel wohne ich". Not "wo" or "welchen".
 _SMALL = re.compile(r"in|im|am|an|um|bei|auf|mit|ohne|den|dem|der|die|das|meine?[nmr]?")
@@ -196,7 +198,7 @@ def _own_statement(sentence: str, new: str, facts: set[str], known: set[str]) ->
         words = _WORD.findall(clause)
         start = next((i for i, word in enumerate(words) if not _LEADS_IN.fullmatch(word)), len(words))
         lead, rest = words[:start], words[start:]
-        if _AS_WELL.search(" ".join(rest)):
+        if _AS_WELL.search(" ".join(rest)) or ("also" in lead and rest[:1] in (["i"], ["my"])):
             return ""
         named = content_words(" ".join(rest))
         if _is_own(lead, rest, verb, known):

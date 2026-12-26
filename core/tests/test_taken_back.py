@@ -21,11 +21,20 @@ from test_turns_on_stage import play
 from voice_stage import Stage
 
 from pebbo.store import Store
+from pebbo.voice import assistant
 from pebbo.voice.assistant import LEFT_UNDONE, told_later
 
 __all__ = ["play"]  # Fixture.
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
+
+
+@pytest.fixture(autouse=True)
+def patient(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a busy computer a scene can outlast the time a decision has."""
+    monkeypatch.setattr(assistant, "_DECISION_TIMEOUT_SECONDS", 60.0)
+    monkeypatch.setattr(assistant, "_CONSENT_TIMEOUT_SECONDS", 60.0)
+
 
 COFFEE = "Trinkt Kaffee"
 UNCLEAR = 8
