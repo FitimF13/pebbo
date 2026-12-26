@@ -1,8 +1,8 @@
 """The open connections of an instance's bodies.
 
 A pairing can end at any moment, and a body can connect again while its earlier connection
-is still open. So a connection is never known by the number of its device alone, which the
-database gives to a later body once the row is gone. A :class:`BodySession` belongs to one
+is still open. So a connection is never known by the number of its device alone, which an
+earlier version gave to a later body once the row was gone. A :class:`BodySession` belongs to one
 WebSocket, one pairing (the device row with its token) and one instance (its database), and
 everything a body says or hears passes through it:
 

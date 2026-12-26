@@ -186,8 +186,8 @@ def _open_note(state: ConversationState, person: Person) -> str:
 @dataclass
 class _Session:
     state: ConversationState
-    # The hash of the token of the phone this conversation belongs to. The database gives the
-    # numbers of removed phones and people away again, a token is never given out twice.
+    # The hash of the token of the phone this conversation belongs to. An earlier version gave
+    # the numbers of removed phones and people away again, a token is never given out twice.
     pairing: str
     history: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=HISTORY_MESSAGES))
     # Which of the answers a provider gave. What decides never gets those.

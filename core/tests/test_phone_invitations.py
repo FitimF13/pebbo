@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from clients import local_client
 from fastapi.testclient import TestClient
+from number_reuse import give_numbers_again
 
 from pebbo import phones
 from pebbo import store as store_module
@@ -227,7 +228,8 @@ def test_a_page_that_still_shows_an_old_code_does_not_mistake_a_new_one_for_it(h
 def test_removing_a_person_ends_their_code(home: Home) -> None:
     invitation = home.invite(home.sara)
     assert home.client.delete(f"/api/control/people/{home.sara}").status_code == 204
-    assert home.store.add_person("Tom", "adult").id == home.sara  # The number is given out again.
+    give_numbers_again(home.store)
+    assert home.store.add_person("Tom", "adult").id == home.sara
     assert home.open() == [] and home.pair(invitation["code"]).status_code == 404
 
 
@@ -253,6 +255,7 @@ def test_the_control_centre_hears_only_of_recent_ends(home: Home, clock: Clock) 
 def test_the_end_of_a_code_does_not_pass_to_the_next_person_with_that_number(home: Home) -> None:
     home.cancel(home.invite(home.sara)["id"])
     home.client.delete(f"/api/control/people/{home.sara}")
+    give_numbers_again(home.store)
     assert home.store.add_person("Tom", "adult").id == home.sara
     assert home.listed()["ended"] == []
 

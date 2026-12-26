@@ -10,6 +10,7 @@ import threading
 from datetime import timedelta
 
 import pytest
+from number_reuse import give_numbers_again
 from test_delivery import GUEST, MINUTE, UNSURE, Home, Phones, Stage, rounds, scene, settings, until
 from test_routines import active_routine
 from withdrawals import WAYS, end
@@ -91,6 +92,7 @@ def test_the_voice_of_someone_who_was_removed_keeps_pebbo_silent_towards_the_nex
         assert api.control.delete(f"/api/control/people/{home.alex.id}").status_code == 204
     else:
         home.store.remove_person(home.alex.id)
+    give_numbers_again(home.store)
     mia = home.store.add_person("Mia", "adult")
     assert mia.id == home.alex.id
     home.enrol(mia)

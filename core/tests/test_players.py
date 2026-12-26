@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from clients import change_entry
 from mcp.types import CallToolResult, TextContent
+from number_reuse import give_numbers_again
 from test_approvals import give_phone, pairing_of, set_role
 
 from pebbo.approvals.policy import PLAYER_PROBLEMS
@@ -413,8 +414,10 @@ def test_an_approved_request_needs_both_phones_until_it_is_sent(
     def pair_again() -> None:
         person, phone = (adult, asking) if ended == "the phone that asked" else (owner, deciding)
         assert home.store.remove_phone(phone)
-        # The same person at once pairs a phone again. It is not the one the request rests on.
-        give_phone(home.store, person, 2)
+        # The same person at once pairs a phone again. It is not the one the request rests on, not even
+        # with its number, which the last phone of the list can get.
+        give_numbers_again(home.store)
+        assert (give_phone(home.store, person, 2) == phone) == (phone == deciding)
 
     if ended != "nothing":
         home.before_reads = [pair_again]

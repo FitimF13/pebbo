@@ -1926,7 +1926,8 @@ def test_a_request_ends_with_the_pairing_of_the_phone_it_came_from(
     # The phone is removed, say because it was lost. What was asked through it does not run,
     # also not when another phone of the same person takes its number.
     world.store.remove_phone(phone)
-    give_phone(world.store, jonas, 2)
+    give_numbers_again(world.store)
+    assert give_phone(world.store, jonas, 2) == phone
     after = world.decide(approval.id, by=sara)
 
     assert (after.status, after.outcome) == world.log()[-1] == ("invalid", "pairing")

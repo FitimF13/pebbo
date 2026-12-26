@@ -105,7 +105,7 @@ A reminder that is stopped before its first sound goes to the phone and may be s
 
 Changing a setting stops just this person's affected reminders. A reply behind one, a timer, music and another person's reminders keep their place. Switching back cannot bring the rest of a cut-off sentence back. A settings change checks its own value even if the speaker is checking the clock at that same moment. Each attempt has its own permission in memory (decision 197). The core checks the voice counter, any change to the settings and the clock without reading the database for the reminder at each block. A body still has its separate pairing check.
 
-Removing a person deletes their reminders and stops the one Pebbo is saying. The database gives the freed numbers to the next person and the next reminder, so an announcement is tied to its own reminder and not to the number: nothing of it is said to the next person, and nothing it or a phone still reports counts for the next reminder.
+Removing a person deletes their reminders and stops the one Pebbo is saying. An earlier version gave the freed numbers to the next person and the next reminder (decision 203), so an announcement is tied to its own reminder and not to the number: nothing of it is said to the next person, and nothing it or a phone still reports counts for the next reminder.
 
 Even the task and both timestamps can repeat. Each time a reminder becomes due the core distinguishes that delivery from earlier ones with the same number. The mark lasts only as long as someone can still report back about it. A phone acknowledgement ends the permission for that delivery in the same database step. Resetting a voice leaves phone pairings intact.
 

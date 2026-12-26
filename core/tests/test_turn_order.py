@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from number_reuse import give_numbers_again
 from pipecat.audio.turn.base_turn_analyzer import BaseTurnAnalyzer, BaseTurnParams, EndOfTurnState
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer
 from pipecat.frames.frames import (
@@ -389,6 +390,7 @@ def test_removing_the_person_while_the_running_pipeline_decides(decisions: Decis
         )
         await until(lambda: len(decisions.seen) == 2)
         room.store.remove_person(room.alex.id)
+        give_numbers_again(room.store)
         mia = room.store.add_person("Mia", "adult")
         assert mia.id == room.alex.id
         room.voices.enrol(room.store, mia)

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from bodies import pair_body
 from fake_ollama import Kind, fake_ollama, tool_calls, verdict, words
+from number_reuse import give_numbers_again
 from voice_stage import Stage
 
 from pebbo import clock
@@ -188,6 +189,7 @@ def test_the_original_choice_must_still_stand(store: Store, change: str) -> None
             store.add_reminder(alex.id, task.text, due(14))
         elif change == "replaced":
             store.remove_person(alex.id)
+            give_numbers_again(store)
             mia = store.add_person("Mia", "adult")
             replacement = store.add_reminder(mia.id, task.text, due(14))
             assert (mia.id, replacement.id) == (alex.id, task.id)

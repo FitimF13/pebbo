@@ -5,6 +5,7 @@ import threading
 import time
 from collections.abc import Collection
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -46,6 +47,14 @@ def test_an_identical_replacement_owns_its_own_audio_and_receipt(monkeypatch: py
             speaker = stage.loudspeaker
             speaker.pause_after = CHUNK_SECONDS
             router = home.delivery.router
+            removed, stopped = stage.announcements.removed, asyncio.Event()
+
+            def noted(*stages: Any, again: bool = False) -> None:
+                removed(*stages, again=again)
+                if stages == ("synthesis",):  # Said by the gate, the last one that the stop reaches.
+                    stopped.set()
+
+            monkeypatch.setattr(stage.announcements, "removed", noted)
             assert await router.run() == []
             await asyncio.wait_for(speaker.handoff.wait(), 10)
             try:
@@ -58,6 +67,8 @@ def test_an_identical_replacement_owns_its_own_audio_and_receipt(monkeypatch: py
                 _, phone = api.pair(kim)
                 home.clock.advance(home.delivery.whereabouts.near_after + 1)
                 await stage.hears(kim)
+                # A reminder that begins before the stop of the last one has passed goes to the phone.
+                await asyncio.wait_for(stopped.wait(), 10)
                 assert await router.run() == []
                 router.closed([previous])
                 assert api.acknowledge(alex, [old.id]) == 401

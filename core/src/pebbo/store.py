@@ -142,8 +142,8 @@ class Person:
     # Whether Pebbo may recognise this voice and learn from it right now (``voice_status`` "on").
     voice_enabled: bool
     voice_samples: int
-    # Grows when this number's stored voice is deleted or paused or the person is removed. The database
-    # gives the numbers of removed people away again, so a conversation compares both.
+    # Grows when this number's stored voice is deleted or paused or the person is removed. An earlier
+    # version gave the numbers of removed people away again, so a conversation compares both.
     voice_epoch: int = 0
     voice_status: VoiceStatus = "off"
     voice_consent: VoiceConsent | None = None

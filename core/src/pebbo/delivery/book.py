@@ -208,8 +208,8 @@ class OpenDelivery:
     def same_reminder(self, other: OpenDelivery) -> bool:
         """Whether both are about one and the same reminder, whatever happened to it since.
 
-        The number alone does not tell: once a person is removed with their reminders, the
-        database gives the numbers of both to the next ones.
+        The number alone does not tell: once a person was removed with their reminders, an
+        earlier version gave the numbers of both to the next ones.
         """
         return self.opening is other.opening and self._reminder() == other._reminder()
 
@@ -290,7 +290,7 @@ class DeliveryBook:
 
     What a phone asks for names its pairing by the hash of its token, and the pairing is
     looked up in the same transaction that reads or writes for it. A phone's number alone
-    would not do: the database gives it to the next phone once this one is removed.
+    would not do: an earlier version gave it to the next phone once this one was removed.
     """
 
     def __init__(self, store: Store) -> None:

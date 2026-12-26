@@ -31,7 +31,7 @@ KINDS = (
 )
 
 
-def next_number(db: sqlite3.Connection, kind: str) -> int | None:
+def next_number(db: sqlite3.Connection, kind: str) -> int:
     """The number for a new row. Call it in the transaction that stores the row.
 
     It writes, so no other process can get the same number.
