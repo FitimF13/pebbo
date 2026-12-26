@@ -192,7 +192,7 @@ def test_restart_after_a_reviewed_step_does_not_repeat_it(
         house.connect()
         decide(house, preview(house)["preview"], 200)
 
-        async def interrupt(*args: Any) -> int:
+        async def interrupt(*args: Any) -> bool:
             raise asyncio.CancelledError
 
         house.scheduler.engine.speak = interrupt

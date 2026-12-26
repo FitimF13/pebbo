@@ -134,6 +134,66 @@ def test_a_short_no_counts_while_the_request_is_decided(
     play(scene)
 
 
+async def surely(stage: Stage, who: int, words: str) -> None:
+    """Someone speaks, and their voice is recognised by the time their words are understood."""
+    await stage.start_speaking()
+    await stage.stop_speaking(who)
+    await stage.state.settled()
+    await stage.transcript(words)
+
+
+@CALLS
+@pytest.mark.parametrize("words", ["Nein, doch nicht", "Nein", "Warte mal", "Stopp"])
+def test_a_no_after_the_goodbye_reaches_what_was_asked_for_with_it(
+    play: Play, call: Call, words: str
+) -> None:
+    """The words end the conversation, and still count for it (decisions 161 and 177)."""
+
+    async def scene(stage: Stage) -> None:
+        await stage.begin()
+        stage.store.add_memory(stage.sara.id, "fact", COFFEE)
+        before = stored(stage)
+        stage.does(call)
+        only_a_no_counts(stage)
+        release = await stage.say_with_goodbye(
+            stage.sara.id, "Vergiss, dass ich Kaffee trinke, tschüss", "decide"
+        )
+        conversation = stage.state.conversation
+        await surely(stage, stage.sara.id, words)
+        if stage.wake:
+            await stage.until(lambda: stage.state.conversation == conversation + 1)
+        release()
+        await decided(stage)
+        assert stored(stage) == before
+
+    play(scene)
+
+
+@pytest.mark.parametrize("call", [REMIND, KEEP], ids=lambda call: call[0])
+@pytest.mark.parametrize("words", ["Nein, doch nicht", "Warte mal", "Stopp"])
+@pytest.mark.parametrize("goodbye", [False, True], ids=["in the conversation", "after the goodbye"])
+@pytest.mark.parametrize("who", ["alex", "guest"])
+def test_what_somebody_else_surely_says_takes_nothing_of_hers_back(
+    play: Play, call: Call, words: str, goodbye: bool, who: str
+) -> None:
+    async def scene(stage: Stage) -> None:
+        if goodbye:
+            await stage.begin()
+            stage.does(call)
+            only_a_no_counts(stage)
+            release = await stage.say_with_goodbye(stage.sara.id, "Merk dir das bitte, tschüss", "decide")
+        else:
+            release = (await open_request(stage, call)).set
+        before = stored(stage)
+        await surely(stage, stage.alex.id if who == "alex" else GUEST, words)
+        await stage.handled()
+        release()
+        await decided(stage)
+        assert stored(stage) != before
+
+    play(scene)
+
+
 @CALLS
 def test_a_no_leaves_the_open_request_of_somebody_else_alone(play: Play, call: Call) -> None:
     async def scene(stage: Stage) -> None:

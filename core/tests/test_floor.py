@@ -1115,6 +1115,7 @@ def test_only_the_transcript_of_the_last_words_counts() -> None:
         ("Okay, dankeschön", Utterance.BACKCHANNEL),
         ("Nee", Utterance.STOP),
         ("No", Utterance.STOP),
+        ("Cancel", Utterance.STOP),
         ("Okay, nope", Utterance.STOP),
         ("There is no milk", Utterance.CONTENT),
         ("Nicht!", Utterance.STOP),

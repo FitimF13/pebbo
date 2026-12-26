@@ -481,6 +481,13 @@ class ConversationState:
         """Words arrive that cannot be tied to any speech, so the turn they are in is nobody's."""
         self._voices.insert(0, Voice(self._heard, fresh=False, whole=False, done=True, worded=True))
 
+    def surely_speaking(self) -> int | None:
+        """Who spoke since the last turn, 0 for a guest. ``None`` unless every stretch of speech that may
+        have become words was recognised as the same one's by now."""
+        speech = [voice for voice in (*self._late, *self._voices) if voice.worded is not False]
+        speakers = {0 if voice.own_guest else voice.own_person_id for voice in speech}
+        return speakers.pop() if len(speakers) == 1 and all(voice.known for voice in speech) else None
+
     def words_dropped(self, latest: bool) -> None:
         """The words transcribed until now, such as a "mhm" while Pebbo speaks, are in no turn.
 

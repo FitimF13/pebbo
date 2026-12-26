@@ -91,10 +91,10 @@ STOP_WORDS = frozenset(
 # These stop Pebbo when nothing else is said: "Falsch!" is a stop, "Das ist nicht schlecht" is not.
 # "No" as well: "There is no milk" is none.
 LONE_STOP_WORDS = frozenset(
-    {"nicht", "falsch", "abbrechen", "abbruch", "nee", "nö", "lass", "no", "nope", "nah"}
+    {"nicht", "falsch", "abbrechen", "abbruch", "nee", "nö", "lass", "no", "nope", "nah", "cancel"}
 )
 # "Warte mal", "Moment bitte": Pebbo stops and listens. "Nein" is an answer, not a hold.
-HOLD_WORDS = frozenset({"warte", "wart", "moment", "momentchen", "sekunde"})
+HOLD_WORDS = frozenset({"warte", "wart", "wait", "moment", "momentchen", "sekunde"})
 _HOLD_FILLERS = frozenset({"mal", "bitte", "kurz", "eine", "einen", "ganz", "doch", "noch", "pebbo"})
 _HOLD_MAX_WORDS = 4
 
@@ -484,6 +484,18 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         if is_sleep_command(text) or is_hold_command(text):
             return False
         return classify(text, self._spoken.recent_words()) in (Utterance.BACKCHANNEL, Utterance.ECHO)
+
+    def last_words(self, text: str) -> None:
+        """This transcript ends the conversation, and is sorted only after that. What it takes back was
+        asked for before, so the floor learns of it now."""
+        overheard = self.overheard(text)
+        if self.changes_nothing(text):
+            return
+        if overheard is not None or is_sleep_command(text) or is_hold_command(text):
+            self._floor.cut(stop=overheard is not Overheard.UNCLEAR)
+        else:
+            stop = classify(text, self._spoken.recent_words()) is Utterance.STOP
+            self._floor.cut(stop=stop, text=text)
 
     async def _drop(self) -> None:
         await self.trigger_reset_aggregation()

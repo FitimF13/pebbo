@@ -1395,7 +1395,10 @@ class PersonalContext(FrameProcessor):
         if stop:
             self._stopped, self._left_undone = self._number, ""
         unfinished = self._unfinished()
-        self._note_words(text, stop=stop, unclear=not stop and not text)
+        said = self._note_words(text, stop=stop, unclear=not stop and not text)
+        if said is not None:
+            # A stop gets no turn that would tell later, and neither do words that end the conversation.
+            said.speaker = self._state.surely_speaking()
         if unfinished and self._gate is not None:
             self._gate.drop()
 

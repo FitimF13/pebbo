@@ -344,6 +344,7 @@ async def run_conversation(
             owes=lambda: floor.owes(),
             changes_nothing=interruptions.changes_nothing,
             on_only_work_left=state.part_early,
+            on_last_words=interruptions.last_words,
             on_end=fall_asleep,
         )
         stt.asleep = lambda: wake.asleep

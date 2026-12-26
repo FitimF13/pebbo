@@ -244,6 +244,7 @@ OWN = [
     (BERN, BASEL, "Ich wohne jetzt in Basel"),
     (BERN, BASEL, "Ja. Ich wohne jetzt in Basel, nicht mehr in Bern."),
     (BERN, BASEL, "Jetzt wohne ich in Basel."),
+    (BERN, BASEL, "Also ich wohne jetzt in Basel."),
     (BERN, BASEL, "Seit Montag wohne ich in Basel."),
     (BERN, BASEL, "Merk dir bitte, dass ich jetzt in Basel wohne."),
     (BERN, BASEL, "Weisst du es schon? Ich wohne jetzt in Basel."),
@@ -288,6 +289,12 @@ IN_DOUBT = [
     (LIVED, LIVES, "Alex lives in Basel now. I live in Basel too."),
     (LIVED, LIVES, "My brother doesn't live in Bern any more, I live in Basel"),
     (LIVED, LIVES, "I think Alex lives in Basel now"),
+    # Both at once.
+    (BERN, BASEL, "Ich wohne auch in Basel."),
+    (SWEET, PLAIN, "Nein, auch ohne Zucker."),
+    (LIVED, LIVES, "I also live in Basel."),
+    (LIVED, LIVES, "I live in Basel too."),
+    (LIVED, LIVES, "I live in Basel as well."),
     # A quote, or what somebody says.
     (BERN, BASEL, "«Ich wohne nicht mehr in Bern, sondern in Basel»"),
     (BERN, BASEL, "Alex sagt: Ich wohne jetzt in Basel."),
