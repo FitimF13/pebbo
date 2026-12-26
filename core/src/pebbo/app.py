@@ -273,7 +273,9 @@ def _add_voice_routes(app: FastAPI, voice: "VoiceServices") -> None:
     )
 
     from pebbo.voice.pipeline import run_conversation, webrtc_transport
+    from pebbo.voice.webrtc import keep_connections_sound
 
+    keep_connections_sound()
     # No ICE servers: the browser and the core talk directly on the local network, and
     # aiortc would otherwise fall back to a public STUN server.
     handler = SmallWebRTCRequestHandler(ice_servers=[])
