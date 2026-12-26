@@ -306,10 +306,88 @@ def test_stage_notes_start_over_with_each_answer() -> None:
         "Goodbye",
         "Good night, Pebbo",
         "Goodnight",
+        # With a request before or after it, also when speech recognition leaves out the comma.
+        "Mach das Licht aus, tschüss",
+        "Mach das Licht aus tschüss",
+        "Mach das Licht aus und gute Nacht",
+        "Gute Nacht Pebbo, mach das Licht aus",
+        "Turn off the light, good night",
+        "Turn off the light goodbye",
+        "Good night, Pebbo, turn off the light",
+        "Erstelle eine Routine für morgens, tschüss",
+        "Create a routine for the morning, goodbye",
+        "Sag Anna gute Nacht, und tschüss",
+        "Say good night to Anna, goodbye",
+        "Sag Anna Bescheid, tschüss",
+        "Sag Anna Bescheid tschüss",
+        "Tell Anna dinner is ready, bye",
+        "Tell Anna dinner is ready bye",
+        "Sag mir noch das Wetter, tschüss",
+        # Said by the person to Pebbo.
+        "Ich sag dann mal tschüss",
+        "Dann sag ich mal gute Nacht",
+        "Ich wünsche dir eine gute Nacht",
+        "Ich wollte noch gute Nacht sagen",
+        "Sag tschüss, Pebbo",
+        "I just want to say good night",
+        "Have a good night",
+        "Good night to everyone",
     ],
 )
 def test_recognises_farewells(text: str) -> None:
     assert is_farewell(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # The name of something.
+        "Erstelle eine Gute-Nacht-Routine",
+        "Erstell eine Gute Nacht Routine, die alle Lichter ausmacht",
+        "Erstelle eine Routine «Gute Nacht», die alle Lichter ausmacht",
+        "Erstelle eine Routine namens Gute Nacht",
+        "Starte die Routine Gute Nacht",
+        "Starte Gute Nacht",
+        "Die Szene heißt Gute Nacht",
+        "Erzähl mir eine Gute-Nacht-Geschichte",
+        "Create a good night routine",
+        "Create a goodnight routine that turns off all lights",
+        "Set up a routine called good night",
+        "Run the good night scene",
+        "Run good night",
+        "Tell me a good night story",
+        # A message for someone else.
+        "Sag Anna gute Nacht",
+        "Sag Anna bitte gute Nacht von mir",
+        "Sag Anna: «Gute Nacht»",
+        "Sag Anna, gute Nacht",
+        "Sag den Kindern im Wohnzimmer gute Nacht",
+        "Sag Anna und Tom gute Nacht",
+        "Wünsch Anna eine gute Nacht",
+        "Kannst du Anna gute Nacht sagen?",
+        "Sag Anna tschüss",
+        "Sag im Kinderzimmer gute Nacht",
+        "Say good night to Anna",
+        "Say goodbye to Anna",
+        'Say "good night" in the kitchen',
+        "Tell Anna good night",
+        "Tell Anna, good night",
+        "Wish Anna a good night",
+        "Please say goodnight to the kids",
+        "Remind me to say good night to Anna",
+        "Erinnere mich daran, Anna gute Nacht zu sagen",
+        # Words that something else waits for, or that were said by someone.
+        "Wenn ich gute Nacht sage, mach alle Lichter aus",
+        "Wenn jemand gute Nacht sagt, mach das Licht aus",
+        "When I say good night, turn off all lights",
+        "If someone says goodbye, turn off the light",
+        "Anna hat gute Nacht gesagt",
+        "Wie sagt man tschüss auf Italienisch?",
+        "How do you say goodbye in Italian?",
+    ],
+)
+def test_a_goodbye_that_is_only_spoken_of_ends_nothing(text: str) -> None:
+    assert not is_farewell(text)
 
 
 @pytest.mark.parametrize("text", ["Stopp.", "Halt, stopp bitte!", "Ruhe jetzt", "Pebbo, schlafen"])

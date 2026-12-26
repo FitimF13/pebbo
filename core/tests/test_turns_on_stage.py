@@ -706,3 +706,21 @@ def test_no_question_about_a_routine_is_asked_after_a_goodbye(play: Play) -> Non
         assert "active" not in stage.routines()
 
     play(scene)
+
+
+@pytest.mark.parametrize("text", ["Erstelle eine Gute-Nacht-Routine", "Create a good night routine"])
+def test_the_name_of_a_routine_is_no_goodbye(
+    play: Play, strategies: list[wake.PebboWakeStrategy], text: str
+) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(TEACH, routine=light())
+        await stage.say(stage.sara.id, f"Hey Pebbo, {text}")
+        await stage.silence()
+        assert question(stage) and NO_YES_ANY_MORE not in " ".join(stage.played)
+        assert not strategies[0].asleep and not strategies[0].leaving
+        stage.does(YES)
+        await stage.say(stage.sara.id, "Ja, speichere die Routine")
+        await stage.silence()
+        assert "active" in stage.routines()
+
+    play(scene)
