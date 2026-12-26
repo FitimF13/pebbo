@@ -32,7 +32,7 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 
 from pebbo.calendars.storage import calendar_book
 from pebbo.config import VoiceConfig
-from pebbo.local_http import fetch
+from pebbo.local_http import MODEL_ANSWER, fetch
 from pebbo.providers.foreign import Foreign
 from pebbo.providers.service import providers_for
 from pebbo.routines.model import ROUTINE_TOOLS
@@ -142,7 +142,8 @@ def complete(
     after connecting, before sending any HTTP data. Raises ``OSError`` or ``ValueError``.
     """
     body = {"model": model, "stream": False, "max_tokens": MAX_ANSWER_TOKENS, "messages": messages}
-    reply = json.loads(fetch(f"{base_url.rstrip('/')}/chat/completions", body, timeout=60, allowed=allowed))
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    reply = json.loads(fetch(url, body, timeout=60, limit=MODEL_ANSWER, allowed=allowed))
     return str(reply.get("choices", [{}])[0].get("message", {}).get("content") or "")
 
 

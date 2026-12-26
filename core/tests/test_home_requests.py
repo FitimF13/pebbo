@@ -383,7 +383,7 @@ def test_an_answer_that_is_not_success_is_an_error(service: Service) -> None:
     service.answer = (500, b"synthetic failure")
 
     with pytest.raises(StatusError, match="500") as failed:
-        fetch(f"{service.url}/v1/models", timeout=5)
+        fetch(f"{service.url}/v1/models", timeout=5, limit=100)
 
     assert failed.value.status == 500 and "synthetic" not in str(failed.value)
 

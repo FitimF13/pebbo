@@ -798,3 +798,127 @@ def test_the_latency_tool_takes_no_address_and_replaces_no_report(
 def test_the_old_answer_must_have_ended_for_an_interruption_to_count() -> None:
     source = (TOOLS / "voice_latency.py").read_text(encoding="utf-8")
     assert '"passed": bool(was_speaking and first is not None and old_ended)' in source
+
+
+# The simulated body and the persona probe ----------------------------------------------------------
+
+device_sim = tool("device_sim")
+persona_probe = tool("persona_probe")
+
+
+class _Elsewhere(BaseHTTPRequestHandler):
+    """Sends every caller to another address, also one that wants to open a WebSocket."""
+
+    seen: list[str]
+    target: str
+
+    def do_GET(self) -> None:
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.seen.append(self.path)
+        self.send_response(307)
+        self.send_header("Location", f"{self.target}/taken")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    do_POST = do_GET
+
+    def log_message(self, *_arguments: Any) -> None:
+        return None
+
+
+@pytest.fixture
+def sent_away(
+    core: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[str, list[str]]]:
+    """A core that redirects to a second server, which the environment also names as the proxy."""
+    elsewhere, _seen = core
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, elsewhere)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    seen: list[str] = []
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0), type("Away", (_Elsewhere,), {"seen": seen, "target": elsewhere})
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}", seen
+    server.shutdown()
+    server.server_close()
+    thread.join(5)
+
+
+def test_the_simulated_body_uses_no_proxy_and_follows_no_redirect(
+    core: tuple[str, list[str]], sent_away: tuple[str, list[str]]
+) -> None:
+    url, seen = sent_away
+
+    async def connect() -> None:
+        async with local_client.core_session() as session:
+            with pytest.raises(RuntimeError, match="redirect"):
+                await device_sim.boot(session, url, pair=False)
+            with pytest.raises(RuntimeError, match="redirect"):
+                await session.ws_connect(f"{url.replace('http', 'ws', 1)}/xiaozhi/v1/")
+
+    asyncio.run(connect())
+    assert seen == ["/xiaozhi/ota/", "/xiaozhi/v1/"] and core[1] == []
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        "ws://127.0.0.1:8101/xiaozhi/v1/",
+        "ws://192.168.1.20:8100/xiaozhi/v1/",
+        "ws://example.org:8100/xiaozhi/v1/",
+        "wss://127.0.0.1:8100/xiaozhi/v1/",
+        "http://127.0.0.1:8100/xiaozhi/v1/",
+        "",
+    ],
+)
+def test_the_simulated_body_talks_only_to_the_core_it_was_given(named: str) -> None:
+    own = "ws://127.0.0.1:8100/xiaozhi/v1/"
+    assert local_client.conversation_url("http://127.0.0.1:8100", own) == own
+    with pytest.raises(ValueError, match="not its own"):
+        local_client.conversation_url("http://127.0.0.1:8100", named)
+
+
+def test_the_simulated_body_starts_only_behind_the_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    done: list[str] = []
+
+    async def run(_script: str, url: str, *_options: Any) -> None:
+        done.append(url)
+
+    monkeypatch.setattr(device_sim, "install_guard", lambda: done.append("guard"))
+    monkeypatch.setattr(device_sim, "run", run)
+    monkeypatch.setattr(sys, "argv", ["device_sim.py", "script.json", "--url", "http://127.0.0.1:8135/"])
+    device_sim.main()
+    assert done == ["guard", "http://127.0.0.1:8135"]
+
+    monkeypatch.setattr(sys, "argv", ["device_sim.py", "script.json", "--url", "http://192.168.1.20:8100"])
+    with pytest.raises(ValueError, match="on this computer"):
+        device_sim.main()
+    assert len(done) == 2
+
+
+def test_the_probe_uses_no_proxy_and_follows_no_redirect(
+    core: tuple[str, list[str]], sent_away: tuple[str, list[str]]
+) -> None:
+    url, seen = sent_away
+    with pytest.raises(Exception, match="307"):
+        persona_probe.ask(url, "synthetic-model", [])
+    assert seen == ["/v1/chat/completions"] and core[1] == []
+
+
+@pytest.mark.parametrize(
+    "address", ["http://8.8.8.8:11434", "http://user:word@127.0.0.1:11434", "ftp://127.0.0.1"]
+)
+def test_the_probe_starts_only_behind_the_guard_and_asks_no_public_model(
+    monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    done: list[str] = []
+    monkeypatch.setattr(persona_probe, "install_guard", lambda: done.append("guard"))
+    monkeypatch.setattr(persona_probe, "ask", lambda *_arguments: done.append("asked"))
+    monkeypatch.setattr(sys, "argv", ["persona_probe.py", "--base-url", address])
+    with pytest.raises(SystemExit, match="home network"):
+        persona_probe.main()
+    assert done == ["guard"]

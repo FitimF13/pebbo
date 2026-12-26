@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import io
 import os
 import sys
 import time
-import urllib.request
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -279,10 +277,9 @@ def finish_download(root: Path) -> Place:
     (root / "model").write_bytes(b"earlier")
     return Place(
         "model",
-        lambda: runtime.download("https://synthetic.invalid/model", root / "model"),
+        lambda: runtime.download("https://synthetic.invalid/model", root / "model", ["synthetic.invalid"]),
         lambda: (root / "model").read_bytes() == b"synthetic",
         PermissionError,
-        leaves=("model.part",),  # As after every download that fails. The next one starts it anew.
     )
 
 
@@ -355,7 +352,7 @@ PLACES = [
 
 @pytest.fixture
 def place(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Place:
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *_, **__: io.BytesIO(b"synthetic"))
+    monkeypatch.setattr(runtime, "_receive", lambda _url, file, _hosts: file.write(b"synthetic"))
     fixed = SimpleNamespace(gmtime=time.gmtime, strftime=lambda *_: STAMP, time=time.time)
     monkeypatch.setattr(credentials, "time", fixed)
     as_on_windows(monkeypatch)

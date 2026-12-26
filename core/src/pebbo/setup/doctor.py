@@ -36,7 +36,7 @@ from pebbo import netguard, restored, settings, speech_sources, vault
 from pebbo.access import REFUSAL
 from pebbo.config import ServerConfig, VoiceConfig
 from pebbo.languages import DEFAULT
-from pebbo.local_http import NotLocalError, request
+from pebbo.local_http import SHORT_ANSWER, NotLocalError, request
 from pebbo.models_router import has_model, listed_models
 from pebbo.setup import credentials, home, models, speech
 from pebbo.setup.home import HomeStack
@@ -487,7 +487,8 @@ def _port(server: ServerConfig, data_dir: Path) -> list[Item]:
     # Only the configured address is asked: the one a browser opens, or the chosen network address.
     target = opens_at or (f"[{host}]" if ":" in host else host)
     try:
-        found = _answer(*request(f"http://{target}:{server.port}/health", timeout=_TIMEOUT))
+        url = f"http://{target}:{server.port}/health"
+        found = _answer(*request(url, timeout=_TIMEOUT, limit=SHORT_ANSWER))
     except (OSError, ValueError):
         found = None
     if found is None:

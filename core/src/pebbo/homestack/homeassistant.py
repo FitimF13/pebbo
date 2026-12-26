@@ -115,7 +115,7 @@ def responds(port: int, path: str, timeout: float = 5.0) -> bool:
     A redirect is not followed and counts as no answer.
     """
     try:
-        status, _ = local_http.request(f"http://{LOOPBACK}:{port}{path}", timeout=timeout)
+        status, _ = local_http.request(f"http://{LOOPBACK}:{port}{path}", timeout=timeout, limit=_MAX_MESSAGE)
     except (OSError, ValueError):
         return False
     return status == 200
@@ -158,7 +158,7 @@ class Client:
                 status, raw = self._post_form(path, form, headers)
             else:
                 status, raw = local_http.request(
-                    self.url + path, body, timeout=self._timeout, headers=headers
+                    self.url + path, body, timeout=self._timeout, limit=_MAX_MESSAGE, headers=headers
                 )
         except (OSError, ValueError, http.client.HTTPException):
             raise HomeAssistantError("Home Assistant does not answer on this computer.") from None

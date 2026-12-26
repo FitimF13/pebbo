@@ -8,10 +8,16 @@ import sys
 import sysconfig
 from collections.abc import Sequence
 from pathlib import Path
+from typing import BinaryIO
 
 # Hosts that serve model weights. They are allowed only while models are downloaded.
 MODEL_HOSTS = ("huggingface.co", ".huggingface.co", ".hf.co")
 SPEAKER_MODEL_HOSTS = ("github.com", ".githubusercontent.com")
+
+# For one file. The speaker model has about 30 MB, and an hour is enough for it at 10 KB a second.
+MOST_BYTES = 200 * 1024 * 1024
+MOST_SECONDS = 3600.0
+_MOST_REDIRECTS = 5
 
 
 def describe_hosts() -> str:
@@ -112,17 +118,77 @@ def _windows_path_key(entry: str) -> str:
     return ntpath.normcase(ntpath.normpath(entry.strip().strip('"')))
 
 
-def download(url: str, target: Path) -> None:
-    """Download a file over HTTPS to ``target``, atomically."""
-    import shutil
-    import urllib.request
+def download(url: str, target: Path, hosts: Sequence[str] = SPEAKER_MODEL_HOSTS) -> None:
+    """Download a file to ``target``, atomically: the whole file is there afterwards, or none.
 
+    Every address on the way, also after a redirect, must be ``https://`` at one of ``hosts``. No
+    proxy is used. The file ends at a fixed size and time (decision 207).
+
+    Raises:
+        ValueError: An address on the way is not allowed.
+        OSError, http.client.HTTPException: The file did not arrive, or not completely.
+    """
     from pebbo import files
 
-    if not url.startswith("https://"):
-        raise ValueError("Models are only downloaded over HTTPS.")
+    _check_source(url, hosts)
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(target.suffix + ".part")
-    with urllib.request.urlopen(url, timeout=120) as response, partial.open("wb") as file:  # noqa: S310
-        shutil.copyfileobj(response, file)
-    files.replace(partial, target)
+    try:
+        with partial.open("wb") as file:
+            _receive(url, file, hosts)
+        files.replace(partial, target)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+
+
+def _check_source(url: str, hosts: Sequence[str]) -> None:
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    known = any(host == entry or (entry.startswith(".") and host.endswith(entry)) for entry in hosts)
+    if parts.scheme != "https" or "@" in parts.netloc or not known:
+        raise ValueError("Models are only downloaded over HTTPS and from the hosts named for it.")
+
+
+def _receive(url: str, file: BinaryIO, hosts: Sequence[str]) -> None:
+    import time
+    from functools import partial
+    from http.client import HTTPSConnection
+    from urllib.parse import urljoin, urlsplit
+
+    from pebbo.local_http import TooLongError, _Response
+
+    until = time.monotonic() + MOST_SECONDS
+    for _ in range(_MOST_REDIRECTS + 1):
+        _check_source(url, hosts)
+        parts = urlsplit(url)
+        # Unlike urllib it reads no proxy from the environment and follows no redirect by itself.
+        connection = HTTPSConnection(parts.hostname or "", parts.port, timeout=120)
+        connection.response_class = partial(  # type: ignore[assignment]
+            _Response, timeout=120, until=until, limit=MOST_BYTES
+        )
+        try:
+            path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+            connection.request("GET", path, headers={"User-Agent": "Python-urllib"})
+            with connection.getresponse() as response:
+                if response.status in (301, 302, 303, 307, 308):
+                    url = urljoin(url, response.getheader("Location") or "")
+                    continue
+                if response.status != 200:
+                    raise OSError(f"The download answered with HTTP status {response.status}.")
+                if response.length is None and not response.chunked:
+                    raise OSError("The download does not say where it ends.")
+                received = 0
+                while piece := response.read1(1 << 16):
+                    received += len(piece)
+                    if received > MOST_BYTES:
+                        raise TooLongError
+                    file.write(piece)
+                if response.length:
+                    raise OSError("The download ended too early.")
+                return
+        finally:
+            connection.close()
+    raise OSError("The download was redirected too often.")

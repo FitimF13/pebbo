@@ -2,6 +2,7 @@
 
 import asyncio
 import socket
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -73,7 +74,8 @@ def test_a_name_nobody_entered_is_refused_before_anyone_is_asked(resolver: Resol
     assert resolver.asked == []
 
 
-@pytest.mark.skipif(not hasattr(socket.socket, "sendmsg"), reason="Windows has no sendmsg")
+# Skipped on Windows and nowhere else: a green run on Linux, as in CI, means that it ran.
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no sendmsg")
 def test_sendmsg_is_checked_as_well(resolver: Resolver) -> None:
     for host in (STRANGER, PUBLIC):
         with pytest.raises(OutboundConnectionBlocked):
@@ -274,12 +276,12 @@ def test_services_at_home_are_reached_by_the_name_the_owner_entered(resolver: Re
     resolver.answers = {"worker.lan": "127.0.0.1", "public.lan": PUBLIC}
     url = f"http://worker.lan:{port}"
 
-    assert local_http.fetch(url, timeout=5) == b"{}"
+    assert local_http.fetch(url, timeout=5, limit=100) == b"{}"
     assert http_transport(url, {}, "") == {}
     asyncio.run(_stream(url))
     assert resolver.asked == ["worker.lan"] * 3
     with pytest.raises(local_http.NotLocalError):
-        local_http.fetch("http://public.lan/", timeout=5)
+        local_http.fetch("http://public.lan/", timeout=5, limit=100)
     # Nothing of it stays open for others.
     with pytest.raises(OutboundConnectionBlocked):
         socket.getaddrinfo("worker.lan", port)
@@ -522,7 +524,8 @@ def test_a_download_follows_a_redirect_only_to_allowed_names(resolver: Resolver,
     with pytest.raises(OSError):
         runtime.download("https://github.com:1/model.onnx", tmp_path / "model")
     assert resolver.asked == ["github.com"]
-    with pytest.raises(urllib.error.URLError) as refused:
+    with pytest.raises(ValueError, match="hosts named for it"):
         runtime.download(f"https://{STRANGER}/model.onnx", tmp_path / "model")
-    assert isinstance(refused.value.reason, OutboundConnectionBlocked)
+    with pytest.raises(OutboundConnectionBlocked):  # The guard underneath does not depend on that.
+        runtime.download(f"https://{STRANGER}/model.onnx", tmp_path / "model", [STRANGER])
     assert resolver.asked == ["github.com"]

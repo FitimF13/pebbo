@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
-from pebbo.local_http import fetch, server_url
+from pebbo.local_http import MODEL_ANSWER, fetch, server_url
 
 CONTEXT_LENGTH = 4096
 
@@ -15,7 +15,7 @@ def _api(base_url: str, path: str, body: dict[str, Any], timeout: float) -> byte
     server = server_url(base_url)
     if urlsplit(server).hostname not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("Pebbo only prepares models on a local Ollama server.")
-    return fetch(f"{server}{path}", body, timeout=timeout)
+    return fetch(f"{server}{path}", body, timeout=timeout, limit=MODEL_ANSWER)
 
 
 def llm_request(
@@ -32,7 +32,8 @@ def llm_request(
     computers the owner listed (see ``pebbo.models_router``). Public addresses, proxies and
     redirects are refused (see ``pebbo.local_http``).
     """
-    return fetch(f"{server_url(base_url)}{path}", body, timeout=timeout, allowed=allowed)
+    url = f"{server_url(base_url)}{path}"
+    return fetch(url, body, timeout=timeout, limit=MODEL_ANSWER, allowed=allowed)
 
 
 def create_model(base_url: str, model: str, base_model: str) -> None:

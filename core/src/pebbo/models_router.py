@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS compute_devices (
 """
 CHECK_SECONDS = 20.0
 _TIMEOUT = 1.5
+# Room for more than 10,000 models. Ollama writes about 200 bytes for each.
+_LONGEST_LIST = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -94,7 +96,8 @@ def listed_models(base_url: str, timeout: float = _TIMEOUT) -> set[str]:
 
     Raises ``OSError`` or ``ValueError`` when nothing at home answers there like Ollama.
     """
-    listed = json.loads(fetch(f"{base_url.rstrip('/')}/models", timeout=timeout) or b"{}")
+    url = f"{base_url.rstrip('/')}/models"
+    listed = json.loads(fetch(url, timeout=timeout, limit=_LONGEST_LIST) or b"{}")
     # Ollama without any model answers with null instead of an empty list.
     entries = (listed.get("data") or []) if isinstance(listed, dict) else None
     if not isinstance(entries, list):
