@@ -30,6 +30,7 @@ from routine_probe import TURN_OFF, SimulatedHome
 from test_routine_chat import TEACH, YES, Script, light
 from test_turn_speakers import GUEST, Room
 
+from pebbo.approvals.service import Approvals
 from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
 from pebbo.routines.tools import DISCARDED, NEEDS_YOU, NOTHING_OPEN, SAVE_QUESTION, UNSURE
@@ -51,6 +52,7 @@ class VoiceRoom(Room):
         self.asked = asyncio.Event()
         ollama.brain = self._think
         registry = builtin_tools(llm_structurer(lambda: (ollama.url, "test")))
+        self.registry = registry
         SimulatedHome().register(registry)
         self.gate = ActionGate()
         self.personal = PersonalContext(self.state, ollama.url, "test", registry=registry, gate=self.gate)
@@ -382,6 +384,27 @@ def test_the_owners_voice_alone_never_approves(play: Callable[[Scene], None]) ->
         said = await room.says(room.sara.id, "Lass die Routine wieder laufen", resume, consent="bitte")
         assert said.startswith("«Haustür auf» darf nur der Besitzer wieder laufen lassen")
         assert room.statuses() == ["paused"]
+
+    play(scene)
+
+
+def test_voice_can_resume_an_older_routine_with_a_missing_tool(play: Callable[[Scene], None]) -> None:
+    async def scene(room: VoiceRoom) -> None:
+        room.registry.guard = Approvals(room.store, room.registry)
+        routine_book(room.store).add(
+            room.sara.id,
+            "Abends",
+            "",
+            {"type": "time", "at": "16:00"},
+            [],
+            [{"type": "tool", "tool": "missing", "arguments": {}}],
+            cooldown_minutes=5,
+            daily_limit=3,
+            status="paused",
+        )
+        resume: Call = ("pause_routine", {"name": "Abends", "resume": True})
+        said = await room.says(room.sara.id, "Lass Abends wieder laufen", resume, consent="bitte")
+        assert "läuft wieder" in said and room.statuses() == ["active"]
 
     play(scene)
 

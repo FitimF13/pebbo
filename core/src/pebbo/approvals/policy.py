@@ -147,6 +147,8 @@ class ToolInfo:
     # The source can read once just before sending. Only a simple call may use its current cache.
     reads_before_send: bool = False
     cached: list[dict[str, str]] | None = field(default=None, compare=False, repr=False)
+    # For comparing existing routine grants made before MCP recorded original tool names.
+    previous_config: str = ""
 
     @property
     def plays_at_home(self) -> bool:
@@ -159,6 +161,10 @@ class ToolSource(Protocol):
 
     def describe(self, tool: str) -> ToolInfo | None:
         """What the source knows about a tool in the registry, or ``None`` if it is not its tool."""
+
+    def cached_overview(self, tool: str) -> list[dict[str, str]] | None:
+        """The last known devices behind a tool, without waiting. For notices, never to allow a call."""
+        ...
 
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         """The devices of a tool source, or ``None`` when it has no current overview.
@@ -253,6 +259,15 @@ def single_names(devices: Sequence[dict[str, str]]) -> frozenset[str]:
     return frozenset(name for name, count in counts.items() if count == 1)
 
 
+def unchecked_selectors(intent: str, arguments: dict[str, Any]) -> list[str]:
+    """Extra fields that could narrow the selection beyond what _matching can verify."""
+    unchecked = arguments.keys() - {"name", "area", "domain", "device_class"}
+    if intent == "hasssetposition":
+        # How far to move a cover, not a choice of which cover to move.
+        unchecked.discard("position")
+    return sorted(unchecked)
+
+
 def _matching(
     intent: str, arguments: dict[str, Any], devices: Sequence[dict[str, str]]
 ) -> list[dict[str, str]]:
@@ -276,15 +291,24 @@ def _matching(
 
 
 def reached(
-    intent: str, arguments: dict[str, Any], devices: Sequence[dict[str, str]]
+    intent: str, arguments: dict[str, Any], devices: Sequence[dict[str, str]], *, reviewed: bool = False
 ) -> list[dict[str, str]]:
     """The devices a device action reaches, from its arguments and the overview.
 
     Arguments Pebbo cannot check against the overview, such as a floor, are left out. That can only
     add devices, so the call is judged by more devices than it reaches, never by fewer.
     """
+    targets = []
+    for device in _matching(intent, arguments, devices):
+        target = as_target(device)
+        if reviewed:
+            # Only a new review can bind identifiers. Existing approvals keep their original form.
+            for key in ("unique_id", "device_id", "entity_id"):
+                if device.get(key):
+                    target[key] = device[key]
+        targets.append(target)
     return sorted(
-        (as_target(device) for device in _matching(intent, arguments, devices)),
+        targets,
         key=lambda target: (target["name"], target["area"], target["domain"], target["kind"]),
     )
 

@@ -168,7 +168,7 @@ def create_app(
         app.include_router(provider_router(providers))
         app.include_router(device_router(store, voice))
         app.include_router(integrations_router(store, integrations))
-        app.include_router(routines_router(store, routines))
+        app.include_router(routines_router(store, routines, approvals))
         app.include_router(calendar_router(store, calendars))
         app.include_router(approval_control_router(store, approvals))
         if peers is None:

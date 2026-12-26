@@ -3,11 +3,12 @@ import { useState } from 'react';
 import { useI18n, type Messages } from '../i18n';
 import { Icon } from '../icons';
 import { addressOf } from '../route';
-import type { Person } from './api';
+import { CoreError, type Person } from './api';
 import { isOpen } from './approvalsApi';
+import { useSettling } from './decisions';
 import { ownerName } from './owner';
-import { daysOf, routinesApi, type Routine, type RoutineRun, type RoutineStep } from './routinesApi';
-import { ActionButton, Badge, CoreText, Entry, FaceNote, Panel, RemoveButton, type Tone } from './ui';
+import { daysOf, routinesApi, type Routine, type RoutinePreview, type RoutineRun, type RoutineStep } from './routinesApi';
+import { ActionButton, Badge, CoreMessage, CoreText, Entry, FaceNote, Panel, RemoveButton, type Tone } from './ui';
 import { useResource, type Run } from './useResource';
 
 const REFRESH_MS = 4000;
@@ -92,7 +93,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
       badge={<Badge tone={status.tone}>{status.text}</Badge>}
       actions={
         <>
-          {routine.waiting_for_owner && (
+          {routine.waiting_for_owner && !routine.needs_review && (
             <ActionButton
               kind="primary"
               label={t.routines.approve}
@@ -101,7 +102,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
             />
           )}
           {/* One button for both, so the keyboard focus survives the change. */}
-          {(active || routine.status === 'paused') && (
+          {(active || (routine.status === 'paused' && !routine.needs_review)) && (
             <ActionButton
               label={active ? t.routines.pause : t.routines.resume}
               item={routine.name}
@@ -132,6 +133,8 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
         <CoreText>{routine.description}</CoreText>
       </p>
       <p className="entry-meta">{details.join(' · ')}</p>
+      {routine.review_unavailable && <p className="answer">{t.routines.reviewUnavailable}</p>}
+      {routine.needs_review && <DeviceReview key={routine.version} routine={routine} run={run} />}
       {answer && (
         <p className="answer">
           <CoreText>{answer}</CoreText>
@@ -140,6 +143,71 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
       {open && runs.some((entry) => entry.actions.some((step) => step.outcome === 'held')) && <HeldStep routine={routine} approvals={approvals} />}
       {open && <RunLog runs={runs} />}
     </Entry>
+  );
+}
+
+/** A new version unmounts the whole decision, including a preview still on its way. */
+function DeviceReview({ routine, run }: Pick<RoutineProps, 'routine' | 'run'>) {
+  const { t } = useI18n();
+  const [review, setReview] = useState<RoutinePreview>();
+  const [busy, setBusy] = useState(false);
+  const token = review?.preview;
+  const settling = useSettling([token]);
+
+  async function read() {
+    setReview(await routinesApi.preview(routine));
+  }
+
+  async function decide(preview?: string) {
+    setBusy(true);
+    setReview(undefined);
+    await run(async () => {
+      if (!preview) return read();
+      try {
+        await routinesApi.setStatus(routine, 'active', preview);
+      } catch (error) {
+        // Show the changed devices. Never carry the yes over to the new preview.
+        if (error instanceof CoreError && error.status === 409) await read();
+        throw error;
+      }
+    }, preview ? t.routines.approved(routine.name) : undefined);
+    setBusy(false);
+  }
+
+  return (
+    <>
+      <p className="answer">{t.routines.reviewNeeded}</p>
+      <ActionButton label={t.routines.review} item={routine.name} disabled={busy} onClick={() => void decide()} />
+      {review && !token && <p className="answer">{t.routines.recreate}</p>}
+      {review && review.steps.length > 0 && (
+        <>
+          <p>{t.routines.currentSteps}</p>
+          <ol className="run-log">
+            {review.steps.map(({ text, tool, targets, blocked, unchecked_selectors, asks_each_time }, index) => (
+              <li key={index}>
+                {blocked && <strong>{t.routines.blockedStep} </strong>}
+                <CoreText>{text}</CoreText>
+                {asks_each_time && <p>{t.routines.asksEachTime}</p>}
+                {unchecked_selectors?.length ? <p>{t.routines.uncheckedSelectors(unchecked_selectors.join(', '))}</p> : null}
+                {tool && <p className="entry-meta">{tool}</p>}
+                {targets.map(({ name, area, domain, kind }, i) => (
+                  <p key={i}>{[name, area, domain, kind].filter(Boolean).join(' · ')}</p>
+                ))}
+              </li>
+            ))}
+          </ol>
+          {token && (
+            <ActionButton
+              kind="primary"
+              label={t.routines.approveReview}
+              item={routine.name}
+              disabled={busy || settling}
+              onClick={() => void decide(token)}
+            />
+          )}
+        </>
+      )}
+    </>
   );
 }
 
@@ -203,7 +271,7 @@ function Step({ kind, step }: { kind: string; step: RoutineStep }) {
       <Icon name={step.ok ? 'check' : 'close'} />
       <span>
         <span className="visually-hidden">{step.ok ? t.routines.ok : t.routines.notOk}, </span>
-        {kind}: <CoreText>{step.text}</CoreText>
+        {kind}: {step.ok ? <CoreText>{step.text}</CoreText> : <CoreMessage text={step.text} />}
         {outcome && ` (${outcome})`}
       </span>
     </li>

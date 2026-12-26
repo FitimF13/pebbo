@@ -292,7 +292,11 @@ def test_a_backup_becomes_an_instance_only_after_its_review(
     code, report = cli("restore", target, "--into", into)
     assert code == 0 and items(report) == items(preview) | {"instance": "created"}
     assert "1 phone(s), 1 body or bodies, 2 other instance(s) and 3 pairing(s)" in message(report, "pairings")
-    assert message(report, "decisions") == "Closed without an effect: 2 request(s) or call(s)."
+    for result in (preview, report):
+        assert message(result, "decisions") == (
+            "Closed 2 request(s) or call(s). An interrupted action may already have taken effect. "
+            "Check before trying again."
+        )
     assert message(report, "handoffs").startswith("Closed as not confirmed: 1 handoff(s)")
     assert "1 voice fingerprint(s) and 1 question(s)" in message(report, "voices")
     assert "2 routine(s)" in message(report, "routines")
@@ -966,6 +970,36 @@ def test_a_backup_of_a_newer_pebbo_is_not_restored(
         assert (into / "pebbo.sqlite3").exists() and not (into / "keys").exists()
 
 
+def test_an_older_unbound_routine_survives_backup_and_restore(
+    database: Path, data_dir: Path, target: Path, into: Path, cli: Cli
+) -> None:
+    from test_mcp import Listing, previous_tool_rule
+
+    from pebbo.approvals.policy import definition
+    from pebbo.tools.registry import ToolRegistry
+
+    previous, pending = previous_tool_rule(database)
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+    assert cli("restore", target, "--into", into)[0] == 0
+    assert release(cli, into)[0] == 0
+    listing = Listing()
+    for _ in range(2):
+        with closing(Store(into / "pebbo.sqlite3")) as store:
+            registry = ToolRegistry()
+            tools = mcp.McpTools(store, registry, listing.session)
+            asyncio.run(tools.refresh())
+            [saved] = routine_book(store).routines()
+            book = approval_book(store)
+            [rule] = book.rules()
+            tool = registry.get(rule.tool)
+            assert tool and previous != rule.definition == definition(tool, tools.describe(rule.tool))
+            closed = book.approval(pending)
+            assert closed and closed.status == "invalid"
+            assert saved.actions[0].get("binding") and saved.actions[0]["tool"] == rule.tool
+            assert saved.status == "paused" and not saved.needs_owner and saved.approved_by is None
+    assert not listing.calls
+
+
 def test_the_database_of_an_earlier_pebbo_is_brought_up_to_date(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli
 ) -> None:
@@ -1049,7 +1083,7 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
     # What people told Pebbo, and what follows from it.
     kept = {"memories", "reminders", "routine_runs", "calendar_events", "delivery_settings"}
     kept |= {"delivery_steps", "briefing_offers", "handoff_ids", restored.TABLE}
-    kept |= {"provider_requests"}
+    kept |= {"provider_requests", "mcp_tool_names"}
     assert known == ended | changed | shown | kept
     assert named <= known
 
@@ -1615,8 +1649,13 @@ def test_leaving_out_the_home_assistant_forgets_that_it_was_the_home(
     held: tuple[Path, SimpleNamespace], cli: Cli
 ) -> None:
     into, _old = held
+    sql(
+        into / "pebbo.sqlite3",
+        "INSERT INTO mcp_tool_names SELECT 'light_on', id, 'original' FROM mcp_servers WHERE name = 'Licht'",
+    )
     assert release(cli, into, "--without", "integration-1")[0] == 0
     assert sql(into / "pebbo.sqlite3", "SELECT * FROM approval_homes") == []
+    assert sql(into / "pebbo.sqlite3", "SELECT * FROM mcp_tool_names") == []
 
 
 def test_setup_cannot_change_the_address_under_a_release(

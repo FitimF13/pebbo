@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from pebbo import mcp_names
 from pebbo.routines.storage import Routine, activate_in
 from pebbo.store import Store
 
@@ -54,6 +55,8 @@ CREATE TABLE IF NOT EXISTS approval_rules (
     -- What the rule was made for. A rule relaxes only that, see pebbo.approvals.policy.
     domain TEXT NOT NULL DEFAULT '',
     definition TEXT NOT NULL DEFAULT '',
+    -- The original fingerprint for an existing routine grant. NULL until checked.
+    previous_definition TEXT,
     source TEXT NOT NULL DEFAULT '',
     updated_at REAL NOT NULL,
     UNIQUE (tool, device)
@@ -181,6 +184,7 @@ class Rule:
     definition: str
     source: str
     updated_at: float
+    previous_definition: str | None = None
 
 
 @dataclass(frozen=True)
@@ -251,10 +255,38 @@ class ApprovalBook:
 
     # Rules ----------------------------------------------------------------
 
+    def bind_previous_tools(
+        self, attempted: dict[int, float], active: set[str], definitions: dict[str, tuple[str, str]]
+    ) -> None:
+        """Bind old steps and allow rules against the same complete set of server listings."""
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            # A new entry (also one reusing a deleted number) can arrive during the last listing.
+            enabled = self._db.execute("SELECT id, created_at FROM mcp_servers WHERE enabled")
+            if any(attempted.get(number) != created for number, created in enabled):
+                return
+            unique = mcp_names.unique_bindings(self._db, active)
+            mcp_names.bind_older_steps(self._db, unique)
+            for name, (previous, current) in definitions.items():
+                if name not in unique:
+                    continue
+                # Check once. A later replacement under the same short name must never get a
+                # second chance to match an old fingerprint. No owner decision changes here.
+                self._db.execute(
+                    "UPDATE approval_rules SET "
+                    "previous_definition = CASE WHEN definition = ? THEN definition ELSE '' END, "
+                    "definition = CASE WHEN definition = ? THEN ? ELSE definition END "
+                    "WHERE tool = ? AND policy = 'allow' AND previous_definition IS NULL "
+                    "AND updated_at >= ? AND definition != ?",
+                    (previous, previous, current, name, unique[name][1], current),
+                )
+
     def rules(self) -> list[Rule]:
         with self._lock:
-            rows = self._db.execute("SELECT * FROM approval_rules ORDER BY seq").fetchall()
-        return [_rule(row) for row in rows]
+            return self._rules_locked()
+
+    def _rules_locked(self) -> list[Rule]:
+        return [_rule(row) for row in self._db.execute("SELECT * FROM approval_rules ORDER BY seq")]
 
     def set_rule(
         self, tool: str, device: str, policy: Policy, domain: str, definition: str, source: str
@@ -307,7 +339,13 @@ class ApprovalBook:
     # Routines ---------------------------------------------------------------
 
     def approve_routine(
-        self, shown: Routine, digests: set[str], approved_by: int, now: float
+        self,
+        shown: Routine,
+        digests: set[str],
+        approved_by: int,
+        now: float,
+        *,
+        checked: tuple[int, list[Rule]] | None = None,
     ) -> Routine | None:
         """Activate a routine the owner approved and replace what they approved with it.
 
@@ -315,7 +353,20 @@ class ApprovalBook:
         longer the version the owner approved. Then nothing changes.
         """
         with self._lock, self._db:
-            routine = activate_in(self._db, shown, approved_by)
+            if checked is not None:
+                # Keep another writer from changing the owner or rules after the comparison.
+                self._db.execute("BEGIN IMMEDIATE")
+                epoch, rules = checked
+                owner = self._db.execute(
+                    "SELECT id FROM people WHERE id = ? AND role = 'owner'", (approved_by,)
+                ).fetchone()
+                if (
+                    not owner
+                    or epoch != self._store.voice_epoch_locked(approved_by)
+                    or rules != self._rules_locked()
+                ):
+                    return None
+            routine = activate_in(self._db, shown, approved_by, reviewed=checked is not None)
             if routine is None:
                 return None
             self._db.execute("DELETE FROM approval_grants WHERE routine_id = ?", (shown.id,))
@@ -324,7 +375,7 @@ class ApprovalBook:
                 "VALUES (?, ?, ?, ?)",
                 [(shown.id, digest, approved_by, now) for digest in sorted(digests)],
             )
-            if digests:
+            if digests or checked is not None:
                 self._add_log("routine", person_id=approved_by, via=f"routine:{shown.id}", now=now)
         return routine
 
@@ -603,8 +654,7 @@ class ApprovalBook:
 
 
 def add_missing_columns(db: sqlite3.Connection) -> None:
-    """Bring the tables of a database from before a request named its routine's version, or the voices
-    it rests on, up to date. Can be repeated.
+    """Upgrade requests that predate routine versions or voice checks, their numbers and older tool rules.
 
     Within the caller's transaction. What waits in such a database names no version, so a request
     of a routine in it stays void. Any other ends when the core starts.
@@ -625,6 +675,9 @@ def add_missing_columns(db: sqlite3.Connection) -> None:
         "UPDATE approval_audit SET person_id = NULL "
         "WHERE person_id IS NOT NULL AND person_id NOT IN (SELECT id FROM people)"
     )
+    rules = [row["name"] for row in db.execute("PRAGMA table_info(approval_rules)")]
+    if rules and "previous_definition" not in rules:
+        db.execute("ALTER TABLE approval_rules ADD COLUMN previous_definition TEXT")
 
 
 def add_log_in(
@@ -690,6 +743,7 @@ def _rule(row: sqlite3.Row) -> Rule:
         row["definition"],
         row["source"],
         row["updated_at"],
+        row["previous_definition"],
     )
 
 

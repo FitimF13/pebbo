@@ -22,6 +22,7 @@ import { Phones } from './Phones';
 import { Providers } from './Providers';
 import { Reminders } from './Reminders';
 import { Routines } from './Routines';
+import { routinesApi } from './routinesApi';
 import { Shell } from './shell';
 import { Panel, Switch } from './ui';
 import { useApprovals, type ApprovalsState } from './useApprovals';
@@ -78,6 +79,7 @@ function Frame({ section, pebbo }: ControlCenterProps) {
         </header>
         <ApprovalNotice approvals={approvals} here={section === 'approvals'} silent={household.loadError !== undefined} />
         <ApprovalProblems approvals={approvals} here={section === 'approvals'} />
+        {section !== 'routines' && household.data?.people.length ? <RoutineNotice /> : null}
         <Panel area={t.control.sections.people.label} resource={household}>
           {({ people, claims }) =>
             people.length === 0 ? (
@@ -92,6 +94,17 @@ function Frame({ section, pebbo }: ControlCenterProps) {
         </Panel>
       </main>
     </div>
+  );
+}
+
+function RoutineNotice() {
+  const { t } = useI18n();
+  const { data, loadError } = useResource(routinesApi.routines, 60_000);
+  if (loadError !== undefined || !data?.some((routine) => routine.needs_review || routine.waiting_for_owner)) return null;
+  return (
+    <p className="answer">
+      <a href={addressOf('routines')}>{t.routines.waitingNotice}</a>
+    </p>
   );
 }
 

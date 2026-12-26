@@ -19,7 +19,7 @@ import asyncio
 import json
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS compute_devices (
     base_url TEXT NOT NULL,
     model TEXT NOT NULL,
     position INTEGER NOT NULL,
+    before_local INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL
 );
 """
@@ -112,6 +113,24 @@ def model_available(base_url: str, model: str, timeout: float = _TIMEOUT) -> boo
         return False
 
 
+def add_missing_columns(db: sqlite3.Connection) -> None:
+    """Preserve the displayed order from before this computer could move.
+
+    The old control centre stored -1 on every move but always showed this computer first.
+    Make the side of the local entry explicit, independent of those legacy numbers.
+    """
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if any(row[1] == "before_local" for row in db.execute("PRAGMA table_info(compute_devices)")):
+            return
+        db.execute("ALTER TABLE compute_devices ADD COLUMN before_local INTEGER NOT NULL DEFAULT 0")
+        order = db.execute("SELECT id FROM compute_devices ORDER BY position, id").fetchall()
+        db.executemany(
+            "UPDATE compute_devices SET position = ? WHERE id = ?",
+            ((index, row[0]) for index, row in enumerate(order, 1)),
+        )
+
+
 def computer_names(store: Store) -> list[str]:
     """The names of the added computers, as stored."""
     db, lock = store.extension(SCHEMA)
@@ -133,32 +152,35 @@ class ModelRouter:
         self._task: asyncio.Task[None] | None = None
         with store._lock, store._db:
             store._db.executescript(SCHEMA)
+            add_missing_columns(store._db)
 
     # Devices --------------------------------------------------------------
 
     def devices(self) -> list[ComputeDevice]:
         with self.store._lock:
-            rows = self.store._db.execute("SELECT * FROM compute_devices ORDER BY position, id").fetchall()
-        return [self.default, *(self._device(row) for row in rows)]
+            return self._devices()
+
+    def _devices(self) -> list[ComputeDevice]:
+        """Under the store lock. The local computer has no row of its own.
+
+        Give callers consecutive list indices, even after removals or ties in older databases.
+        """
+        rows = self.store._db.execute("SELECT * FROM compute_devices ORDER BY position, id").fetchall()
+        devices = [self._device(row) for row in rows]
+        devices.insert(sum(row["before_local"] for row in rows), self.default)
+        return [replace(device, position=index) for index, device in enumerate(devices)]
 
     def add(self, name: str, base_url: str, model: str) -> ComputeDevice:
         base_url = device_address(base_url)
         with self.store._lock, self.store._db:
-            position = int(
-                self.store._db.execute(
-                    "SELECT COALESCE(MAX(position), 0) + 1 FROM compute_devices"
-                ).fetchone()[0]
-            )
-            cursor = self.store._db.execute(
+            self.store._db.execute(
                 "INSERT INTO compute_devices (name, base_url, model, position, created_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (name.strip()[:40], base_url, model.strip(), position, time.time()),
+                "SELECT ?, ?, ?, COALESCE(MAX(position), 0) + 1, ? FROM compute_devices",
+                (name.strip()[:40], base_url, model.strip(), time.time()),
             )
-            row = self.store._db.execute(
-                "SELECT * FROM compute_devices WHERE id = ?", (cursor.lastrowid,)
-            ).fetchone()
+            added = self._devices()[-1]
         self._checked_at = 0.0
-        return self._device(row)
+        return added
 
     def remove(self, device_id: int) -> bool:
         with self.store._lock, self.store._db:
@@ -179,17 +201,25 @@ class ModelRouter:
             self.store._db.execute(
                 "UPDATE compute_devices SET base_url = ? WHERE id = ?", (base_url, device_id)
             )
-            row = self.store._db.execute(
-                "SELECT * FROM compute_devices WHERE id = ?", (device_id,)
-            ).fetchone()
+            updated = next((d for d in self._devices() if d.id == device_id and d.id != 0), None)
         self._forget(device_id)
-        return self._device(row) if row is not None else None
+        return updated
 
-    def move(self, device_id: int, position: int) -> None:
+    def move(self, device_id: int, position: int) -> bool:
+        """Move to a zero-based list position in a single transaction, including this computer."""
         with self.store._lock, self.store._db:
-            self.store._db.execute(
-                "UPDATE compute_devices SET position = ? WHERE id = ?", (position, device_id)
+            self.store._db.execute("BEGIN IMMEDIATE")
+            order = [device.id for device in self._devices()]
+            if device_id not in order:
+                return False
+            order.remove(device_id)
+            order.insert(max(0, min(position, len(order))), device_id)
+            local = order.index(0)
+            self.store._db.executemany(
+                "UPDATE compute_devices SET position = ?, before_local = ? WHERE id = ?",
+                ((index, index < local, number) for index, number in enumerate(order) if number != 0),
             )
+            return True
 
     def _forget(self, device_id: int) -> None:
         self._reachable = {key: found for key, found in self._reachable.items() if key[0] != device_id}
