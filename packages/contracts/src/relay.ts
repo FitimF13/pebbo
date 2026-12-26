@@ -25,7 +25,10 @@ export const RELAY_LIMITS = {
   padding_bytes: 256,
 } as const;
 
-/** What a phone gets from its Pebbo at home, never over the relay, to find it from elsewhere. */
+/**
+ * What a phone gets from its Pebbo at home, never over the relay, to find it from elsewhere.
+ * `GET /api/app/relay` answers with it, or with null while the owner has no relay switched on.
+ */
 export interface RelayAccess {
   /** Such as `wss://relay.example.org`, without a path. */
   address: string;

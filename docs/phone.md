@@ -211,7 +211,7 @@ On the home network the app talks to the core over plain HTTP. The Wi-Fi encrypt
 
 ### Identity for encrypted connections (prepared)
 
-Not in use yet: the app and the core still talk as described above, and nothing listens with what follows. The [relay](relay.md) is to be its first use: a phone gets the fingerprint with the QR code (`identity=` in the pairing link, which no Pebbo adds yet) and accepts only a session that this identity signed (decision 169). The core already contains the part by which a phone will recognise its own instance before it sends a code or a token, also in a foreign Wi-Fi where another device has the same address, and behind a relay that only passes bytes on (`pebbo.identity`, decision 143).
+At home it is not in use yet: the app and the core still talk as described above. The [relay](relay.md) is its first use: a phone gets the fingerprint with the QR code (`identity=` in the pairing link, as soon as the instance has an identity) and accepts only a session that this identity signed (decision 169). By it a phone can recognise its own instance before it sends a code or a token, also in a foreign Wi-Fi where another device has the same address, and behind a relay that only passes bytes on (`pebbo.identity`, decision 143).
 
 An instance's identity is a certificate of its own, the anchor. A paired phone trusts exactly this certificate, for this instance only. Below it the core issues the certificates its servers answer with. Connections are standard TLS 1.3, and the usual check of the chain, the validity and the name stays in force.
 
@@ -232,7 +232,9 @@ An instance's identity is a certificate of its own, the anchor. A paired phone t
 - **Withdrawing.** There is no list of withdrawn certificates and no service to ask, because checking a certificate must not send a request anywhere. To withdraw an identity, change it. A copied server certificate is accepted by phones for 31 days at most, and by no phone that was paired after the change.
 - **Addresses and names.** A server certificate is issued for addresses a computer at home can have, by the same list as requests to services at home (decision 152): this computer, the private and link-local ranges and the range of private VPNs. No other address gets one, and host names only without wildcards.
 
-Still to come, each as a step of its own: the command for the owner, a listener, the anchor in the pairing link, the check in the app on iOS and Android, which has to be proved on devices, and the relay.
+The control centre has a button that creates a missing identity, with a request and its confirmation in one step (see [relay](relay.md#switching-it-on)). It never replaces one that is there.
+
+Still to come, each as a step of its own: the command for the owner to change an identity, a listener, the check in the app on iOS and Android, which has to be proved on devices, and the app's side of the relay.
 
 ## Building the app
 

@@ -25,6 +25,7 @@ const household = {
     { id: 9, person_id: 1, text: 'Paket mitnehmen', due_at: new Date(2030, 0, 2, 7, 30).getTime() / 1000, due_text: 'morgen um 07:30' },
   ],
   '/phones': { phones: [], pairings: [], ended: [] },
+  '/relay': { enabled: false, address: '', state: 'off', admission: '', identity: 'ready' },
   '/devices': [
     { id: 3, name: 'Wohnzimmer', board: 'esp-box-3', status: 'paired', online: true, last_seen_at: 0 },
     { id: 4, name: 'Pebbo', board: 'esp-box-3', status: 'pending', online: false, last_seen_at: null },

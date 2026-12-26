@@ -262,28 +262,12 @@ class Providers:
             with self._lock:
                 self._calls.pop(asked, None)
                 if not self._calls:
-                    hosts, self._hosts = self._hosts - self._hosts_of_others(), set()
+                    hosts, self._hosts = self._hosts - hosts_of_others(self.store), set()
                     if hosts:
                         netguard.revoke(hosts)
         finally:
             self.book.finish(asked.number, seconds, outcome, status)
         logger.info("Asked the provider at {}: {} after {:.1f} s", asked.call.provider.host, outcome, seconds)
-
-    def _hosts_of_others(self) -> set[str]:
-        """Hosts the owner allowed for a calendar or an integration, which stay allowed.
-
-        Empty if that cannot be found out. Then the host is closed for them as well, until they are
-        changed or Pebbo starts again.
-        """
-        from pebbo.calendars.storage import calendar_book
-        from pebbo.calendars.sync import allowed_hosts
-        from pebbo.tools.mcp import wanted_public_hosts
-
-        try:
-            return wanted_public_hosts(self.store) | allowed_hosts(calendar_book(self.store))
-        except Exception as error:
-            logger.warning("Could not read who else needs the host: {}", type(error).__name__)
-            return set()
 
     # Changing ----------------------------------------------------------------
 
@@ -381,6 +365,24 @@ def _result(work: asyncio.Future[str]) -> tuple[str, Outcome, int | None]:
 
 _SERVICE = "providers"
 _instances_lock = threading.Lock()
+
+
+def hosts_of_others(store: Store) -> set[str]:
+    """Hosts the owner allowed for a calendar or an integration, which stay allowed.
+
+    Whoever is done with a host asks this before closing it in the network guard. Empty if that
+    cannot be found out. Then the host is closed for them as well, until they are changed or Pebbo
+    starts again.
+    """
+    from pebbo.calendars.storage import calendar_book
+    from pebbo.calendars.sync import allowed_hosts
+    from pebbo.tools.mcp import wanted_public_hosts
+
+    try:
+        return wanted_public_hosts(store) | allowed_hosts(calendar_book(store))
+    except Exception as error:
+        logger.warning("Could not read who else needs the host: {}", type(error).__name__)
+        return set()
 
 
 def providers_for(store: Store) -> Providers:

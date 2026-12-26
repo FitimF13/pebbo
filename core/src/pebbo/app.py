@@ -52,6 +52,11 @@ def create_app(
         from pebbo.delivery import delivery_for
 
         delivery = delivery_for(store)
+    relay = None
+    if store is not None:
+        from pebbo.remote.link import RelayLink
+
+        relay = RelayLink(store)
     integrations = None
     approvals = None
     if store is not None and registry is not None:
@@ -77,7 +82,11 @@ def create_app(
             calendars.start()
         # Connect to the MCP servers in the background, so a slow one never delays the start.
         connecting = asyncio.create_task(integrations.refresh()) if integrations is not None else None
+        if relay is not None:
+            await relay.start()  # Connects only if the owner switched it on.
         yield
+        if relay is not None:
+            await relay.stop()
         if connecting is not None:
             connecting.cancel()
         if routines is not None and calendars is not None:
@@ -123,6 +132,7 @@ def create_app(
     app.state.approvals = approvals
     if (
         store is not None
+        and relay is not None
         and integrations is not None
         and approvals is not None
         and routines is not None
@@ -140,6 +150,7 @@ def create_app(
         from pebbo.phones import app_router, phone_control_router
         from pebbo.providers.api import provider_router
         from pebbo.providers.service import providers_for
+        from pebbo.remote.api import relay_control_router
         from pebbo.routines.api import routines_router
 
         if chat is None:
@@ -166,7 +177,8 @@ def create_app(
         app.include_router(peer_router(peers))
         app.include_router(instance_control_router(peers))
         app.include_router(phone_control_router(store, chat))
-        app.include_router(app_router(store, chat, approvals))
+        app.include_router(relay_control_router(store, relay))
+        app.include_router(app_router(store, chat, approvals, relay.book))
         if voice is not None:
             register_handoff_tool(voice.registry, peers)
             if voice.router is not None:

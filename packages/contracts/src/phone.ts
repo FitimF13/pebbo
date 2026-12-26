@@ -81,6 +81,8 @@ export interface NewPhonePairing extends PhonePairing {
   code: string;
   addresses: string[];
   reachable: boolean;
+  /** SHA-256 of the instance's identity for the QR code, or null if it has none that can be used. */
+  identity: string | null;
 }
 
 /** A code that can still be used. */
