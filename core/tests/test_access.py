@@ -231,15 +231,22 @@ def test_the_server_takes_the_address_from_the_connection_not_from_headers() -> 
     assert config.proxy_headers is False and config.access_log is False and config.server_header is False
 
 
-def test_pebbo_stops_although_a_conversation_is_open() -> None:
+@pytest.mark.parametrize("answers", [True, False])
+def test_pebbo_stops_although_a_conversation_is_open(
+    answers: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     """A conversation is what a request goes on with after its answer, for as long as the page is open.
-    What Pebbo planned ends first, then the conversation, and then the rest of the core."""
+    What Pebbo planned ends first, then the conversation, and then the rest of the core. Only a
+    conversation that does not end when it is asked to is broken off by the server, with an error."""
+    monkeypatch.setattr("pebbo.serving.CONVERSATION_SECONDS", 0.2)
     told: list[str] = []
+    page_closed = asyncio.Event()
 
     async def talk() -> None:
         told.append("talks")
         try:
-            await asyncio.Event().wait()
+            await page_closed.wait()
+            told.append("said goodbye")
         finally:
             told.append("conversation ended")
 
@@ -252,7 +259,13 @@ def test_pebbo_stops_although_a_conversation_is_open() -> None:
         told.append("nothing planned begins")
 
     app = FastAPI(lifespan=lifespan)
+
+    async def end_conversations() -> None:
+        if answers:
+            page_closed.set()
+
     app.state.stop_planned = stop_planned
+    app.state.end_conversations = end_conversations
 
     @app.post("/talk")
     async def offer(background: BackgroundTasks) -> None:
@@ -276,7 +289,11 @@ def test_pebbo_stops_although_a_conversation_is_open() -> None:
         listening.bind(("127.0.0.1", 0))
         took = asyncio.run(scene(listening))
     assert told[:2] == ["talks", "nothing planned begins"] and took < 15
-    assert sorted(told[2:]) == ["conversation ended", "core stopped"]
+    errors = [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
+    if answers:
+        assert told[2:] == ["said goodbye", "conversation ended", "core stopped"] and not errors
+    else:
+        assert sorted(told[2:]) == ["conversation ended", "core stopped"] and errors
 
 
 def test_no_tool_begins_once_pebbo_stops_and_a_running_one_acts_once(monkeypatch: pytest.MonkeyPatch) -> None:

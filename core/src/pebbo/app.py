@@ -130,6 +130,9 @@ def create_app(
         if delivery is not None:
             await delivery.router.stop()
 
+    async def no_conversations() -> None:
+        pass
+
     app = FastAPI(
         title="Pebbo core",
         version=__version__,
@@ -139,6 +142,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.stop_planned = stop_planned
+    app.state.end_conversations = no_conversations  # Replaced where there is a voice.
 
     from pebbo.access import LocalAccess
     from pebbo.restored import SamePage
@@ -279,6 +283,7 @@ def _add_voice_routes(app: FastAPI, voice: "VoiceServices") -> None:
     # No ICE servers: the browser and the core talk directly on the local network, and
     # aiortc would otherwise fall back to a public STUN server.
     handler = SmallWebRTCRequestHandler(ice_servers=[])
+    app.state.end_conversations = handler.close
 
     @app.post("/api/offer")
     async def offer(request: SmallWebRTCRequest, background_tasks: BackgroundTasks) -> dict[str, Any] | None:
