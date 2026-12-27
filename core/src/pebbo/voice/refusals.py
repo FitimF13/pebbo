@@ -22,6 +22,10 @@ _NOT_A_WORD = re.compile(r"[^\w' ]+")
 _THINK_NOT = re.compile(r"\bi (?:don't|do not) think so\b")
 _FILLER_SOUND = re.compile(r"\b(?:hm+|ähm?|uhm?|um)\b")
 _CHANGED_MIND = r"(?:i(?:'ve| have)? changed my mind|ich hab(?:e)?(?:'s| es)? mir anders überlegt)"
+_OBJECTION = (
+    r"(?:(?:i )?(?:decline|refuse|reject)|i(?:'ll| will) pass|no thanks|i(?:'d| would) rather not"
+    r"|(?:ich )?(?:verzichte|passe)|lieber nicht|lass(?:e)? (?:es|das))"
+)
 _HESITATION = re.compile(
     r"\b(?:maybe|perhaps|vielleicht|wait|warte|moment|hold on|(?:i(?:'m| am) )?not sure"
     r"|(?:(?:ich )?bin mir )?nicht sicher|are you sure|bist du sicher|(?:i(?:'m| am) )?unsure"
@@ -79,7 +83,7 @@ _LATER = r"(?:(?:ein )?andermal|ein anderes mal|später|later|morgen vielleicht|
 _NO = (
     r"nein|nee|nö|ne|nicht|no|nope|nah|nay|not|never|nie|niemals|keinesfalls|keineswegs|never ?mind"
     rf"|{_LATER}"
-    rf"|{_CHANGED_MIND}|i (?:don't|do not|won't|wouldn't)|ich (?:will|möchte) nicht"
+    rf"|{_CHANGED_MIND}|{_OBJECTION}|i (?:don't|do not|won't|wouldn't)|ich (?:will|möchte) nicht"
     r"|(?:auf|in) keinen fall|unter keinen umständen|kein (?:bedarf|interesse)|nicht (?:nötig|notwendig)"
     rf"|(?:{_IT} )?(?:ist|wäre|muss|braucht'?s?) (?:{_IT} )?nicht(?: (?:nötig|notwendig|sein))?"
     rf"|(?:{_IT} )?(?:will|möchte|mag|brauche?|wollte) ich (?:{_IT} )?nicht"
@@ -167,7 +171,8 @@ _DOUBT = re.compile(
     r"|cannot|später|later|andermal|other time|another time"
     r"|warte?|wait|moment|stopp?|halt|hold on|aber|but|ausser|außer|except|unless"
     r"|falls|if|wenn|only|nur|erst|vielleicht|maybe|perhaps|lieber|rather|instead|stattdessen|sondern"
-    rf"|abbrechen|cancel|yet|{_CHANGED_MIND})\b|n't\b|\?"
+    r"|as long as|provided|solange|sofern|vorausgesetzt|when"
+    rf"|abbrechen|cancel|yet|{_CHANGED_MIND}|{_OBJECTION})\b|n't\b|\?"
 )
 
 
@@ -184,14 +189,21 @@ def holds_back(text: str, *, saving: bool = False) -> bool:
 # Only the answer to an open question needs a positive sign. An ordinary request
 # such as "No, remind me at noon instead" stands on its own.
 _AGREE = re.compile(
-    r"^(?:mach(?:e)? das|tu das|go ahead|do (?:it|that)|sounds good|of course|passt"
+    r"^(?:mach(?:e)? das$|tu das$|go ahead|do (?:it|that)|sounds good|of course|passt"
     r"|einverstanden|stimmt|natürlich|unbedingt|absolutely|definitely|certainly|exactly|right"
+    r"|in ordnung|richtig|alles klar|das passt|so ist es gut|mach$|sicher|looks good|that's right"
+    r"|correct|fine|that works|go for it|great|das wäre super|that would be great"
     r"|(?:that's|that is|it's|it is) (?:needed|necessary)|das ist (?:nötig|notwendig))\b"
 )
-_SAVE = re.compile(r"^(?:save|approve|speichere?|speichern|freigeben|gib (?:sie|das) frei)\b")
+_SAVE = re.compile(
+    r"^(?:save|approve|speichere?|speichern|freigeben|gib (?:sie|das) frei|du darfst sie speichern)\b"
+)
 _DELETE = re.compile(r"^(?:delete|remove|lösch(?:e|en)?|weg damit)\b")
-_CANCEL_ROUTINE = re.compile(
-    r"^(?:(?:yes|ja|okay|ok) )?(?:cancel (?:it|the routine)|abbrechen|brich sie ab)$"
+_CANCEL_ROUTINE = re.compile(r"cancel (?:it|the routine)|brich (?:sie|die routine) ab")
+_TIME_REPLY = re.compile(
+    r"(?:(?:please|bitte|lieber) )?(?:(?:um|at) (?:\d{1,2}(?::\d{2})?|eins?|zwei|drei|vier|fünf|sechs"
+    r"|sieben|acht|neun|zehn|elf|zwölf|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+    r"(?: uhr| am| pm)?|morgen|tomorrow|heute abend|tonight)(?: bitte| please| instead)?[.! ]*"
 )
 
 
@@ -200,12 +212,20 @@ def confirms(text: str, action: Literal["save", "delete", "forget", "remind"]) -
     plain = _plain(text)
     words = _NOT_A_WORD.sub(" ", _FILLER_SOUND.sub(" ", plain)).split()
     answer = " ".join(w for w in words if w not in {"pebbo", "please", "bitte"})
-    if action == "delete" and "?" not in plain and _CANCEL_ROUTINE.fullmatch(answer):
+    if action == "remind" and _TIME_REPLY.fullmatch(plain):
+        return True
+    first, _, rest = answer.partition(" ")
+    request = rest if first in _YES else answer
+    if (
+        action == "delete"
+        and "?" not in plain
+        and (_CANCEL_ROUTINE.fullmatch(request) or (first in _YES and rest == "abbrechen"))
+    ):
         return True
     if not answer or holds_back(text, saving=action in ("save", "remind")):
         return False
-    first, _, rest = answer.partition(" ")
-    request = rest if first in _YES else answer
+    if action == "forget" and answer in ("vergiss es", "forget it"):
+        return True
     if action in ("save", "remind") and _DELETE.match(request):
         return False
     if action in ("delete", "forget") and (_SAVE.match(request) or re.match(r"(?:keep|behalte?)\b", request)):
@@ -219,40 +239,76 @@ def confirms(text: str, action: Literal["save", "delete", "forget", "remind"]) -
     return False
 
 
+def asks_to_discard(text: str) -> bool:
+    """A draft stays open through doubts and questions, even if the model chose discard."""
+    if declines_outright(text):
+        return True
+    plain = _plain(text).strip(" .!")
+    request = re.match(
+        r"^(?:please |bitte )?(?:discard|cancel|delete|verwirf|abbrechen|lösch(?:e|en)?|weg damit)\b", plain
+    )
+    return bool(request and not holds_back(plain[request.end() :], saving=True))
+
+
 def accepts_reminder(previous: str, text: str) -> bool:
-    """An offer alone never authorises a reminder. A fresh request can also change the time."""
-    if not re.search(r"\b(?:erinner\w*|remind\w*)\b[^?]*\?", previous, re.IGNORECASE):
+    """A time can answer a question even when Pebbo never used the word 'reminder'."""
+    if not re.search(
+        r"\b(?:erinner\w*|remind\w*|let you know|tell you|wake you|bescheid|meld\w*|weck\w*)\b[^?]*\?",
+        previous,
+        re.I,
+    ):
         return True
     plain = _plain(text)
-    request = re.match(r"^(?:(?:no|nein|please|bitte|pebbo)[, ]+)*(?:remind me|erinnere? mich)\b", plain)
-    if request:
-        # A different time can replace the one offered.
-        rest = re.sub(r"\b(?:instead|lieber|stattdessen|later|später)\b", " ", plain[request.end() :])
-        return not holds_back(rest, saving=True)
+    if re.match(
+        r"^(?:(?:no|nein|please|bitte|pebbo)[, ]+)*(?:remind me|erinnere? mich"
+        r"|(?:set|add|make) (?:a )?reminder|(?:stelle?|mache?|lege?) .*erinnerung"
+        r"|sag mir .*bescheid|let me know)\b",
+        plain,
+    ):
+        # A new request may replace a time that Pebbo offered.
+        plain = re.sub(r"^(?:no|nein)[, ]+|\b(?:instead|lieber|stattdessen|later|später)\b", " ", plain)
+        return not holds_back(plain, saving=True)
+    if re.search(r"\b(?:wann|woran|was|um wie viel uhr|when|what)\b[^?]*\?", previous, re.I):
+        return not declines(text) and not holds_back(plain, saving=True)
     return confirms(text, "remind")
 
 
-_CANCEL = r"(?:cancel|stopp?(?:e|en)?|delete|remove|abbrechen|lösch(?:e|en)?|beende(?:n)?)"
-_DURATION = r"\w+ (?:minutes?|seconds?|hours?|minuten?|sekunden?|stunden?)"
-_WHICH_TIMER = re.compile(rf"(?:(?:den|the) )?(?:über |for )?{_DURATION}(?: one| timer)?")
-_TIMER = rf"(?:(?:all|alle) )?(?:den |the |die )?(?:{_DURATION} )?timers?(?: (?:über|for) {_DURATION})?"
-_CANCEL_TIMER = re.compile(rf"(?:{_CANCEL} {_TIMER}|brich {_TIMER} (?:wieder )?ab|{_TIMER} {_CANCEL})")
+_STOP = re.compile(
+    r"\b(?:cancel|stopp?(?:e|en)?|delete|remove|abbrechen|brich|lösch(?:e|en)?|beende(?:n)?|aus|ab|weg|off|kill|end)\b"
+)
+_ASKS_ABOUT = re.compile(
+    r"\b(?:wie|how|erklär\w*|explain|sag mir|mir sagen|tell me|myself|selbst|selber"
+    r"|ich (?:kann|könnte)|i (?:can|could)|why|warum|wieso|should i|soll ich)\b"
+)
+_TIMER_NOT_NEEDED = re.compile(
+    r"(?:ich brauche? (?:den|meinen|diesen) \w*timer nicht mehr"
+    r"|i (?:don't|do not) need (?:the|my|that) (?:\w+ )?timer any ?more)"
+)
 
 
 def asks_to_cancel_timer(text: str, *, choosing: bool, everything: bool) -> bool:
-    """Only a direct request or an answer to the timer question can stop a timer."""
+    """A request names the timer and what to do, or answers the question of which to stop."""
     plain = re.sub(r"\b(?:hey|pebbo|please|bitte)\b", " ", _plain(text)).strip(" ,.!")
-    request = re.match(r"(?:can you|could you|would you|kannst du|könntest du|würdest du)\b", plain)
-    if request:
-        plain = plain[request.end() :].removesuffix("?")
-    if "?" in plain:
+    if _ASKS_ABOUT.search(plain):
         return False
-    words = " ".join(_NOT_A_WORD.sub(" ", plain).split())
-    if everything != bool(re.search(r"\b(?:alle|all)\b", words)):
+    if re.match(r"(?:can you|could you|would you|kannst du|könntest du|würdest du)\b", plain):
+        plain = plain.removesuffix("?")
+    if everything and not re.search(r"\b(?:alle|all|beide|both)\b", plain):
         return False
-    if choosing and everything and words in ("alle", "all", "all of them", "alle timer", "all timers"):
+    if not everything and _TIMER_NOT_NEEDED.fullmatch(plain):
         return True
-    words = re.sub(r"\b(?:only|nur) (?=the |den )", "", words)
-    if choosing and not everything and _WHICH_TIMER.fullmatch(words):
-        return not holds_back(words)
-    return bool(_CANCEL_TIMER.fullmatch(words)) and not holds_back(re.sub(rf"\b{_CANCEL}\b", " ", words))
+    plain = re.sub(r"\b(?:only|nur) (?=the |den )", "", plain)
+    if holds_back(_STOP.sub(" ", plain), saving=True):
+        return False
+    for part in _CLAUSE_END.split(plain):
+        if _STOP.search(part) and re.search(r"\b\w*timers?\b|\b(?:ihn|it|that)\s*$", _STOP.sub(" ", part)):
+            return True
+    if not choosing or _STOP.search(plain):
+        return False
+    return bool(
+        re.search(
+            r"\b(?:alle|all|beide|both|erst\w*|zweit\w*|dritt\w*|letzt\w*|kürzer\w*|länger\w*|kürzest\w*|längst\w*"
+            r"|first|second|third|last|shorter|longer|shortest|longest|minutes?|minuten?|seconds?|sekunden?|hours?|stunden?)\b",
+            plain,
+        )
+    )

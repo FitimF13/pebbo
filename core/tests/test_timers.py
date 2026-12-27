@@ -417,6 +417,41 @@ def test_a_correction_without_a_running_timer_just_starts_one(home: Home) -> Non
         ("Cancel only the five-minute timer", True),
         ("Brich nur den Fünf-Minuten-Timer ab", True),
         ("Timer abbrechen", True),
+        ("Mach den Timer aus", True),
+        ("Stell den Timer ab", True),
+        ("Timer aus", True),
+        ("Stopp den Timer, danke", True),
+        ("Ok, stopp den Timer", True),
+        ("Ja, brich den Timer ab", True),
+        ("Brich mal den Timer ab", True),
+        ("Stopp den Timer jetzt", True),
+        ("Brich den Nudeltimer ab", True),
+        ("Du kannst den Timer abbrechen", True),
+        ("Ich brauche den Timer nicht mehr", True),
+        ("Brich den Timer ab und mach das Licht aus", True),
+        ("Turn off the timer", True),
+        ("Turn the timer off", True),
+        ("Stop my timer", True),
+        ("Cancel that timer", True),
+        ("Stop the timer, thanks", True),
+        ("OK, cancel the timer", True),
+        ("You can cancel the timer", True),
+        ("I don't need the timer anymore", True),
+        ("Cancel the pasta timer", True),
+        ("Stop the timer now", True),
+        ("Stop the timer, that's all", True),
+        ("Stopp ihn", True),
+        ("Brich ihn ab", True),
+        ("Cancel it", True),
+        ("Cancel the reminder", False),
+        ("Brich die Routine ab", False),
+        ("Cancel that reminder", False),
+        ("Ich brauche den Timer nicht mehr abzubrechen", False),
+        ("I don't need to stop the timer anymore", False),
+        ("Tell me how to stop my timer", False),
+        ("Erklär mir, wie ich ihn abbrechen kann", False),
+        ("Turn the timer off?", False),
+        ("Stell den Timer ab?", False),
         ("Could you please stop the timer?", True),
         ("Can you explain how to stop the timer?", False),
         ("Kannst du erklären, wie man den Timer stoppt?", False),
@@ -455,6 +490,12 @@ def test_a_mistaken_timer_call_needs_a_request(home: Home, said: str, cancel: bo
         ("en", "Cancel the timer", "All of them", True),
         ("de", "Brich den Timer ab", "Den über fünf Minuten", False),
         ("en", "Cancel the timer", "The five-minute one", False),
+        ("de", "Brich den Timer ab", "Alle beide", True),
+        ("en", "Cancel the timer", "Both", True),
+        ("de", "Brich den Timer ab", "Den ersten", False),
+        ("de", "Brich den Timer ab", "Den kürzeren", False),
+        ("en", "Cancel the timer", "The first one", False),
+        ("de", "Brich den Timer ab", "Den mit fünf Minuten", False),
     ],
 )
 def test_a_choice_only_answers_an_open_timer_question(
@@ -482,6 +523,26 @@ def test_a_choice_only_answers_an_open_timer_question(
             await stage.say(stage.sara.id, reply)
             await stage.silence()
             assert local.status() == ([] if all_timers else [(600, 600.0)])
+
+    asyncio.run(scene())
+
+
+@pytest.mark.parametrize("text", ["Den mit fünf Minuten", "The five-minute one"])
+def test_a_timer_choice_cannot_cancel_a_different_length(home: Home, text: str) -> None:
+    async def given(action: str) -> Literal["given"]:
+        return "given"
+
+    async def scene() -> None:
+        pebbo = home.pebbo()
+        for minutes in (5, 10):
+            await pebbo.ask("start_timer", minutes=minutes)
+        question = await pebbo.ask("cancel_timer")
+        context = ToolContext(
+            home.store, home.sara, pebbo.state, origin="voice", utterance=text, previous_reply=question.say
+        )
+        context.consent = given
+        result = await home.registry.call("cancel_timer", {"minutes": 10}, context)
+        assert pebbo.running() == [300, 600] and not result.ok and result.say
 
     asyncio.run(scene())
 

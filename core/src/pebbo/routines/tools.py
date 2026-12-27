@@ -76,7 +76,7 @@ from pebbo.tools.registry import (
     speaker,
     text_argument,
 )
-from pebbo.voice.refusals import confirms
+from pebbo.voice.refusals import asks_to_discard, confirms
 
 NEEDS_OWNER = Phrase(
     "Weil sie andere betrifft, muss sie danach der Besitzer im Kontrollzentrum freigeben.",
@@ -760,6 +760,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return await confirm(context, {})
         draft = open_draft(context, person)
         if draft is not None:
+            if question is not None and not asks_to_discard(context.utterance):
+                return ask_again(context, question, NOT_CLEAR)
             others = matching(saved_routines(book, person), name) if name else []
             if not others or matching([draft], name):
                 talk.question = None

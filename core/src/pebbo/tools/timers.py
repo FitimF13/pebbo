@@ -12,6 +12,7 @@ The sentences are German or English, as the Pebbo they are said at speaks.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -225,6 +226,21 @@ async def timer_status(context: ToolContext, _arguments: dict[str, Any]) -> Tool
     )
 
 
+def _named_length(text: str) -> int | None:
+    """One clear length is enough to catch a call that names a different timer."""
+    from pebbo.routines.wording import number_word
+
+    parts = re.findall(r"\b(\w+)[\s-]*(hours?|stunden?|minutes?|minuten?|seconds?|sekunden?)\b", text.lower())
+    if len(parts) != 1:
+        return None
+    word, unit = parts[0]
+    number = str(number_word(word))
+    if not number.isdecimal() or len(number) > 6:
+        return None
+    factor = 3600 if unit.startswith(("hour", "stund")) else 60 if unit.startswith("min") else 1
+    return int(number) * factor
+
+
 async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     timers = timers_of(context)
     if timers is None:
@@ -242,6 +258,10 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         seconds = length_of(arguments)
     except ValueError:
         return ToolResult(_say(timers, "unclear"), ok=False, outcome="invalid")
+    if context.consent is not None:
+        named = _named_length(context.utterance)
+        if named is not None and (everything or (seconds is not None and named != seconds)):
+            return ToolResult(_say(timers, "unclear"), ok=False, outcome="unclear")
     # Which timers a stop word is about is the conversation's to say, so it is no argument.
     outcome, about = timers.cancel(seconds, everything=everything, until=context.timers_until)
     if outcome == "ended":

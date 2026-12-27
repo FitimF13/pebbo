@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from pebbo.voice.refusals import declines, declines_outright, holds_back
+from pebbo.voice.refusals import asks_to_cancel_timer, confirms, declines, declines_outright, holds_back
 
 OUTRIGHT = [
     "I don't think so", "I do not think so", "Ich glaube nicht", "That's not needed", "It isn't necessary",
@@ -78,3 +78,51 @@ def test_a_yes_with_any_doubt_is_none(text: str) -> None:
 )  # fmt: skip
 def test_a_yes_stays_a_yes(text: str) -> None:
     assert not holds_back(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "In Ordnung", "Richtig", "Alles klar", "Das passt", "So ist es gut", "Mach",
+        "Du darfst sie speichern", "Looks good", "That's right", "Correct", "Fine",
+        "That works", "Go for it", "Great, save it", "Sicher", "Sure",
+    ],
+)  # fmt: skip
+def test_clear_answers_to_a_save_question(text: str) -> None:
+    assert confirms(text, "save")
+
+
+@pytest.mark.parametrize("text", ["Vergiss es", "Forget it"])
+def test_the_words_can_ask_to_forget_but_not_to_save(text: str) -> None:
+    assert confirms(text, "forget") and not confirms(text, "save")
+
+
+@pytest.mark.parametrize(
+    "text", ["Richtig?", "Fine, but later", "In Ordnung, aber nicht jetzt", "Das wäre super, aber nein"]
+)
+def test_agreement_with_a_doubt_approves_nothing(text: str) -> None:
+    assert not confirms(text, "save") and not confirms(text, "remind")
+
+
+@pytest.mark.parametrize("text", ["Mach alle Timer aus", "Turn off all timers"])
+def test_a_direct_request_can_stop_all_timers(text: str) -> None:
+    assert asks_to_cancel_timer(text, choosing=False, everything=True)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Nein",
+        "Maybe",
+        "Den ersten?",
+        "The first one?",
+        "Cancel the reminder",
+        "Brich die Routine ab",
+        "Erzähl mir einen Witz",
+        "Tell me a joke",
+        "The dog",
+        "Den Hund",
+    ],
+)
+def test_an_open_timer_question_does_not_make_everything_a_choice(text: str) -> None:
+    assert not asks_to_cancel_timer(text, choosing=True, everything=False)
