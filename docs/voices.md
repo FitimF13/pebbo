@@ -90,7 +90,7 @@ Speech recognition can mishear a name, so a similar one still finds the profile.
 
 The captions, the face and what the models are told follow from this and are the same too. The control centre shows the owner the difference: a request with or without a profile and, under the people, why no request may have appeared.
 
-**Taking it back right away:** if the next sentence of an unknown voice holds any no or another usual way to take something back ("Bitte nicht", "Warte", "Ich verbiete es", "I changed my mind"), the request is gone, whatever the no was about. A new introduction makes a new one. Later in the same conversation it has to be about the voice: "Merk dir meine Stimme nicht". After the confirmation the person pauses it or takes it back as below.
+**Taking it back right away:** if the next sentence of an unknown voice holds any no or another usual way to take something back ("Bitte nicht", "Warte", "Ich verbiete es", "I changed my mind"), the request is gone, whatever the no was about. If the introduction itself could not be stored, for example because the database was busy, nobody can tell which earlier request it repeated. Then the no ends every open request of this conversation. A new introduction makes a new one. Later in the same conversation it has to be about the voice: "Merk dir meine Stimme nicht". After the confirmation the person pauses it or takes it back as below.
 
 What a person can do later:
 
