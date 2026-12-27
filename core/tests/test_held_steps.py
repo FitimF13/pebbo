@@ -576,7 +576,7 @@ def test_nobody_is_asked_for_a_yes_once_pebbo_stops(house: House, monkeypatch: p
     house.four_o_clock()
 
     assert house.approvals.registry.stopping and house.requests() == []
-    assert [action["outcome"] for action in house.book.runs()[0].actions] == ["failed"]
+    assert [action["outcome"] for action in house.book.runs()[0].actions] == ["stopped"]
     assert house.stand_in.locked == []
 
 
