@@ -846,8 +846,7 @@ class Store:
             called = person.name if person else claimed_name
             # The same name may have been written differently, or have had no profile yet.
             for name, claim in (earlier or {}).items():
-                means = self._who_is_called(claim.claimed_name) if person else None
-                if same_name(claim.claimed_name, claimed_name) or (means and means == person):
+                if self._names_the_same(claim, claimed_name, person):
                     called = name
             before = earlier.get(called) if earlier is not None else None
             became = self._claim_state(before.id) if before is not None else "gone"
@@ -978,6 +977,14 @@ class Store:
         """
         with self._writing():
             return self._confirm_voice_claim(claim_id, person_id, merge)
+
+    def _names_the_same(self, claim: VoiceClaim, name: str, person: Person | None) -> bool:
+        """Whether an earlier request is about whom a name means now, ``person`` if that is a profile."""
+        if claim.person_id is not None:
+            return person is not None and person.id == claim.person_id
+        if same_name(claim.claimed_name, name):
+            return True
+        return person is not None and self._who_is_called(claim.claimed_name) == person
 
     def _who_is_called(self, name: str) -> Person | None:
         """The one person a name means right now, if it is not more. The caller holds the lock."""

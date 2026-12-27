@@ -551,6 +551,17 @@ def test_the_full_name_of_a_new_profile_asks_nothing_twice(store: Store, became:
     assert store.voice_claims() == ([claim] if became == "open" else [])
 
 
+@pytest.mark.parametrize("said", ["Anna", "Anna Keller"])
+def test_a_request_for_a_similar_name_does_not_stand_in_for_a_new_profile(store: Store, said: str) -> None:
+    talk = conversation(store)
+    hanna = store.add_person("Hanna", "adult")
+    keeps(talk, "Anna", turn=1)
+    settled(talk)
+    anna = store.add_person("Anna Keller", "adult")
+    assert keeps(talk, said, turn=2).result(20) == "claimed"
+    assert [claim.person_id for claim in store.voice_claims()] == [hanna.id, anna.id]
+
+
 def test_a_no_counts_after_an_agreement_that_was_heard_badly(store: Store) -> None:
     talk = conversation(store)
     keeps(talk, "Mia", turn=1)
