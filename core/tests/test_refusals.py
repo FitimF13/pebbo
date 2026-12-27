@@ -217,6 +217,10 @@ def test_only_words_about_the_draft_discard_it(text: str, expected: bool) -> Non
     ("text", "expected"),
     [
         ("Did you cancel my timer", False), ("Hast du den Timer gestoppt", False),
+        ("Okay, is the timer off", False), ("Ja, ist der Timer aus", False),
+        ("So, did you stop the timer", False),
+        ("The timer is off", False), ("Der Timer ist schon aus", False),
+        ("Okay, stop the timer", True), ("The timer is too loud, turn it off", True),
         ("Can you check whether the timer went off?", False),
         ("Kannst du schauen, ob der Timer aus ist?", False),
         ("Stopp den Timer, das Essen ist fertig", True), ("Turn off the timer", True),
@@ -256,7 +260,11 @@ SPOKEN = "«Termin 18:00» Jeden Tag um 07:30 sage ich «Termin um 18:00»."
         (SPOKEN, "Ja, um 18 Uhr", False), (SPOKEN, "Yes, at 6 pm", False), (SPOKEN, "Ja, um halb acht", True),
         (KITCHEN, "Yes, at half seven", True), (KITCHEN, "Stimmt das wirklich", False),
         (KITCHEN, "Passt das so", False), (KITCHEN, "Okay, stimmt das", False), (KITCHEN, "Passt so", True),
-        (KITCHEN, "Ja, das passt so", True), (KITCHEN, "Ja, passt, das ist gut", True),
+        (KITCHEN, "Ja, das passt so", True), (KITCHEN, "Ja, so passt das", True),
+        (KITCHEN, "Okay so is that right", False),
+        (KITCHEN, "Speicher ich das", False), (KITCHEN, "Mach ich das", False),
+        (KITCHEN, "Ja, mach ich", True), (KITCHEN, "You may save it", True),
+        (KITCHEN, "Ja, passt, das ist gut", True),
         (GATE, "Yes, at quarter to twelve pm", False), (GATE, "Yes, at quarter to twelve am", True),
         (GATE, "Ja, um Viertel vor zwölf", True), (GATE, "Yes, at 11:45 pm", True),
         (KITCHEN, "Okay, darfst du das", False), (KITCHEN, "Ja, darfst du", True),
@@ -269,7 +277,13 @@ def test_a_repeated_time_is_the_whole_time(asked: str, text: str, expected: bool
 
 
 @pytest.mark.parametrize(
-    "text", ["Okay, darfst du das löschen", "Okay, kannst du es löschen", "Lösche ich das"]
+    "text",
+    [
+        "Okay, darfst du das löschen",
+        "Okay, kannst du es löschen",
+        "Lösche ich das",
+        "Lösch ich damit die Routine",
+    ],
 )
 def test_a_question_without_a_mark_deletes_nothing(text: str) -> None:
     assert not confirms(text, "delete", KITCHEN) and not confirms(text, "forget", "Kaffee")

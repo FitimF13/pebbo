@@ -209,7 +209,7 @@ _BESIDE_A_YES = _YES | _words(
     "danke dankeschön merci bitte please pebbo hey ach oh ah na naja also well doch mal einfach dann halt "
     "eben ganz so just then really actually wirklich eigentlich natürlich sicher absolutely definitely "
     "certainly unbedingt course ahead thanks thank you much a lot vielen dank das es die den dem sie ihn "
-    "der it that this them the is ist wäre would be i ich du wir we i'm am bin that's it's agree stimme "
+    "you der it that this them the is ist wäre would be i ich du wir we i'm am bin that's it's agree stimme "
     "zu mach mache machen macht tu tun do does go for works work sounds klingt looks sieht good great "
     "fine nice nett toll one right correct richtig passt stimmt alles in ordnung einverstanden sure "
     "needed necessary nötig notwendig exactly und and darfst kannst may can will möchte want like los as "
@@ -224,8 +224,9 @@ _ASKS_BACK = re.compile(
     r"|(?:darfst|kannst|sollst|musst|machst) du (?:es|das|sie|ihn|die|den|mir|mich|wirklich|eigentlich)"
     r"|(?:hast|bist|wirst|willst|könntest|würdest|meinst|möchtest) du"
     r"|(?:does|did|will|has|can|could|wird|hat|geht) (?:it|that|this|das|es|sie|die)"
-    r"|(?:stimmt|passt|klingt|gefällt|klappt|reicht|gilt|bleibt) (?:das|es|sie|er|die|dir)"
-    r"|(?:lösche|mache|speichere|vergesse) ich|what|was|wie|how)\b"
+    # "So passt das" agrees, "Passt das so" asks.
+    r"|(?<!\bso )(?:stimmt|passt|klingt|gefällt|klappt|reicht|gilt|bleibt) (?:das|es|sie|er|die|dir)"
+    r"|(?:lösche?|speichere?|vergesse?|gebe?) ich|mache? ich (?:das|es|damit|sie)|what|was|wie|how)\b"
 )
 _MEANS_YES = re.compile(
     r"\b(?:what i want|was ich (?:will|möchte|wollte)|auf (?:jeden fall|alle fälle)|in jedem fall"
@@ -555,7 +556,7 @@ _STOP = re.compile(
 _ASKS_ABOUT = re.compile(
     r"\b(?:wie|how|erklär\w*|explain|sag mir|mir sagen|tell me|myself|selbst|selber"
     r"|ich (?:kann|könnte)|i (?:can|could)|why|warum|wieso|should i|soll ich|whether|ob|check|prüf\w*"
-    r"|schau\w*|went|gegangen)\b"
+    r"|schau\w*|went|gegangen|timer (?:is|was|ist|war) (?:already |schon )?(?:off|aus|weg|over|vorbei))\b"
     r"|^(?:did|does|do you|has|have|is|was|are|when|which|where|hast|hat|ist|sind|läuft|wurde|war|wann|wo"
     r"|can i|could i|may i|shall|will|kann|könnte|darf|dürfte)\b"
 )
@@ -566,13 +567,18 @@ _TIMER_NOT_NEEDED = re.compile(
 
 
 _PICKS = re.compile(
-    r"alle|all|beide|both|(?:erst|zweit|dritt|letzt|kürzer|länger|kürzest|längst)e[nrsm]?"
-    r"|first|second|third|last|shorter|longer|shortest|longest|minutes?|minuten?|seconds?|sekunden?"
+    r"alle|all|beide|both|(?:erst|zweit|dritt|letzt|kürzer|länger|kürzest|längst|kurz|lang)e[nrsm]?"
+    r"|first|second|third|last|short|long|shorter|longer|shortest|longest|minutes?|minuten?|seconds?|sekunden?"
     r"|hours?|\w*stunden?"
 )
 _BESIDE_A_CHOICE = _YES | _words(
     "den die das der dem the one ones timer timers mit über von for with of them and und nur only just dann "
     "then doch mal also well danke thanks half halbe halben quarter a an ein eine einen einer"
+)
+# What belongs to a word such as "off" or "ab": "Turn the first one off", "Kannst du den zweiten abbrechen".
+_BESIDE_A_STOP = _BESIDE_A_CHOICE | _words(
+    "turn switch shut mach mache schalt schalte stell stelle can could would will you kannst könntest du "
+    "i want to ich möchte bitte please pebbo"
 )
 
 
@@ -580,15 +586,24 @@ def picks_all(text: str) -> bool:
     """Whether an answer to "Which timer?" is nothing but "All of them" or "Beide, bitte"."""
     words = _NOT_A_WORD.sub(" ", _plain(text)).split()
     return any(w in ("alle", "all", "beide", "both") for w in words) and all(
-        _PICKS.fullmatch(w) or w in _BESIDE_A_CHOICE or w in ("pebbo", "please", "bitte") for w in words
+        _PICKS.fullmatch(w)
+        or w in _BESIDE_A_CHOICE
+        or w in ("pebbo", "please", "bitte")
+        or spoken_number(w) is not None
+        for w in words
     )
 
 
 _ALL_OF_THEM = re.compile(
-    r"\b(?:all|alle|both|beide)(?: (?:of|the|my|our|these|those|die|meine|unsere|running|active|laufenden"
-    r"|aktiven|two|three|four|five|zwei|drei|vier|fünf|\d))* \w*timers?\b"
+    r"\b(?:all|alle|both|beide|every|jeden|sämtliche)(?: (?:of|the|my|our|these|those|die|meine|unsere"
+    r"|running|active|laufenden|aktiven|two|three|four|five|zwei|drei|vier|fünf|\d))* \w*timers?\b"
     r"|\b\w*timer (?:alle|beide)\b|\b(?:all|both) of (?:them|these|those)\b"
     r"|\b(?:them|sie) (?:all|alle|both|beide)\b|^\s*(?:all|alle|both|beide|alle beide)\s*$"
+)
+
+
+_STARTS_TALKING = re.compile(
+    r"^(?:(?:okay|ok|yes|yeah|ja|no|nein|so|well|also|and|und|now|hm+|oh|ah|na)\b[, ]+)+"
 )
 
 
@@ -600,10 +615,33 @@ def cancels_all(text: str, *, choosing: bool) -> bool:
     )
 
 
+def _only_a_choice(text: str) -> bool:
+    """Whether a text says nothing but which timer: "Den ersten", "Turn the first one off"."""
+    words = _NOT_A_WORD.sub(" ", _STOP.sub(" ", text)).split()
+    beside = _BESIDE_A_STOP if _STOP.search(text) else _BESIDE_A_CHOICE
+    picked = [w for w in words if _PICKS.fullmatch(w)]
+    return bool(picked) and all(w in picked or w in beside or spoken_number(w) is not None for w in words)
+
+
+def what_stops(text: str) -> str:
+    """The part of a request that says which timer stops, without anything else it asks for."""
+    parts = _CLAUSE_END.split(_plain(text))
+    stopping = [i for i, part in enumerate(parts) if _STOP.search(part)]
+    if not stopping:
+        return text
+    own = any(re.search(r"\b\w*timers?\b", parts[i]) for i in stopping)
+    # "The ten-minute timer, cancel it" points back, "Cancel the timer, the first one" adds to it.
+    return " and ".join(
+        part
+        for i, part in enumerate(parts)
+        if i in stopping or (i < stopping[-1] and not own) or _only_a_choice(part)
+    )
+
+
 def asks_to_cancel_timer(text: str, *, choosing: bool, everything: bool) -> bool:
     """A request names the timer and what to do, or answers the question of which to stop."""
     plain = re.sub(r"\b(?:hey|pebbo|please|bitte)\b", " ", _plain(text)).strip(" ,.!")
-    if _ASKS_ABOUT.search(plain):
+    if _ASKS_ABOUT.search(_STARTS_TALKING.sub("", plain)):
         return False
     if re.match(r"(?:can you|could you|would you|kannst du|könntest du|würdest du)\b", plain):
         plain = plain.removesuffix("?")
@@ -616,14 +654,8 @@ def asks_to_cancel_timer(text: str, *, choosing: bool, everything: bool) -> bool
         return False
     for part in _CLAUSE_END.split(plain):
         if _STOP.search(part) and re.search(
-            r"\b\w*timers?\b|\b(?:ihn|it|that|them|them all|all of them|sie alle)\s*$", _STOP.sub(" ", part)
+            r"\b\w*timers?\b|\b(?:ihn|it|that|them(?: all| both)?|(?:all|both) of them|sie (?:alle|beide))$",
+            " ".join(_STOP.sub(" ", part).split()),
         ):
             return True
-    if not choosing:
-        return False
-    # "The first one", also as "Cancel the first one".
-    words = _NOT_A_WORD.sub(" ", _STOP.sub(" ", plain)).split()
-    picked = [w for w in words if _PICKS.fullmatch(w)]
-    return bool(picked) and all(
-        w in picked or w in _BESIDE_A_CHOICE or spoken_number(w) is not None for w in words
-    )
+    return choosing and _only_a_choice(plain)

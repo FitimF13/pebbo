@@ -28,7 +28,7 @@ from pebbo.timers import (
     spoken_rest,
 )
 from pebbo.tools.registry import CUT_OFF, Preview, Tool, ToolContext, ToolRegistry, ToolResult, flag
-from pebbo.voice.refusals import asks_to_cancel_timer, cancels_all, spoken_number
+from pebbo.voice.refusals import asks_to_cancel_timer, cancels_all, spoken_number, what_stops
 
 # Said where there is no Pebbo to say the end at.
 NOT_HERE = Phrase(
@@ -256,6 +256,7 @@ def _half(match: re.Match[str]) -> str:
 _UNITS = {"hour": 3600, "stunde": 3600, "minute": 60}
 
 
+_FOLLOWING = re.compile(rf"{_LENGTHS.pattern}(?:[\s,]*(?:and|und)?\s*{_LENGTHS.pattern})+")
 _DECIMAL = re.compile(
     r"\b(?P<whole>\d+|\w+)(?:[.,]| (?:komma|point|punkt) )(?P<part>\d+|(?<= )\w+)"
     r"[ -]?(?P<unit>hour|stunde|minute)[ns]?\b"
@@ -279,17 +280,27 @@ def _in_whole_units(text: str) -> str:
     text = re.sub(
         r"\b(?:eine[rn]? )?drei[ -]?viertel[ -]?stunden?\b|\bthree quarters of an hour\b", "45 minutes", text
     )
-    return re.sub(
+    text = re.sub(
         r"\b(?:a )?quarter (?:of an )?hour\b|\b(?:eine[rn]? )?viertel[ -]?stunden?\b", "15 minutes", text
     )
 
+    text = re.sub(r"(\w)[ -]?minütige?[nrsm]?\b", r"\1 minuten", text)
+    # "One hour and five minutes" is one length.
+    return _FOLLOWING.sub(_together, text)
+
+
+def _together(match: re.Match[str]) -> str:
+    total = _length_in(match[0])[1]
+    return match[0] if total is None else f"{total} seconds"
+
 
 def _named_length(text: str) -> tuple[bool, int | None]:
-    """Whether a sentence names a length, and which if it is clear.
+    """Whether a sentence names a length, and which if it is clear."""
+    return _length_in(_in_whole_units(text))
 
-    Parts that follow each other are one: "one hour and five minutes".
-    """
-    text = _in_whole_units(text)
+
+def _length_in(text: str) -> tuple[bool, int | None]:
+    """The length in whole units. Parts that follow each other are one: "one hour and five minutes"."""
     # "The second one" is a place and no length.
     text = re.sub(r"\bthe second\b", "the other", text)
     total, end, smallest = 0, None, 0
@@ -319,11 +330,11 @@ def _picked(text: str, lengths: list[int]) -> int | None:
     """The timer that "the first one" or "den kürzeren" means, in the order Pebbo named them."""
     for words, length in (
         (r"erst|first", lengths[0]),
-        (r"zweit|second", lengths[1]),
+        (r"zweit|second", lengths[1] if len(lengths) > 1 else None),
         (r"dritt|third", lengths[2] if len(lengths) > 2 else None),
         (r"letzt|last", lengths[-1]),
-        (r"kürze|short", min(lengths)),
-        (r"läng|long", max(lengths)),
+        (r"kürze|kurz|short", min(lengths)),
+        (r"läng|lang|long", max(lengths)),
     ):
         if re.search(rf"\b(?:{words})(?:e?(?:r|st))?(?:e[nrsm]?)?\b", text, re.IGNORECASE):
             return length
@@ -341,11 +352,12 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     if context.consent is not None:
         running = [spoken_length(length, language) for length, _ in timers.status()]
         choosing = len(running) > 1 and context.previous_reply.rstrip().endswith(_which(timers, running))
-        names_one, named = _named_length(context.utterance)
+        said = _in_whole_units(context.utterance)
+        stops = what_stops(said)
+        names_one, named = _named_length(stops)
         all_of_them = cancels_all(context.utterance, choosing=choosing) and not names_one
         # "All of them" means all, even if the call names only one.
         everything = everything or all_of_them
-        said = _in_whole_units(context.utterance)
         if not asks_to_cancel_timer(said, choosing=choosing, everything=everything):
             return ToolResult(ok=False, outcome="unwanted")
     try:
@@ -353,9 +365,19 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     except ValueError:
         return ToolResult(_say(timers, "unclear"), ok=False, outcome="invalid")
     if context.consent is not None:
-        if choosing and not names_one and not everything:
-            named = _picked(context.utterance, [length for length, _ in timers.status()])
-        both = re.search(r"\b(?:both|beide)\b", context.utterance, re.IGNORECASE)
+        lengths_now = [length for length, _ in timers.status()]
+        if lengths_now and not names_one and not everything and _picked(stops, [1, 1, 1]):
+            # "The first" belongs to what Pebbo listed. If a timer has ended since, it may be another one.
+            place = _picked(stops, lengths_now)
+            listed_before = context.previous_reply.rstrip().endswith(_which(timers, ["|"]).split("|")[1])
+            if (
+                place is None
+                or (listed_before and not choosing)
+                or (len(lengths_now) > 1 and seconds not in (None, place))
+            ):
+                return ToolResult(_say(timers, "unclear"), ok=False, outcome="unclear")
+            named = place if choosing else None
+        both = re.search(r"\b(?:both|beide)\b", stops, re.IGNORECASE)
         if (
             (names_one and everything)
             or (named is not None and seconds not in (None, named))
