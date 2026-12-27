@@ -1118,17 +1118,18 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     if server.locked:
         raise TokenLocked  # Never connect without the token the owner stored.
     may_send, still_stored = _MAY_SEND.get(), _STILL_STORED.get()
+    # The MCP client turns most errors into a generic one, so remember here why nothing more is sent.
+    refused: list[Exception] = []
 
     def check_entry() -> None:
         if still_stored is not None and not still_stored():
-            raise EntryChanged
+            refused.append(EntryChanged())
+            raise refused[-1]
 
     check_entry()
     addresses = await check_address(server)
     headers = {"Authorization": f"Bearer {server.token}"} if server.token else {}
     credentials = has_credentials(server)
-    # The MCP client turns HTTP errors into a generic error, so remember here why a server is refused.
-    refused: list[Exception] = []
 
     async def note_refusal(response: httpx2.Response) -> None:
         # The MCP client ignores this for its goodbye: a server that only refuses to end a session has
