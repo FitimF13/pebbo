@@ -14,6 +14,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import Future
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -150,6 +151,12 @@ def settled(state: ConversationState) -> None:
     state.voice_requests._thread.submit(int).result(20)
 
 
+def keeps(state: ConversationState, name: str, *, turn: int, **options: Any) -> Future[str]:
+    """A voice agrees in this turn, and the action agent decides to keep it."""
+    state.voice_requests.heard(f"Ich bin {name} und du darfst dir meine Stimme merken", turn=turn)
+    return state.voice_requests.keep(name, voice(1), revision=None, **options)
+
+
 def hears(state: ConversationState, sentence: str) -> list[tuple[bool, str, dict[str, Any]]]:
     """What an unknown voice hears after this sentence, and when it then asks for something."""
     if sentence == OWNER_REJECTS:
@@ -163,7 +170,7 @@ def hears(state: ConversationState, sentence: str) -> list[tuple[bool, str, dict
     state.turn_count += 1
     state.turns = [SpokenTurn({"role": "user"}, [heard])]
     state.last_utterance = words
-    state.voice_requests.take_back(words, turn=state.turn_count)
+    state.voice_requests.heard(words, turn=state.turn_count)
     said = [
         call(state, "introduce", name="Mia"),
         call(state, "remember", text="Mag Quitten", explicit=True),
@@ -295,6 +302,7 @@ def agrees(state: ConversationState) -> str:
     state.turn_count += 1
     state.turns = [SpokenTurn({"role": "user"}, [heard])]
     state.last_utterance = AGREES
+    state.voice_requests.heard(AGREES, turn=state.turn_count)
     return call(state, "introduce", name="Mia").say
 
 
@@ -325,7 +333,7 @@ def test_no_answer_waits_until_the_database_can_be_written(
         # Whatever else asks the store meanwhile, for example whether the body is still paired, goes on.
         assert store._lock.acquire(timeout=2)
         store._lock.release()
-        taken_back = talk.voice_requests.take_back("Nein, doch nicht", turn=talk.turn_count + 1)
+        taken_back = talk.voice_requests.heard("Nein, doch nicht", turn=talk.turn_count + 1)
         assert taken_back is not None and not taken_back.done()
         busy.execute("ROLLBACK")
     settled(talk)
@@ -363,7 +371,7 @@ def test_an_unclear_name_is_refused_under_the_write_lock_like_any_other(store: S
         written: list[str] = []
         talk = conversation(store)
         store._db.set_trace_callback(written.append)
-        outcome = talk.voice_requests.keep(name, voice(1), revision=None, turn=1).result(20)
+        outcome = keeps(talk, name, turn=1).result(20)
         store._db.set_trace_callback(None)
         assert outcome == ("refused" if name == "Mia" else "claimed")
         steps.append([text.split()[0] for text in written if not text.startswith("PRAGMA")])
@@ -379,12 +387,12 @@ def test_nobody_confirms_a_request_once_the_voice_said_no(
     store = Store(tmp_path / "state.db")
     monkeypatch.setattr("pebbo.store.BUSY_SECONDS", 0.2)
     mia, talk = store.add_person("Mia", "adult"), conversation(store)
-    talk.voice_requests.keep("Mia", voice(1), revision=None, turn=1)
+    keeps(talk, "Mia", turn=1)
     settled(talk)
     [claim] = store.voice_claims()
     with closing(sqlite3.connect(tmp_path / "state.db", isolation_level=None)) as busy:
         busy.execute("BEGIN IMMEDIATE")
-        assert talk.voice_requests.take_back("Nein, doch nicht", turn=2) is not None
+        assert talk.voice_requests.heard("Nein, doch nicht", turn=2) is not None
         assert store.voice_claims() == []
         settled(talk)
         busy.execute("ROLLBACK")
@@ -400,7 +408,7 @@ def test_nobody_confirms_a_request_once_the_voice_said_no(
     else:  # An old page can neither confirm nor reject it. With the next write it goes.
         assert not store.reject_voice_claim(claim.id)
         assert store.confirm_voice_claim(claim.id, mia.id, lambda _old, _n, new: (new, 1)) == "gone"
-        talk.voice_requests.keep("Mia", voice(1), revision=None, turn=3)
+        keeps(talk, "Mia", turn=3)
         settled(talk)
         [new] = store.voice_claims()
         assert new.id != claim.id and store._db.execute(row).fetchone()[0] == 1
@@ -415,7 +423,7 @@ def test_a_body_removed_meanwhile_leaves_no_request(store: Store, answers: list[
         assert store.voice_claims() == []  # Nobody can confirm it before this is sure.
         return next(asked)
 
-    kept = talk.voice_requests.keep("Mia", voice(1), revision=None, turn=1, stands=stands)
+    kept = keeps(talk, "Mia", turn=1, stands=stands)
     assert kept.result(20) == "refused" and store.voice_claims() == []
     assert store._db.execute("SELECT count(*) FROM voice_claims").fetchone()[0] == 0
 
@@ -427,8 +435,8 @@ def test_a_no_before_the_request_is_stored_never_lets_anybody_see_it(
     talk, go_on = conversation(store), threading.Event()
     monkeypatch.setattr(store, "show_voice_claim", shown.append)
     talk.voice_requests._thread.submit(go_on.wait, 20)
-    kept = talk.voice_requests.keep("Mia", voice(1), revision=None, turn=1)
-    talk.voice_requests.take_back("Nein, doch nicht", turn=2)
+    kept = keeps(talk, "Mia", turn=1)
+    talk.voice_requests.heard("Nein, doch nicht", turn=2)
     go_on.set()
     settled(talk)
     assert kept.result(20) == "claimed" and store.voice_claims() == [] and shown == []
@@ -439,12 +447,12 @@ def test_a_no_before_the_request_is_stored_never_lets_anybody_see_it(
 def test_a_no_to_a_repeated_request_that_still_waits_counts_at_once(store: Store, no: bool) -> None:
     talk, go_on = conversation(store), threading.Event()
     store.add_person("Mia", "adult")
-    talk.voice_requests.keep("Mia", voice(1), revision=None, turn=1)
+    keeps(talk, "Mia", turn=1)
     settled(talk)
     [claim] = store.voice_claims()
     talk.voice_requests._thread.submit(go_on.wait, 20)
-    repeated = talk.voice_requests.keep("Mia", voice(1), revision=None, turn=5)
-    talk.voice_requests.take_back("Nein, doch nicht", turn=6 if no else 9)
+    repeated = keeps(talk, "Mia", turn=5)
+    talk.voice_requests.heard("Nein, doch nicht", turn=6 if no else 9)
     assert store.voice_claims() == ([] if no else [claim]) and not repeated.done()
     go_on.set()
     settled(talk)
@@ -462,21 +470,45 @@ def test_a_no_after_a_repeated_request_that_failed_ends_the_earlier_one(
     store = Store(tmp_path / "state.db")
     store.add_person("Mia", "adult")
     talk = conversation(store)
-    talk.voice_requests.keep("Mia", voice(1), revision=None, turn=1)
+    keeps(talk, "Mia", turn=1)
     settled(talk)
     assert len(store.voice_claims()) == 1
     with closing(sqlite3.connect(tmp_path / "state.db", isolation_level=None)) as busy:
         if fails == "the database is busy":
             busy.execute("BEGIN IMMEDIATE")
-        repeated = talk.voice_requests.keep(
-            "Mia", voice(1), revision=None, turn=5, stands=lambda: fails != "the body is gone"
-        )
+        repeated = keeps(talk, "Mia", turn=5, stands=lambda: fails != "the body is gone")
         assert repeated.result(20) in ("failed", "refused")
-    talk.voice_requests.take_back("Nein, doch nicht", turn=6)
+    talk.voice_requests.heard("Nein, doch nicht", turn=6)
     assert store.voice_claims() == []
     settled(talk)
     assert store._db.execute("SELECT count(*) FROM voice_claims").fetchone()[0] == 0
     store.close()
+
+
+@pytest.mark.usefixtures("only_stand_in_models")
+def test_a_no_counts_while_the_action_agent_still_decides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It comes right after the sentence that agreed again, also if that one never gets anywhere."""
+
+    async def run() -> None:
+        with fake_ollama(lambda _kind, _body: {}) as ollama:
+            stage = Stage(ollama, wake=True)
+            async with stage.running(monkeypatch):
+                stage.does(("introduce", {"name": "Mia"}))
+                await stage.say(GUEST, AGREES, seconds=3.0)
+                await stage.until(lambda: len(stage.store.voice_claims()) == 1)
+                await stage.silence()
+                stage.does(("introduce", {"name": "Mia"}))
+                decide = stage.hold("decide")
+                await stage.say(GUEST, AGREES, seconds=3.0)
+                await stage.while_thinking("decide")
+                await stage.say(GUEST, "Nein", seconds=3.0)
+                await stage.until(lambda: not stage.store.voice_claims())
+                decide.set()
+                await stage.silence()
+                assert stage.store.voice_claims() == []
+            stage.store.close()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(
@@ -488,14 +520,14 @@ def test_a_no_right_after_an_introduction_ends_every_request(
     store: Store, first: str, again: str, between: str | None
 ) -> None:
     talk = conversation(store)
-    talk.voice_requests.keep(first, voice(1), revision=None, turn=1)
+    keeps(talk, first, turn=1)
     settled(talk)
     if between is not None:
         store.add_person(between, "adult")
-    talk.voice_requests.keep(again, voice(1), revision=None, turn=5)
+    keeps(talk, again, turn=5)
     settled(talk)
     assert len(store.voice_claims()) == (2 if again == "Tom" else 1)
-    talk.voice_requests.take_back("Nein, doch nicht", turn=6)
+    talk.voice_requests.heard("Nein, doch nicht", turn=6)
     assert store.voice_claims() == []
     settled(talk)
     assert store._db.execute("SELECT count(*) FROM voice_claims").fetchone()[0] == 0
@@ -526,8 +558,8 @@ def test_the_end_waits_for_a_no_that_still_waits_for_its_turn(
 
     monkeypatch.setattr(store, "finish_withdrawals", ends)
     talk.voice_requests._thread.submit(go_on.wait, 20)
-    talk.voice_requests.keep("Mia", voice(1), revision=None, turn=1)
-    talk.voice_requests.take_back("Nein, doch nicht", turn=2)
+    keeps(talk, "Mia", turn=1)
+    talk.voice_requests.heard("Nein, doch nicht", turn=2)
     with local_client(create_app(store=store)):
         pass
     assert len(failed) == 1 and len(failed[0]) == 1  # The deletion failed once while Pebbo ended.
@@ -541,11 +573,11 @@ def test_all_requests_of_a_conversation_are_taken_back_at_once(store: Store) -> 
     for names in ([], ["Mia", "Tom", "Lena"]):
         talk = conversation(store)
         for name in names:
-            talk.voice_requests.keep(name, voice(1), revision=None, turn=1)
+            keeps(talk, name, turn=1)
         settled(talk)
         assert len(store.voice_claims()) == len(names)
         store._db.set_trace_callback(lambda text: written.append(text.split()[0]))
-        talk.voice_requests.take_back("Vergiss meine Stimme", turn=9)
+        talk.voice_requests.heard("Vergiss meine Stimme", turn=9)
         settled(talk)
         store._db.set_trace_callback(None)
         assert store.voice_claims() == []

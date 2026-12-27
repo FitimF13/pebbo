@@ -68,7 +68,7 @@ class VoiceRequests:
         self._thread = ThreadPoolExecutor(1, thread_name_prefix="voice-requests")
         # Only changed in the thread: the latest request for each name.
         self._made: dict[str, VoiceClaim] = {}
-        # The last turn that agreed, whatever became of it.
+        # The last turn in which a voice agreed, whatever becomes of it.
         self._asked: int | None = None
         # How often somebody took the requests back, and how many of these the thread has dealt with.
         self._refusals = self._settled = 0
@@ -79,7 +79,6 @@ class VoiceRequests:
         voice: np.ndarray,
         *,
         revision: int | None,
-        turn: int,
         stands: Callable[[], bool] = lambda: True,
     ) -> Future[str]:
         """Keep the voice of a turn that agreed, until someone confirms whose it is, or keep nothing.
@@ -87,7 +86,6 @@ class VoiceRequests:
         ``stands`` says whether the body it was heard at is still paired and connected. Returns how the
         log calls the outcome. Nobody in the conversation may learn it.
         """
-        self._asked = turn
         kept = self._thread.submit(self._keep, name, voice, revision, stands)
         self._store.finish_before_end(kept)
         return kept
@@ -115,13 +113,17 @@ class VoiceRequests:
         logger.info("Voice claim {} is open", claim.id)
         return "pending" if claim.id in before else "claimed"
 
-    def take_back(self, said: str, *, turn: int) -> Future[None] | None:
+    def heard(self, said: str, *, turn: int) -> Future[None] | None:
         """End the voice requests of this conversation if someone Pebbo does not know says no to them.
 
-        Right after a request any no does, later one that is about the voice. It always ends all of
-        them: which one it means, or which unknown voice says it, is never sure, and a request that is
-        gone can be made again.
+        Call it with every turn of an unknown voice as soon as it is heard: a no may follow before the
+        action agent has decided about the sentence that agreed. Right after that one any no counts,
+        later one that is about the voice. It always ends all of them: which one it means, or which
+        unknown voice says it, is never sure, and a request that is gone can be made again.
         """
+        if voice_consent.agreed_name(said) is not None:
+            self._asked = turn
+            return None
         now = self._asked is not None and turn == self._asked + 1
         every = voice_consent.takes_back(said, right_after=now)
         if not every and not voice_consent.takes_back(said, right_after=True):

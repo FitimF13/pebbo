@@ -669,7 +669,6 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         heard,
         context.voice,
         revision=context.people_revision,
-        turn=state.turn_count,
         stands=context.stands,
     )
     await asyncio.sleep(ANSWER_AFTER)
