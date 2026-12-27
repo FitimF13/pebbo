@@ -35,6 +35,7 @@ def _serve() -> int:
 
     from loguru import logger
 
+    import pebbo.voice.quiet_onnx  # noqa: F401 - before anything that loads Pipecat, see there
     from pebbo import serving
     from pebbo.access import SERVER_OPTIONS
     from pebbo.app import create_app
@@ -45,7 +46,6 @@ def _serve() -> int:
     from pebbo.people.speaker import MODEL_FILE, SpeakerRecognizer
     from pebbo.reminders import ReminderScheduler
     from pebbo.restored import NotReleased
-    from pebbo.runtime import disable_onnxruntime_telemetry
     from pebbo.setup.report import redact
     from pebbo.store import Store, default_data_dir
     from pebbo.voice import actions, assistant, models
@@ -53,7 +53,6 @@ def _serve() -> int:
     from pebbo.voice.ollama_setup import warm_up
     from pebbo.voice.pipeline import VoiceServices
 
-    disable_onnxruntime_telemetry()
     # One sink for every log. It never adds the values of variables to a traceback, such as
     # addresses and tokens, and reduces attached errors to their type and place (pebbo.logs).
     configure_logging(os.environ.get("PEBBO_LOG_LEVEL", "INFO"), sys.stderr)

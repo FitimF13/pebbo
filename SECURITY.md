@@ -12,6 +12,10 @@ Include what is affected, how to reproduce it and what an attacker could achieve
 
 Pebbo has not been released yet. Until the first release, only the `main` branch receives fixes.
 
+## What was reviewed
+
+The [security and privacy review](docs/security-review.md) names the scope, the evidence and the risks that remain.
+
 ## Scope
 
 Especially relevant:
@@ -19,4 +23,4 @@ Especially relevant:
 - Access to another person's memories, reminders, calendars or voice data
 - Device actions or data exchange between instances without the required approval
 - Pairing or relay weaknesses that expose a home Pebbo to the internet
-- Any outbound connection that the owner did not enable
+- Any outbound connection that the owner did not enable, compared with the list of [every outside connection](docs/running.md#every-outside-connection)

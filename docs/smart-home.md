@@ -2,7 +2,7 @@
 
 Pebbo controls the home through [Home Assistant](https://www.home-assistant.io) and plays music through [Music Assistant](https://music-assistant.io), which Home Assistant integrates. Both talk to Pebbo through the Model Context Protocol (MCP): Home Assistant has a built-in MCP server, and Pebbo uses every tool it offers like one of its own tools. There are no command words. After every sentence, Pebbo's action agent reads the conversation and the tools' descriptions and decides whether one of them fits, for example "Mach das Licht im Wohnzimmer an" or "Pause die Musik".
 
-Everything stays in the home network: Pebbo connects only to MCP servers on private or loopback addresses unless the owner explicitly allows a public address for a server.
+Pebbo connects only to MCP servers on private or loopback addresses unless the owner explicitly allows a public address for a server. What Home Assistant and Music Assistant contact themselves, for example a music service or the cloud of a device, is decided by their own settings, not by Pebbo.
 
 Menu names are given in English with the German Home Assistant labels in brackets. They can differ slightly between Home Assistant versions.
 

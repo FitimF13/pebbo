@@ -22,19 +22,30 @@ Ask what the owner has before you recommend buying anything. On Windows and Linu
 | Only a small PC without an NVIDIA card | Possible for trying it out, but slow. Speech recognition uses a small model on the CPU. |
 | A Mac | Not supported yet. |
 
-Allow about 20 GB of free disk space. The models take about 8 GB: Ministral 3 8B 6.0 GB, Whisper large-v3-turbo 1.6 GB and the German voice 0.3 GB. The English voice takes another 0.23 GB if the owner wants to prepare it. The computer must be on whenever Pebbo should listen. For the desk robot itself, see the [shopping list](../hardware/README.md), and suggest it only after Pebbo works on the PC.
+Allow about 20 GB of free disk space. The models take about 8 GB: Ministral 3 8B 6.0 GB, Whisper large-v3-turbo 1.6 GB and the German voice 0.3 GB. The English voice takes another 0.23 GB if the owner wants to prepare it. The computer must be on whenever Pebbo should listen. For the desk robot itself, see [hardware](../hardware/README.md). Do not suggest buying or printing anything for it yet: the wiring is not settled and the files of the case have errors.
 
 ## 2. Install the programs
 
-The owner needs [uv](https://docs.astral.sh/uv/), Node.js 22.13 or newer and [Ollama](https://ollama.com). Then, in the repository root. This needs internet: the npm registry (`registry.npmjs.org`), PyPI (`pypi.org`, `files.pythonhosted.org`) and, if uv has to install Python, `github.com` with its download hosts.
+The owner needs [uv](https://docs.astral.sh/uv/), Node.js 22.13 or newer and [Ollama](https://ollama.com). Git is needed to get Pebbo and its updates.
+
+If you do not have the repository yet, get it into a folder the owner chose. This and the following commands need the internet. [While you install](running.md#while-you-install) names every host.
 
 ```sh
-corepack enable
+git clone https://github.com/FitimF13/pebbo.git
+cd pebbo
+```
+
+Then, in this folder, the repository root:
+
+```sh
+corepack enable         # makes pnpm available
 pnpm install
 pnpm --filter @pebbo/web build
 cd core
 uv sync --extra gpu     # without an NVIDIA card: uv sync
 ```
+
+`corepack enable` writes into the folder of Node.js, so on Windows it can need a terminal with administrator rights. If the command does not exist, because newer Node.js versions come without it, run `npm install -g corepack` first.
 
 Run every following command in `core/`.
 
@@ -61,8 +72,10 @@ Only if phones, a Pebbo body or a second instance should connect, and after aski
 
 Ask first. Two programs download:
 
-- **Ollama** fetches the language model from its own registry (`registry.ollama.ai`) and the storage hosts it redirects to. Ollama decides about these connections, Pebbo's network guard does not cover them.
+- **Ollama** fetches the language model from its own registry. Ollama decides about these connections, Pebbo's network guard does not cover them.
 - **Pebbo** fetches the speech and speaker models. Its network guard allows only `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `github.com` and `*.githubusercontent.com` during this step.
+
+The list [while you install](running.md#while-you-install) names the hosts of both.
 
 ```sh
 ollama pull ministral-3:8b
@@ -71,7 +84,9 @@ uv run pebbo setup --download-models
 
 The second command also creates Pebbo's own model from the pulled one. It keeps a model that exists. If Ollama is not running or the base model is missing, it ends with exit code 1 and says what to do; repeat it afterwards. If the language model runs on another computer (`llm_base_url`, or a compute device in the control centre while no Ollama answers here), nothing is created on this one.
 
-For a different language model, pull it and set both names before downloading, for example `--set llm_base_model=ministral-3:3b --set llm_model=pebbo-small`. Set the user environment variable `OLLAMA_NUM_PARALLEL=2` and restart Ollama, so Pebbo can decide and answer at the same time.
+For a different language model, pull it and set both names before downloading, for example `--set llm_base_model=ministral-3:3b --set llm_model=pebbo-small`.
+
+With any model, set the user environment variable `OLLAMA_NUM_PARALLEL=2` and restart Ollama, so Pebbo can decide and answer at the same time.
 
 ## 5. Connect the smart home (optional)
 
@@ -100,6 +115,8 @@ uv run pebbo serve
 
 Repeat `doctor` and follow each **Fix** line until no error is left. Warnings do not stop Pebbo. Then ask the owner to open <http://127.0.0.1:8100>, enter their first name in the control centre and say "Hey Pebbo". Continue with [first use](running.md#first-use-people-and-voices).
 
+Pebbo runs as long as the window with `pebbo serve` is open. Ctrl+C stops it, and the same command starts it again. It does not start with the computer by itself, and while it is stopped there are no reminders and routines.
+
 ## Reading the results
 
 `setup`, `doctor`, `secrets` and `backup` accept `--json` and print one JSON object to standard output. Leave `backup review` and `backup release` to the owner.
@@ -120,7 +137,7 @@ Reports hide tokens, credentials in addresses, the location and the home directo
 
 - `doctor` looks for model files and lists Ollama's models. It does not load a model, so a damaged file or too little free GPU memory only shows when Pebbo starts.
 - It does not contact an MCP server with an allowed public address. It does not contact one the core refuses either, and reports that as an error with the correction: the home's Home Assistant with the address for every entity (`/api/mcp`), and an address that can be read as more than one server, see [smart home](smart-home.md#addresses-have-to-be-clear).
-- The network guard covers Pebbo's own Python code. Other programs such as Ollama, and native code inside libraries, open their own connections. Pebbo switches off the known ones, including the native Xet downloader of Hugging Face.
+- The network guard covers Pebbo's own Python code. Other programs such as Ollama, and native code inside libraries, open their own connections. Pebbo switches off the known ones, including the native Xet downloader of Hugging Face. If the owner asks what can leave the home, show them [every outside connection](running.md#every-outside-connection).
 
 ## Several instances and updates
 
