@@ -340,6 +340,9 @@ NO_ORDERS_EN = [
         ("At six o'clock tonight, stop the timer", False),
         ("Stop the timer, on Monday, okay?", False),
         ("Stop the timer. In five minutes.", False),
+        ("Cancel the timer, in five minutes, and turn on the kitchen light now", False),
+        ("Cancel the timer. On Monday and Tuesday, remind me to call Mom", True),
+        ("On Monday and Tuesday, stop the timer", False),
     ],
 )
 def test_a_time_belongs_to_the_request_beside_it(text: str, expected: bool) -> None:

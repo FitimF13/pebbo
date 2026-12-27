@@ -56,7 +56,7 @@ from pebbo.voice import floor as floor_rules
 from pebbo.voice.assistant import LEFT_UNDONE
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech, claims_action
-from pebbo.voice.refusals import asks_to_cancel_timer, what_stops
+from pebbo.voice.refusals import asks_to_cancel_timer, cancels_all, what_stops
 from pebbo.voice.session import ConversationState
 from pebbo.voice.timer_stop import TimerStop
 from pebbo.voice.wake import is_sleep_command
@@ -996,7 +996,7 @@ def test_both_timers_named_one_by_one_stop(home: Home, text: str, calls: list[di
     [
         ((2, 120), "The two", [{}], (2, 120)), ((2, 120), "The two", [{"minutes": 2}], (120,)),
         ((2, 10, 120), "Den mit zwei", [{}], (2, 10, 120)),
-        ((5, 10, 15), "Die letzten zwei", [{}], (5, 10, 15)),
+        ((5, 10, 15), "Die letzten zwei", [{}], (5,)),
         ((5, 10), "Cancel the five-minute timer and the ten-minute timer too", [{"minutes": 5}], (10,)),
         ((5, 10), "Cancel the five-minute timer and the ten-minute timer too",
          [{"minutes": 5}, {"minutes": 10}], ()),
@@ -1007,6 +1007,19 @@ def test_both_timers_named_one_by_one_stop(home: Home, text: str, calls: list[di
         ((5, 10, 15), "Den ersten und den zweiten", [{"minutes": 5}, {"minutes": 10}], (15,)),
         ((5, 10, 15), "Den zweiten", [{"minutes": 10}], (5, 15)),
         ((5, 10, 15), "Den ersten, nein, den zweiten", [{}], (5, 15)),
+        ((5, 10), "Both, I mean the second", [{"minutes": 10}], (5,)),
+        ((5, 10, 15), "The lights are still on. Turn them all off and cancel the first timer",
+         [{"minutes": 5}], (10, 15)),
+        ((5, 10, 15), "Switch off the second light and cancel the first one", [{}], (10, 15)),
+        ((5, 10, 15), "Don't cancel it, I mean the second one", [{}], (5, 10, 15)),
+        ((5, 10, 15), "Die letzten zwei", [{"minutes": 10}, {"minutes": 15}], (5,)),
+        ((5, 10, 15), "The first two", [{}], (15,)),
+        ((5, 10, 15), "Die ersten beiden", [{"all": True}], (15,)),
+        ((5, 10, 15), "Den zweiten bitte und mach das Licht aus", [{"minutes": 10}], (5, 15)),
+        ((5, 10, 15), "Den mit zwei", [{}], (5, 10, 15)),
+        ((5, 10), "Den zweiten, nein, beide", [{"all": True}], ()),
+        ((5, 10), "Cancel the five-minute timer and the ten-minute timer I just set",
+         [{"minutes": 5}, {"minutes": 10}], ()),
         ((5, 10, 15), "Not the first one, but the second", [{"minutes": 10}], (5, 15)),
         ((5, 10, 15), "Den ersten, nicht den zweiten", [{"minutes": 10}], (5, 10, 15)),
         ((5, 10), "Stop the five minute timer and the seven minute timer", [{}], (5, 10)),
@@ -1075,6 +1088,49 @@ def test_one_or_two_timers_in_usual_words(form: str, joined: str, names: list[tu
         named, clear = _named_timers(what_stops(said), listed)
         assert (set(named), clear) == ({first * 60, second * 60}, True), text
         assert asks_to_cancel_timer(said, choosing=True, everything=False), text
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "mach das Licht aus", "schalte die zweite Lampe aus", "spiel das zweite Lied",
+        "turn all the lights off",
+        "turn on the second light", "the lights are still on. Turn them all off", "tell me a joke",
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("order", ["{0} and {1}", "{1}. {0}", "{0}, then {1}", "{1} and {0}"])
+def test_another_request_changes_no_choice(other: str, order: str) -> None:
+    for name, chosen in (
+        ("den ersten", {300}), ("stop the second please", {600}), ("the last two", {600, 900}),
+        ("the ten-minute timer", {600}), ("den ersten und den letzten", {300, 900}),
+    ):  # fmt: skip
+        said = _each_with_its_unit(_in_whole_units(order.format(name, other)))
+        named, clear = _named_timers(what_stops(said), [300, 600, 900])
+        assert (set(named), clear) == (chosen, True), said
+        assert not cancels_all(what_stops(said), choosing=True), said
+        assert asks_to_cancel_timer(said, choosing=True, everything=False), said
+
+
+@pytest.mark.parametrize("text", ["Both", "Beide, bitte", "Den ersten und den zweiten", "All of them"])
+def test_both_still_counts_after_one_has_ended(home: Home, text: str) -> None:
+    async def given(action: str) -> Literal["given"]:
+        return "given"
+
+    async def scene() -> None:
+        pebbo = home.pebbo()
+        for minutes in (5, 10):
+            await pebbo.ask("start_timer", minutes=minutes)
+        question = await pebbo.ask("cancel_timer")
+        pebbo.time.passes(301)
+        await pebbo.timers.run()
+        context = ToolContext(
+            home.store, home.sara, pebbo.state, origin="voice", utterance=text, previous_reply=question.say
+        )
+        context.consent = given
+        result = await home.registry.call("cancel_timer", {"all": True}, context)
+        assert result.ok and pebbo.running() == []
+
+    asyncio.run(scene())
 
 
 @pytest.mark.parametrize("text", ["Both", "Alle beide"])

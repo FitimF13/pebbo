@@ -375,6 +375,9 @@ def _each_with_its_unit(text: str) -> str:
     return _SHARED_UNIT.sub(full, text)
 
 
+_RANGE = re.compile(r"\b(?P<end>erst|first|letzt|last)(?:e[nr]?)? (?P<count>beiden|\w+)\b")
+
+
 def _named_timers(text: str, listed: list[int]) -> tuple[list[int], bool]:
     """The lengths of the timers that the words can mean, and whether that is clear.
 
@@ -385,6 +388,12 @@ def _named_timers(text: str, listed: list[int]) -> tuple[list[int], bool]:
     for part in re.split(r"[,;]|\b(?:and|und)\b", text):
         names_one, length = _length_in(part)
         meant = [length] if length is not None else []
+        if listed and not names_one and (several := _RANGE.search(part)):
+            # "The last two"
+            count = 2 if several["count"] == "beiden" else spoken_number(several["count"]) or 0
+            if 0 < count <= len(listed):
+                lengths += listed[:count] if several["end"] in ("erst", "first") else listed[-count:]
+                continue
         if not names_one:
             place = _picked(part, listed) if listed else None
             words = [w for w in re.findall(r"\w+", part) if not re.fullmatch(r"one|eine?[nr]?", w)]
@@ -397,7 +406,8 @@ def _named_timers(text: str, listed: list[int]) -> tuple[list[int], bool]:
                 [number] = numbers
                 # "The two" can be two minutes or two hours. Only if it is neither, it is the second.
                 meant = [n for n in listed if n in (number, number * 60, number * 3600)]
-                meant = meant or listed[number - 1 : number]
+                if not meant and not re.search(r"\b(?:mit|with|for|für|über|von|of)\b", part):
+                    meant = listed[number - 1 : number]
         clear = clear and len(set(meant)) == 1
         lengths += meant
     return list(dict.fromkeys(lengths)), clear
@@ -460,7 +470,7 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         said = corrected_choice(said) if asked else said
         stops = what_stops(said)
         names_a_length = _length_in(stops)[0]
-        all_of_them = cancels_all(context.utterance, choosing=asked) and not names_a_length
+        all_of_them = cancels_all(stops, choosing=asked) and not names_a_length
         named, clear = ([], True) if all_of_them else _named_timers(stops, listed)
         # "All of them" means all, even if the call names only one.
         everything = (everything and len(named) < 2) or all_of_them
@@ -474,8 +484,12 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     if context.consent is not None:
         unclear = ToolResult(_say(timers, "unclear"), ok=False, outcome="unclear")
         running = [length for length, _ in timers.status()]
-        if re.search(r"\b(?:both|beide)\b", stops) and not (everything and len(running) == 2):
-            return unclear
+        if re.search(r"\b(?:both|beide)\b", stops):
+            if all_of_them and len(listed) == 2:
+                # One of the two may have ended since Pebbo named them.
+                return _cancel_each(timers, list(dict.fromkeys(listed)), listed, context.timers_until)
+            if not (everything and len(running) == 2):
+                return unclear
         if named or not clear:
             # A model may call once for each of them, or once for all.
             if everything or (seconds not in named if seconds is not None else not clear):

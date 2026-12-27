@@ -597,7 +597,7 @@ _TIMER_NOT_NEEDED = re.compile(
 
 
 _PICKS = re.compile(
-    r"alle|all|beide|both|(?:erst|zweit|dritt|letzt|kürzer|länger|kürzest|längst|kurz|lang)e[nrsm]?"
+    r"alle|all|beiden?|both|(?:erst|zweit|dritt|letzt|kürzer|länger|kürzest|längst|kurz|lang)e[nrsm]?"
     r"|first|second|third|last|short|long|shorter|longer|shortest|longest|minutes?|minuten?|seconds?|sekunden?"
     r"|hours?|\w*stunden?"
 )
@@ -656,10 +656,19 @@ def _only_a_choice(text: str) -> bool:
     return bool(picked) and all(w in picked or w in beside for w in words)
 
 
+def _names_a_timer(text: str) -> bool:
+    """Whether a part is only a timer with what belongs to it: "the ten-minute timer I just set"."""
+    words = " ".join(_NOT_A_WORD.sub(" ", text).split())
+    return bool(re.match(rf"(?:also |auch )?{_WHICH_TIMERS} ", words) and _STOPS_A_TIMER.fullmatch(words))
+
+
 def corrected_choice(text: str) -> str:
     """ "The first, no, the second" as "the second", and every other answer as it is."""
-    last = re.split(r"\b(?:nein|no|sondern|but|i mean|ich meine|actually)\b", _plain(text))[-1]
-    return last if _only_a_choice(last) else text
+    *before, last = re.split(r"\b(?:nein|no|sondern|but|i mean|ich meine|actually)\b", _plain(text))
+    first = re.sub(r"\b(?:not|nicht)\b", " ", " ".join(before))
+    # "Don't cancel it, I mean the second one" is no choice of the second.
+    choice = _only_a_choice(last) and (not _NOT_A_WORD.sub(" ", first).split() or _only_a_choice(first))
+    return last if choice else text
 
 
 _OPENS_A_STOP = r"\b(?:turn|switch|shut|mache?|schalte?|stelle?)\b"
@@ -668,31 +677,40 @@ _OPENS_A_STOP = r"\b(?:turn|switch|shut|mache?|schalte?|stelle?)\b"
 def what_stops(text: str) -> str:
     """The part of a request that says which timer stops, without anything else it asks for."""
     parts = _CLAUSE_END.split(_plain(text))
-    stopping = [i for i, part in enumerate(parts) if _STOP.search(part)]
-    if not stopping:
-        return text
-    own = any(re.search(r"\b\w*timers?\b", parts[i]) for i in stopping)
+    stops = [i for i, part in enumerate(parts) if _STOP.search(part)]
+    named, of_timers = [], True
+    for i, part in enumerate(parts):
+        if not _NOT_A_WORD.sub(" ", part).split():
+            continue
+        # "The lights are still on. Turn them all off" is about the lights.
+        if re.search(r"\b(?:them|sie)\b", part) and _STOP.search(part) and not of_timers:
+            continue
+        of_timers = _only_a_choice(part) or _names_a_timer(part)
+        if of_timers:
+            named.append(i)
+    if not stops:
+        return " and ".join(parts[i] for i in named) or text
     # "Cancel the first timer and switch off the second light" stops only one timer.
-    of_timers = [i for i in stopping if re.search(r"\b\w*timers?\b", parts[i]) or _only_a_choice(parts[i])]
-    stopping = of_timers or stopping
-    # "Turn the first and the second off" ends with the word that stops.
-    first = stopping[0]
-    while first > 0 and re.search(r"\b(?:aus|ab|weg|off)\b", parts[first]):
-        if re.search(_OPENS_A_STOP, parts[first]) or not _only_a_choice(_STOP.sub(" ", parts[first])):
-            break
-        first -= 1
-        opened = re.sub(_OPENS_A_STOP, " ", parts[first], count=1)
-        if not _only_a_choice(opened):
-            break
-        stopping.insert(0, first)
-        if opened != parts[first]:
-            break
-    # "The ten-minute timer, cancel it" points back, "Cancel the timer, the first one" adds to it.
-    return " and ".join(
-        part
-        for i, part in enumerate(parts)
-        if i in stopping or (i < stopping[-1] and not own) or _only_a_choice(part)
-    )
+    stopping = [i for i in stops if i in named or re.search(r"\b\w*timers?\b", parts[i])]
+    if stopping:
+        # "Turn the first and the second off" ends with the word that stops.
+        first = stopping[0]
+        while first > 0 and re.search(r"\b(?:aus|ab|weg|off)\b", parts[first]):
+            if re.search(_OPENS_A_STOP, parts[first]) or not _only_a_choice(_STOP.sub(" ", parts[first])):
+                break
+            first -= 1
+            opened = re.sub(_OPENS_A_STOP, " ", parts[first], count=1)
+            if not _only_a_choice(opened):
+                break
+            stopping.insert(0, first)
+            if opened != parts[first]:
+                break
+    else:
+        # "The ten-minute timer is annoying, cancel it" points back.
+        stopping = [i for i in range(stops[-1]) if re.search(r"\b\w*timers?\b", parts[i])]
+    # "Cancel the timer, the first one" adds to it. "The second one, and turn the light off" is an answer.
+    meant = sorted({*stopping, *named}) or stops
+    return " and ".join(parts[i] for i in meant)
 
 
 # What stands beside "stop", "off" or "ab" in an order, and nothing else. So "remind me at noon to stop the
@@ -770,11 +788,15 @@ def _is_for_later(text: str) -> bool:
     for i, (part, _before) in enumerate(parts):
         if not _ONLY_A_TIME.fullmatch(part):
             continue
-        following = parts[i + 1] if i + 1 < len(parts) else None
+        # "On Monday and Tuesday" is one time.
+        following = next((other for other in parts[i + 1 :] if not _ONLY_A_TIME.fullmatch(other[0])), None)
         if following is None or re.search(r"[.;!?\n]", following[1]):
             return True
+        # "Stop the timer, in five minutes, and turn on the light" says when the timer stops.
+        if i > 0 and _STOP.search(parts[i - 1][0]) and re.search(r"and|und", following[1]):
+            return True
         # "On Monday, stop the timer", but not "Stop the timer. On Monday, remind me to call".
-        if _STOP.search(following[0]) or _ONLY_A_TIME.fullmatch(following[0]):
+        if _STOP.search(following[0]):
             return True
     return False
 
@@ -802,7 +824,10 @@ def _without_another_request(text: str) -> str:
     def kept(match: re.Match[str]) -> str:
         # The "it" in "What time is it?" stands for nothing.
         said = re.sub(r"\b(time|day|date|late|cold|warm|hot|weather) is it\b", r"\1", match[0])
-        return match[0] if _ABOUT_THE_FIRST.search(said) or _STOP.search(said) else ". "
+        if _ABOUT_THE_FIRST.search(said) or _STOP.search(said):
+            return match[0]
+        # "Tell me a joke and the second one" holds a choice.
+        return ". ".join(["", *filter(_only_a_choice, _CLAUSE_END.split(said)), ""])
 
     return _ANOTHER_REQUEST.sub(kept, text)
 
@@ -822,7 +847,11 @@ def asks_to_cancel_timer(
     plain = re.sub(r"[, ]+(?:okay|ok|ja|yeah|alright)\s*\?$", "", plain)
     parts = _CLAUSE_END.split(plain)
     stopping = [part for part in parts if _STOP.search(part)]
-    if any(_ASKS_ABOUT.search(_STARTS_TALKING.sub("", part.strip())) for part in stopping or parts):
+    # "Tell me a joke, and the second one, please" is an answer beside a question.
+    choices = [part for part in parts if choosing and _only_a_choice(part)]
+    if any(
+        _ASKS_ABOUT.search(_STARTS_TALKING.sub("", part.strip())) for part in stopping or choices or parts
+    ):
         return False
     if _is_for_later(plain) or _ONLY_QUOTED.search(plain):
         return False
@@ -849,4 +878,4 @@ def asks_to_cancel_timer(
         if _STOPS_A_TIMER.fullmatch(words) or (pointing and _STOPS_THEM.fullmatch(words)):
             return True
     # "Cancel the first one and switch off the light"
-    return choosing and (_only_a_choice(plain) or any(map(_only_a_choice, stopping)))
+    return choosing and (_only_a_choice(plain) or any(map(_only_a_choice, _CLAUSE_END.split(plain))))
