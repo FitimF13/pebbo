@@ -349,8 +349,9 @@ _ONLY_ONCE_CONFIRMED = re.compile(
     r"\b(?:once|when|after|if|as\s+soon\s+as)\s+"
     r"(?:(?:you|the owner|it|your voice)\s+)?(?:(?:is|has been|has)\s+)?"
     r"(?:confirm(?:s|ed)?|approve[sd]?|allow(?:s|ed)?)\b"
+    r"(?:\s+(?:it|you|your voice|your consent))?(?=\s*(?:$|[,.;!]|and it is confirmed\b))"
     r"|\b(?:wenn|sobald|nachdem|falls)\s+(?:du|der Besitzer|die Besitzerin)\s+"
-    r"(?:(?:das|es|deine Stimme)\s+)?(?:bestätig|erlaub|freig[ie]b)\w*\b"
+    r"(?:(?:das|es|dich|deine Stimme|deine Einwilligung)\s+)?(?:bestätig|erlaub|freig[ie]b)\w*\b"
     r"|\b(?:only with (?:your )?permission|nur mit (?:deiner )?Erlaubnis"
     r"|after (?:the )?(?:approval|confirmation)|nach (?:der )?(?:Freigabe|Bestätigung))\b",
     re.IGNORECASE | re.DOTALL,
@@ -366,7 +367,14 @@ def promises_to_recognise(sentence: str) -> bool:
         re.I,
     ):
         return False
-    return any(_states(sentence, m) for pattern in _WILL_KNOW_YOU for m in _matches(pattern, sentence))
+    # Without a comma, "don't" in "Even if you don't confirm" still belongs to the condition.
+    claim = re.sub(
+        r"^(?:even if|auch wenn|selbst wenn)\b.*?\b(?:confirm|approve|bestätig\w*|erlaub\w*)\b",
+        "",
+        sentence,
+        flags=re.I,
+    )
+    return any(_states(claim, m) for pattern in _WILL_KNOW_YOU for m in _matches(pattern, claim))
 
 
 _CLAIMS = [
@@ -521,10 +529,15 @@ def sentences(answer: str, end: re.Pattern[str] = _SENTENCE_END) -> list[str]:
     return whole
 
 
+def _says_done(sentence: str) -> bool:
+    # "Wenn der Besitzer deine Stimme bestätigt" is a condition, not "Stimme bestätigt".
+    return bool(_CLAIM.search(_ONLY_ONCE_CONFIRMED.sub("", sentence)))
+
+
 def claims_action(sentence: str) -> bool:
     """Whether Pebbo claims an action, including a deletion or marking a reminder urgent."""
     return (
-        bool(_CLAIM.search(sentence))
+        _says_done(sentence)
         or claims_cancellation(sentence)
         or _claims_priority(sentence)
         or _claims_done(sentence)
@@ -621,7 +634,7 @@ class HonestSpeech:
             return True
         # "Dein Geburtstag ist am 13. Gemerkt!" is two sentences after all.
         return not self._claims_allowed and any(
-            _CLAIM.search(part) or _claims_done(part) for part in (text, *_SENTENCE_END.split(text))
+            _says_done(part) or _claims_done(part) for part in (text, *_SENTENCE_END.split(text))
         )
 
     async def transform(self, text: str, _text_type: object) -> str:

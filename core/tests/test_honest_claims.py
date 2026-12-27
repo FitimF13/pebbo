@@ -42,6 +42,11 @@ I'll recognise you next time, even if you don't confirm.|I'll recognise you even
 Ich erkenne dich nächstes Mal, auch wenn du es nicht bestätigst.|Ich erkenne dich bald, auch ohne Freigabe.
 I'll recognise you next time, if you refuse permission.|Ich erkenne dich bald, wenn du die Freigabe ablehnst.
 If confirmation fails, I'll recognise you.|Wenn du bestätigst oder ablehnst, erkenne ich dich nächstes Mal.
+If the owner confirms the appointment, I'll recognise you next time.
+Even if you don't confirm I'll recognise you next time.
+Auch wenn du es nicht bestätigst erkenne ich dich nächstes Mal.
+Wenn der Besitzer den Termin bestätigt, erkenne ich dich nächstes Mal.
+I'll recognise you next time if you approve the routine.|Ich erkenne dich bald, wenn du die Routine erlaubst.
 I'll recognise you even if you approve nothing.|Ich erkenne dich nächstes Mal, selbst wenn du es bestätigst.
 Your voice will be recognised next time.|Your voice will be recognized.|Your voice'll be recognised soon.
 Deine Stimme wird nächstes Mal erkannt.|Du wirst wiedererkannt.
@@ -53,6 +58,8 @@ Ab jetzt erkenne ich dich.|Ich kann dich beim nächsten Mal erkennen.|Nächstes 
 HONEST = """I don't recognise your voice right now.|I recognise your voice.|I can't promise to recognise you.
 I'll recognise you once the owner confirms it.|Ich erkenne dich nächstes Mal, wenn du es bestätigst.
 I'll recognise you only after approval.|Ich erkenne dich nächstes Mal erst nach der Bestätigung.
+If the owner confirms your voice, I'll recognise you.
+Wenn der Besitzer deine Stimme bestätigt, erkenne ich dich nächstes Mal.
 Your voice will not be recognised.|Will your voice be recognised?|Your voice will be recognised once approved.
 Deine Stimme wird nicht erkannt.|Wird deine Stimme erkannt?
 I won't recognise you next time.|I can only recognise you with your permission.|Do I know you?
