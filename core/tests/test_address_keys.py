@@ -279,7 +279,7 @@ def test_an_earlier_entry_can_be_changed_without_its_hidden_part(part: str, sche
         assert client.request("DELETE", f"{ROUTE}/1", json={"shown": seen}).status_code == 409
 
     assert change(url="https://127.0.0.1:9/mcp", token="synthetic-new").url == "https://127.0.0.1:9/mcp"  # noqa: S106
-    store.update_mcp_server(1, shown="https://127.0.0.1:9/mcp", url=holding(address, part))
+    store.update_mcp_server(1, shown="https://127.0.0.1:9/mcp", url=holding(address, part), had_token=True)
     assert client.request("DELETE", f"{ROUTE}/1", json={"shown": shown}).status_code == 204
     assert store.mcp_servers() == []
 

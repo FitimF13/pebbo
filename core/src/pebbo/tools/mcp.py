@@ -923,7 +923,8 @@ class _AtHome(httpcore2.AnyIOBackend):
     """Connects to the addresses that were checked. A second lookup could find another one.
 
     Only the connection is made here. The certificate still has to prove the name, and the request goes
-    out once, on the connection that stood first.
+    out once, on the connection that stood first. An allowed public host comes without addresses and is
+    looked up as usual.
     """
 
     def __init__(self, host: str, addresses: list[str]) -> None:
@@ -941,7 +942,7 @@ class _AtHome(httpcore2.AnyIOBackend):
     async def connect_tcp(
         self, host: str, port: int, timeout: float | None = None, *arguments: Any, **options: Any
     ) -> httpcore2.AsyncNetworkStream:
-        if host != self._host:
+        if self._addresses and host != self._host:
             raise HostNotAllowed(NOT_LOCAL)
 
         async def attempt(number: int, address: str) -> httpcore2.AsyncNetworkStream:
@@ -949,7 +950,7 @@ class _AtHome(httpcore2.AnyIOBackend):
             left = None if timeout is None else max(timeout - waited, _NEXT_ADDRESS_AFTER)
             return await super(_AtHome, self).connect_tcp(address, port, left, *arguments, **options)
 
-        ahead = list(enumerate(self._addresses))
+        ahead = list(enumerate(self._addresses or [host]))
         attempts: set[asyncio.Task[httpcore2.AsyncNetworkStream]] = set()
         chosen: httpcore2.AsyncNetworkStream | None = None
         problem: BaseException = httpcore2.ConnectError("There is no address to connect to.")
@@ -994,10 +995,9 @@ class _Transport(httpx2.AsyncHTTPTransport):
     def __init__(self, server: McpServer, addresses: list[str], anchors: ssl.SSLContext) -> None:
         super().__init__(verify=anchors, trust_env=False)
         self._at_home = _AtHome(httpx2.URL(server.url).raw_host.decode("ascii"), addresses)
-        if addresses:
-            self._pool = httpcore2.AsyncConnectionPool(
-                ssl_context=anchors, max_connections=100, keepalive_expiry=5, network_backend=self._at_home
-            )
+        self._pool = httpcore2.AsyncConnectionPool(
+            ssl_context=anchors, max_connections=100, keepalive_expiry=5, network_backend=self._at_home
+        )
 
     async def __aexit__(self, *ended: Any) -> None:
         try:

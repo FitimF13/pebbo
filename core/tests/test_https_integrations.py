@@ -407,8 +407,9 @@ def test_no_connection_stays_open_that_nobody_uses(monkeypatch: pytest.MonkeyPat
     assert "10.0.0.2" in opened and still_open == ([] if cancelled else ["10.0.0.2"])
 
 
-def test_a_session_given_up_during_the_handshake_leaves_no_connection(home: Home) -> None:
-    server = home.store.add_mcp_server("Stumm", "https://127.0.0.1:9/mcp", TOKEN)
+@pytest.mark.parametrize("public", [False, True])
+def test_a_session_given_up_during_the_handshake_leaves_no_connection(home: Home, public: bool) -> None:
+    server = home.store.add_mcp_server("Stumm", "https://127.0.0.1:9/mcp", TOKEN, allow_public=public)
 
     async def give_up(port: int) -> None:
         async def attempt() -> None:
