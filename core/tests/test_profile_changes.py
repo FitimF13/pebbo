@@ -1676,7 +1676,7 @@ def test_an_introduction_needs_the_same_person_from_speech_start(decisions: Deci
         room.write("Ich bin Alex und du darfst dir meine Stimme merken")
         await room.handle()
         said = await room.acted()
-        assert decisions.seen and not room.store.voice_claims() and not room.state.claims
+        assert decisions.seen and not room.store.voice_claims() and not room.state.voice_requests._made
         assert len(said) == 1 and "noch einmal in einem ganzen Satz" in said[0]
 
     scene(talk, decisions)
@@ -1714,7 +1714,7 @@ def test_an_unclear_stretch_needs_a_clear_introduction(decisions: Decisions, sec
     async def talk(room: Room) -> None:
         room.voices.unclear.add(9)
         said = await room.ask(9, INTRODUCED, TOM, seconds=seconds)
-        assert not room.store.voice_claims() and not room.state.claims
+        assert not room.store.voice_claims() and not room.state.voice_requests._made
         assert len(said) == 1 and "noch einmal in einem ganzen Satz" in said[0]
         room.voices.unclear.clear()
         await room.ask(9, INTRODUCED, TOM, seconds=4.0)
@@ -1735,7 +1735,7 @@ def test_two_unknown_voices_that_both_match_the_last_do_not_share_a_name(decisio
         room.write(INTRODUCED)
         await room.handle()
         said = await room.acted()
-        assert decisions.seen and not room.store.voice_claims() and not room.state.claims
+        assert decisions.seen and not room.store.voice_claims() and not room.state.voice_requests._made
         assert len(said) == 1 and "noch einmal in einem ganzen Satz" in said[0]
 
     scene(talk, decisions)
@@ -1778,7 +1778,7 @@ def test_an_introduction_overtaken_by_someone_else_is_stored_for_nobody(
         await room.handle()
         deciding.set()
         await room.personal.wait_for_decisions()
-        assert claims(room) == {} and not room.state.claims
+        assert claims(room) == {} and not room.state.voice_requests._made
 
     scene(talk, decisions)
 
@@ -1809,7 +1809,7 @@ def test_an_introduction_can_expire_even_before_the_next_turn(decisions: Decisio
             room.store.reset_voice(room.alex.id)
         deciding.set()
         await room.personal.wait_for_decisions()
-        assert claims(room) == {} and not room.state.claims
+        assert claims(room) == {} and not room.state.voice_requests._made
 
     scene(talk, decisions)
 

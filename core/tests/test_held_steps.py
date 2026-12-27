@@ -566,7 +566,8 @@ def test_a_yes_opens_nothing_once_pebbo_stops(
 
 def test_nobody_is_asked_for_a_yes_once_pebbo_stops(house: House, monkeypatch: pytest.MonkeyPatch) -> None:
     """The routine began before, and its devices are still being read."""
-    monkeypatch.setattr(mcp, "LIVE_SECONDS", 0)  # Otherwise the list from the set-up is recent enough.
+    # What was read while the house was set up may be recent enough, and then nothing is read now.
+    monkeypatch.setattr("pebbo.tools.mcp.LIVE_SECONDS", 0)
 
     def stop() -> None:
         house.approvals.registry.stopping = True
@@ -575,7 +576,7 @@ def test_nobody_is_asked_for_a_yes_once_pebbo_stops(house: House, monkeypatch: p
     house.four_o_clock()
 
     assert house.approvals.registry.stopping and house.requests() == []
-    assert [action["outcome"] for action in house.book.runs()[0].actions] == ["failed"]
+    assert [action["outcome"] for action in house.book.runs()[0].actions] == ["stopped"]
     assert house.stand_in.locked == []
 
 

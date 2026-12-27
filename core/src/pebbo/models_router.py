@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS compute_devices (
 """
 CHECK_SECONDS = 20.0
 _TIMEOUT = 1.5
+# Room for more than 10,000 models. Ollama writes about 200 bytes for each.
+_LONGEST_LIST = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -94,7 +96,8 @@ def listed_models(base_url: str, timeout: float = _TIMEOUT) -> set[str]:
 
     Raises ``OSError`` or ``ValueError`` when nothing at home answers there like Ollama.
     """
-    listed = json.loads(fetch(f"{base_url.rstrip('/')}/models", timeout=timeout) or b"{}")
+    url = f"{base_url.rstrip('/')}/models"
+    listed = json.loads(fetch(url, timeout=timeout, limit=_LONGEST_LIST) or b"{}")
     # Ollama without any model answers with null instead of an empty list.
     entries = (listed.get("data") or []) if isinstance(listed, dict) else None
     if not isinstance(entries, list):
@@ -151,6 +154,7 @@ class ModelRouter:
         self._waiting = 0
         self._checked_at = 0.0
         self._task: asyncio.Task[None] | None = None
+        self.stopping = False  # Pebbo ends (pebbo.app). No device is asked any more.
         with store._lock, store._db:
             store._db.executescript(SCHEMA)
             add_missing_columns(store._db)
@@ -247,11 +251,14 @@ class ModelRouter:
     def refresh(self) -> None:
         """Check every device once. Blocking: call it in a thread."""
         devices = self.devices()
-        reachable = {
+        reachable = {}
+        for device in devices:
+            if self.stopping:
+                return
             # A device that waits for its address is not asked: there is nothing to ask.
-            self._key(device): not device.needs_address and bool(self._check(device.base_url, device.model))
-            for device in devices
-        }
+            reachable[self._key(device)] = not device.needs_address and bool(
+                self._check(device.base_url, device.model)
+            )
         changed = reachable != self._reachable
         self._reachable, self._checked_at = reachable, time.monotonic()
         if changed:

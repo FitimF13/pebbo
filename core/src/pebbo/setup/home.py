@@ -13,7 +13,7 @@ import ipaddress
 import sqlite3
 from collections.abc import Callable, Mapping
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -72,10 +72,12 @@ def assist_url(url: str) -> str:
     Whoever runs setup names the address as the home's Home Assistant, so the address that
     reaches every entity is refused here by the same rule as in the control centre.
     """
-    from pebbo.tools.mcp import CLEAR_FORM, clear_address, every_entity
+    from pebbo.tools.mcp import CLEAR_FORM, clear_address, every_entity, hidden_part
 
+    # The path is the owner's own and may hold an @, as in /@scope/mcp. Nothing before it may.
+    path = "" if hidden_part(url) else "".join(url.partition("://")[2].partition("/")[1:])
     try:
-        url = local_url(url)
+        url = local_url(url.removesuffix(path)) + path.rstrip("/")
     except ValueError as error:
         raise SetupError(f"The Home Assistant address {error}.") from None
     if not clear_address(url):
@@ -224,7 +226,16 @@ def connect(
     (``homes`` are the entries named so far, see :func:`saved_homes`). Pebbo then judges its
     device tools by the devices they reach instead of holding each call for an approval.
     """
-    from pebbo.tools.mcp import blocked, corrected, hidden_part, home_anchor, keeps_back, used_before
+    from pebbo.approvals.storage import approval_book, change_home
+    from pebbo.tools.mcp import (
+        blocked,
+        corrected,
+        hidden_part,
+        home_anchor,
+        keeps_back,
+        used_before,
+        word_after,
+    )
 
     entry = existing_entry(servers, url)
     if entry is None:
@@ -267,7 +278,10 @@ def connect(
         )
     what = f"Use {url} for the existing entry" if moved else f"Replace the access token for {url}"
 
+    after = replace(entry, url=url) if moved else entry
+
     def change(store: Store) -> None:
+        approval_book(store)  # A database from before the approvals gets their tables first.
         try:
             store.update_mcp_server(
                 entry.id,
@@ -276,16 +290,28 @@ def connect(
                 allow_public=False if moved else None,
                 same_server=corrected(entry.url, url),
                 shown=entry.url,
+                had_token=bool(entry.token or entry.locked),
+                with_it=lambda db: change_home(
+                    db, entry.id, lambda word: word_after(word, entry, after, True)
+                ),
             )
         except AddressChanged:
             raise SetupError(MOVED) from None
-        _name_home(store, entry.id, url if moved else entry.url)
 
     return "changed", f"{what}. Its name, permission and on/off switch stay.", change
 
 
 def _add(store: Store, url: str, token: str) -> None:
-    _name_home(store, store.add_mcp_server(NAME, url, token).id, url)
+    from pebbo.approvals.storage import approval_book, change_home
+    from pebbo.tools.mcp import word_after
+
+    approval_book(store)
+    store.add_mcp_server(
+        NAME,
+        url,
+        token,
+        with_it=lambda db, new: change_home(db, new.id, lambda word: word_after(word, new, new, True)),
+    )
 
 
 def _name_home(store: Store, server_id: int, url: str) -> None:
@@ -293,6 +319,5 @@ def _name_home(store: Store, server_id: int, url: str) -> None:
     from pebbo.tools.mcp import set_home
 
     server = store.mcp_server(server_id)
-    if server is None or server.url != url:
+    if server is None or server.url != url or not set_home(store, server, True):
         raise SetupError(MOVED)
-    set_home(store, server, True)

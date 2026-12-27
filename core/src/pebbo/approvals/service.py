@@ -985,6 +985,9 @@ class Approvals:
             # No traceback and no message: either could repeat the arguments.
             logger.warning("Approved call {} failed: {}", approval.id, type(error).__name__)
             result = ToolResult(ok=False, outcome="failed")
+        if not result.ok and result.outcome == "changed":
+            # The tool itself found something changed right before it sent anything.
+            stopped, reason = result, "changed"
         if result is stopped:
             self.book.finish(approval.id, "invalid", reason)
             self._log("invalid", approval, person_id=approval.approver_id, detail=reason)

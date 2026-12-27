@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import ssl
+import threading
+import time
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
@@ -443,6 +446,51 @@ def test_no_attempt_begins_once_pebbo_stops(monkeypatch: pytest.MonkeyPatch, sto
         client.portal.call(clock.passes)
         client.portal.call(settle)
         assert len(service.opened) == 2 and clock.waiting == 0
+
+
+def test_a_stop_during_the_first_connection_of_a_start_begins_no_second(house: House) -> None:
+    house.add("Werkstatt", "https://workshop.example.net/mcp")
+    session = house.service.session
+
+    @asynccontextmanager
+    async def stopped_meanwhile(server: McpServer) -> AsyncIterator[Service]:
+        house.registry.stopping = True
+        async with session(server) as service:
+            yield service
+
+    house.tools._session = stopped_meanwhile
+
+    async def scene() -> None:
+        assert house.service.opened == [(house.server.id, URL)]
+
+    house.run(scene)
+
+
+def test_a_resolver_that_does_not_answer_holds_up_no_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody can interrupt the system's look-up, so nothing may wait for it: here it takes a minute."""
+    store, asked, answers = Store(":memory:"), threading.Event(), threading.Event()
+    server = store.add_mcp_server("Home Assistant", URL, TOKEN)
+
+    def silent(*_asked: Any, **_named: Any) -> list[Any]:
+        asked.set()
+        answers.wait(60)
+        return []
+
+    async def scene() -> None:
+        attempt = asyncio.create_task(McpTools(store, ToolRegistry()).refresh_server(server.id))
+        while not asked.is_set():
+            await asyncio.sleep(0.01)
+        attempt.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await attempt
+
+    monkeypatch.setattr(socket, "getaddrinfo", silent)
+    began = time.monotonic()
+    try:
+        asyncio.run(scene())
+        assert time.monotonic() - began < 20
+    finally:
+        answers.set()
 
 
 def test_each_attempt_checks_the_certificate_before_the_token_goes(real_home: Home) -> None:

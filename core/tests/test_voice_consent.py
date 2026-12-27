@@ -819,8 +819,7 @@ def test_a_name_that_only_sounds_like_a_profile_is_shown_as_it_was_said(store: S
 
 def agrees_as(store: Store, name: str) -> tuple[ToolResult, list[str]]:
     """What Pebbo answers to a consent under this name, and whom it can be confirmed for."""
-    for claim in store.voice_claims():
-        store.withdraw_voice_claim(claim.id)
+    store.withdraw_voice_claims(claim.id for claim in store.voice_claims())
     said = says(conversation(store), f"Ich bin {name} und du darfst dir meine Stimme merken", name)
     names = {person.id: person.name for person in store.people()}
     return said, [names[number] for claim in store.voice_claims() for number in store.claim_candidates(claim)]

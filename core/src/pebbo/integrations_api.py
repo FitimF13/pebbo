@@ -14,7 +14,7 @@ from dataclasses import replace
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from pebbo.approvals.storage import approval_book
+from pebbo.approvals.storage import approval_book, change_home
 from pebbo.store import AddressChanged, IntegrationPermission, McpServer, Store
 from pebbo.tools.mcp import (
     EVERY_ENTITY,
@@ -34,7 +34,6 @@ from pebbo.tools.mcp import (
     public_host,
     refused_word,
     same_host,
-    set_home,
     shown_address,
     slug,
     used_before,
@@ -162,7 +161,18 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
         if taken:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.")
 
-    def check_address(body: IntegrationPatch, server: McpServer) -> str:
+    def check_new(url: str) -> None:
+        """Refuse an address nobody stores. First whether it holds a key, before anything else is said."""
+        if hidden_part(url):
+            raise HTTPException(400, PART_NOT_STORED)
+        if not clear_address(url):
+            raise HTTPException(400, UNCLEAR)
+
+    def after(body: IntegrationPatch, server: McpServer) -> McpServer:
+        """The entry at the address it has once the change is stored."""
+        return replace(server, url=body.url.strip()) if body.url is not None else server
+
+    def check_address(body: IntegrationPatch, server: McpServer) -> None:
         """Refuse the address that reaches every entity for the home's Home Assistant.
 
         Checked before anything is stored and before the server is contacted, so no token is
@@ -174,18 +184,14 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
         own, and neither does correcting the address and going back. Only an entry that is not
         refused can be moved to such an address, and one that is named only together with
         taking the word back.
-
-        Returns what is in the approvals book for the entry once the change is stored.
         """
-        url = body.url.strip() if body.url is not None else server.url
-        after = replace(server, url=url)
-        word = word_after(approval_book(store).home(server.id), server, after, body.home_assistant)
+        changed = after(body, server)
+        word = word_after(approval_book(store).home(server.id), server, changed, body.home_assistant)
         uses = body.url is not None or body.home_assistant or body.enabled or (body.token or "").strip()
-        if uses and every_entity(url):
+        if uses and every_entity(changed.url):
             keeps_word = body.home_assistant is None and is_home(store, server)
-            if beyond_assist(store, server) or keeps_word or refused_word(word, after):
+            if beyond_assist(store, server) or keeps_word or refused_word(word, changed):
                 raise HTTPException(400, EVERY_ENTITY)
-        return word
 
     def public_after(body: IntegrationPatch, server: McpServer) -> bool | None:
         """What the change means for a public address the owner allowed.
@@ -241,15 +247,13 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
 
     @router.post("", status_code=201)
     async def add_integration(body: IntegrationIn) -> IntegrationOut:
-        if not clear_address(body.url):
-            raise HTTPException(400, PART_NOT_STORED if hidden_part(body.url) else UNCLEAR)
+        check_new(body.url)
         if body.home_assistant and every_entity(body.url):
             raise HTTPException(400, EVERY_ENTITY)
-        if hidden_part(body.url):
-            raise HTTPException(400, PART_NOT_STORED)
         if keeps_back(body.url, bool(body.token.strip())):
             raise HTTPException(400, CLEARTEXT_NOT_STORED)
         check_name(body.name)
+        approval_book(store)  # Its tables are there before the write that uses them.
         try:
             server = store.add_mcp_server(
                 body.name,
@@ -258,12 +262,14 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
                 body.permission,
                 enabled=body.enabled,
                 allow_public=body.allow_public,
+                with_it=lambda db, new: change_home(
+                    db, new.id, lambda word: word_after(word, new, new, body.home_assistant)
+                ),
             )
         except sqlite3.IntegrityError as error:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.") from error
         except VaultError as error:
             raise HTTPException(409, NOT_STORED) from error
-        set_home(store, server, body.home_assistant)
         await integrations.refresh_server(server.id)
         return out(require(server.id))
 
@@ -275,11 +281,9 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             raise HTTPException(409, MOVED)
         if hidden_part(server.url) and body.url == shown_address(server.url):
             body = body.model_copy(update={"url": None})  # The page's own text, not a new address.
-        if body.url is not None and body.url.strip() != server.url and not clear_address(body.url):
-            # An address stored earlier stays for correction. A new one has to be clear.
-            raise HTTPException(400, PART_NOT_STORED if hidden_part(body.url) else UNCLEAR)
-        book = approval_book(store)
-        word = check_address(body, server)
+        if body.url is not None and body.url.strip() != server.url:
+            check_new(body.url)  # An address stored earlier stays for correction.
+        check_address(body, server)
         check_token(body, server)
         check_encrypted(body, server)
         if body.name is not None:
@@ -295,6 +299,12 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
                 allow_public=public_after(body, server),
                 same_server=body.url is not None and corrected(server.url, body.url),
                 shown=server.url,
+                had_token=bool(server.token or server.locked),
+                with_it=lambda db: change_home(
+                    db,
+                    server_id,
+                    lambda word: word_after(word, server, after(body, server), body.home_assistant),
+                ),
             )
         except AddressChanged as error:
             raise HTTPException(409, MOVED) from error
@@ -302,10 +312,6 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.") from error
         except VaultError as error:
             raise HTTPException(409, NOT_STORED) from error
-        if body.home_assistant is not None or word != book.home(server_id):
-            # Said for the entry as it is after this change. A new address without this word is
-            # a server the owner has not named, so the old word is put down with the old address.
-            book.set_home(server_id, word)
         await integrations.refresh_server(server_id)
         return out(require(server_id))
 

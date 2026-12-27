@@ -4,7 +4,9 @@ import asyncio
 import io
 import logging
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from types import SimpleNamespace
+from typing import Any
 
 import anyio
 import pytest
@@ -217,6 +219,62 @@ def test_a_private_text_in_an_attached_error_is_hidden_when_details_are_logged(l
     text = "".join(lines)
     assert "Reading failed" in text and "builtins.ValueError" in text and "in fail" in text
     assert SPOKEN not in text
+
+
+class Timers:
+    """Stands in for ``threading.Timer``: the test moves the time on."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = 1000.0
+        self.waiting: list[tuple[float, Callable[[], None]]] = []
+        self.daemon = False
+        monkeypatch.setattr("pebbo.logs.time.monotonic", lambda: self.now)
+        monkeypatch.setattr("pebbo.logs.threading.Timer", self._set)
+        monkeypatch.setattr(logs, "_private", {})
+        monkeypatch.setattr(logs, "_cleaner", None)
+
+    def _set(self, seconds: float, action: Callable[[], None]) -> Any:
+        def start() -> None:
+            self.waiting.append((self.now + seconds, action))
+
+        self.timer = SimpleNamespace(start=start, daemon=False)
+        return self.timer
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+        due = [each for each in self.waiting if each[0] <= self.now]
+        self.waiting = [each for each in self.waiting if each not in due]
+        for _when, action in due:
+            action()
+
+
+def test_private_texts_leave_memory_on_time_without_another_line(
+    lines: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure_logging("TRACE", sink=lines.append)
+    timers = Timers(monkeypatch)
+    keep_out_of_logs(SPOKEN)
+    timers.advance(60)
+    keep_out_of_logs("Zimtstern")
+    # One timer for both, and it does not keep the core from ending.
+    assert len(timers.waiting) == 1 and timers.timer.daemon
+
+    timers.advance(14 * 60)
+    assert set(logs._private) == {SPOKEN, "Zimtstern"}  # Kept out for the whole time.
+    timers.advance(1)
+    assert set(logs._private) == {"Zimtstern"} and len(timers.waiting) == 1
+    timers.advance(60)
+    assert logs._private == {} and timers.waiting == [] and lines == []
+
+    # The next one is cleaned up again, and one that is named again keeps its new time.
+    keep_out_of_logs(SPOKEN)
+    timers.advance(10 * 60)
+    keep_out_of_logs(SPOKEN)
+    timers.advance(10 * 60)
+    logger.info("Still {}", SPOKEN)
+    assert SPOKEN in logs._private and SPOKEN not in "".join(lines) and "[private]" in "".join(lines)
+    timers.advance(5 * 60 + 2)
+    assert logs._private == {} and timers.waiting == []
 
 
 def test_a_private_text_leaves_memory_with_the_first_line_after_its_time(

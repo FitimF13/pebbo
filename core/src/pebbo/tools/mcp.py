@@ -51,14 +51,15 @@ import ssl
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
-from contextlib import asynccontextmanager
-from contextvars import ContextVar
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 from weakref import WeakValueDictionary
 
+import httpcore2
 import httpx2
 from loguru import logger
 from mcp import Client
@@ -81,7 +82,15 @@ from pebbo.languages import DEFAULT, Phrase, joined, within
 from pebbo.mcp_names import slug as slug
 from pebbo.mcp_names import tool_name as tool_name
 from pebbo.store import McpServer, Store
-from pebbo.tools.registry import ContextSource, Preview, Tool, ToolContext, ToolRegistry, ToolResult
+from pebbo.tools.registry import (
+    TOOL_CHANGED,
+    ContextSource,
+    Preview,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+)
 
 DONE = Phrase("Erledigt.", "Done.")
 FAILED = Phrase("Das hat nicht geklappt.", "That didn't work.")
@@ -328,6 +337,9 @@ def shown_address(url: str) -> str:
     if not hidden_part(url):
         return url
     login = _login(url)
+    if re.search(r"[?#]", login):
+        scheme, there, _rest = url.partition("://")  # Nobody can tell what is what.
+        return f"{scheme}://…" if there and scheme.strip().isalpha() else "…"
     without = url.replace(f"{login}@", "…@", 1) if login else url
     return re.sub(r"([?#]).*", r"\1…", without, count=1, flags=re.DOTALL)
 
@@ -414,10 +426,14 @@ def word_after(word: str, before: McpServer, after: McpServer, home: bool | None
     return refusal_of(word, before)
 
 
-def set_home(store: Store, server: McpServer, home: bool) -> None:
-    """Remember the owner's word for a server, or that it was taken back."""
-    book = approval_book(store)
-    book.set_home(server.id, word_after(book.home(server.id), server, server, home))
+def set_home(store: Store, server: McpServer, home: bool) -> bool:
+    """Remember the owner's word for a server, or that it was taken back.
+
+    ``False`` if the entry has another address by now or is gone. Then nothing changes.
+    """
+    return approval_book(store).change_home(
+        server.id, server.url, lambda word: word_after(word, server, server, home)
+    )
 
 
 def forget_home(store: Store, server_id: int) -> None:
@@ -877,8 +893,39 @@ def live_summary(server_name: str, raw: str, language: str = DEFAULT) -> str:
     return summary if lines else ""
 
 
-async def check_address(server: McpServer) -> None:
-    """Refuse servers outside the home network unless the owner allowed a public host."""
+async def _look_up(host: str, port: int) -> list[Any]:
+    """What the system finds for a name. Nobody can interrupt a resolver that does not answer, so its
+    thread is one that neither a cancelled attempt nor the end of Pebbo waits for."""
+    loop = asyncio.get_running_loop()
+    found: asyncio.Future[list[Any]] = loop.create_future()
+
+    def answer(infos: list[Any], error: Exception | None) -> None:
+        if found.done():
+            return
+        if error is None:
+            found.set_result(infos)
+        else:
+            found.set_exception(error)
+
+    def ask() -> None:
+        infos: list[Any] = []
+        problem: Exception | None = None
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except Exception as error:
+            problem = error
+        with suppress(RuntimeError):  # Pebbo has ended meanwhile.
+            loop.call_soon_threadsafe(answer, infos, problem)
+
+    threading.Thread(target=copy_context().run, args=(ask,), name="look-up", daemon=True).start()
+    return await found
+
+
+async def check_address(server: McpServer) -> list[str]:
+    """Refuse servers outside the home network unless the owner allowed a public host.
+
+    Returns the addresses that were checked, none for an allowed public host.
+    """
     try:
         parts = urlsplit(server.url)
     except ValueError:
@@ -889,14 +936,115 @@ async def check_address(server: McpServer) -> None:
         # Also for an address stored earlier: nothing is looked up or asked for it.
         raise HostNotAllowed(UNCLEAR)
     if server.allow_public and parts.scheme == "https":
-        return
-    port = parts.port or (443 if parts.scheme == "https" else 80)
+        return []
     try:
-        infos = await asyncio.to_thread(socket.getaddrinfo, parts.hostname, port, type=socket.SOCK_STREAM)
+        infos = await _look_up(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
     except OSError as error:
         raise HostNotAllowed(NOT_FOUND) from error
     if not infos or any(not netguard.is_local_address(str(info[4][0])) for info in infos):
         raise HostNotAllowed(PUBLIC_CLEARTEXT if server.allow_public else NOT_LOCAL)
+    # Over IPv4 first: a server at home that does not listen on IPv6 takes seconds to refuse it.
+    return list(
+        dict.fromkeys(_address(info[4]) for info in sorted(infos, key=lambda info: ":" in info[4][0]))
+    )
+
+
+def _address(found: Any) -> str:
+    """The address of a lookup as text, with the network interface that one of IPv6 may need."""
+    host = str(found[0])
+    zone = found[3] if len(found) > 3 else 0
+    return f"{host}%{zone}" if zone and "%" not in host else host
+
+
+# How long an attempt at one address has before the next one begins beside it, in seconds.
+_NEXT_ADDRESS_AFTER = 0.25
+
+
+class _AtHome(httpcore2.AnyIOBackend):
+    """Connects to the addresses that were checked. A second lookup could find another one.
+
+    Only the connection is made here. The certificate still has to prove the name, and the request goes
+    out once, on the connection that stood first. An allowed public host comes without addresses and is
+    looked up as usual.
+    """
+
+    def __init__(self, host: str, addresses: list[str]) -> None:
+        self._host = host
+        self._addresses = addresses
+        self._opened: list[httpcore2.AsyncNetworkStream] = []
+
+    async def close(self) -> None:
+        """Close what is still open: nobody else does for a connection that never got through TLS."""
+        opened, self._opened = self._opened, []
+        for stream in opened:
+            with suppress(Exception):
+                await stream.aclose()
+
+    async def connect_tcp(
+        self, host: str, port: int, timeout: float | None = None, *arguments: Any, **options: Any
+    ) -> httpcore2.AsyncNetworkStream:
+        if self._addresses and host != self._host:
+            raise HostNotAllowed(NOT_LOCAL)
+
+        async def attempt(number: int, address: str) -> httpcore2.AsyncNetworkStream:
+            waited = number * _NEXT_ADDRESS_AFTER
+            left = None if timeout is None else max(timeout - waited, _NEXT_ADDRESS_AFTER)
+            return await super(_AtHome, self).connect_tcp(address, port, left, *arguments, **options)
+
+        ahead = list(enumerate(self._addresses or [host]))
+        attempts: set[asyncio.Task[httpcore2.AsyncNetworkStream]] = set()
+        chosen: httpcore2.AsyncNetworkStream | None = None
+        problem: BaseException = httpcore2.ConnectError("There is no address to connect to.")
+        started: list[asyncio.Task[httpcore2.AsyncNetworkStream]] = []
+
+        async def end_others(kept: httpcore2.AsyncNetworkStream | None) -> None:
+            for task in started:
+                task.cancel()
+            for ended in await asyncio.gather(*started, return_exceptions=True):
+                if isinstance(ended, httpcore2.AsyncNetworkStream) and ended is not kept:
+                    await ended.aclose()
+
+        try:
+            while chosen is None and (ahead or attempts):
+                if ahead:
+                    started.append(asyncio.create_task(attempt(*ahead.pop(0))))
+                    attempts.add(started[-1])
+                wait = _NEXT_ADDRESS_AFTER if ahead else None
+                done, attempts = await asyncio.wait(
+                    attempts, timeout=wait, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in done:
+                    error = task.exception()
+                    if error is not None:
+                        problem = error
+                    elif chosen is None:
+                        chosen = task.result()
+            await end_others(chosen)
+        except BaseException:
+            # Nobody takes the chosen one over any more. This goes on if the caller is cancelled again.
+            await asyncio.shield(asyncio.ensure_future(end_others(None)))
+            raise
+        if chosen is None:
+            raise problem
+        self._opened.append(chosen)
+        return chosen
+
+
+class _Transport(httpx2.AsyncHTTPTransport):
+    """The usual transport without a proxy, bound to the checked addresses if there are any."""
+
+    def __init__(self, server: McpServer, addresses: list[str], anchors: ssl.SSLContext) -> None:
+        super().__init__(verify=anchors, trust_env=False)
+        self._at_home = _AtHome(httpx2.URL(server.url).raw_host.decode("ascii"), addresses)
+        self._pool = httpcore2.AsyncConnectionPool(
+            ssl_context=anchors, max_connections=100, keepalive_expiry=5, network_backend=self._at_home
+        )
+
+    async def __aexit__(self, *ended: Any) -> None:
+        try:
+            await super().__aexit__(*ended)
+        finally:
+            await asyncio.shield(asyncio.ensure_future(self._at_home.close()))
 
 
 def public_host(server: McpServer) -> str | None:
@@ -949,6 +1097,24 @@ def wanted_home_names(store: Store) -> set[str]:
 _MAY_SEND: ContextVar[Callable[[bool], bool] | None] = ContextVar("may_send", default=None)
 
 
+# Whether the entry a session is opened for is still stored as it was read, see ``McpTools._open``.
+_STILL_STORED: ContextVar[Callable[[], bool] | None] = ContextVar("still_stored", default=None)
+
+
+@contextmanager
+def only_while(stored: Callable[[], bool]) -> Iterator[None]:
+    """Let sessions opened inside send only while ``stored`` says that their entry is unchanged."""
+    before = _STILL_STORED.set(stored)
+    try:
+        yield
+    finally:
+        _STILL_STORED.reset(before)
+
+
+class EntryChanged(Exception):
+    """The owner changed or removed the entry while Pebbo connected. The next attempt reads it again."""
+
+
 # The moments of a request right before its head and its content go out.
 _BEFORE_SENDING = ("send_request_headers.started", "send_request_body.started")
 
@@ -996,39 +1162,58 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     This is the one place credentials leave from, for every way that leads here. They never do
     over plain HTTP or as a part of the address: an entry that would is refused before its host
     is even looked up, and each request is looked at once more right before it goes. With
-    credentials no redirect is followed, not even one to the same host.
+    credentials no redirect is followed, not even one to the same host. After a refusal nothing
+    more is sent, also not the goodbye of the MCP client.
     """
     if blocked(server):
         raise HostNotAllowed(PART_BLOCKED if hidden_part(server.url) else CLEARTEXT)
     if server.locked:
         raise TokenLocked  # Never connect without the token the owner stored.
-    await check_address(server)
-    headers = {"Authorization": f"Bearer {server.token}"} if server.token else {}
-    credentials = has_credentials(server)
-    # The MCP client turns HTTP errors into a generic error, so remember here why a server is refused.
+    may_send, still_stored = _MAY_SEND.get(), _STILL_STORED.get()
+    # The MCP client turns most errors into a generic one, so remember here why nothing more is sent.
     refused: list[Exception] = []
 
+    def check_entry() -> None:
+        if still_stored is not None and not still_stored():
+            refused.append(EntryChanged())
+            raise refused[-1]
+
+    check_entry()
+    addresses = await check_address(server)
+    headers = {"Authorization": f"Bearer {server.token}"} if server.token else {}
+    credentials = has_credentials(server)
+
     async def note_refusal(response: httpx2.Response) -> None:
+        # The MCP client ignores this for its goodbye: a server that only refuses to end a session has
+        # answered everything else, and the next message finds out whether the token still counts.
         if response.status_code in (401, 403):
             refused.append(TokenRefused(response.status_code))
+            raise refused[-1]
         elif credentials and 300 <= response.status_code < 400:
             refused.append(Redirected(response.status_code))
             raise refused[-1]  # The MCP client would follow it on the same host.
 
-    may_send = _MAY_SEND.get()
+    async def before_any(event: str, _info: dict[str, Any]) -> None:
+        # Finding the server and checking its certificate took a moment, in which the owner may have
+        # changed the entry. This also holds after a call, for whatever the client sends then.
+        if event.endswith(_BEFORE_SENDING):
+            check_entry()
 
-    async def last_check(event: str, _info: dict[str, Any]) -> None:
+    async def before_a_call(event: str, _info: dict[str, Any]) -> None:
+        if not event.endswith(_BEFORE_SENDING):
+            return
+        check_entry()
         body = event.endswith("send_request_body.started")
-        if event.endswith(_BEFORE_SENDING) and may_send is not None and not may_send(body):
+        if may_send is not None and not may_send(body):
             raise PermissionError("The call is no longer authorised.")
 
     async def watch(request: httpx2.Request) -> None:
-        if any(isinstance(reason, Redirected) for reason in refused):
+        if refused:
             raise refused[0]
         if request.url.scheme != "https" and ("authorization" in request.headers or request.url.userinfo):
             raise HostNotAllowed(CLEARTEXT)
-        if may_send is not None and _may_call_a_tool(request):
-            request.extensions["trace"] = last_check
+        # A request that follows a redirect brings the check of the first one.
+        request.extensions.setdefault("trace", before_a_call if _may_call_a_tool(request) else before_any)
 
     # An entry over plain HTTP trusts no certificate: it does not turn into an HTTPS one on the way.
     anchors = (
@@ -1038,7 +1223,7 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     )
     # trust_env=False: no proxy from the environment ever sees the token.
     http = httpx2.AsyncClient(
-        verify=anchors,
+        transport=_Transport(server, addresses, anchors),
         headers=headers,
         timeout=httpx2.Timeout(LIST_TIMEOUT, read=CALL_TIMEOUT),
         trust_env=False,
@@ -1100,6 +1285,11 @@ def not_reached(error: BaseException) -> bool:
     token or a command to the wrong server.
     """
     return describe(error) in (UNREACHABLE, NOT_FOUND)
+
+
+def changed_meanwhile(error: BaseException) -> bool:
+    """Whether nothing more was sent because the entry changed, see :func:`only_while`."""
+    return any(isinstance(cause, EntryChanged) for cause in _causes(error))
 
 
 def answered(error: BaseException) -> bool:
@@ -1259,6 +1449,8 @@ class McpTools:
 
     async def _refresh_server(self, server_id: int, *, again: bool = False) -> ServerStatus:
         """``again`` is an attempt nobody asked for: the tools stay until there are newer ones."""
+        if self._registry.stopping:
+            return self.status(server_id)  # Pebbo ends. No connection begins any more.
         if not again:
             self._drop(server_id)
         self.refresh_guard()
@@ -1344,15 +1536,20 @@ class McpTools:
         self._status[server.id] = status
         self._retry_later(server.id)
 
-    def _open(self, server: McpServer) -> Any:
+    @asynccontextmanager
+    async def _open(self, server: McpServer) -> AsyncIterator[Client]:
         """A session with the server, unless its address is one Pebbo does not connect to."""
+        if self._registry.stopping:
+            raise ConnectionError("Pebbo ends. No connection begins any more.")
         if hidden_part(server.url):
             raise HostNotAllowed(PART_BLOCKED)  # First, because the old key has to be deleted too.
         if beyond_assist(self._store, server):
             raise HostNotAllowed(EVERY_ENTITY)
         if not clear_address(server.url):
             raise HostNotAllowed(UNCLEAR)
-        return self._session(server)
+        with only_while(lambda: self._store.mcp_server(server.id) == server):
+            async with self._session(server) as client:
+                yield client
 
     @staticmethod
     async def _list(client: Client, *, needed: set[str] | None = None) -> list[McpTool]:
@@ -1469,14 +1666,17 @@ class McpTools:
         nobody can say that nothing happened.
         """
         stopped: ToolResult | None = None
+        sent = False
 
         def may_send(body: bool = False) -> bool:
-            nonlocal stopped
+            nonlocal stopped, sent
             stopped = withdrawn() if withdrawn is not None else None
             # Headers alone cannot trigger the action. Once its body starts, even a write
             # failure cannot prove the home did nothing. A device lookup is not the action.
-            if stopped is None and body and not reading and sending is not None:
-                sending()
+            if stopped is None and body and not reading:
+                sent = True
+                if sending is not None:
+                    sending()
             return stopped is None
 
         server = self._store.mcp_server(server_id)
@@ -1491,14 +1691,26 @@ class McpTools:
                     reading = True
                     devices = await self._read_devices(server_id, client, name)
                     reading = False
-                    # A slow list must not cut off the action, which may then have arrived all the same.
-                    limit.reschedule(asyncio.get_running_loop().time() + CALL_TIMEOUT)
                     stopped = judge_by(devices)
+                else:
+                    # Else the client lists the tools after the call, to check its result. If the entry
+                    # changed by then, that request is stopped and the result is lost.
+                    self._must_offer(await self._list(client, needed={name}), name)
+                # A slow list must not cut off the action, which may then have arrived all the same.
+                limit.reschedule(asyncio.get_running_loop().time() + CALL_TIMEOUT)
                 if stopped is None and may_send():
                     result: CallToolResult = await client.call_tool(name, arguments)
                     self._note_answer(server_id)
                     return result
         except Exception as error:
+            if stopped is None and changed_meanwhile(error) and may_send():
+                # The last check knows no better reason: only the token is another one. An address
+                # that sent the action on had it already, so then nobody knows what it did.
+                stopped = (
+                    ToolResult(FAILED, ok=False, outcome="effect unknown")
+                    if sent
+                    else ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+                )
             if stopped is None:
                 self._note_failure(server, error)
             if judge_by is not None and reading and stopped is None and not_reached(error):
@@ -1513,18 +1725,24 @@ class McpTools:
         assert stopped is not None  # noqa: S101 - otherwise the call was made or raised
         return stopped
 
+    @staticmethod
+    def _must_offer(tools: list[McpTool], name: str) -> None:
+        """Refuse a call of a tool that the server does not list any more, as the server would."""
+        if all(tool.name != name for tool in tools):
+            raise MCPError(INVALID_PARAMS, "The server does not offer this tool any more.")
+
     async def _read_devices(self, server_id: int, client: Client, action: str) -> list[dict[str, str]] | None:
         """The devices as the server lists them now, or ``None`` if it does not."""
         live = self._live.get(server_id)
-        if live is None:
-            return None
         # Even a failed or changed reading supersedes a cached list for the next call.
-        live.fetched_at = -LIVE_SECONDS
+        if live is not None:
+            live.fetched_at = -LIVE_SECONDS
         # The SDK otherwise lists tools while validating the first successful result,
         # between GetLiveContext and the action. Load both schemas before that last reading.
-        needed = {live.tool, action}
+        needed = {live.tool, action} if live is not None else {action}
         tools = await self._list(client, needed=needed)
-        if not needed.issubset(tool.name for tool in tools):
+        self._must_offer(tools, action)
+        if live is None or not needed.issubset(tool.name for tool in tools):
             return None
         result: CallToolResult = await client.call_tool(live.tool, {})
         return None if result.is_error else readable_devices(_text(result))

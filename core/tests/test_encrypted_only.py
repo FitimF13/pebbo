@@ -285,7 +285,9 @@ def test_what_was_allowed_for_a_device_holds_only_for_its_home(change: str) -> N
     if change == "address":
         change_entry(store, server.id, url=after, token=NEW_TOKEN)
     elif change == "Assist's address":
-        store.update_mcp_server(server.id, url=f"{before}/assist", same_server=True, shown=before)
+        store.update_mcp_server(
+            server.id, url=f"{before}/assist", same_server=True, shown=before, had_token=True
+        )
     elif change == "renamed":
         change_entry(store, server.id, name="Altes Haus")
         store.add_mcp_server("Home Assistant", after, NEW_TOKEN)

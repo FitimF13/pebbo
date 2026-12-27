@@ -583,7 +583,11 @@ def introduced(store: Store, name: str, spoken: np.ndarray) -> int:
     voice = Voice(1, fresh=True, done=True, unknown_print=own.embedding, people_revision=revision)
     state.turns = [SpokenTurn({"role": "user"}, [voice])]
     said = asyncio.run(introduce(ToolContext(store, state.person, state), {"name": name}))
-    assert said.outcome == "claimed"
+    # The answer does not wait until the request is on the disk, and a busy one can take longer.
+    assert said.outcome in ("claimed", "waiting")
+    deadline = time.monotonic() + 30
+    while not store.voice_claims() and time.monotonic() < deadline:
+        time.sleep(0.02)
     [only] = store.voice_claims()
     return only.id
 

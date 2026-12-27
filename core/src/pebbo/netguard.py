@@ -187,11 +187,14 @@ def _check_reverse(host: Any) -> None:
 
 
 def _guarded_getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
-    _check_name(host)
+    name = _text(host)  # HTTP clients ask for a name as bytes as well.
+    _check_name(name)
+    if name and not isinstance(host, str) and "\N{REPLACEMENT CHARACTER}" in name:
+        raise _refuse_look_up(name)  # Not a name as it was written, so nobody allowed it.
     results = _original_getaddrinfo(host, *args, **kwargs)
-    if isinstance(host, str):
+    if name:
         with _lock:
-            if _host_allowed(host):
+            if _host_allowed(name):
                 _allowed_ips.update(str(entry[4][0]) for entry in results)
     return results
 

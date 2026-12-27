@@ -50,6 +50,23 @@ def test_the_first_reachable_device_in_the_owners_order_wins(router: tuple[Model
     assert pebbo.current() == THIS_PC
 
 
+def test_no_further_device_is_asked_once_pebbo_stops() -> None:
+    asked: list[str] = []
+
+    def check(address: str, _model: str) -> bool:
+        asked.append(address)
+        pebbo.stopping = len(asked) == 2  # The signal comes while the second one is asked.
+        return True
+
+    pebbo = ModelRouter(Store(":memory:"), THIS_PC, check=check)
+    pebbo.add("Mini-PC", "http://192.168.1.40:11434/v1", "qwen3:1.7b")
+    pebbo.add("Gaming-PC", "http://192.168.1.30:11434/v1", "qwen3:1.7b")
+    pebbo.refresh()
+    assert len(asked) == 2 and all(pebbo.reachable(device) is None for device in pebbo.devices())
+    pebbo.refresh()
+    assert len(asked) == 2
+
+
 def test_the_old_move_button_never_changes_the_first_computer_on_upgrade(tmp_path: Path) -> None:
     path = tmp_path / "older.sqlite3"
     with closing(sqlite3.connect(path)) as db, db:

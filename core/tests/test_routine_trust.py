@@ -202,7 +202,11 @@ def paused_and_resumed(book: RoutineBook, routine: Routine) -> None:
     assert waiting and book.set_status(waiting, "active")
 
 
-@pytest.mark.parametrize("ends", [None, deleted, paused, replaced, paused_and_resumed])
+def pebbo_stops(_book: RoutineBook, _routine: Routine) -> None:
+    """Ctrl+C. The step that already ran keeps its result, and none begins after it."""
+
+
+@pytest.mark.parametrize("ends", [None, deleted, paused, replaced, paused_and_resumed, pebbo_stops])
 @pytest.mark.parametrize("during", ["words", "tool"])
 def test_no_later_step_runs_once_the_routine_ended(store: Store, ends: Ends | None, during: str) -> None:
     mia, book, lights, said = store.add_person("Mia", "owner"), routine_book(store), Lights(), []
@@ -211,6 +215,7 @@ def test_no_later_step_runs_once_the_routine_ended(store: Store, ends: Ends | No
     def happens() -> None:
         if ends is not None and ends_now:
             ends_now.pop()
+            registry.stopping = ends is pebbo_stops
             ends(book, routine)
 
     async def slow(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
@@ -244,7 +249,7 @@ def test_no_later_step_runs_once_the_routine_ended(store: Store, ends: Ends | No
     assert (run is None) == (ends in (deleted, replaced))
     assert len(book.runs()) == (0 if run is None else 1)
     if run is not None:
-        assert run.result == "partial"
+        assert run.result == "partial" and run.actions[0]["ok"]
         assert [step["outcome"] for step in run.actions][1:] == ["stopped"] * 3
 
 
