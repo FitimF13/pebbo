@@ -68,7 +68,7 @@ File names without a folder are in `core/tests/`. The tests run in continuous in
 
 | Check | State | Evidence and limits |
 | --- | --- | --- |
-| Pairing, chat, reminders, approvals and routines in the app | Stand-ins | `test_phones.py`, `test_phone_invitations.py`, `test_app_contracts.py`, and `apps/mobile/src/App*.test.tsx`. A message sent again takes effect once: `test_send_again.py`. The native screens were never built or seen on a device |
+| Pairing, chat, reminders, approvals and routines in the app | Stand-ins | `test_phones.py`, `test_phone_invitations.py`, `test_app_contracts.py`, and `apps/mobile/src/App*.test.tsx`. The same message sent again takes effect once, known by its identifier: `test_send_again.py`. The native screens were never built or seen on a device |
 | Reminder to the phone when away, spoken when near | Partly, stand-ins | `test_delivery.py`, `test_presence_lifetime.py`. The phone shows it only while the app is open |
 | Push to a closed app | Open | Only the rules of the [push gateway](push-gateway.md) exist: `test_pushgateway.py` |
 | The app away from home | Stand-ins | Real core, relay and app code on one computer: `test_relay_app.py`, `test_relay_session.py`, `test_relay_tls.py`. No server, no phone |
@@ -91,7 +91,7 @@ Open. The fallback to another computer is shown with stand-ins (`test_model_rout
 | Check | State | Evidence and limits |
 | --- | --- | --- |
 | Pairing, removal and conversation of a body | Stand-ins | `test_devices.py`, `test_body_sessions.py` |
-| Firmware | Stand-ins | It builds from pinned sources: `test_firmware_build.py`. Its own code runs in a simulator: `test_firmware_simulator.py`. Never on a device, see [still to check](devices.md#still-to-check-on-a-real-body) |
+| Firmware | Stand-ins | It was built from pinned sources on 2026-12-26 ([last checked build](devices.md#building-the-firmware)); `test_firmware_build.py` checks the rules for that. Its own code runs in a simulator: `test_firmware_simulator.py`. Never on a device, see [still to check](devices.md#still-to-check-on-a-real-body) |
 | Case | **Not ready** | `test_case_print.py` and the [print list](../hardware/print-list.md) name the errors. Do not print or order it |
 
 ## Phase 8: Open source release
@@ -101,7 +101,7 @@ Open. The fallback to another computer is shown with stand-ins (`test_model_rout
 | Licences of parts, models and voices | Partly | [Third-party software](third-party.md). Some firmware parts are open, so no image is given away |
 | Privacy and access review across the core | Stand-ins | [Security and privacy review](security-review.md): scope, evidence and the risks that remain |
 | All phases on a freshly installed PC | **In review** | [Issue 76](https://github.com/FitimF13/pebbo/issues/76) |
-| English | Open | Only the speech models can be set to English; Pebbo still answers in German, see [speech language](running.md#speech-language) and [issue 43](https://github.com/FitimF13/pebbo/issues/43) |
+| English | Open | The setting chooses English speech models, and the sentences about timers and a few about memory are English. Everything else is still German, see [speech language](running.md#speech-language) and [issue 43](https://github.com/FitimF13/pebbo/issues/43) |
 | Installable apps, store release | Open, real | [Release checklist](store.md) |
 
 ## Per part: outside hosts, licences and secrets

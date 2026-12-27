@@ -234,9 +234,9 @@ You start each of these yourself. None of them happens again by itself.
 | [Calendar subscription](routines.md#calendar) outside the home | The `https` host of the calendar address, again at every sync | The address, which can contain a secret, and the name "Pebbo" | Owner, **Kalender**, "Externen Host erlauben", for each subscription |
 | [MCP server with a public address](smart-home.md#public-addresses) | That one host | The calls to its tools and its token | Owner, **Integrationen**, "Öffentliche Adresse erlauben", for each server |
 | [Outside provider](providers.md) | The one `https` host the owner entered | The question and the person's key, as the preview shows | Owner adds and allows it, **and** each person consents with their own key |
-| [Relay](relay.md) for phones away from home | The one relay the owner entered | Encrypted messages. Its operator sees when, from which address and how much | Owner, **Geräte**, "Pebbo unterwegs", **and** each person in the app |
+| [Relay](relay.md) for phones away from home | The one relay the owner entered | Encrypted messages. Its operator sees when, from which address and how much, and [identifiers and a certificate](relay.md#what-the-relay-still-sees) by which it recognises this Pebbo and each phone | Owner, **Geräte**, "Pebbo unterwegs": from then on the core is connected to it. A phone connects only after its person allowed it in the app |
 
-The control centre shows the host at each of these entries. Withdrawing it closes the host again.
+The control centre shows the host at each of these entries. Withdrawing it closes the host again, unless another entry still allows the same one.
 
 These stay at home and are refused elsewhere: the language model on [another computer](compute.md), a [second Pebbo](office.md), a [Pebbo body](devices.md) and Home Assistant, unless you allow a public address for it.
 

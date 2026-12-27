@@ -12,7 +12,7 @@ Pebbo holds spoken conversations in German on a PC, recognises household members
 
 ## Highlights
 
-- Hands-free conversation in German: "Hey Pebbo", speak, get an answer, interrupt naturally. English is being built: so far only the speech models can be switched.
+- Hands-free conversation in German: "Hey Pebbo", speak, get an answer, interrupt naturally. English conversations are not ready yet.
 - Memory, reminders and routines per person, learned in plain language.
 - Recognises household members by voice and treats unknown voices as guests.
 - Smart home and music through a Home Assistant you already run, and Music Assistant inside it. Pebbo connects to them; it cannot install them yet.

@@ -378,7 +378,7 @@ The steps for a store release, and what is known about building on the developme
 
 ### What the app contacts
 
-The list for all of Pebbo is [every outside connection](running.md#every-outside-connection). The app contacts only the Pebbos it was paired with, and of those the one that is shown: at its address at home, and, once you [allowed it](#away-from-home), through the one relay you agreed to. It has no analytics, no crash reporting, no update service (expo-updates is not included) and no in-app camera. The QR code is read by the phone's own camera app, which opens the `pebbo://pair` link. An in-app scanner was left out because expo-camera scans codes on Android with Google ML Kit, which according to Google's terms may contact Google's servers and send usage metrics.
+The list for all of Pebbo is [every outside connection](running.md#every-outside-connection). The app connects only for the Pebbo that is shown: to the address stored when it was paired, and, once you [allowed it](#away-from-home), to the one relay you agreed to. In a foreign Wi-Fi another device can have that address, see [network access](#network-access). It has no analytics, no crash reporting, no update service (expo-updates is not included) and no in-app camera. The QR code is read by the phone's own camera app, which opens the `pebbo://pair` link. An in-app scanner was left out because expo-camera scans codes on Android with Google ML Kit, which according to Google's terms may contact Google's servers and send usage metrics.
 
 ## How the app is built
 

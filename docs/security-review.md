@@ -23,8 +23,8 @@ No severe finding is open. These areas needed work, and each has tests that fail
 | Changes from an older page | A change of an integration names the address its page showed. If that is another one now, nothing is stored (decision 198) | `test_shown_address.py` |
 | Credentials of integrations | They leave only over HTTPS with a checked certificate, never as a login before `@` or after a `?` or `#` in the address, and never to an address that was changed meanwhile (decision 198) | `test_https_integrations.py`, `test_address_keys.py`, `test_last_check.py` |
 | Rights that end while something is stored | They are checked in the same step as storing (decision 206) | `test_ended_askers.py` |
-| Messages sent again | A chat message takes effect at most once (decision 200) | `test_send_again.py` |
-| Answers without an end | What Pebbo reads from the language model, from a second Pebbo and as a model download has a largest size and a longest time (decision 207) | `test_bounded_answers.py` |
+| Messages sent again | The same message from the same phone, known by its identifier, takes effect at most once (decision 200). An older app sends none, so there a repeat counts as a new message | `test_send_again.py` |
+| Answers without an end | What Pebbo reads from the language model, from a second Pebbo and when it downloads the model for speaker recognition has a largest size and a longest time (decision 207). The libraries of Whisper and of the voices download those by their own rules | `test_bounded_answers.py` |
 | Names nobody entered | The guard refuses them before anybody is asked (decision 201) | `test_name_lookups.py`, `test_netguard.py` |
 | What a guest can learn | An unknown voice gets the same answer whoever it claims to be (decision 183) | `test_same_answer.py` |
 | Voice recognition | Off until the person agrees. A withdrawal counts at once, also after a restart and a restored backup (decision 183) | `test_voice_consent.py`, `test_restore.py` |

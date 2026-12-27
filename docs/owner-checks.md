@@ -12,7 +12,7 @@ Each card below takes one area of Pebbo and plans about 15 minutes for it. The c
 | [2. Phone](#card-2-reminders-on-the-phone) | Whether a phone can be paired, reminded and locked out again | A phone that already has the Pebbo app |
 | [3. Smart home](#card-3-one-test-light) | Whether Pebbo switches one light only when you want it to | One harmless light in a Home Assistant that you already run |
 
-**Language:** the control centre and the phone app speak German and English. Pebbo itself understands and answers only German for now. So the sentences to say are German, with their meaning beside them. Pebbo words its free answers differently each time. Only the meaning counts, unless a text is quoted as a label. Labels are given as **German / English**.
+**Language:** the control centre and the phone app speak German and English. Conversations with Pebbo itself work only in German for now. So the sentences to say are German, with their meaning beside them. Pebbo words its free answers differently each time. Only the meaning counts, unless a text is quoted as a label. Labels are given as **German / English**.
 
 ## Before any card
 
