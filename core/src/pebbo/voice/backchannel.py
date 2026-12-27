@@ -506,14 +506,14 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         return classify(text, self._spoken.recent_words()) in (Utterance.BACKCHANNEL, Utterance.ECHO)
 
     def second_goodbye(self, text: str) -> bool:
-        """Whether someone says goodbye in a single word that is not Pebbo's own: "Bye" after "Goodbye!".
+        """Whether someone says a goodbye that is not Pebbo's own: "Bye" after "Goodbye!".
 
         The very word Pebbo has just said can be its echo and is none (decision 161)."""
         spoken = self._spoken.recent_words()
-        if self.overheard(text) is not None or classify(text, spoken) is not Utterance.BACKCHANNEL:
+        if self.overheard(text) is not None or classify(text, spoken) is Utterance.ECHO:
             return False
         own = {word for word in words(text) if word not in BACKCHANNELS and word not in spoken}
-        return bool(own) and is_farewell(text)
+        return bool(own) and is_farewell(text) and only_a_goodbye(text)
 
     def last_words(self, text: str) -> None:
         """This transcript ends the conversation, or is a second goodbye. It is sorted only after that. What

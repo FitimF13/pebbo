@@ -601,6 +601,17 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
                 self.go_to_sleep()
                 self._on_stop(said)
                 return None
+            if (
+                self._goodbye in (_Goodbye.HEARD, _Goodbye.ANSWERING)
+                and isinstance(frame, TranscriptionFrame)
+                and said
+                and self._second_goodbye(said)
+            ):
+                # Take back the request without starting a new turn for "Good night".
+                self._on_last_words(said)
+                await self.trigger_reset_aggregation()
+                self._dropped(frame)
+                return None
             if self._goodbye_ends_with(frame, said):
                 if said:
                     self._on_last_words(said)
@@ -633,10 +644,6 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
                 return False
             return not waits or not self._changes_nothing(frame.text) or self._second_goodbye(frame.text)
         answering = self._goodbye is _Goodbye.ANSWERING
-        if (answering or self._goodbye is _Goodbye.HEARD) and said and self._second_goodbye(said):
-            # The first farewell still ends the conversation, even if Pebbo has yet to speak.
-            self._on_last_words(said)
-            return False
         if is_farewell(said) and not (answering and self._changes_nothing(said)):
             self._goodbye, self._goodbye_at = _Goodbye.HEARD, time.monotonic()
         elif isinstance(frame, BotStartedSpeakingFrame) and self._goodbye is _Goodbye.HEARD:
