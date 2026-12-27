@@ -791,14 +791,18 @@ _THAT_ONE = re.compile(
     r"|\b(?:others?|anderen?|rest)\b"
 )
 _STILL = re.compile(
-    r"\b(?:noch|still|needed|needs|muss|müssen|must|darf|dürfen|may|wichtig|important|kein\w*|never|nie)\b"
+    r"\b(?:noch|still|needed|needs|muss|müssen|must|darf|dürfen|may|wichtig|important|kein\w*|never|nie"
+    r"|laufen|läuft|runs?|running|braucht|longer|länger|abgesehen|skip|spare|apart|aside"
+    # "They can go" is no exception.
+    r"|(?:kann|können|can)(?! (?:you|weg|go|aus|ab|off|alle|all)\b))\b"
 )
 # "Make an exception for the first one", "schalte den anderen nicht aus"
 _NOT_THIS = re.compile(r"\b(?:exceptions?|ausnahmen?|except|auss?er|außer|not|nicht|don't|kein\w*)\b")
 # "I have to go" says why.
 _ABOUT_ONESELF = re.compile(
-    r"\s*(?:denn |weil |because )?(?:(?:ich|wir) (?:muss|müssen|soll|sollen|sollte|gehe?n?|bin|sind)"
-    r"|(?:i|we) (?:must|have to|need to|should|am|are))\b"
+    r"\s*(?:denn |weil |because )?"
+    r"(?:(?:ich|wir) (?:muss|müssen|soll|sollen|sollte|kann|können|gehe?n?|bin|sind)"
+    r"|(?:i|we) (?:must|have to|need to|should|can|am|are))\b"
 )
 _LEAVES_A_DEVICE = re.compile(
     r"\s*\b(?:keep|leave|lasse?)(?: (?:the|my|all|das|die|den|alle|mein\w*))?(?: [\w-]+)? "
@@ -823,7 +827,9 @@ def leaves_some_open(text: str) -> bool:
     for mark, part in zip(marks, _CLAUSE_END.split(plain), strict=True):
         if cancels_all(part, choosing=True) or _LEAVES_A_DEVICE.fullmatch(part):
             continue
-        spares = _NOT_THIS.search(part) or _THAT_ONE.search(part)
+        # "Mach noch den ersten fertig"
+        spares = _NOT_THIS.search(part) or _THAT_ONE.search(part) or _STAYS.search(part)
+        spares = spares or re.search(rf"\b{_A_PLACE} (?:fertig|zu ende|finish)", part)
         if _ANOTHER_ORDER.fullmatch(part) and not spares:
             continue
         # "Die Timer nerven" is about all of them.

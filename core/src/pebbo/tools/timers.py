@@ -505,9 +505,11 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
                 is_a_timer(one) and _named_timers(one, order)[0] for one in spared.split(" and ")
             )
         else:
+            # "The first and the second, let the second run"
+            not_these = _named_timers(spared, order)[0] if spared else []
             said, spared = (said if spared else rest), ""
             said, excluded = choice_and_excluded(corrected_choice(bare_choice(said)) if asked else said)
-            not_these = _named_timers(excluded, order)[0]
+            not_these = [*not_these, *_named_timers(excluded, order)[0]]
         stops = what_stops(said)
         names_a_length = _length_in(stops)[0]
         all_of_them = cancels_all(stops, choosing=asked) and not names_a_length and not spared
