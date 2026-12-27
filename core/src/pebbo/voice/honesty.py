@@ -280,7 +280,7 @@ _DONE_TO_IT = [
         # "The front door has been unlocked", "The lights were turned off", "It's been locked"
         rf"{_DEVICE_EN}{_WITHIN_EN}(?:(?:has|have)\s+been|was|were){_SHORTLY}\s+{_OPERATED_EN}",
         rf"{_DEVICE_EN}\s+(?:(?:has|have){_SHORTLY}\s+been|was|were){_SHORTLY}\s+{_OPERATED_EN}",
-        rf"\b(?:it|that|everything)['’]s\s+been{_SHORTLY}\s+{_OPERATED_EN}",
+        rf"(?:{_DEVICE_EN}|\bthat)['’](?:s|ve){_SHORTLY}\s+been{_SHORTLY}\s+{_OPERATED_EN}",
         # "Ich habe Milch abgehakt", "Milch ist als erledigt markiert", "Ich hake die Milch ab"
         rf"\b(?:hab(?:e|['’]?s)?|ist|sind|wurden?)\b{_FEW}\b{_TICKED}{_NOT_PEBBO}",
         rf"\b(?:ich\s+hake?|hake?\s+ich)\b{_FEW}\bab\b",
@@ -291,12 +291,14 @@ _DONE_TO_IT = [
         r"\b(?:ich\s+(?:setze?|schreibe?|packe?|tue?|nehme?)|(?:setze?|schreibe?|packe?|tue?|nehme?)\s+ich)\b"
         rf"{_FEW}\b(?:auf|von)\s+(?:die|der|deine[rn]?)\s+(?:\w+\s+)?\w*liste\b",
         r"\b(?:ist|sind|steht|stehen)\s+(?:jetzt|nun)\s+auf\s+(?:der|deiner)\s+(?:\w+\s+)?\w*liste\b",
+        rf"\b(?:wurde[n]?|ist|sind)\b{_FEW}\b\w*liste\s+(?:hinzugefügt|gesetzt)\b",
         # "I've marked milk as done", "I ticked off the milk", "I'll cross it off", "I'm checking that off"
         r"(?<!\bif )(?<!\bwhen )(?<!\bshall )(?<!\bshould )(?<!\bcan )"
         rf"\bi(?:['’](?:ve|ll|m)|\s+(?:have|will|am))?{_SHORTLY}\s+(?:mark(?:ed|ing)?\b{_FEW}\bas\s+(?:done|finished|completed?|bought|open)"
         r"|(?:tick|cross|check)(?:ed|ing)?\s+(?:(?!(?:if|whether|when|what|that\s+\w+\s+is)\b)[\w'’-]+\s+){0,6}?off)\b",
         # "Milk has been ticked off", "It's marked as done", "Milk is now on your shopping list"
         rf"(?:\b(?:is|are|was|were|been)|['’]s){_SHORTLY}\s+{_TICKED_EN}",
+        rf"\b(?:was|were|been){_SHORTLY}\s+added\s+to\s+(?:the|your)\s+(?:\w+\s+){{0,2}}list\b",
         r"(?:\b(?:is|are)|['’]s)\s+now\s+on\s+(?:the|your)\s+(?:\w+\s+){0,2}list\b",
     )
 ]
@@ -332,13 +334,14 @@ _WILL_KNOW_YOU = [
         # "Nächstes Mal weiss ich, wer du bist", "Ich werde wissen, dass du es bist"
         rf"\b{_FUTURE}\b{_FEW}\bwei(?:ss|ß)\s+ich\b,?{_FEW}\b(?:du|dir)\b",
         rf"\bich\s+wei(?:ss|ß)\b{_FEW}\b{_FUTURE}\b{_FEW},\s+(?:wer|dass)\s+du\b",
+        rf"\b(?:deine\s+stimme\s+wird|du\s+wirst)\s+(?:{_FUTURE}\s+(?:wieder)?erkannt|wiedererkannt)\b",
         rf"\b(?:ich\s+werde|werde\s+ich)\b{_FEW}\bwissen\b,?\s+(?:wer|dass)\s+du\b",
         # "I'll recognise you", "Next time I'll know who you are", "I'll be able to recognise your voice"
         r"\bi(?:['’]ll|\s+will|\s+should|['’]m\s+going\s+to|\s+am\s+going\s+to)\s+(?:\w+\s+){0,4}?"
         rf"(?:recogni[sz]e|know|identify|remember)\s+{_YOUR_VOICE_EN}\b",
         rf"\bi\s+(?:can\s+|could\s+)?(?:recogni[sz]e|know|identify)\s+{_YOUR_VOICE_EN}\b{_FEW}\b{_FUTURE_EN}\b",
         rf"\b{_FUTURE_EN}\b{_FEW}\bi\s+(?:can\s+|could\s+)?(?:recogni[sz]e|know|identify)\s+{_YOUR_VOICE_EN}\b",
-        r"\byou(?:['’]ll|\s+will)\s+(?:\w+\s+)?be\s+recogni[sz]ed\b",
+        r"\b(?:you|your\s+voice)(?:['’]ll|\s+will)\s+(?:\w+\s+)?be\s+recogni[sz]ed\b",
     )
 ]
 # "Once the owner confirms it, I'll recognise you" is how it is.

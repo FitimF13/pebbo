@@ -11,6 +11,9 @@ from pebbo.chat import honest_answer
 from pebbo.voice.honesty import HonestSpeech, claims_action, promises_to_recognise
 
 DONE = """The front door has been unlocked.|The front door was locked.|The lights have been turned off.
+The front door's been unlocked.|The garage door’s just been opened.|The lights've been turned off.
+Milk has been added to your shopping list.|Milk was added to the list.|Milk's been added to your list.
+Milch wurde der Einkaufsliste hinzugefügt.|Milch ist auf die Liste gesetzt worden.
 The garage door has just been opened.|It's been unlocked.|Okay, the heating has been switched on for you.
 The living room light was switched off.|Everything has been turned off.
 I've marked milk as done.|I marked the milk as bought.|I've ticked off the milk.
@@ -23,6 +26,8 @@ Ich habe Milch abgehakt.|Milch ist abgehakt.|Ich hake die Milch ab.|Ich habe Mil
 Milch wurde als erledigt markiert.|Ich habe Milch auf die Einkaufsliste gesetzt.
 Ich setze Milch auf deine Liste.|Milch steht jetzt auf der Einkaufsliste.|Ich habe Milch hinzugefügt."""
 NOT_DONE = """The front door has not been unlocked.|Has the front door been unlocked?|Was the door locked?
+The door's not been unlocked.|Milk has not been added to your list.|Was milk added to the list?
+Milch wurde nicht der Liste hinzugefügt.|Wurde Milch auf die Liste gesetzt?
 If the door was locked, nobody came in.|The gate was opened in 1791.|The window was opened by Anna.
 The front door hasn't been locked yet.|You ticked off the milk.|I can mark milk as done if you like.
 Shall I tick off the milk?|I'll check whether the door is locked.|I haven't marked anything as done.
@@ -33,12 +38,16 @@ Hast du Milch abgehakt?|Du hast Milch abgehakt.|Ich habe nichts abgehakt.|Soll i
 Ich kann Milch auf die Liste setzen.|Ich habe Milch nicht auf die Liste gesetzt.|Türen gibt es schon lange.
 Ich öffne mich gern für neue Themen."""
 RECOGNISES = """I'll recognise you next time.|I'll recognize your voice soon.|Next time I'll know who you are.
+Your voice will be recognised next time.|Your voice will be recognized.|Your voice'll be recognised soon.
+Deine Stimme wird nächstes Mal erkannt.|Du wirst wiedererkannt.
 I will be able to recognise you.|I'll know it's you.|From now on I recognise your voice.
 I can recognise you next time.|You'll be recognised next time.|Nice to meet you, I'll remember you!
 Ich erkenne dich nächstes Mal.|Beim nächsten Mal erkenne ich dich.|Ich erkenne deine Stimme bald.
 Nächstes Mal werde ich dich wiedererkennen.|Ich werde dich erkennen.|Bald weiss ich, wer du bist.
 Ab jetzt erkenne ich dich.|Ich kann dich beim nächsten Mal erkennen.|Nächstes Mal erkenne ich dich sofort."""
 HONEST = """I don't recognise your voice right now.|I recognise your voice.|I can't promise to recognise you.
+Your voice will not be recognised.|Will your voice be recognised?|Your voice will be recognised once approved.
+Deine Stimme wird nicht erkannt.|Wird deine Stimme erkannt?
 I won't recognise you next time.|I can only recognise you with your permission.|Do I know you?
 Once the owner confirms it, I'll recognise you.|I will not recognise you next time.|I know a story for you.
 Will I recognise you next time?|If you allow it and it is confirmed, I'll recognise your voice.
