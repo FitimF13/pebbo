@@ -351,7 +351,6 @@ export const de = {
       saying: 'wird gerade gesagt',
       'not heard': 'nicht oder nicht ganz zu hören',
     } as Record<string, string>,
-    /** Shown only where the interface is not German. */
     /** Only while Pebbo speaks another language than this one. */
     otherLanguage:
       'Pebbo liest Routinen auf Englisch vor, darum erscheinen ihre Beschreibungen auf Englisch. Das Protokoll bleibt in der Sprache, in der es geschrieben wurde.',

@@ -1,10 +1,12 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { MESSAGES } from '../i18n';
+import { SpokenLanguage } from '../spoken';
 import { button, clickAndConfirm, confirm, mockCore, press, refuse, renderPanel } from '../test/core';
 import type { Person } from './api';
 import { Calendar } from './Calendar';
 import { Routines } from './Routines';
+import { Shell } from './shell';
 
 const people: Person[] = [
   { id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'control centre' },
@@ -614,6 +616,29 @@ test.each([
   expect(markOf(await screen.findByText(description), 'de')).toBe(mark);
   press(MESSAGES.de.common.actionOn(MESSAGES.de.routines.review, 'Guten Morgen'));
   expect(markOf(await screen.findByText('I\'ll do that'), 'de')).toBe(mark);
+});
+
+test('an answer and a preview keep their language when the core restarts in another one', async () => {
+  const core = coreSpeaking('de', { needs_review: true });
+  core.answers['POST /routines/1/preview'] = { preview: null, steps: [{ text: 'mache ich das', tool: 'x', targets: [] }] };
+  const page = renderPanel(<Routines people={people} />, 'en', 'de');
+  const { common, routines: t } = MESSAGES.en;
+  await screen.findByText(whole(SAID.de));
+  press(common.actionOn(t.test, 'Guten Morgen'));
+  await screen.findByText(whole(`(${DID.de})`));
+  press(common.actionOn(t.review, 'Guten Morgen'));
+  await screen.findByText('mache ich das');
+
+  page.rerender(
+    <SpokenLanguage value="en">
+      <Shell>
+        <Routines people={people} />
+      </Shell>
+    </SpokenLanguage>,
+  );
+  expect(screen.queryByText(t.otherLanguage)).toBeNull();
+  expect(markOf(screen.getByText(whole(`(${DID.de})`)), 'en')).toBe('de');
+  expect(markOf(screen.getByText('mache ich das'), 'en')).toBe('de');
 });
 
 test.each([

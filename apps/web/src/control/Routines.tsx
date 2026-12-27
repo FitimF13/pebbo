@@ -89,7 +89,8 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
   const { t, format } = useI18n();
   const written = writtenIn(useContext(SpokenLanguage), routine);
   const [open, setOpen] = useState(false);
-  const [answer, setAnswer] = useState<string>();
+  // With the language of the moment: the core can restart in another one while the answer stays.
+  const [answer, setAnswer] = useState<{ text: string; written: Language | undefined }>();
   // The version the form was opened with, not what a refresh brings.
   const [editing, setEditing] = useState<Routine>();
   const status = statusOf(routine, t);
@@ -151,7 +152,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
           <ActionButton
             label={t.routines.test}
             item={routine.name}
-            onClick={() => void run(async () => setAnswer((await routinesApi.test(routine.id)).say), t.routines.tested)}
+            onClick={() => void run(async () => setAnswer({ text: (await routinesApi.test(routine.id)).say, written }), t.routines.tested)}
           />
           <ActionButton label={t.routines.log} item={routine.name} expanded={open} onClick={() => setOpen(!open)} />
           <RemoveButton
@@ -191,7 +192,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
       {routine.needs_review && <DeviceReview key={routine.version} routine={routine} run={run} />}
       {answer && (
         <p className="answer">
-          <CoreText written={written}>{answer}</CoreText>
+          <CoreText written={answer.written}>{answer.text}</CoreText>
         </p>
       )}
       {open && runs.some((entry) => entry.actions.some((step) => step.outcome === 'held')) && <HeldStep routine={routine} approvals={approvals} />}
@@ -291,13 +292,13 @@ function RoutineForm({ routine, outdated, onReload, onSave }: RoutineFormProps) 
 function DeviceReview({ routine, run }: Pick<RoutineProps, 'routine' | 'run'>) {
   const { t } = useI18n();
   const written = writtenIn(useContext(SpokenLanguage), routine);
-  const [review, setReview] = useState<RoutinePreview>();
+  const [review, setReview] = useState<RoutinePreview & { written: Language | undefined }>();
   const [busy, setBusy] = useState(false);
   const token = review?.preview;
   const settling = useSettling([token]);
 
   async function read() {
-    setReview(await routinesApi.preview(routine));
+    setReview({ ...(await routinesApi.preview(routine)), written });
   }
 
   async function decide(preview?: string) {
@@ -328,7 +329,7 @@ function DeviceReview({ routine, run }: Pick<RoutineProps, 'routine' | 'run'>) {
             {review.steps.map(({ text, tool, targets, blocked, unchecked_selectors, asks_each_time }, index) => (
               <li key={index}>
                 {blocked && <strong>{t.routines.blockedStep} </strong>}
-                <CoreText written={written}>{text}</CoreText>
+                <CoreText written={review.written}>{text}</CoreText>
                 {asks_each_time && <p>{t.routines.asksEachTime}</p>}
                 {unchecked_selectors?.length ? <p>{t.routines.uncheckedSelectors(unchecked_selectors.join(', '))}</p> : null}
                 {tool && <p className="entry-meta">{tool}</p>}
