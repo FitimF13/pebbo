@@ -161,6 +161,9 @@ def test_a_yes_may_repeat_what_was_asked(text: str) -> None:
         "Delete the timer", "Ja, sobald ich zu Hause bin", "Yes, once I'm home", "Ja, bis ich zurück bin",
         "Yes, as long as I'm home", "Ja, um acht", "Okay, mach das Licht aus", "Yes, play music",
         "Okay, wie spät ist es", "Sure, forget the idea", "Okay, I decline", "Now", "I want",
+        "Okay, what is it", "Okay, was ist das", "Okay, ist das richtig", "Okay, is that right",
+        "Okay, wie ist das", "Yes, can I", "Keine Sorge", "Not bad", "Mach das Licht jetzt ein",
+        "Okay, mach das Licht jetzt ein",
     ],
 )  # fmt: skip
 def test_a_yes_with_anything_else_beside_it_confirms_nothing(
@@ -226,10 +229,14 @@ KITCHEN = "Licht Jeden Tag um 07:30 schalte ich das Licht ein. Every day at 07:3
     ("asked", "text", "expected"),
     [
         (FRONT_DOOR, "Yes, at 4 am", False), (FRONT_DOOR, "Yes, at 4 pm", True),
-        (FRONT_DOOR, "Ja, um vier", True), (FRONT_DOOR, "Ja, um 16 Uhr", True),
+        (FRONT_DOOR, "Yes, at one pm", False),
+        (FRONT_DOOR, "I agree", True),
+        (FRONT_DOOR, "Ja, um vier", True),
+        (FRONT_DOOR, "Ja, um 16 Uhr", True),
         (KITCHEN, "Ja, um sieben", False), (KITCHEN, "Yes, at 7 pm", False),
         (KITCHEN, "Ja, um sieben Uhr dreissig", True), (KITCHEN, "Ja, um 7:30", True),
         (KITCHEN, "Yes, turn on the light", True), (KITCHEN, "Yes, every day at seven thirty", True),
+        (KITCHEN, "Yes, at one", False), (KITCHEN, "Ja, um eins", False), (KITCHEN, "Yes, that one", True),
         (KITCHEN, "Routine", False), (KITCHEN, "Yes, I agree", True), (KITCHEN, "Ja, ich stimme zu", True),
         (KITCHEN, "No changes, please", True),
     ],
@@ -238,20 +245,28 @@ def test_a_repeated_time_is_the_whole_time(asked: str, text: str, expected: bool
     assert confirms(text, "save", asked) is expected
 
 
-@pytest.mark.parametrize("text", ["Routine", "Keine Änderungen, bitte", "No changes, please"])
-def test_no_changes_deletes_nothing(text: str) -> None:
-    assert not confirms(text, "delete", KITCHEN)
+@pytest.mark.parametrize(
+    "text", ["Routine", "Keine Änderungen, bitte", "No changes, please", "Okay, keep it", "Ja, behalte es"]
+)
+def test_a_wish_to_keep_something_deletes_nothing(text: str) -> None:
+    # Not even if the text that Pebbo read out holds the same words.
+    assert not confirms(text, "delete", f"{KITCHEN} Dann sage ich: Keep it. Behalte es.")
 
 
 @pytest.mark.parametrize(
     ("asked", "answer", "expected"),
     [
         ("Shall I remind you?", "Good night", False),
+        ("Möchtest du eine Erinnerung für den 12. Mai?", "Erzähl mir einen Witz", False),
+        ("Möchtest du eine Erinnerung für den 12. Mai?", "Ja, gern", True),
         ("Shall I remind you?", "Okay, I work tomorrow", False),
         ("Shall I remind you?", "Can you remind me how to use the oven?", False),
         ("Want me to remind you what to bring?", "Tell me a joke", False),
         ("Remind you what to bring?", "Tell me a joke", False),
         ("Shall I remind you?", "Remind me tomorrow at nine", True),
+        ("Shall I remind you?", "Remind me tomorrow to check where the parcel is", True),
+        ("Soll ich dich erinnern?", "Erinnere mich morgen zu schauen, wo das Paket ist", True),
+        ("Soll ich dich erinnern?", "Kannst du mich erinnern, wie der Ofen geht?", False),
         ("Soll ich dich erinnern?", "Um acht passt", True),
         ("When do you want me to remind you?", "At nine", True),
     ],
@@ -266,7 +281,9 @@ def test_an_offer_is_told_from_a_question_and_a_time_from_small_talk(
     ("text", "expected"),
     [
         ("Set a new timer for five minutes", False), ("Tell me a joke", False), ("Den ersten", True),
-        ("The five-minute one", True), ("Den mit fünf Minuten", True), ("The shorter one, please", True),
+        ("The five-minute one", True), ("The forty-minute one", True),
+        ("Den mit fünfundzwanzig Minuten", True), ("Den mit fünf Minuten", True),
+        ("The shorter one, please", True),
     ],
 )  # fmt: skip
 def test_only_a_choice_answers_which_timer(text: str, expected: bool) -> None:

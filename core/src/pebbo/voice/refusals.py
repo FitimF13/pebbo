@@ -192,7 +192,8 @@ def holds_back(text: str, *, saving: bool = False) -> bool:
 # Only the answer to an open question needs a positive sign. An ordinary request
 # such as "No, remind me at noon instead" stands on its own.
 _AGREE = re.compile(
-    r"^(?:mach(?:e)?|tu|go ahead|do (?:it|that)|sounds good|of course|passt|einverstanden|stimmt|natürlich"
+    r"^(?:mache?(?: (?:das|es|mal|nur|so|ruhig))*$|tu (?:das|es)$|ich stimme zu|i agree"
+    r"|go ahead|do (?:it|that)|sounds good|of course|passt|einverstanden|stimmt|natürlich"
     r"|unbedingt|absolutely|definitely|certainly|exactly|right|in ordnung|richtig|alles klar|das passt"
     r"|so ist es gut|sicher|looks good|that's right|correct|fine|that works|go for it|great|das wäre super"
     r"|that would be great|(?:auf|in) (?:jeden fall|alle fälle)|for sure|please do|du darfst|you (?:may|can)"
@@ -201,16 +202,23 @@ _AGREE = re.compile(
 # What may stand beside a yes without saying anything else. Any other word could be a wish, a
 # condition or a new subject, so then Pebbo asks once more.
 _BESIDE_A_YES = _YES | _words(
-    "danke dankeschön merci bitte please pebbo hey ach oh ah na naja also well doch mal einfach dann "
-    "halt eben ganz so just then really actually wirklich eigentlich natürlich sicher absolutely "
-    "definitely certainly unbedingt course ahead thanks thank you much a lot vielen dank jetzt now "
-    "das es die den dem sie ihn der it that this them the is ist wäre would be was what i ich du wir we "
-    "i'm am bin that's it's agree stimme zu mach mache machen macht tu tun do does go for works work sounds "
-    "klingt looks "
-    "sieht good great fine nice nett toll one right correct richtig passt stimmt alles in ordnung "
-    "einverstanden "
-    "auf jeden fall alle fälle sure needed necessary nötig notwendig exactly und and darfst kannst may "
-    "can will möchte want like los wie as by all means genauso"
+    "danke dankeschön merci bitte please pebbo hey ach oh ah na naja also well doch mal einfach dann halt "
+    "eben ganz so just then really actually wirklich eigentlich natürlich sicher absolutely definitely "
+    "certainly unbedingt course ahead thanks thank you much a lot vielen dank das es die den dem sie ihn "
+    "der it that this them the is ist wäre would be i ich du wir we i'm am bin that's it's agree stimme "
+    "zu mach mache machen macht tu tun do does go for works work sounds klingt looks sieht good great "
+    "fine nice nett toll one right correct richtig passt stimmt alles in ordnung einverstanden sure "
+    "needed necessary nötig notwendig exactly und and darfst kannst may can will möchte want like los as "
+    "by all means genauso"
+)
+# "Okay, is that right" and "Okay, was ist das" ask something, also without a question mark.
+_ASKS_BACK = re.compile(
+    r"\b(?:(?:is|ist|was|are|sind|wäre|would) (?:it|that|this|das|es|sie|er|the|die|der)"
+    r"|(?:do|did|can|may|could|should|kann|könnte|darf|soll|sollte) (?:i|ich|we|wir)|what|was|wie|how)\b"
+)
+_MEANS_YES = re.compile(
+    r"\b(?:what i want|was ich (?:will|möchte|wollte)|auf (?:jeden fall|alle fälle)|in jedem fall"
+    r"|so ist (?:es|das))\b"
 )
 _ACTION_WORDS = {
     "save": _words(
@@ -247,9 +255,23 @@ _BESIDE_A_TIME = _YES | _words(
 _CANCEL_ROUTINE = re.compile(r"cancel (?:it|the routine)|brich (?:sie|die routine) ab")
 
 
-def _number(word: str) -> int | None:
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50} | {
+    "zwanzig": 20,
+    "dreissig": 30,
+    "vierzig": 40,
+    "fünfzig": 50,
+}
+
+
+def spoken_number(word: str) -> int | None:
     from pebbo.routines.wording import number_word
 
+    word = word.replace("ß", "ss")
+    if word in _TENS:
+        return _TENS[word]
+    if compound := re.fullmatch(rf"(\w+)und({'|'.join(_TENS)})", word):
+        ones = spoken_number(compound[1])
+        return None if ones is None else ones + _TENS[compound[2]]
     number = str(number_word(word))
     return int(number) if number.isdecimal() else None
 
@@ -278,7 +300,7 @@ def confirms(text: str, action: Literal["save", "delete", "forget", "remind"], a
     if action == "forget" and answer in ("vergiss es", "forget it"):
         return True
     # "No changes" agrees to what is saved, not to what goes away.
-    if action in ("delete", "forget") and re.search(r"änderung|change", plain):
+    if action in ("delete", "forget") and re.search(r"änderung|change|\b(?:keep|behalt|bleib|stay)", plain):
         return False
     timed = action == "remind" and names_a_time(plain)
     own = _ACTION_WORDS[action]
@@ -286,21 +308,28 @@ def confirms(text: str, action: Literal["save", "delete", "forget", "remind"], a
         timed
         or first in _YES
         or _AGREE.match(answer)
-        or _STILL_A_YES.fullmatch(answer)
+        or (_STILL_A_YES.fullmatch(answer) and not re.search(r"sorge|worr|schlecht|bad", answer))
         or words == ["please", "do"]
         or (action != "remind" and first in _ORDERS[action])
     ):
         return False
     repeated = set(re.findall(r"[^\W\d][\w']*", _plain(asked)))
     known = _BESIDE_A_YES | own | repeated | {"um", "uhr", "at", "am", "pm", "o'clock"}
-    beside = _NOT_A_WORD.sub(" ", _STILL_A_YES.sub(" ", _FILLER_SOUND.sub(" ", plain))).split()
+    rest = _MEANS_YES.sub(" ", _STILL_A_YES.sub(" ", _FILLER_SOUND.sub(" ", plain)))
+    beside = _NOT_A_WORD.sub(" ", rest).split()
+    if _ASKS_BACK.search(" ".join(beside)):
+        return False
     if action == "remind":
-        if any(word in _TIMES or _number(word) is not None for word in beside if word != "one"):
+        if any(word in _TIMES or spoken_number(word) is not None for word in beside if word != "one"):
             return names_a_time(plain)
         return all(word in known for word in beside)
-    numbers = [n for word in beside if word not in known and (n := _number(word)) is not None]
+    numbers = [
+        number
+        for before, word in zip(["", *beside], beside, strict=False)
+        if (word not in known or before in ("at", "um")) and (number := spoken_number(word)) is not None
+    ]
     # Another time than the one Pebbo read out is a change and no yes.
-    return all(word in known or _number(word) is not None for word in beside) and (
+    return all(word in known or spoken_number(word) is not None for word in beside) and (
         not numbers or _same_time(numbers, beside, asked)
     )
 
@@ -323,7 +352,7 @@ def names_a_time(text: str) -> bool:
     words = re.findall(r"\d{1,2}(?::\d{2})?|[^\W\d][\w']*", _FILLER_SOUND.sub(" ", _plain(text)))
     if re.match(r"\s*(?:um|at) ", _plain(text)):
         words = words if words[:1] in (["um"], ["at"]) else ["um", *words]
-    named = [w for w in words if w in _TIMES or w[0].isdigit() or _number(w) is not None]
+    named = [w for w in words if w in _TIMES or w[0].isdigit() or spoken_number(w) is not None]
     return bool(named) and all(w in named or w in _BESIDE_A_TIME for w in words)
 
 
@@ -363,13 +392,19 @@ _POLITE_REQUEST = re.compile(
 
 def accepts_reminder(previous: str, text: str) -> bool:
     """An offer of Pebbo's needs a yes, a time or a request. An answer to "When?" stands for itself."""
-    question = next((q for q in re.findall(r"[^.!?]*\?", previous) if _OFFERS.search(q)), None)
+    # The point of "12. Mai" ends no sentence.
+    asked = [re.split(r"(?<!\d)[.!]\s", part)[-1] for part in previous.split("?")[:-1]]
+    question = next((part for part in asked if _OFFERS.search(part)), None)
     if question is None:
         return True
     plain = _plain(text)
     asked_politely = _POLITE_REQUEST.match(plain)
     if asked_politely or _REMINDER_REQUEST.match(plain):
-        if re.search(r"\b(?:what|how|why|whether|where|who|was|wie|warum|ob|wo|wer)\b", plain):
+        if re.search(
+            r"\bremind me,? (?:what|how|why|whether|where|who)\b"
+            r"|\b(?:erinnere? mich|erinnern),? (?:was|wie|warum|ob|wo|wer)\b",
+            plain,
+        ):
             # "Can you remind me how to use the oven?" asks Pebbo something.
             return False
         if asked_politely:
@@ -439,4 +474,6 @@ def asks_to_cancel_timer(text: str, *, choosing: bool, everything: bool) -> bool
         return False
     words = _NOT_A_WORD.sub(" ", plain).split()
     picked = [w for w in words if _PICKS.fullmatch(w)]
-    return bool(picked) and all(w in picked or w in _BESIDE_A_CHOICE or _number(w) is not None for w in words)
+    return bool(picked) and all(
+        w in picked or w in _BESIDE_A_CHOICE or spoken_number(w) is not None for w in words
+    )

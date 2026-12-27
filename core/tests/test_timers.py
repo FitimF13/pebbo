@@ -557,6 +557,9 @@ def test_a_timer_choice_cannot_cancel_a_different_length(home: Home, text: str) 
         ("Cancel the forty-minute timer", [1500]),
         ("Cancel the timer for one hour and thirty minutes", [1500]),
         ("Cancel the timer for half an hour", [1500]),
+        ("Brich den Timer für eine halbe Stunde ab", [1500]),
+        ("Cancel the timer for several minutes", [1500]),
+        ("Cancel the timers for five minutes and twenty minutes", [1500]),
         ("Cancel the timer", []),
     ],
 )
@@ -572,6 +575,35 @@ def test_a_spoken_length_counts_even_if_the_call_leaves_it_out(
         context = ToolContext(home.store, home.sara, pebbo.state, origin="voice", utterance=text)
         context.consent = given
         await home.registry.call("cancel_timer", {}, context)
+        assert pebbo.running() == left
+
+    asyncio.run(scene())
+
+
+@pytest.mark.parametrize(
+    ("text", "minutes", "left"),
+    [
+        ("The first one", 10, [300, 600]), ("Den kürzeren", 10, [300, 600]), ("Den letzten", 5, [300, 600]),
+        ("The first one", None, [600]), ("Den zweiten", None, [300]), ("The longer one", 10, [300]),
+        ("The shorter one", 10, [300, 600]), ("Both", 5, [300, 600]),
+    ],
+)  # fmt: skip
+def test_the_place_in_the_question_says_which_timer(
+    home: Home, text: str, minutes: int | None, left: list[int]
+) -> None:
+    async def given(action: str) -> Literal["given"]:
+        return "given"
+
+    async def scene() -> None:
+        pebbo = home.pebbo()
+        for length in (5, 10):
+            await pebbo.ask("start_timer", minutes=length)
+        question = await pebbo.ask("cancel_timer")
+        context = ToolContext(
+            home.store, home.sara, pebbo.state, origin="voice", utterance=text, previous_reply=question.say
+        )
+        context.consent = given
+        await home.registry.call("cancel_timer", {} if minutes is None else {"minutes": minutes}, context)
         assert pebbo.running() == left
 
     asyncio.run(scene())

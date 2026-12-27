@@ -28,7 +28,7 @@ from pebbo.timers import (
     spoken_rest,
 )
 from pebbo.tools.registry import CUT_OFF, Preview, Tool, ToolContext, ToolRegistry, ToolResult, flag
-from pebbo.voice.refusals import asks_to_cancel_timer
+from pebbo.voice.refusals import asks_to_cancel_timer, spoken_number
 
 # Said where there is no Pebbo to say the end at.
 NOT_HERE = Phrase(
@@ -226,14 +226,6 @@ async def timer_status(context: ToolContext, _arguments: dict[str, Any]) -> Tool
     )
 
 
-_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50} | {
-    "zwanzig": 20,
-    "dreissig": 30,
-    "vierzig": 40,
-    "fünfzig": 50,
-}
-
-
 _LENGTHS = re.compile(
     r"(?:\b(twenty|thirty|forty|fifty)[\s-]+)?\b(\w+)[\s-]*"
     r"(hours?|stunden?|minutes?|minuten?|seconds?|sekunden?)\b"
@@ -245,21 +237,37 @@ def _named_length(text: str) -> tuple[bool, int | None]:
 
     Parts that follow each other are one: "one hour and five minutes".
     """
-    from pebbo.routines.wording import number_word
-
-    text, total, end = text.lower(), 0, None
+    text = re.sub(r"\bhalf an hour\b|\b(?:eine[rn]? )?halben?[ -]stunden?\b", "30 minutes", text.lower())
+    text = re.sub(r"\bone and a half hours?\b|\b(?:andert|einein)halb stunden?\b", "90 minutes", text)
+    total, end, smallest = 0, None, 0
     for part in _LENGTHS.finditer(text):
         tens, word, unit = part.groups()
-        if compound := re.fullmatch(r"(\w+)und(zwanzig|drei(?:ss|ß)ig|vierzig|fünfzig)", word):
-            word, tens = compound[1], compound[2].replace("ß", "ss")
-        number = _TENS.get(word, number_word(word))
-        together = end is None or re.fullmatch(r"[\s,]*(?:and|und)?\s*", text[end : part.start()])
-        if not str(number).isdecimal() or len(str(number)) > 6 or not together:
-            return True, None
+        number = 1 if word in ("a", "an") else spoken_number(word)
         factor = 3600 if unit.startswith(("hour", "stund")) else 60 if unit.startswith("min") else 1
-        total += (int(number) + (_TENS[tens] if tens else 0)) * factor
-        end = part.end()
+        # "Five minutes and ten minutes" are two lengths.
+        together = end is None or (
+            factor < smallest and re.fullmatch(r"[\s,]*(?:and|und)?\s*", text[end : part.start()])
+        )
+        if number is None or number > 999_999 or not together:
+            return True, None
+        total += (number + (spoken_number(tens) or 0 if tens else 0)) * factor
+        end, smallest = part.end(), factor
     return end is not None, total if end is not None else None
+
+
+def _picked(text: str, lengths: list[int]) -> int | None:
+    """The timer that "the first one" or "den kürzeren" means, in the order Pebbo named them."""
+    for words, length in (
+        (r"erst|first", lengths[0]),
+        (r"zweit|second", lengths[1]),
+        (r"dritt|third", lengths[2] if len(lengths) > 2 else None),
+        (r"letzt|last", lengths[-1]),
+        (r"kürze|short", min(lengths)),
+        (r"läng|long", max(lengths)),
+    ):
+        if re.search(rf"\b(?:{words})", text, re.IGNORECASE):
+            return length
+    return None
 
 
 async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -281,12 +289,14 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         return ToolResult(_say(timers, "unclear"), ok=False, outcome="invalid")
     if context.consent is not None:
         names_one, named = _named_length(context.utterance)
+        if choosing and not names_one and not everything:
+            named = _picked(context.utterance, [length for length, _ in timers.status()])
         both = re.search(r"\b(?:both|beide)\b", context.utterance, re.IGNORECASE)
         if (
             (names_one and everything)
             or (named is not None and seconds not in (None, named))
-            or (names_one and named is None and seconds is None)
-            or (both and everything and len(timers.status()) != 2)
+            or (names_one and named is None)
+            or (both and not (everything and len(timers.status()) == 2))
         ):
             return ToolResult(_say(timers, "unclear"), ok=False, outcome="unclear")
         # The person named the length, even if the call left it out.
