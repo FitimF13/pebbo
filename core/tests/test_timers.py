@@ -554,6 +554,9 @@ def test_a_timer_choice_cannot_cancel_a_different_length(home: Home, text: str) 
         ("Brich den Fünf-Minuten-Timer ab", [1500]),
         ("Cancel the twenty-five-minute timer", []),
         ("Brich den Fünfundzwanzig-Minuten-Timer ab", []),
+        ("Cancel the forty-minute timer", [1500]),
+        ("Cancel the timer for one hour and thirty minutes", [1500]),
+        ("Cancel the timer for half an hour", [1500]),
         ("Cancel the timer", []),
     ],
 )
@@ -570,6 +573,33 @@ def test_a_spoken_length_counts_even_if_the_call_leaves_it_out(
         context.consent = given
         await home.registry.call("cancel_timer", {}, context)
         assert pebbo.running() == left
+
+    asyncio.run(scene())
+
+
+@pytest.mark.parametrize("text", ["Both", "Alle beide"])
+def test_both_means_two_timers(home: Home, text: str) -> None:
+    async def given(action: str) -> Literal["given"]:
+        return "given"
+
+    async def scene() -> None:
+        pebbo = home.pebbo()
+        for minutes in (5, 10, 15):
+            await pebbo.ask("start_timer", minutes=minutes)
+        for left in ([300, 600, 900], []):
+            question = await pebbo.ask("cancel_timer")
+            context = ToolContext(
+                home.store,
+                home.sara,
+                pebbo.state,
+                origin="voice",
+                utterance=text,
+                previous_reply=question.say,
+            )
+            context.consent = given
+            await home.registry.call("cancel_timer", {"all": True}, context)
+            assert pebbo.running() == left
+            await pebbo.ask("cancel_timer", minutes=15)
 
     asyncio.run(scene())
 

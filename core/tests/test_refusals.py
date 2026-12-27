@@ -216,3 +216,63 @@ def test_only_words_about_the_draft_discard_it(text: str, expected: bool) -> Non
 )  # fmt: skip
 def test_a_question_about_a_timer_stops_none(text: str, expected: bool) -> None:
     assert asks_to_cancel_timer(text, choosing=False, everything=False) is expected
+
+
+FRONT_DOOR = "Tür Jeden Tag um 16:00 werde ich sie aufschliessen. Every day at 16:00 I'll unlock it."
+KITCHEN = "Licht Jeden Tag um 07:30 schalte ich das Licht ein. Every day at 07:30 I'll turn on the light."
+
+
+@pytest.mark.parametrize(
+    ("asked", "text", "expected"),
+    [
+        (FRONT_DOOR, "Yes, at 4 am", False), (FRONT_DOOR, "Yes, at 4 pm", True),
+        (FRONT_DOOR, "Ja, um vier", True), (FRONT_DOOR, "Ja, um 16 Uhr", True),
+        (KITCHEN, "Ja, um sieben", False), (KITCHEN, "Yes, at 7 pm", False),
+        (KITCHEN, "Ja, um sieben Uhr dreissig", True), (KITCHEN, "Ja, um 7:30", True),
+        (KITCHEN, "Yes, turn on the light", True), (KITCHEN, "Yes, every day at seven thirty", True),
+        (KITCHEN, "Routine", False), (KITCHEN, "Yes, I agree", True), (KITCHEN, "Ja, ich stimme zu", True),
+        (KITCHEN, "No changes, please", True),
+    ],
+)  # fmt: skip
+def test_a_repeated_time_is_the_whole_time(asked: str, text: str, expected: bool) -> None:
+    assert confirms(text, "save", asked) is expected
+
+
+@pytest.mark.parametrize("text", ["Routine", "Keine Änderungen, bitte", "No changes, please"])
+def test_no_changes_deletes_nothing(text: str) -> None:
+    assert not confirms(text, "delete", KITCHEN)
+
+
+@pytest.mark.parametrize(
+    ("asked", "answer", "expected"),
+    [
+        ("Shall I remind you?", "Good night", False),
+        ("Shall I remind you?", "Okay, I work tomorrow", False),
+        ("Shall I remind you?", "Can you remind me how to use the oven?", False),
+        ("Want me to remind you what to bring?", "Tell me a joke", False),
+        ("Remind you what to bring?", "Tell me a joke", False),
+        ("Shall I remind you?", "Remind me tomorrow at nine", True),
+        ("Soll ich dich erinnern?", "Um acht passt", True),
+        ("When do you want me to remind you?", "At nine", True),
+    ],
+)
+def test_an_offer_is_told_from_a_question_and_a_time_from_small_talk(
+    asked: str, answer: str, expected: bool
+) -> None:
+    assert accepts_reminder(asked, answer) is expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Set a new timer for five minutes", False), ("Tell me a joke", False), ("Den ersten", True),
+        ("The five-minute one", True), ("Den mit fünf Minuten", True), ("The shorter one, please", True),
+    ],
+)  # fmt: skip
+def test_only_a_choice_answers_which_timer(text: str, expected: bool) -> None:
+    assert asks_to_cancel_timer(text, choosing=True, everything=False) is expected
+
+
+@pytest.mark.parametrize("text", ["Can I cancel the timer", "Kann ich den Timer abbrechen"])
+def test_asking_whether_one_may_stop_a_timer_stops_none(text: str) -> None:
+    assert not asks_to_cancel_timer(text, choosing=False, everything=False)

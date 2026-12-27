@@ -234,26 +234,32 @@ _TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50} | {
 }
 
 
-def _named_length(text: str) -> int | None:
-    """One clear length is enough to catch a call that names a different timer."""
+_LENGTHS = re.compile(
+    r"(?:\b(twenty|thirty|forty|fifty)[\s-]+)?\b(\w+)[\s-]*"
+    r"(hours?|stunden?|minutes?|minuten?|seconds?|sekunden?)\b"
+)
+
+
+def _named_length(text: str) -> tuple[bool, int | None]:
+    """Whether a sentence names a length, and which if it is clear.
+
+    Parts that follow each other are one: "one hour and five minutes".
+    """
     from pebbo.routines.wording import number_word
 
-    parts = re.findall(
-        r"\b(?:(twenty|thirty|forty|fifty)[\s-]+)?(\w+)[\s-]*"
-        r"(hours?|stunden?|minutes?|minuten?|seconds?|sekunden?)\b",
-        text.lower(),
-    )
-    if len(parts) != 1:
-        return None
-    tens, word, unit = parts[0]
-    if compound := re.fullmatch(r"(\w+)und(zwanzig|drei(?:ss|ß)ig|vierzig|fünfzig)", word):
-        word, tens = compound[1], compound[2].replace("ß", "ss")
-    number = str(number_word(word))
-    if not number.isdecimal() or len(number) > 6:
-        return None
-    count = int(number) + (_TENS[tens] if tens else 0)
-    factor = 3600 if unit.startswith(("hour", "stund")) else 60 if unit.startswith("min") else 1
-    return count * factor
+    text, total, end = text.lower(), 0, None
+    for part in _LENGTHS.finditer(text):
+        tens, word, unit = part.groups()
+        if compound := re.fullmatch(r"(\w+)und(zwanzig|drei(?:ss|ß)ig|vierzig|fünfzig)", word):
+            word, tens = compound[1], compound[2].replace("ß", "ss")
+        number = _TENS.get(word, number_word(word))
+        together = end is None or re.fullmatch(r"[\s,]*(?:and|und)?\s*", text[end : part.start()])
+        if not str(number).isdecimal() or len(str(number)) > 6 or not together:
+            return True, None
+        factor = 3600 if unit.startswith(("hour", "stund")) else 60 if unit.startswith("min") else 1
+        total += (int(number) + (_TENS[tens] if tens else 0)) * factor
+        end = part.end()
+    return end is not None, total if end is not None else None
 
 
 async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -274,11 +280,17 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     except ValueError:
         return ToolResult(_say(timers, "unclear"), ok=False, outcome="invalid")
     if context.consent is not None:
-        named = _named_length(context.utterance)
-        if named is not None and (everything or (seconds is not None and named != seconds)):
+        names_one, named = _named_length(context.utterance)
+        both = re.search(r"\b(?:both|beide)\b", context.utterance, re.IGNORECASE)
+        if (
+            (names_one and everything)
+            or (named is not None and seconds not in (None, named))
+            or (names_one and named is None and seconds is None)
+            or (both and everything and len(timers.status()) != 2)
+        ):
             return ToolResult(_say(timers, "unclear"), ok=False, outcome="unclear")
         # The person named the length, even if the call left it out.
-        seconds = named if seconds is None and not everything else seconds
+        seconds = named if seconds is None else seconds
     # Which timers a stop word is about is the conversation's to say, so it is no argument.
     outcome, about = timers.cancel(seconds, everything=everything, until=context.timers_until)
     if outcome == "ended":
