@@ -179,7 +179,7 @@ The build tools and packages bring these along, and the app uses none of them. `
 
 How far this is proven: the manifests of all installed packages were searched, and those for release builds declare nothing else. Libraries that Gradle downloads, such as `androidx.biometric`, are not installed with the packages, so their manifests could not be read. Only the merged manifest of a real release build shows the complete list, see [step 4 for Android](#android).
 
-Debug builds also declare `SYSTEM_ALERT_WINDOW`, from the debug manifests of React Native and of Expo's project template, and `ACCESS_LOCAL_NETWORK`, from the one of React Native, to reach the development server. Release builds do not. According to React Native's source, Android 17 (SDK 37) keeps apps away from the local network until this permission is granted. The app targets SDK 36 and does not ask for it. **Check before submitting:** whether a release build reaches a Pebbo on Android 17. If not, the app has to declare the permission and ask for it when pairing ([issue 150](https://github.com/FitimF13/pebbo/issues/150)).
+Debug builds also declare `SYSTEM_ALERT_WINDOW`, from the debug manifests of React Native and of Expo's project template, and `ACCESS_LOCAL_NETWORK`, from the one of React Native, to reach the development server. Release builds do not. The app targets SDK 36. For that target Android 17 opens the local network with `INTERNET`, and Google advises against declaring or asking for `ACCESS_LOCAL_NETWORK` ([local network permission](https://developer.android.com/privacy-and-security/local-network-permission), read on 2026-12-26). **With target SDK 37** the app needs that permission on Android 17: it then has to explain and ask before its first request at home, also when it is already paired, and cope with a no and with a later withdrawal. **Check before submitting:** that a release build reaches a Pebbo on a real Android 17 phone ([issue 150](https://github.com/FitimF13/pebbo/issues/150)).
 
 ## Privacy and data use
 
@@ -192,7 +192,7 @@ What the code does, as the basis for the privacy policy and the stores' forms:
 | Everything in the rows below for the person's own Pebbo, when used from elsewhere | Encrypted through that relay, which its operator cannot read. They see when and from which internet address the phone connects, and how much it sends | `src/relay/` |
 | Chosen language | Stays on the phone, in the same place | `src/i18n/index.tsx`, `src/storage.ts` |
 | Pairing code and name of the phone | To the person's own Pebbo, once | `pair` in `src/api/client.ts` |
-| Chat messages, which reminders and memories were deleted or seen, decisions about approvals and routines, and the person's delivery settings such as "I am away" | To the person's own Pebbo | `createClient` in `src/api/client.ts` |
+| Chat messages, which reminders and memories were deleted or seen, decisions about approvals and routines, whether Pebbo may recognise the person's voice, and the person's delivery settings such as "I am away" | To the person's own Pebbo | `createClient` in `src/api/client.ts` |
 | Chat on the screen | Only in the app's memory, gone when it closes | `src/screens/ChatScreen.tsx`, `src/chat.ts` |
 | Demo | Nowhere, only in the app's memory | `src/demo/` |
 
@@ -273,11 +273,10 @@ Decision 29 chose Codemagic for people without a Mac. It is not set up, and ther
 
 ### Only the owner
 
-- [ ] Apple developer account and, if wanted, Google Play account, with their fees and contracts
+Accounts, fees, signing keys and the checks on real phones are in the one list of [what only the owner can do](owner-checks.md#what-only-the-owner-can-do). For the stores there is this as well:
+
 - [ ] Decide on the name, the identifier `org.pebbo.app` (it cannot be changed after the first release) and the countries
 - [ ] Approve the app icon and the listing texts
-- [ ] Publish a privacy policy and a support page, and enter both addresses. Neither exists yet.
-- [ ] Create and keep the signing keys and certificates
-- [ ] Go through the [checks on a device](phone.md#checks-on-a-device) with one iPhone and one Android phone
+- [ ] Enter the addresses of the privacy policy and the support page. Neither exists yet.
 - [ ] Answer the forms on data use, age rating and encryption, and sign for them
 - [ ] Upload, submit and release

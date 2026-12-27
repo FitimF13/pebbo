@@ -1,6 +1,6 @@
 """How Pebbo makes the CUDA libraries of the ``gpu`` extra loadable, on synthetic directories.
 
-No library is loaded. The rules for the search path are tested on every system, the rest on Windows.
+No library of CUDA is loaded. The rules for the search path are tested on every system, the rest on Windows.
 """
 
 from __future__ import annotations
@@ -175,3 +175,46 @@ def test_other_systems_are_left_alone(added: list[str], tmp_path: Path) -> None:
     runtime.prepare_environment()
     assert os.environ["PATH"] == before
     assert added == []
+
+
+FAKE_ONNX = """
+import sys, types
+import pytest_socket
+pytest_socket.socket_allow_hosts(["127.0.0.1", "::1"])
+import conftest
+events = []
+class Session:
+    def __init__(self, *args, **kwargs): events.append("session")
+fake = types.ModuleType("onnxruntime")
+fake.InferenceSession = Session
+def silence(): events.append("pipecat first" if "pipecat" in sys.modules else "off")
+fake.disable_telemetry_events = silence
+sys.modules["onnxruntime"] = fake
+"""
+# Everything that talks loads the first module, also a test. The program loads Pipecat with others before it,
+# and ends here as soon as the events are off, before it opens its data.
+PIPELINE = "import pebbo.voice.pipeline"
+SERVE = """
+def silence():
+    events.append("pipecat first" if "pipecat" in sys.modules else "off")
+    print(events)
+    sys.exit()
+fake.disable_telemetry_events = silence
+from pebbo.__main__ import main
+sys.exit(main(["serve"]))
+"""
+
+
+@pytest.mark.parametrize("start", [PIPELINE + "\nprint(events)", SERVE], ids=["pipeline", "serve"])
+def test_the_events_of_onnx_runtime_are_off_before_pipecat_loads_it(start: str, tmp_path: Path) -> None:
+    """A stand-in takes the library's place, and the process has the network guard of the tests."""
+    tests = str(Path(__file__).parent)
+    child = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", FAKE_ONNX + start],
+        env={**os.environ, "PYTHONPATH": tests, "PEBBO_DATA_DIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert (child.returncode, child.stdout.strip()) == (0, "['off']"), child.stderr

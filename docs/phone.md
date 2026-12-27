@@ -378,7 +378,7 @@ The steps for a store release, and what is known about building on the developme
 
 ### What the app contacts
 
-Only the Pebbos it was paired with, and of those the one that is shown: at its address at home, and, once you [allowed it](#away-from-home), through the one relay you agreed to. It has no analytics, no crash reporting, no update service (expo-updates is not included) and no in-app camera. The QR code is read by the phone's own camera app, which opens the `pebbo://pair` link. An in-app scanner was left out because expo-camera scans codes on Android with Google ML Kit, which according to Google's terms may contact Google's servers and send usage metrics.
+The list for all of Pebbo is [every outside connection](running.md#every-outside-connection). The app contacts only the Pebbos it was paired with, and of those the one that is shown: at its address at home, and, once you [allowed it](#away-from-home), through the one relay you agreed to. It has no analytics, no crash reporting, no update service (expo-updates is not included) and no in-app camera. The QR code is read by the phone's own camera app, which opens the `pebbo://pair` link. An in-app scanner was left out because expo-camera scans codes on Android with Google ML Kit, which according to Google's terms may contact Google's servers and send usage metrics.
 
 ## How the app is built
 
@@ -443,7 +443,7 @@ Also not in this first version: talking to Pebbo by voice in the app, the owner'
 
 The tests do not compile or run any native view. The native tab bar, headers, buttons and language switch have not been built and checked on a device or simulator yet. Before a release, go through this list with synthetic data on one iPhone and one Android phone, in German and in English:
 
-1. Pair with the QR code from the camera app and with a typed address. Allow access to the local network; the question appears in the phone's language. On Android 17, check that a release build reaches Pebbo at all ([why](store.md#switched-off), [issue 150](https://github.com/FitimF13/pebbo/issues/150)).
+1. Pair with the QR code from the camera app and with a typed address. Allow access to the local network; the question appears in the phone's language. On Android 17, check that a release build reaches Pebbo when pairing and when it connects again, without a question for the local network ([why](store.md#switched-off), [issue 150](https://github.com/FitimF13/pebbo/issues/150)).
 2. All five tabs: the bar and the headers look like the platform's own, every label fits, content scrolls clear of both, and the badges show a due reminder and a waiting approval.
 3. Chat with the keyboard open: the input stays visible, there is no gap above the keyboard, and Return sends.
 4. Turn off Wi-Fi: every tab says so, and works again afterwards.

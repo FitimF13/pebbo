@@ -1,6 +1,6 @@
 # Architecture
 
-Status: target architecture before implementation. Component choices marked *to verify* in [research](research.md) may still change.
+Status: this page describes the core as it is built, and the target where something is not built yet. Such places say so. What is shown by tests and what still needs real devices is in the [acceptance overview](acceptance.md).
 
 ## Overview
 
@@ -41,7 +41,7 @@ flowchart LR
 | Home Assistant, Music Assistant, local calendar | Yes | | | |
 | Remote access | | | Encrypted only | |
 
-During development everything runs on the gaming PC. The services that later move to the always-on box run in containers, so the move is a redeploy.
+This is the target. Today everything runs on one PC, and no always-on box or relay server has been set up. A second computer can already do the thinking through its own Ollama, see [compute devices](compute.md); speech runs in the core. The core has no container of its own yet, so moving it means installing it anew and [restoring a backup](backup.md).
 
 ## Core components
 
@@ -80,7 +80,8 @@ flowchart LR
   Barge -. stop .-> TTS
 ```
 
-- The pipeline is built on a voice agent framework (candidate: Pipecat) with local services: openWakeWord, Silero VAD, a turn detection model, faster-whisper on the GPU, and a speech synthesis model for the language of the core, German unless the owner chooses English (decision 125). A speech model or voice is a name the library knows, a file or folder on this computer, or a repository the owner names by its full address. A network path or another address is refused by its text, before a file is looked for. A folder that is missing on this computer is refused once Pebbo has looked for it there, and no server is asked for it. A Whisper model written as `owner/name` is loaded only from a complete copy in the local model cache and is never downloaded under that name.
+- The pipeline is built on Pipecat with local services: Silero VAD, a turn detection model, faster-whisper on the GPU, and a speech synthesis model for the language of the core, German unless the owner chooses English (decision 125). A speech model or voice is a name the library knows, a file or folder on this computer, or a repository the owner names by its full address. A network path or another address is refused by its text, before a file is looked for. A folder that is missing on this computer is refused once Pebbo has looked for it there, and no server is asked for it. A Whisper model written as `owner/name` is loaded only from a complete copy in the local model cache and is never downloaded under that name.
+- **There is no separate wake word model.** While Pebbo sleeps, voice activity detection cuts out each stretch of speech, Whisper transcribes it on this computer, and Pebbo looks for its name in the text (`pebbo.voice.wake`, decisions 36 and 52). So talk near a sleeping Pebbo is transcribed locally. What does not wake it is not shown, stored or logged. A trained acoustic model such as openWakeWord stays a plan for the always-on box ([issue 78](https://github.com/FitimF13/pebbo/issues/78)).
 - Speech recognition keeps running while Pebbo speaks. Short backchannels are ignored, stop words and real content interrupt. The same holds while an action or its confirmation is still to come; what was begun to be said and is not understood yet is kept in one place (`pebbo.voice.floor`), and nothing is sent to a device before it is.
 - Each stage sits behind an interface, so a future full-duplex speech model can replace recognition, model and synthesis in one step.
 
@@ -106,8 +107,8 @@ flowchart LR
 - **Least privilege for integrations:** each connector declares the actions it can perform and the hosts it may contact. The core enforces both.
 - **Who may connect:** the control centre and the PC app answer only on this computer, and only to pages whose Host names this computer and whose Origin is that same host, so a web page on another site cannot drive them through the owner's browser (cross-site requests, DNS rebinding) or frame them. Bodies may connect from the home network and other instances from the home network or a private VPN; neither accepts requests from browser pages. The core judges a request by the address of its network connection only: it ignores forwarding headers and refuses requests that carry them. A proxy that adds none is not recognised and makes every request look local, so the core must not be put behind a reverse proxy (decision 106).
 - **Errors:** validation errors do not repeat submitted values. An error attached to a log line is reduced to its type and code location, without its message or any variable (see `PEBBO_LOG_LEVEL` in [running Pebbo](running.md#settings)). The text of log lines is not changed, except for private reminders and what speech synthesis reports (see [delivering reminders](delivery.md#where-the-text-of-a-reminder-goes)), and a transcript appears only once Pebbo took it up as a turn (see [what the PC app is told](delivery.md#what-the-pc-app-is-told)), so an error that a library or a module writes into its message still appears in full, for example when the application fails to start.
-- **Audit log:** approvals, actions, routine runs and outbound requests are logged per instance.
-- **Identity for encrypted connections:** an instance can have an identity of its own, by which a paired phone is to recognise it before it sends anything: a self-signed anchor certificate in `identity/` of the data directory, below which the core issues short-lived server certificates for standard TLS 1.3 (`pebbo.identity`, decision 143). It is in no backup, database or setting, and nothing creates or replaces it without a code that only the owner's request returns. Its key signs the offers of [relay](relay.md) sessions (decision 169), and the QR code for pairing contains its fingerprint. No TLS listener and no app uses it yet: at home phones still connect as decision 82 describes.
+- **Audit log:** approvals with the actions they allowed, routine runs, handoffs and questions to outside providers are logged per instance, the last ones without their content. There is no complete log of all outbound requests. A connection the network guard refuses is a warning in the log of the core.
+- **Identity for encrypted connections:** an instance can have an identity of its own, by which a paired phone is to recognise it before it sends anything: a self-signed anchor certificate in `identity/` of the data directory, below which the core issues short-lived server certificates for standard TLS 1.3 (`pebbo.identity`, decision 143). It is in no backup, database or setting, and nothing creates or replaces it without a code that only the owner's request returns. Its key signs the offers of [relay](relay.md) sessions (decision 169), and the QR code for pairing contains its fingerprint. No TLS listener uses it yet, and the app uses it only over the relay: at home phones still connect as decision 82 describes.
 
 ## Network and outbound policy
 
@@ -115,7 +116,7 @@ flowchart LR
 - Away from home, the phone reaches the core through the [relay](relay.md): both connect outwards to it, and it passes on frames that only the two can read (decisions 38 and 169). The home router needs no open ports. The relay is a program of its own (`pebbo.relay`), and the core's side (`pebbo.remote`) is off until the owner enters a relay and switches it on. Only the phone API can be reached this way. The app (`apps/mobile/src/relay`) uses it only after the person agreed, and only while no Pebbo answers at home (decision 171). No relay is deployed. A private network with Headscale stays the fallback.
 - **Push notifications:** the core encrypts each notification for the receiving phone. Only the phone can decrypt it (on iOS in a notification service extension). Delivery uses the platform push services: Apple Push Notification service on iOS, and UnifiedPush (for example with ntfy, self-hostable) or Firebase Cloud Messaging on Android.
 - **Push gateway for the App Store app:** Apple only accepts pushes for an app signed with the publisher's key, so self-hosted Pebbos cannot reach the published iOS app directly. The planned open-source gateway will forward encrypted notifications to Apple. It sees routing metadata, the device token and ciphertext. Grants, counters and hashed notification ids live only in memory. Self-hosters who build their own iOS app can use their own key instead. Its rules exist as a package separate from the core and are checked against stand-in providers only; nothing is deployed and no provider is contacted (see [push gateway](push-gateway.md)).
-- **Outbound allowlist:** the core and every component run with a deny-by-default outbound policy. Each enabled connector adds only its own hosts. The settings show every host contacted. Tests run with the network blocked.
+- **Outbound allowlist:** the Python process of the core refuses connections to public addresses by default. Each integration, calendar, provider or relay the owner allows adds only its own host, and the control centre shows that host at the entry it belongs to. There is no page with all hosts yet; [running Pebbo](running.md#every-outside-connection) lists them. Other programs, such as Ollama, a Home Assistant of the owner, the browser and the operating system, are outside this guard. Tests run with the network blocked.
 - **Answers have an end:** what Pebbo reads from the language model, another instance or a download is limited in size and in total time, and the connection is closed at the limit (decision 207). A service may still be silent as long as before, so a model that loads or thinks for minutes is no error.
 - **Names:** the guard also refuses to look up a name nobody entered, before a resolver is asked (decision 201). `localhost`, this computer's own name, hosts that are allowed in public and the names of services at home that the owner entered can be looked up. A name at home opens no address: if it leads outside, the connection stays blocked. The guard sees what Python code asks through the `socket` module. It does not see native libraries with sockets or a resolver of their own, a library that sends its own DNS packets to a resolver in the home network (Pebbo uses none that way), other programs such as Ollama, Docker or the browser, and what runs before the guard is installed. When a browser hides its address in a WebRTC offer behind a random `.local` name, the WebRTC library asks for that name with a multicast in the home network, not through the resolver. Whether the look-up of this computer's own name stays on the computer is up to the system; Linux can ask the DNS server if the name is missing in `/etc/hosts`.
 - **Outside providers** (`pebbo.providers`, decision 166, [guide](providers.md)) are off by default. The question goes over `https` to the one host the owner entered, whose addresses must all be public, with no redirect and no proxy. The guard lets that host through only while a question is on its way, except where a calendar, an integration or the relay needs the same host. Whether the consent still stands is checked again right before sending and before the answer is used. The choice of tools, memory, reminders, summaries and voices never take this way. They do not get what a provider answered either: `providers/foreign.py` cleans an answer and keeps it marked in the conversation.
@@ -128,13 +129,13 @@ flowchart LR
 | Core service | Python with [FastAPI](https://github.com/fastapi/fastapi) | MIT |
 | Voice pipeline | [Pipecat](https://github.com/pipecat-ai/pipecat) | BSD-2 |
 | Dialogue agent | Pipecat context with a per-turn personal context, an action agent that picks tools from a registry with permissions after every sentence (decision 50), and tools from MCP servers as further tool sources | MIT |
-| Phone apps (iOS and Android) | React Native with Expo: native stack navigation, Reanimated, Gesture Handler, SF Symbols, haptics, glass and blur effects, Tailwind-style styling for React Native. Builds through Codemagic. | MIT |
+| Phone apps (iOS and Android) | React Native with Expo: the platforms' own tabs, headers and buttons, SF Symbols and haptics. Built from the repository; a cloud build through Codemagic is not set up. | MIT |
 | PC app (face and voice) and web settings | TypeScript with React and Vite | MIT |
 | Shared TypeScript packages | API contracts and client logic shared by the phone apps and the web app | |
 | Face | A parametric face definition shared by the web renderer (SVG or canvas) and the device renderer (LVGL) | |
-| Storage | SQLite per instance with sqlite-vec for memory search | Public domain, MIT or Apache-2.0 |
+| Storage | SQLite per instance. Memory search compares texts in Python; sqlite-vec is not used | Public domain |
 | Stored credentials | Fernet from [cryptography](https://github.com/pyca/cryptography), with a keyring per instance | Apache-2.0 or BSD-3-Clause |
-| Packaging | Docker Compose for the core, Home Assistant and Music Assistant, a simple installer for workers | |
+| Packaging | The core runs from a checkout with uv. Docker Compose is prepared for the [home stack](home-stack.md) only. A container for the core and an installer for workers do not exist yet | |
 | Quality | Type checks, tests without network access and continuous integration from the first commit | |
 
 ## Component map
@@ -146,14 +147,14 @@ What Pebbo reuses and what it builds itself.
 | Smart home hub | [Home Assistant](https://github.com/home-assistant/core) (Apache-2.0), fully local, reached through its built-in MCP server | Decided, connected through MCP |
 | Tools from MCP servers | Official [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) (MIT), Streamable HTTP client, one session per call | Decided |
 | Music (Spotify, YouTube Music, speakers) | [Music Assistant](https://github.com/music-assistant/server) (Apache-2.0), through its Home Assistant integration and Home Assistant's media tools | Decided, current provider status *to verify* |
-| Own calendar | [Radicale](https://github.com/Kozea/Radicale) (GPL-3.0, separate process) | Decided |
-| Remote access | [Headscale](https://github.com/juanfont/headscale) (BSD-3) on the VPS, Tailscale client on phones | Decided |
+| Own calendar | Tables in Pebbo's own database (`pebbo.calendars`) | Built. Other programs cannot subscribe to it yet. [Radicale](https://github.com/Kozea/Radicale) (GPL-3.0, separate process) was the plan for that and is not used |
+| Remote access | Pebbo's own [relay](relay.md) (decisions 38 and 169) | Built, tried on one computer, not deployed. [Headscale](https://github.com/juanfont/headscale) (BSD-3) with Tailscale stays the fallback |
 | Turn taking, interruptions, streaming | Pipecat with Silero VAD and Smart Turn | Decided |
-| Wake word "Hey Pebbo" | [openWakeWord](https://github.com/dscripka/openWakeWord) (Apache-2.0) | Decided |
+| Wake word "Hey Pebbo" | Pebbo's own search for its name in the Whisper transcript (decision 36) | Built. [openWakeWord](https://github.com/dscripka/openWakeWord) (Apache-2.0) is planned for the always-on box and not part of Pebbo today |
 | Speech recognition | faster-whisper (MIT) | Decided, model size per device by benchmark |
 | Speaker identification | CAM++ embeddings through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) on the CPU | Decided, see decision 44 |
 | Speech synthesis, German by default | [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (MIT, CC BY 4.0 weights), on the CPU | Decided, see decisions 34 and 125. English can be chosen for the speech models; it has not been run with the real models yet |
-| Model runtime | [Ollama](https://github.com/ollama/ollama) (MIT), telemetry and cloud models off | Decided |
+| Model runtime | [Ollama](https://github.com/ollama/ollama) (MIT). Pebbo sends it only requests for the local model you chose. What Ollama itself contacts follows its own settings, see [other programs](running.md#other-programs) | Decided |
 | Local model | Ministral 3 8B (Apache-2.0) through Ollama | Decided, see decision 33 |
 | Always-on box | N100-class mini PC or Raspberry Pi 5 | Open, chosen by benchmark in phase 6 |
 | Built by Pebbo | Dialogue agent, memory, people and voice onboarding, scheduler, presence, delivery router, routine engine, pairing, settings, phone app, face | |

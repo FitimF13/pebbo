@@ -25,6 +25,10 @@ jobs:
       # Three processes share the complete suite, see "Python tests in several processes"
       # in docs/development.md.
       - run: uv run pytest -n 3
+      # Windows has no sendmsg, and the summary above names no single test. This shows that it ran here:
+      # a skipped test has no such line, and with bash a failure of pytest itself counts as well.
+      - shell: bash
+        run: uv run pytest -v tests/test_name_lookups.py::test_sendmsg_is_checked_as_well | tee /dev/stderr | grep -E "::test_sendmsg_is_checked_as_well PASSED"
 
   apps:
     name: Apps and packages (TypeScript)
