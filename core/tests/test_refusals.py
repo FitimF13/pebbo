@@ -341,6 +341,7 @@ NO_ORDERS_EN = [
         ("Stop the timer, on Monday, okay?", False),
         ("Stop the timer. In five minutes.", False),
         ("Cancel the timer, in five minutes, and turn on the kitchen light now", False),
+        ("Cancel the timer, in five minutes, then turn on the light", False),
         ("Cancel the timer. On Monday and Tuesday, remind me to call Mom", True),
         ("On Monday and Tuesday, stop the timer", False),
     ],

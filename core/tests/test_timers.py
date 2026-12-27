@@ -56,7 +56,14 @@ from pebbo.voice import floor as floor_rules
 from pebbo.voice.assistant import LEFT_UNDONE
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech, claims_action
-from pebbo.voice.refusals import asks_to_cancel_timer, cancels_all, what_stops
+from pebbo.voice.refusals import (
+    asks_to_cancel_timer,
+    bare_choice,
+    cancels_all,
+    corrected_choice,
+    what_stops,
+    without_excluded,
+)
 from pebbo.voice.session import ConversationState
 from pebbo.voice.timer_stop import TimerStop
 from pebbo.voice.wake import is_sleep_command
@@ -1008,6 +1015,25 @@ def test_both_timers_named_one_by_one_stop(home: Home, text: str, calls: list[di
         ((5, 10, 15), "Den zweiten", [{"minutes": 10}], (5, 15)),
         ((5, 10, 15), "Den ersten, nein, den zweiten", [{}], (5, 15)),
         ((5, 10), "Both, I mean the second", [{"minutes": 10}], (5,)),
+        ((5, 10), "Both, and turn on the kitchen light", [{"all": True}], ()),
+        ((5, 10), "Den ersten, also den Zehn-Minuten-Timer", [{}], (5, 10)),
+        ((5, 10), "The lights are still on. Turn them all off.", [{}], (5, 10)),
+        ((5, 10, 15), "Switch off lights one and two and cancel the last timer", [{}], (5, 10)),
+        ((5, 10, 15), "Turn off the first and the second light and cancel the last timer", [{}], (5, 10)),
+        ((5, 10), "Beide und mach das Licht aus", [{"all": True}], ()),
+        ((5, 10), "Die beiden, bitte", [{"all": True}], ()), ((5, 10), "Brich die beiden ab", [{}], ()),
+        ((5, 10), "The ten-minute timer I just set", [{"minutes": 10}], (5,)),
+        ((5, 10), "Den ersten, nicht den zweiten", [{"minutes": 5}], (10,)),
+        ((5, 10), "Cancel the first one, not the second one", [{}], (10,)),
+        ((5, 10), "Nicht den ersten", [{"minutes": 5}], (5, 10)),
+        ((5, 10, 15), "All but the first", [{"all": True}], (5,)),
+        ((5, 10, 15), "Alle ausser dem letzten", [{"minutes": 5}, {"minutes": 10}], (15,)),
+        ((5, 10, 15), "Cancel all timers except the ten-minute one", [{}], (10,)),
+        ((5, 10, 15), "Den mittleren", [{}], (5, 15)),
+        ((5, 10), "Den ersten, also den Fünf-Minuten-Timer", [{}], (10,)),
+        ((5, 10), "The first one, the ten-minute timer", [{"minutes": 10}], (5, 10)),
+        ((5, 10, 15), "Den ersten und also den letzten", [{}], (5, 10, 15)),
+        ((5, 10, 15), "The first and also the last", [{}], (10,)),
         ((5, 10, 15), "The lights are still on. Turn them all off and cancel the first timer",
          [{"minutes": 5}], (10, 15)),
         ((5, 10, 15), "Switch off the second light and cancel the first one", [{}], (10, 15)),
@@ -1086,6 +1112,11 @@ def test_one_or_two_timers_in_usual_words(form: str, joined: str, names: list[tu
         text = form.format(one if first == second else f"{one}{joined}{other}")
         said = _each_with_its_unit(_in_whole_units(text))
         named, clear = _named_timers(what_stops(said), listed)
+        places = [any(word in name for word in ("erst", "letzt", "first", "two")) for name in (one, other)]
+        if joined == ", " and first != second and places[0] != places[1]:
+            # "The first, the 15 minute timer" may be meant as one, so Pebbo asks.
+            assert (named, clear) == ([], False), text
+            continue
         assert (set(named), clear) == ({first * 60, second * 60}, True), text
         assert asks_to_cancel_timer(said, choosing=True, everything=False), text
 
@@ -1094,7 +1125,7 @@ def test_one_or_two_timers_in_usual_words(form: str, joined: str, names: list[tu
     "other",
     [
         "mach das Licht aus", "schalte die zweite Lampe aus", "spiel das zweite Lied",
-        "turn all the lights off",
+        "turn all the lights off", "switch off lights one and two", "turn off the first and the second light",
         "turn on the second light", "the lights are still on. Turn them all off", "tell me a joke",
     ],
 )  # fmt: skip
@@ -1109,6 +1140,34 @@ def test_another_request_changes_no_choice(other: str, order: str) -> None:
         assert (set(named), clear) == (chosen, True), said
         assert not cancels_all(what_stops(said), choosing=True), said
         assert asks_to_cancel_timer(said, choosing=True, everything=False), said
+
+
+@pytest.mark.parametrize(
+    ("form", "stops"),
+    [
+        *((form, True) for form in (
+            "Ich glaube {0}", "{0} würde ich sagen", "Am besten {0}", "{0}, wenn's geht",
+            "{0} kannst du stoppen",
+            "{0} brauche ich nicht mehr", "Kannst du bitte {0} stoppen?", "{0}, den anderen lass laufen",
+            "I think {1}", "{1}, I'd say", "Let's go with {1}", "That would be {1}", "{1} can go",
+            "Get rid of {1}",
+            "I don't need {1} anymore", "Can you please cancel {1}?", "Keep the other one and cancel {1}",
+        )),
+        *((form, False) for form in (
+            "Nicht {0}", "Lass {0} laufen", "{0} brauche ich noch", "Wie lange läuft {0} noch?",
+            "Verlängere {0}",
+            "Keep {1}", "Don't stop {1}", "{1} should keep running", "I still need {1}", "Stop {1} at six",
+        )),
+    ],
+)  # fmt: skip
+def test_an_answer_may_have_words_around_it(form: str, stops: bool) -> None:
+    for german, english in (("den ersten", "the first one"), ("den mit zehn Minuten", "the ten-minute one")):
+        said = _in_whole_units(form.format(german, english))
+        said = without_excluded(corrected_choice(bare_choice(said)))
+        assert asks_to_cancel_timer(said, choosing=True, everything=False) is stops, said
+        if stops:
+            chosen = 300 if "first" in said or "erst" in said else 600
+            assert _named_timers(what_stops(said), [300, 600, 900]) == ([chosen], True), said
 
 
 @pytest.mark.parametrize("text", ["Both", "Beide, bitte", "Den ersten und den zweiten", "All of them"])
