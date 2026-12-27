@@ -4,14 +4,15 @@ Pipecat's Ollama service streams the answer through the OpenAI client. With its 
 it would use proxies from the environment, follow redirects and connect to whatever the host
 name resolves to at that moment. Here it gets a client that does none of that, with the rules of
 ``pebbo.local_http``: every address of the host must be at home, and the connection goes to
-exactly the addresses that were checked.
+exactly the addresses that were checked. An answer also ends at a fixed size and time (decision 207).
+When the conversation is interrupted or ends, Pipecat closes the answer, and with it the connection.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from typing import Any
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any, cast
 
 import httpx2
 from openai import AsyncOpenAI
@@ -24,6 +25,40 @@ from pebbo.providers.service import AT_HOME, Outside
 # Like the client Pipecat would create: connections stay open, so an answer starts quickly.
 _LIMITS = httpx2.Limits(max_connections=1000, max_keepalive_connections=100, keepalive_expiry=None)
 _TIMEOUT = httpx2.Timeout(600.0, connect=5.0)
+# One answer. Ollama streams about 250 bytes for a token, so this is room for more than 60,000 tokens,
+# hours of speech. Pebbo asks for 160.
+MOST_BYTES = 16 * 1024 * 1024
+# From the request to the last word. The model may be silent for ten minutes, as before, for example
+# while it is loaded. The rest is enough for 4096 tokens, the whole context of Pebbo's model, at two
+# a second.
+MOST_SECONDS = 3600.0
+
+
+class _Answer(httpx2.AsyncByteStream):
+    """The bytes of an answer as they arrive, until there are too many or it takes too long."""
+
+    def __init__(self, stream: httpx2.AsyncByteStream, until: float) -> None:
+        self._stream, self._until = stream, until
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        parts, received = aiter(self._stream), 0
+        while True:
+            try:
+                async with asyncio.timeout_at(self._until):
+                    part = await anext(parts, None)
+            except TimeoutError:
+                await self.aclose()
+                raise httpx2.ReadTimeout("The answer of the model takes too long.") from None
+            if part is None:
+                return
+            received += len(part)
+            if received > MOST_BYTES:
+                await self.aclose()
+                raise httpx2.RemoteProtocolError("The answer of the model is too long.")
+            yield part
+
+    async def aclose(self) -> None:
+        await self._stream.aclose()
 
 
 class HomeTransport(httpx2.AsyncBaseTransport):
@@ -39,6 +74,7 @@ class HomeTransport(httpx2.AsyncBaseTransport):
             raise ValueError("The address must not contain a user name or password.")
         # The lookup can take a moment with .local names, so it does not block the conversation.
         addresses = await asyncio.to_thread(local_addresses, f"{url.scheme}://{url.netloc.decode('ascii')}")
+        until = asyncio.get_running_loop().time() + MOST_SECONDS
         failure: Exception = httpx2.ConnectError("There is no address to connect to.", request=request)
         for _family, address in addresses:
             checked = str(address[0])
@@ -47,9 +83,19 @@ class HomeTransport(httpx2.AsyncBaseTransport):
             if url.scheme == "https" and checked != url.host:
                 request.extensions = {**request.extensions, "sni_hostname": url.host}
             try:
-                return await self._direct.handle_async_request(request)
+                async with asyncio.timeout_at(until):
+                    response = await self._direct.handle_async_request(request)
+            except TimeoutError:
+                raise httpx2.ReadTimeout("The model takes too long.", request=request) from None
             except (httpx2.ConnectError, httpx2.ConnectTimeout) as error:
                 failure = error  # Nothing was sent yet, so the next address may answer.
+            else:
+                response.stream = answer = _Answer(cast(httpx2.AsyncByteStream, response.stream), until)
+                if response.headers.get("content-encoding", "identity") != "identity":
+                    # Unpacked, a small answer could become one of any size.
+                    await answer.aclose()
+                    raise httpx2.RemoteProtocolError("The answer of the model is compressed.")
+                return response
             finally:
                 request.url = url
         raise failure
@@ -65,6 +111,7 @@ def home_client() -> httpx2.AsyncClient:
         trust_env=False,
         follow_redirects=False,
         timeout=_TIMEOUT,
+        headers={"Accept-Encoding": "identity"},
     )
 
 

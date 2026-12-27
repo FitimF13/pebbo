@@ -129,6 +129,18 @@ QUIET_TOOLS = frozenset(
 )
 
 
+_AWAY = {
+    "de": ("{name} ist gerade nicht erreichbar.", " Getan habe ich nichts."),
+    "en": ("{name} cannot be reached right now.", " I have done nothing."),
+}
+
+
+def away(name: str, language: str = "de", *, nothing_done: bool = False) -> str:
+    """What Pebbo says when a source of tools, such as Home Assistant, does not answer."""
+    says, nothing = _AWAY.get(language, _AWAY["de"])
+    return says.format(name=name) + (nothing if nothing_done else "")
+
+
 @dataclass(frozen=True)
 class ToolInfo:
     """What a tool source knows about one of its tools."""
@@ -149,6 +161,8 @@ class ToolInfo:
     cached: list[dict[str, str]] | None = field(default=None, compare=False, repr=False)
     # For comparing existing routine grants made before MCP recorded original tool names.
     previous_config: str = ""
+    # The name of the source while it cannot be reached. Only for what Pebbo says, never for a decision.
+    away: str = field(default="", compare=False)
 
     @property
     def plays_at_home(self) -> bool:

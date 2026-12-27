@@ -59,6 +59,7 @@ from pebbo.approvals.policy import (
     Verdict,
     applying,
     as_target,
+    away,
     by_device,
     classify,
     definition,
@@ -337,7 +338,7 @@ class Approvals:
             # Something the agent chose on its own is not worth a request or a refusal.
             return ToolResult(ok=False, outcome="denied")
         if verdict.policy == "refuse":
-            return self._refuse(tool, verdict, requester, context.origin)
+            return self._refuse(tool, verdict, requester, context.origin, context.language)
         if not tool.can_defer:
             # Nobody could approve what was selected, so nothing is asked for that cannot happen.
             person_id = requester.id if requester else None
@@ -391,8 +392,11 @@ class Approvals:
         if approval is None:
             self._refused(tool, verdict, requester.id, context.origin, "too many")
             return ToolResult(TOO_MANY, ok=False, outcome="refused")
+        # Without a list of devices each device action needs the owner. Say why there is none.
+        gone = self._away(tool, verdict, context.language)
         if not new:
-            return ToolResult(STILL_WAITING, ok=False, outcome="held", data={"approval_id": approval.id})
+            say = f"{gone} {STILL_WAITING}".strip()
+            return ToolResult(say, ok=False, outcome="held", data={"approval_id": approval.id})
         self._deadlines[approval.id] = (approval.expires_at, end)
         if self._loop is not None:
             if self._loop is asyncio.get_running_loop():
@@ -405,7 +409,14 @@ class Approvals:
             say = ASK_OWNER
         else:
             say = ASK_OWNER_YOURSELF if requester.role == "owner" else ASK_YOURSELF
-        return ToolResult(say, ok=False, outcome="held", data={"approval_id": approval.id})
+        return ToolResult(
+            f"{gone} {say}".strip(), ok=False, outcome="held", data={"approval_id": approval.id}
+        )
+
+    def _away(self, tool: Tool, verdict: Verdict, language: str, *, nothing_done: bool = False) -> str:
+        """That the source of a tool cannot be reached, if that is why its devices are unknown."""
+        info = self._info(tool) if verdict.reason in ("no overview", "no player overview") else None
+        return away(info.away, language, nothing_done=nothing_done) if info is not None and info.away else ""
 
     def _ended(
         self, tool: Tool, arguments: dict[str, Any], targets: list[dict[str, str]], context: ToolContext
@@ -416,7 +427,8 @@ class Approvals:
         """
         verdict = self._verdict(tool, arguments, context.devices)
         if verdict.policy == "refuse":
-            return self._refuse(tool, verdict, context.requester or context.person, context.origin)
+            who = context.requester or context.person
+            return self._refuse(tool, verdict, who, context.origin, context.language)
         free = (
             self._still_allowed(tool, arguments, verdict, context)
             if verdict.policy == "allow"
@@ -946,6 +958,9 @@ class Approvals:
             # No traceback and no message: either could repeat the arguments.
             logger.warning("Approved call {} failed: {}", approval.id, type(error).__name__)
             result = ToolResult(ok=False, outcome="failed")
+        if not result.ok and result.outcome == "changed":
+            # The tool itself found something changed right before it sent anything.
+            stopped, reason = result, "changed"
         if result is stopped:
             self.book.finish(approval.id, "invalid", reason)
             self._log("invalid", approval, person_id=approval.approver_id, detail=reason)
@@ -1185,10 +1200,14 @@ class Approvals:
         for key in due:
             self._deadlines.pop(key, None)
 
-    def _refuse(self, tool: Tool, verdict: Verdict, person: Person | None, origin: str) -> ToolResult:
+    def _refuse(
+        self, tool: Tool, verdict: Verdict, person: Person | None, origin: str, language: str = "de"
+    ) -> ToolResult:
         """Log a call that is refused and answer it. A call a rule forbids always gets the same answer."""
         self._refused(tool, verdict, person.id if person is not None else None, origin, verdict.reason)
-        return ToolResult(PLAYER_PROBLEMS.get(verdict.reason, REFUSED), ok=False, outcome="refused")
+        say = self._away(tool, verdict, language, nothing_done=True)
+        say = say or PLAYER_PROBLEMS.get(verdict.reason, REFUSED)
+        return ToolResult(say, ok=False, outcome="refused")
 
     def _refused(self, tool: Tool, verdict: Verdict, person_id: int | None, origin: str, detail: str) -> None:
         self.book.log(

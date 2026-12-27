@@ -36,7 +36,7 @@ from pebbo import netguard, restored, settings, speech_sources, vault
 from pebbo.access import REFUSAL
 from pebbo.config import ServerConfig, VoiceConfig
 from pebbo.languages import DEFAULT
-from pebbo.local_http import NotLocalError, request
+from pebbo.local_http import SHORT_ANSWER, NotLocalError, request
 from pebbo.models_router import has_model, listed_models
 from pebbo.setup import credentials, home, models, speech
 from pebbo.setup.home import HomeStack
@@ -487,7 +487,8 @@ def _port(server: ServerConfig, data_dir: Path) -> list[Item]:
     # Only the configured address is asked: the one a browser opens, or the chosen network address.
     target = opens_at or (f"[{host}]" if ":" in host else host)
     try:
-        found = _answer(*request(f"http://{target}:{server.port}/health", timeout=_TIMEOUT))
+        url = f"http://{target}:{server.port}/health"
+        found = _answer(*request(url, timeout=_TIMEOUT, limit=SHORT_ANSWER))
     except (OSError, ValueError):
         found = None
     if found is None:
@@ -575,7 +576,17 @@ def _servers(database: Path, report: Report) -> list[Item]:
         homes = home.saved_homes(database)
     except sqlite3.Error:
         return [Item("home_assistant", "skipped", "The database cannot be read.")]
-    return [asyncio.run(_server(server, homes.get(server.id, ""))) for server in servers]
+    from pebbo.tools.mcp import only_while
+
+    items = []
+    for server in servers:
+
+        def stored(server: McpServer = server) -> bool:
+            return server in home.saved_servers(database)
+
+        with only_while(stored):  # The owner may change an entry while doctor waits for another one.
+            items.append(asyncio.run(_server(server, homes.get(server.id, ""))))
+    return items
 
 
 async def _server(server: McpServer, word: str = "") -> Item:
@@ -586,6 +597,15 @@ async def _server(server: McpServer, word: str = "") -> Item:
     name = f"integration_{server.id}"
     if not server.enabled:
         return Item(name, "skipped", "This integration is switched off.")
+    if mcp.hidden_part(server.url):
+        return Item(
+            name,
+            "error",
+            "This integration is blocked: its stored address has a part before the @ or after ? or # that "
+            "can be a key. Pebbo sends nothing there and does not show that part.",
+            "In the control centre, enter its https:// address without that part and a new key as the "
+            "access token, then delete the old key on the server. See docs/smart-home.md.",
+        )
     if mcp.refused_word(word, server):
         # The core does not connect to it either, so doctor does not.
         return Item(
@@ -622,6 +642,8 @@ async def _server(server: McpServer, word: str = "") -> Item:
         async with asyncio.timeout(mcp.LIST_TIMEOUT), mcp.open_session(server) as client:
             tools = (await client.list_tools()).tools  # The first page is enough.
     except Exception as error:
+        if mcp.changed_meanwhile(error):
+            return Item(name, "skipped", "This integration changed while doctor ran. Run doctor again.")
         message, fix = {
             mcp.TOKEN_REFUSED: (
                 f"{where} refused the access token.",

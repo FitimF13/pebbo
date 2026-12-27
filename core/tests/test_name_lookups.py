@@ -2,6 +2,7 @@
 
 import asyncio
 import socket
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -11,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import anyio
 import httpx2
 import pytest
 from clients import change_entry, local_client
@@ -25,7 +27,7 @@ from pebbo.calendars.storage import calendar_book
 from pebbo.instances.peers import http_transport
 from pebbo.netguard import OutboundConnectionBlocked
 from pebbo.providers import wire
-from pebbo.public_hosts import HomeNames
+from pebbo.public_hosts import HomeNames, PublicHosts
 from pebbo.remote.link import RelayLink
 from pebbo.remote.storage import RelayBook
 from pebbo.setup import doctor, home
@@ -73,7 +75,8 @@ def test_a_name_nobody_entered_is_refused_before_anyone_is_asked(resolver: Resol
     assert resolver.asked == []
 
 
-@pytest.mark.skipif(not hasattr(socket.socket, "sendmsg"), reason="Windows has no sendmsg")
+# Skipped on Windows and nowhere else: a green run on Linux, as in CI, means that it ran.
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no sendmsg")
 def test_sendmsg_is_checked_as_well(resolver: Resolver) -> None:
     for host in (STRANGER, PUBLIC):
         with pytest.raises(OutboundConnectionBlocked):
@@ -137,6 +140,104 @@ def test_an_allowed_public_host_is_looked_up_until_it_is_withdrawn(resolver: Res
     with pytest.raises(OutboundConnectionBlocked):
         netguard._check(("8.8.4.4", 443))
     assert len(resolver.asked) == 2
+
+
+HUB, HUB_ADDRESS, OTHER_ADDRESS = "hub.example", "192.0.0.9", "192.88.99.1"
+
+
+async def _by_the_http_client(name: str) -> object:
+    return await anyio.getaddrinfo(name, 443)
+
+
+async def _by_asyncio(name: str) -> object:
+    return await asyncio.get_running_loop().getaddrinfo(name.encode(), 443)
+
+
+# The same question in every form in which a library asks it.
+FORMS: dict[str, Callable[[str], object]] = {
+    "text": lambda name: socket.getaddrinfo(name, 443),
+    "bytes": lambda name: socket.getaddrinfo(name.encode(), 443),
+    "bytes, other spelling": lambda name: socket.getaddrinfo(f"{name.upper()}.".encode(), 443),
+    "asyncio": lambda name: asyncio.run(_by_asyncio(name)),
+    "HTTP client": lambda name: asyncio.run(_by_the_http_client(name)),
+}
+
+
+def open_to(address: str) -> bool:
+    try:
+        netguard._check((address, 443))
+    except OutboundConnectionBlocked:
+        return False
+    return True
+
+
+@pytest.fixture
+def hub_name(resolver: Resolver) -> Resolver:
+    resolver.answers = {HUB: HUB_ADDRESS, f"{HUB.upper()}.": HUB_ADDRESS, "other.example": OTHER_ADDRESS}
+    return resolver
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_an_allowed_host_opens_its_own_address_however_it_is_asked_for(hub_name: Resolver, form: str) -> None:
+    netguard.allow([HUB])
+    assert not open_to(HUB_ADDRESS)  # Nobody has looked it up yet.
+
+    FORMS[form](HUB)
+    assert len(hub_name.asked) == 1
+    assert open_to(HUB_ADDRESS) and not open_to(OTHER_ADDRESS) and not open_to(PUBLIC)
+
+    # The end of the permission counts at once, also for an address that was found before.
+    netguard.revoke([HUB])
+    assert not open_to(HUB_ADDRESS)
+    with pytest.raises(OutboundConnectionBlocked):
+        FORMS[form](HUB)
+    assert len(hub_name.asked) == 1 and not open_to(HUB_ADDRESS)
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_without_a_permission_no_form_of_a_name_is_looked_up_or_opens_an_address(
+    hub_name: Resolver, form: str
+) -> None:
+    netguard.allow(["other.example"])
+    with pytest.raises(OutboundConnectionBlocked):
+        FORMS[form](HUB)
+    assert hub_name.asked == [] and not open_to(HUB_ADDRESS)
+
+    # A name of a service at home may be looked up. What it leads to stays closed.
+    netguard.allow_names([HUB])
+    FORMS[form](HUB)
+    assert len(hub_name.asked) == 1 and not open_to(HUB_ADDRESS)
+
+
+def test_bytes_that_are_no_name_are_refused_below_an_allowed_ending(resolver: Resolver) -> None:
+    netguard.allow([".hub.example"])
+    for name in (b"\xff.hub.example", "hüb.hub.example".encode()):
+        with pytest.raises(OutboundConnectionBlocked):
+            socket.getaddrinfo(name, 443)
+    assert resolver.asked == [] and netguard._allowed_ips == set()
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_two_permissions_for_a_host_end_with_the_last_one(hub_name: Resolver, form: str) -> None:
+    hosts = PublicHosts()
+    hosts.update("integrations", {HUB, "other.example"})
+    hosts.update("calendars", {HUB})
+    FORMS[form](HUB)
+    socket.getaddrinfo("other.example", 443)
+    assert open_to(HUB_ADDRESS) and open_to(OTHER_ADDRESS)
+
+    # The first one goes, and with it only the host that nobody else needs.
+    hosts.update("integrations", set())
+    # The noted addresses of all are forgotten, so the one still allowed is looked up again.
+    assert not open_to(OTHER_ADDRESS) and not open_to(HUB_ADDRESS)
+    FORMS[form](HUB)
+    assert open_to(HUB_ADDRESS)
+
+    hosts.update("calendars", set())
+    asked = len(hub_name.asked)
+    with pytest.raises(OutboundConnectionBlocked):
+        FORMS[form](HUB)
+    assert not open_to(HUB_ADDRESS) and len(hub_name.asked) == asked
 
 
 @pytest.mark.parametrize("entry", ["", ".", "*", "*.lan", ".lan", ".example"])
@@ -274,12 +375,12 @@ def test_services_at_home_are_reached_by_the_name_the_owner_entered(resolver: Re
     resolver.answers = {"worker.lan": "127.0.0.1", "public.lan": PUBLIC}
     url = f"http://worker.lan:{port}"
 
-    assert local_http.fetch(url, timeout=5) == b"{}"
+    assert local_http.fetch(url, timeout=5, limit=100) == b"{}"
     assert http_transport(url, {}, "") == {}
     asyncio.run(_stream(url))
     assert resolver.asked == ["worker.lan"] * 3
     with pytest.raises(local_http.NotLocalError):
-        local_http.fetch("http://public.lan/", timeout=5)
+        local_http.fetch("http://public.lan/", timeout=5, limit=100)
     # Nothing of it stays open for others.
     with pytest.raises(OutboundConnectionBlocked):
         socket.getaddrinfo("worker.lan", port)
@@ -522,7 +623,8 @@ def test_a_download_follows_a_redirect_only_to_allowed_names(resolver: Resolver,
     with pytest.raises(OSError):
         runtime.download("https://github.com:1/model.onnx", tmp_path / "model")
     assert resolver.asked == ["github.com"]
-    with pytest.raises(urllib.error.URLError) as refused:
+    with pytest.raises(ValueError, match="hosts named for it"):
         runtime.download(f"https://{STRANGER}/model.onnx", tmp_path / "model")
-    assert isinstance(refused.value.reason, OutboundConnectionBlocked)
+    with pytest.raises(OutboundConnectionBlocked):  # The guard underneath does not depend on that.
+        runtime.download(f"https://{STRANGER}/model.onnx", tmp_path / "model", [STRANGER])
     assert resolver.asked == ["github.com"]

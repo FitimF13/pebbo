@@ -33,13 +33,13 @@ from pebbo.app import create_app
 from pebbo.approvals.policy import definition
 from pebbo.approvals.service import ApprovalError, Approvals
 from pebbo.approvals.storage import approval_book
-from pebbo.integrations_api import CLEARTEXT_NOT_STORED, TOKEN_NOT_NEW, TOKEN_STAYS
+from pebbo.integrations_api import CLEARTEXT_NOT_STORED, PART_NOT_STORED, TOKEN_NOT_NEW, TOKEN_STAYS
 from pebbo.routines.engine import Firing, RoutineEngine
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.setup import doctor
 from pebbo.store import McpServer, Store
 from pebbo.tools import mcp
-from pebbo.tools.mcp import CLEARTEXT, PUBLIC_CLEARTEXT, McpTools, in_clear, is_home, set_home
+from pebbo.tools.mcp import CLEARTEXT, PART_BLOCKED, PUBLIC_CLEARTEXT, McpTools, in_clear, is_home, set_home
 from pebbo.tools.registry import ToolContext, ToolRegistry
 
 __all__ = ["clean_process", "cli", "data_dir", "database", "elsewhere", "home", "house", "into"]
@@ -70,18 +70,23 @@ def test_only_https_carries_credentials(url: str, token: bool, refused: bool) ->
 # An entry from an earlier version ----------------------------------------------
 
 
+def refusal(house: House) -> tuple[str, str]:
+    return "error", PART_BLOCKED if "@" in house.stored().url else CLEARTEXT
+
+
 def start(house: House) -> None:
     app = create_app(store=house.store)
     with local_client(app) as client:
         [entry] = wait_for_status(client)
-    assert (entry["status"]["state"], entry["status"]["message"]) == ("error", CLEARTEXT)
+    assert (entry["status"]["state"], entry["status"]["message"]) == refusal(house)
 
 
 def connect_again(house: House) -> None:
     client = local_client(create_app(store=house.store))
     entry = client.post(f"{ROUTE}/{house.server.id}/refresh").json()
-    assert (entry["status"]["state"], entry["status"]["message"]) == ("error", CLEARTEXT)
-    assert entry["url"] == house.stored().url and TOKEN not in json.dumps(entry)
+    assert (entry["status"]["state"], entry["status"]["message"]) == refusal(house)
+    assert entry["url"] == house.stored().url.replace("alex:synthetic@", "…@")
+    assert TOKEN not in json.dumps(entry)
 
 
 def check_with_doctor(house: House) -> None:
@@ -190,7 +195,8 @@ def test_the_control_centre_stores_no_credentials_for_http(earlier: tuple[Store,
         {"name": "Neu", "url": "http://alex:synthetic@127.0.0.1:9/mcp"},
     ):
         reply = client.post(ROUTE, json=new)
-        assert (reply.status_code, reply.json()["detail"]) == (400, CLEARTEXT_NOT_STORED)
+        why = PART_NOT_STORED if "@" in str(new["url"]) else CLEARTEXT_NOT_STORED
+        assert (reply.status_code, reply.json()["detail"]) == (400, why)
     path = f"{ROUTE}/{server.id}"
     for change in (
         {"token": NEW_TOKEN},
@@ -199,7 +205,8 @@ def test_the_control_centre_stores_no_credentials_for_http(earlier: tuple[Store,
         {"url": "http://alex:synthetic@192.168.1.20:8123/api/mcp/assist", "token": ""},
     ):
         reply = change_shown(client, path, change)
-        assert (reply.status_code, reply.json()["detail"]) == (400, CLEARTEXT_NOT_STORED), change
+        why = PART_NOT_STORED if "@" in str(change.get("url")) else CLEARTEXT_NOT_STORED
+        assert (reply.status_code, reply.json()["detail"]) == (400, why), change
     assert store.mcp_servers() == [server] and is_home(store, server)
 
     # What sends nothing stays the owner's to change.
@@ -278,7 +285,9 @@ def test_what_was_allowed_for_a_device_holds_only_for_its_home(change: str) -> N
     if change == "address":
         change_entry(store, server.id, url=after, token=NEW_TOKEN)
     elif change == "Assist's address":
-        store.update_mcp_server(server.id, url=f"{before}/assist", same_server=True, shown=before)
+        store.update_mcp_server(
+            server.id, url=f"{before}/assist", same_server=True, shown=before, had_token=True
+        )
     elif change == "renamed":
         change_entry(store, server.id, name="Altes Haus")
         store.add_mcp_server("Home Assistant", after, NEW_TOKEN)
@@ -372,8 +381,9 @@ def lamp_routine(house: House) -> Routine:
 
 @pytest.mark.parametrize("named", [False, True], ids=["not named", "named as Home Assistant"])
 @pytest.mark.parametrize("taught", [lamp_routine, approved_routine])
+@pytest.mark.parametrize("earlier", ["token", "part after ?"])
 def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
-    house: House, taught: Callable[[House], Routine], named: bool
+    house: House, taught: Callable[[House], Routine], named: bool, earlier: str
 ) -> None:
     """Neither the clock, a hand, an earlier approval nor a restart sends anything there before."""
     store, book = house.store, routine_book(house.store)
@@ -386,14 +396,18 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
     waiting = here.held() if taught is approved_routine else None
     if waiting is None:
         here.rule("allow")
-    routine, paused = taught(here), lamp_routine(here)
+    routine, paused = taught(here), taught(here)
     assert book.set_status(paused, "paused")
     say = {"type": "say", "text": "Guten Abend"}
     other = {"type": "tool", "tool": "werkstatt_licht", "arguments": {}, "binding": "another server"}
     trigger = {"type": "time", "at": "19:00"}
     limits: Any = {"cooldown_minutes": 0, "daily_limit": 9, "status": "active"}
     apart = [book.add(here.jonas.id, "Gruss", "", trigger, [], [step], **limits) for step in (say, other)]
-    change_entry(store, house.server.id, token=TOKEN)
+    if earlier == "token":
+        change_entry(store, house.server.id, token=TOKEN)
+    else:
+        with store._db as db:  # As it was stored earlier: changing it now would move the entry.
+            db.execute("UPDATE mcp_servers SET url = url || '?token=synthetic-key'")
 
     def shown(number: int) -> Any:
         [found] = [one for one in client.get("/api/control/routines").json() if one["id"] == number]
@@ -402,6 +416,8 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
     # While the entry is blocked the routine says so and stays as it is.
     assert (shown(routine.id)["blocked"], shown(routine.id)["status"]) == (["Home Assistant"], "active")
     assert book.routine(routine.id) == routine and shown(apart[0].id)["blocked"] == []
+    resting = shown(paused.id)
+    assert (resting["status"], resting["approval_missing"]) == ("paused", False)
 
     by_clock, by_hand = Firing("18:00", by_clock=True), Firing("von Hand")
     arrived = Watched(fake_home_assistant().streamable_http_app(stateless_http=True, json_response=True))
@@ -438,8 +454,22 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
         entry = shown(routine.id)
         assert entry["blocked"] == []
         assert (entry["status"], entry["waiting_for_owner"], entry["needs_owner"]) == ("draft", True, True)
-        assert (shown(paused.id)["status"], shown(paused.id)["needs_owner"]) == ("paused", True)
+        at_rest = shown(paused.id)
+        assert (at_rest["status"], at_rest["needs_owner"], at_rest["approval_missing"]) == (
+            "paused",
+            True,
+            True,
+        )
+        assert not entry["approval_missing"]
         assert [shown(one.id)["status"] for one in apart] == ["active", "active"]
+        assert not any(shown(one.id)["approval_missing"] for one in apart)
+        # A page from before the move still says "resume". Its click is no approval, also when an
+        # older program in the browser has loaded the list again since.
+        path_of_paused = f"/api/control/routines/{paused.id}/status"
+        for version, asked in ((resting, {"approve": True}), (resting, {}), (at_rest, {})):
+            resume = {"status": "active", "version": version["version"], **asked}
+            late = client.post(path_of_paused, json=resume)
+            assert late.status_code == 409 and shown(paused.id) == at_rest
 
         if named:
             body = {"status": "active", "version": entry["version"]}
@@ -450,6 +480,14 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
             assert stored is not None
             asyncio.run(RoutineEngine(store, approvals.registry).run(stored, by_clock))
             assert arrived.sent == ["HassTurnOn"]
+            body = {"status": "active", "version": at_rest["version"], "approve": True}
+            allowed = client.post(path_of_paused, json=body).json()
+            assert (allowed["status"], allowed["approval_missing"]) == ("active", False)
+            assert arrived.sent == ["HassTurnOn"]  # The yes itself does nothing.
+            stored_too = book.routine(paused.id)
+            assert stored_too is not None
+            asyncio.run(RoutineEngine(store, approvals.registry).run(stored_too, by_clock))
+            assert arrived.sent == ["HassTurnOn"] * 2
 
             # From one https:// address to another it is the same: the active routine waits again.
             routine = stored
@@ -460,7 +498,7 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
                 again = change_shown(client, path, {**given, "url": other_url}).json()
                 assert (again["status"]["state"], again["home_assistant"]) == ("connected", True)
                 try_all(approvals.registry)
-                assert next_one.sent == [] and arrived.sent == ["HassTurnOn"]
+                assert next_one.sent == [] and arrived.sent == ["HassTurnOn"] * 2
                 assert shown(routine.id)["waiting_for_owner"]
 
 

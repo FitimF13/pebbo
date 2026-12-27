@@ -2,7 +2,8 @@
 
 Measures how often the answers are right, what Pebbo would really say after its filters,
 how long they are and how fast the first token comes. Use it to check a prompt change or to
-compare models before switching. The people and facts are synthetic.
+compare models before switching. The people and facts are synthetic. The model has to be on this
+computer or in the home network. No proxy is used and no redirect is followed.
 
 Usage:
     uv run python tools/persona_probe.py [--rounds 10] [--model pebbo-ministral] [--only who,coffee] [--show]
@@ -11,22 +12,23 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import re
 import statistics
 import time
-import urllib.request
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
 
+from local_client import install_guard
 from pipecat.processors.aggregators.llm_context import LLMContext
 
-from pebbo.netguard import is_local_address
+from pebbo.local_http import check_local
 from pebbo.store import Store
 from pebbo.voice.assistant import context_message, refresh
 from pebbo.voice.emotion import split_emotion
 from pebbo.voice.honesty import HonestSpeech, claims_action
+from pebbo.voice.local_llm import home_client
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speech_text import clean_for_speech, strip_notes
 
@@ -107,17 +109,19 @@ CASES: list[tuple[str, str, str, Judge]] = [
 
 def ask(base_url: str, model: str, messages: list[Any]) -> tuple[str, float]:
     """The streamed answer and the seconds until its first token."""
+    return asyncio.run(_ask(base_url, model, messages))
+
+
+async def _ask(base_url: str, model: str, messages: list[Any]) -> tuple[str, float]:
+    url = f"{base_url.rstrip('/')}/v1/chat/completions"
     body = {"model": model, "stream": True, "max_tokens": 160, "messages": messages}
-    request = urllib.request.Request(  # noqa: S310 - the host is checked in main()
-        f"{base_url.rstrip('/')}/v1/chat/completions",
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
-    )
     started, first, parts = time.monotonic(), 0.0, []
-    with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310
-        for line in response:
+    # The client of the voice conversation: it checks the address again and goes straight there.
+    async with home_client() as client, client.stream("POST", url, json=body, timeout=120) as response:
+        response.raise_for_status()
+        async for line in response.aiter_lines():
             line = line.strip()
-            if not line.startswith(b"data:") or line.endswith(b"[DONE]"):
+            if not line.startswith("data:") or line.endswith("[DONE]"):
                 continue
             delta = json.loads(line[5:])["choices"][0]["delta"].get("content") or ""
             if delta and not first:
@@ -142,9 +146,11 @@ def main() -> None:
     parser.add_argument("--only", default="", help="comma-separated case names")
     parser.add_argument("--show", action="store_true", help="print every answer, not only wrong ones")
     args = parser.parse_args()
-    host = urlsplit(args.base_url).hostname or ""
-    if host != "localhost" and not is_local_address(host):
-        raise SystemExit("The probe only talks to a model on this computer or in the home network.")
+    install_guard()
+    try:
+        check_local(args.base_url)
+    except (OSError, ValueError):
+        raise SystemExit("The probe only talks to a model on this computer or in the home network.") from None
 
     store = Store(":memory:")
     sara = store.add_person("Sara", "owner")

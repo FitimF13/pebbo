@@ -44,12 +44,14 @@ _LINE = (
 _DETAILED_LEVELS = ("TRACE", "DEBUG")
 
 
-# How long a private text is kept out of the logs. It stays in memory until the first log line
-# or private text after that.
+# How long a private text is kept out of the logs. Then it leaves memory as well, a second later at
+# most, also if nothing is logged any more.
 _PRIVATE_SECONDS = 15 * 60.0
 _HIDDEN = "[private]"
 _private: dict[str, float] = {}
 _private_lock = threading.Lock()
+# Runs while a private text is known, and only one at a time.
+_cleaner: threading.Timer | None = None
 _patched = False
 
 # The modules that turn text into speech, by the names their log lines carry.
@@ -74,6 +76,7 @@ def keep_out_of_logs(text: str) -> None:
     with _private_lock:
         _forget_expired(now)
         _private[text] = now + _PRIVATE_SECONDS
+        _clean_later(now)
 
 
 def _guard_lines() -> None:
@@ -91,6 +94,24 @@ def _guard_lines() -> None:
 def _forget_expired(now: float) -> None:
     for known in [known for known, until in _private.items() if until < now]:
         del _private[known]
+
+
+def _clean_later(now: float) -> None:
+    """Look again right after the next text expires. Called with the lock held."""
+    global _cleaner
+    if _private and _cleaner is None:
+        _cleaner = threading.Timer(min(_private.values()) - now + 1.0, _clean)
+        _cleaner.daemon = True  # It never keeps the core from ending.
+        _cleaner.start()
+
+
+def _clean() -> None:
+    global _cleaner
+    with _private_lock:
+        now = time.monotonic()
+        _forget_expired(now)
+        _cleaner = None
+        _clean_later(now)
 
 
 def _hide_private(record: loguru.Record) -> None:

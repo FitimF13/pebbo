@@ -129,7 +129,7 @@ class Home:
     def approve(self) -> Any:
         """The owner approves the only routine in the control centre, as it is listed there."""
         [shown] = self.client.get("/api/control/routines").json()
-        decision = {"status": "active", "version": shown["version"]}
+        decision = {"status": "active", "version": shown["version"], "approve": shown["approval_missing"]}
         return self.client.post(f"/api/control/routines/{shown['id']}/status", json=decision)
 
     def phone(self, person: Person) -> Phone:

@@ -71,7 +71,6 @@ def create_app(
         # call is held for approval whoever asks for it.
         approvals = registry.guard = Approvals(store, registry, integrations)
 
-    connecting: list[asyncio.Task[None]] = []
     stopping: asyncio.Task[None] | None = None
     # Everything that asks this flag before it begins something by itself.
     beginners = [
@@ -103,7 +102,7 @@ def create_app(
             calendars.start()
         # Connect to the MCP servers in the background, so a slow one never delays the start.
         if integrations is not None:
-            connecting.append(asyncio.create_task(integrations.refresh()))
+            integrations.start()
         if approvals is not None:
             approvals.start()
         try:
@@ -139,8 +138,8 @@ def create_app(
         await asyncio.shield(stopping)
 
     async def end_planned() -> None:
-        for task in connecting:
-            task.cancel()
+        if integrations is not None:
+            integrations.stop()
         ends = []
         if routines is not None and calendars is not None:
             ends += [routines.stop(), calendars.stop()]

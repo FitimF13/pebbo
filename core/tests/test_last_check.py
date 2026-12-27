@@ -199,6 +199,10 @@ def nothing(_house: House) -> None:
     pass
 
 
+def store_a_token(house: House) -> None:
+    change_entry(house.store, house.server.id, token="synthetic-new")  # noqa: S106
+
+
 def lose_the_asking_phone(house: House) -> None:
     house.store.remove_phone(house.phones["Jonas"])
     give_numbers_again(house.store)
@@ -458,7 +462,8 @@ def test_one_inventory_at_most_for_a_lamp(house: House, stale: bool) -> None:
         house.integrations._live[house.server.id].fetched_at = -LIVE_SECONDS
     house.watched.messages.clear()
     assert house.ask().ok
-    expected = ["tools/list", "GetLiveContext", "HassTurnOn"] if stale else ["HassTurnOn", "tools/list"]
+    # The tools are listed before the action, never between it and its answer.
+    expected = ["tools/list", *(["GetLiveContext"] if stale else []), "HassTurnOn"]
     assert house.watched.messages == ["initialize", "notifications/initialized", *expected]
 
 
@@ -564,6 +569,42 @@ SESSION = pytest.mark.parametrize(
 )
 
 
+@pytest.mark.parametrize("approved", [True, False])
+@pytest.mark.parametrize("moment", ["tools/list", "tools/call"])
+def test_a_token_replaced_while_the_devices_are_read_sends_no_action(
+    house: House, approved: bool, moment: str
+) -> None:
+    """Setup writes to the database while Pebbo runs. The session still has the old token."""
+    if approved:
+        number = house.held()
+        house.while_it_runs(number, moment, store_a_token)
+        after = house.approve(number)
+        assert (after.status, after.outcome) == ("invalid", "changed")
+    else:
+        routine = approved_routine(house)
+        house.meanwhile(moment, store_a_token)
+        run = asyncio.run(
+            RoutineEngine(house.store, house.registry).run(routine, Firing("18:00", by_clock=True))
+        )
+        assert run and (run.actions[0]["ok"], run.actions[0]["outcome"]) == (False, "changed")
+    assert house.watched.happens is None and house.watched.sent == []
+
+
+def test_a_token_replaced_during_the_action_is_not_sent_after_it(house: House) -> None:
+    """The answer still counts. The client would list the tools once more to check it."""
+    house.watched.messages.clear()
+    house.meanwhile("action", store_a_token)
+    assert house.ask().ok
+    assert house.watched.happens is None and house.watched.messages[-1] == "HassTurnOn"
+
+
+def test_no_devices_are_read_once_pebbo_stops(house: House) -> None:
+    house.registry.stopping = True
+    before = house.watched.requests
+    assert asyncio.run(house.integrations.overview("mcp:Home Assistant", fresh=True)) is None
+    assert house.watched.requests == before
+
+
 @SESSION
 @pytest.mark.parametrize("approved", [True, False])
 def test_a_lamp_that_moved_while_connecting_never_gets_the_action(
@@ -642,7 +683,7 @@ def test_a_request_to_play_without_an_approval_is_judged_by_them_too(
 
 
 @pytest.mark.parametrize("status", [307, 308])
-@pytest.mark.parametrize("change", [lose_the_asking_phone, let_the_time_run_out])
+@pytest.mark.parametrize("change", [lose_the_asking_phone, let_the_time_run_out, store_a_token])
 def test_the_first_address_already_had_the_action(
     house: House, status: int, change: Callable[[House], None]
 ) -> None:
@@ -655,6 +696,13 @@ def test_the_first_address_already_had_the_action(
     assert house.log()[-1] == ("failed", "unknown")
     with pytest.raises(ApprovalError):
         house.approve(number)
+
+
+def test_a_token_stored_after_the_action_left_does_not_call_it_unsent(house: House) -> None:
+    house.watched.redirect, house.watched.redirected = 307, "action"
+    house.meanwhile("action", store_a_token)
+    assert house.ask().outcome == "effect unknown"
+    assert house.watched.happens is None and not house.watched.sent
 
 
 @pytest.mark.parametrize("status", [307, 308])
@@ -697,7 +745,7 @@ def carried_out(house: House, *, cached: bool = False) -> None:
     assert house.watched.happens is None and house.watched.sent == ["HassTurnOn"]
     # No schema request between the inventory and action, even with redirects.
     messages = (
-        ["HassTurnOn"] * 2 + ["tools/list"] * 2
+        ["tools/list"] * 2 + ["HassTurnOn"] * 2
         if cached
         else ["tools/list"] * 2 + ["GetLiveContext"] * 2 + ["HassTurnOn"] * 2
     )
@@ -774,6 +822,10 @@ def test_a_redirect_to_another_host_is_refused(house: House, status: int, redire
 # Between the head and the content of the request -------------------------------------------
 
 
+def is_a_call(request: Any) -> bool:
+    return getattr(request.extensions.get("trace"), "__name__", "") == "before_a_call"
+
+
 def test_a_broken_connection_before_the_action_body_is_not_a_lost_reply(
     house: House, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -785,7 +837,7 @@ def test_a_broken_connection_before_the_action_body_is_not_a_lost_reply(
         nonlocal heads
         await send_head(connection, request)
         found = house.approvals.book.approval(approval)
-        if "trace" in request.extensions and found is not None and found.status == "executing":
+        if is_a_call(request) and found is not None and found.status == "executing":
             heads += 1
             if heads == 2:  # The inventory went through, only the action breaks off.
                 raise ConnectionError("Connection closed before sending the body")
@@ -811,7 +863,7 @@ def test_an_approved_call_can_still_be_stopped_before_its_content_is_sent(
         await send_head(connection, request)
         found = house.approvals.book.approval(approval)
         # Only the requests of a call are watched, at each address it is sent to.
-        if "trace" in request.extensions and found is not None and found.status == "executing":
+        if is_a_call(request) and found is not None and found.status == "executing":
             heads.append(request.url.target)
             if request.url.target == last and heads.count(last) == 2:
                 change(house)
@@ -844,7 +896,7 @@ def test_nothing_of_a_call_reaches_the_next_address_once_it_ended(
     async def note(connection: AsyncHTTP11Connection, request: Any) -> None:
         await send_head(connection, request)
         found = house.approvals.book.approval(approval)
-        if "trace" in request.extensions and found is not None and found.status == "executing":
+        if is_a_call(request) and found is not None and found.status == "executing":
             heads.append(request.url.target)
 
     monkeypatch.setattr(AsyncHTTP11Connection, "_send_request_headers", note)

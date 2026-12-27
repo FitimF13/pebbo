@@ -8,10 +8,21 @@ import sys
 import sysconfig
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, BinaryIO
+
+if TYPE_CHECKING:
+    import socket
 
 # Hosts that serve model weights. They are allowed only while models are downloaded.
 MODEL_HOSTS = ("huggingface.co", ".huggingface.co", ".hf.co")
 SPEAKER_MODEL_HOSTS = ("github.com", ".githubusercontent.com")
+
+# For one file. The speaker model has about 30 MB, and an hour is enough for it at 10 KB a second.
+MOST_BYTES = 200 * 1024 * 1024
+MOST_SECONDS = 3600.0
+_MOST_REDIRECTS = 5
+# How long a single step of it may bring nothing, such as a look-up, a connection or the next piece.
+_SILENT_SECONDS = 120.0
 
 
 def describe_hosts() -> str:
@@ -112,17 +123,140 @@ def _windows_path_key(entry: str) -> str:
     return ntpath.normcase(ntpath.normpath(entry.strip().strip('"')))
 
 
-def download(url: str, target: Path) -> None:
-    """Download a file over HTTPS to ``target``, atomically."""
-    import shutil
-    import urllib.request
+def download(url: str, target: Path, hosts: Sequence[str] = SPEAKER_MODEL_HOSTS) -> None:
+    """Download a file to ``target``, atomically: the whole file is there afterwards, or none.
+
+    Every address on the way, also after a redirect, must be ``https://`` at one of ``hosts``. No
+    proxy is used. The file ends at a fixed size, and the time for it covers every step on the way
+    (decision 207). Each attempt writes to a file of its own, so two at a time do not disturb each other.
+
+    Raises:
+        ValueError: An address on the way is not allowed.
+        OSError, http.client.HTTPException: The file did not arrive, or not completely.
+    """
+    import secrets
 
     from pebbo import files
 
-    if not url.startswith("https://"):
-        raise ValueError("Models are only downloaded over HTTPS.")
+    _check_source(url, hosts)
     target.parent.mkdir(parents=True, exist_ok=True)
-    partial = target.with_suffix(target.suffix + ".part")
-    with urllib.request.urlopen(url, timeout=120) as response, partial.open("wb") as file:  # noqa: S310
-        shutil.copyfileobj(response, file)
-    files.replace(partial, target)
+    partial = target.with_name(f"{target.name}.{secrets.token_hex(8)}.part")
+    file = partial.open("xb")  # Outside of the clean-up: what is there already belongs to another attempt.
+    try:
+        with file:
+            _receive(url, file, hosts)
+        files.replace(partial, target)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+
+
+def _check_source(url: str, hosts: Sequence[str]) -> None:
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    known = any(host == entry or (entry.startswith(".") and host.endswith(entry)) for entry in hosts)
+    if parts.scheme != "https" or "@" in parts.netloc or not known:
+        raise ValueError("Models are only downloaded over HTTPS and from the hosts named for it.")
+
+
+def _left(until: float) -> float:
+    """How long the next step of a download may take. Raises ``TimeoutError`` if its time is over."""
+    import time
+
+    rest = until - time.monotonic()
+    if rest <= 0:
+        raise TimeoutError("The download takes too long.")
+    return min(_SILENT_SECONDS, rest)
+
+
+def _look_up(host: str, port: int, until: float) -> list[Any]:
+    """What the system finds for a name. Nobody can interrupt a resolver that does not answer, so its
+    thread is one that neither the download nor the end of Pebbo waits for."""
+    import socket
+    from concurrent.futures import Future
+    from contextvars import copy_context
+    from threading import Thread
+
+    found: Future[list[Any]] = Future()
+
+    def ask() -> None:
+        try:
+            found.set_result(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        except BaseException as error:
+            found.set_exception(error)
+
+    left = _left(until)
+    Thread(target=copy_context().run, args=(ask,), name="look-up", daemon=True).start()
+    try:
+        return found.result(left)
+    except TimeoutError:
+        raise TimeoutError("Looking up the host of the download takes too long.") from None
+
+
+def _connect(host: str, port: int, until: float) -> socket.socket:
+    """Connect to a host as ``socket.create_connection`` does, but within the time of the download."""
+    import socket
+
+    failure = OSError("There is no address to connect to.")
+    for family, kind, protocol, _name, address in _look_up(host, port, until):
+        left = _left(until)
+        connection = socket.socket(family, kind, protocol)
+        try:
+            connection.settimeout(left)
+            connection.connect(address)
+            connection.settimeout(_left(until))  # For the TLS handshake, which comes next.
+        except OSError as error:
+            connection.close()
+            failure = error
+        else:
+            return connection
+    raise failure
+
+
+def _receive(url: str, file: BinaryIO, hosts: Sequence[str]) -> None:
+    import time
+    from functools import partial
+    from http.client import HTTPSConnection
+    from urllib.parse import urljoin, urlsplit
+
+    from pebbo.local_http import TooLongError, _Response
+
+    until = time.monotonic() + MOST_SECONDS
+    for _ in range(_MOST_REDIRECTS + 1):
+        _check_source(url, hosts)
+        parts = urlsplit(url)
+        # Unlike urllib it reads no proxy from the environment and follows no redirect by itself.
+        connection = HTTPSConnection(parts.hostname or "", parts.port, timeout=_left(until))
+        connection._create_connection = (  # type: ignore[attr-defined]
+            lambda address, *_: _connect(address[0], address[1], until)
+        )
+        connection.response_class = partial(  # type: ignore[assignment]
+            _Response, timeout=_SILENT_SECONDS, until=until, limit=MOST_BYTES
+        )
+        try:
+            path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+            connection.connect()
+            connection.sock.settimeout(_left(until))  # The TLS handshake took some of the time too.
+            connection.request("GET", path, headers={"User-Agent": "Python-urllib"})
+            with connection.getresponse() as response:
+                if response.status in (301, 302, 303, 307, 308):
+                    url = urljoin(url, response.getheader("Location") or "")
+                    continue
+                if response.status != 200:
+                    raise OSError(f"The download answered with HTTP status {response.status}.")
+                if response.length is None and not response.chunked:
+                    raise OSError("The download does not say where it ends.")
+                received = 0
+                while piece := response.read1(1 << 16):
+                    received += len(piece)
+                    if received > MOST_BYTES:
+                        raise TooLongError
+                    file.write(piece)
+                if response.length:
+                    raise OSError("The download ended too early.")
+                return
+        finally:
+            connection.close()
+    raise OSError("The download was redirected too often.")

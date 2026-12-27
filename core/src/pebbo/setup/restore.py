@@ -840,10 +840,24 @@ _BLOCKED = (
 )
 
 
+_BLOCKED_PART = (
+    "Pebbo does not connect to it: its address has a part before the @ or after ? or # that can be a key. "
+    "After the release, enter its https:// address without that part and a new key as the access token "
+    "in the control centre, and delete the old key on the server."
+)
+
+
 def _integrations(db: sqlite3.Connection, has_names: bool) -> list[_Entry]:
     from pebbo import mcp_names
     from pebbo.store import mcp_server
-    from pebbo.tools.mcp import clear_address, every_entity, home_anchor, in_clear, refused_word
+    from pebbo.tools.mcp import (
+        clear_address,
+        every_entity,
+        hidden_part,
+        home_anchor,
+        keeps_back,
+        refused_word,
+    )
 
     homes = {row["server_id"]: str(row["anchor"]) for row in db.execute("SELECT * FROM approval_homes")}
     rows = db.execute("SELECT * FROM mcp_servers ORDER BY id").fetchall()
@@ -860,11 +874,13 @@ def _integrations(db: sqlite3.Connection, has_names: bool) -> list[_Entry]:
             message += " It may be outside the home network."
         if here:
             message += f" {_LOOPBACK}"
-        if refused_word(homes.get(server.id, ""), server):
+        if hidden_part(server.url):
+            message += f" {_BLOCKED_PART}"
+        elif refused_word(homes.get(server.id, ""), server):
             message += f" {_NOT_ASKED}"
         elif not clear_address(server.url):
             message += f" {_UNCLEAR}"
-        elif in_clear(server.url, server.id in with_token):
+        elif keeps_back(server.url, server.id in with_token):
             message += f" {_BLOCKED}"
         forget = ("DELETE FROM approval_homes WHERE server_id = ?", (server.id,))
         names = ("DELETE FROM mcp_tool_names WHERE server_id = ?", (server.id,))

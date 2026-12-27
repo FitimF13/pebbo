@@ -21,7 +21,7 @@ from typing import Any
 from loguru import logger
 
 from pebbo import row_ids
-from pebbo.local_http import fetch, server_url
+from pebbo.local_http import SHORT_ANSWER, fetch, server_url
 from pebbo.store import Store
 from pebbo.vault import NOT_STORED, VaultError
 
@@ -129,7 +129,7 @@ def http_transport(url: str, body: dict[str, Any], token: str) -> dict[str, Any]
     redirects (see ``pebbo.local_http``). Raises ``OSError`` or ``ValueError``.
     """
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    reply = json.loads(fetch(url, body, timeout=10, headers=headers) or b"{}")
+    reply = json.loads(fetch(url, body, timeout=10, limit=SHORT_ANSWER, headers=headers) or b"{}")
     if not isinstance(reply, dict):
         raise ValueError("The other instance did not answer with a JSON object.")
     return reply
