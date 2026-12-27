@@ -67,7 +67,7 @@ class VoiceRequests:
         self._store = store
         self._thread = ThreadPoolExecutor(1, thread_name_prefix="voice-requests")
         # Only changed in the thread: the latest request for each name.
-        self._made: dict[str, VoiceClaim] = {}
+        self._made: list[VoiceClaim] = []
         # The last turn in which a voice agreed, whatever becomes of it.
         self._asked: int | None = None
         # How often somebody took the requests back, and how many of these the thread has dealt with.
@@ -91,7 +91,7 @@ class VoiceRequests:
         return kept
 
     def _keep(self, name: str, voice: np.ndarray, revision: int | None, stands: Callable[[], bool]) -> str:
-        before = {claim.id for claim in self._made.values()}
+        before = {claim.id for claim in self._made}
         try:
             if not stands():
                 return "refused"
@@ -132,14 +132,14 @@ class VoiceRequests:
             # From this moment nobody can confirm them any more. One that still waits for its place
             # finds this no when it is stored, and the thread ends it.
             self._refusals += 1
-            self._store.end_voice_claims([claim.id for claim in list(self._made.values())])
+            self._store.end_voice_claims([claim.id for claim in list(self._made)])
         taken_back = self._thread.submit(self._take_back, every)
         self._store.finish_before_end(taken_back)
         return taken_back
 
     def _take_back(self, every: bool) -> None:
         try:
-            self._store.withdraw_voice_claims([claim.id for claim in self._made.values()] if every else ())
+            self._store.withdraw_voice_claims([claim.id for claim in self._made] if every else ())
         except sqlite3.Error as error:
             # They stay ended, and the next write deletes them.
             logger.error("Voice requests could not be deleted yet: {}", type(error).__name__)
