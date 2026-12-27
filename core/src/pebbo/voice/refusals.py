@@ -224,7 +224,8 @@ _ASKS_BACK = re.compile(
     # "Ja, darfst du" and "Ja, kannst du machen" agree, "Okay, darfst du das löschen" asks.
     r"|(?:darfst|kannst|sollst|musst|machst) du (?:es|das|sie|ihn|die|den|mir|mich|wirklich|eigentlich)"
     r"|(?:hast|bist|wirst|willst|könntest|würdest|meinst|möchtest) du"
-    r"|(?:does|did|will|has|can|could|wird|hat|geht) (?:it|that|this|das|es|sie|die)"
+    r"|(?:does|did|will|has|can|could|wird|hat|geht|kann|darf|soll|muss|könnte)"
+    r" (?:it|that|this|das|es|sie|die)"
     # "So passt das" agrees, "Passt das so" asks.
     r"|(?<!\bso )(?:stimmt|passt|klingt|gefällt|klappt|reicht|gilt|bleibt) (?:das|es|sie|er|die|dir)"
     r"|(?:lösche?|speichere?|vergesse?|gebe?) ich|mache? ich (?:das|es|damit|sie)|what|was|wie|how)\b"
@@ -575,7 +576,7 @@ _ASKS_ABOUT = re.compile(
     r"|schau\w*|went|gegangen|timer (?:is|was|ist|war) (?:already |schon )?(?:off|aus|weg|over|vorbei))\b"
     # What is to happen later is no order for now: "Remind me at noon to stop the timer".
     r"|\b(?:remind\w*|erinner\w*|wake|weck\w*|before|bevor|tomorrow|morgen|noon|midnight|mittags?"
-    r"|mitternacht|zu (?:stoppen|löschen|beenden)"
+    r"|mitternacht|from now|zu (?:stoppen|löschen|beenden)"
     r"|in (?:\w+[ -]){1,3}(?:minutes?|minuten?|seconds?|sekunden?|hours?|stunden?)"
     r"|(?:at|um) (?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|eins?|zwei|drei|vier"
     r"|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf))\b"
@@ -691,7 +692,11 @@ _WHICH_TIMERS = (
 )
 _STOPS_A_TIMER = re.compile(
     rf"{_BEFORE_IT}(?:(?:{_WHICH_TIMERS} )+(?:\w+ ){{0,4}}|(?:(?!{_WHICH_TIMERS} )\w+ ){{0,2}})\w*timers?"
-    rf"(?: (?:for|für|mit|über|von|with|of|named|called|namens|in|on|auf)(?: \w+){{1,4}}?)?{_AFTER_IT}"
+    r"(?: (?:(?:for|für|mit|über|von|with|of|named|called|namens)(?: \w+){1,4}?"
+    # "In the kitchen" is a place, "in a bit" and "in the evening" are not.
+    r"|(?:in|on) (?:the|my|our) (?!evening|morning|afternoon|night|end)\w+"
+    r"|(?:in|auf) (?:der|dem|meiner|meinem|unserer) (?!nacht|früh)\w+|im (?!moment)\w+))?"
+    rf"{_AFTER_IT}"
 )
 _STOPS_THEM = re.compile(
     rf"{_BEFORE_IT}(?:ihn|it|that|them(?: all| both)?|(?:all|both) of them|sie (?:alle|beide)){_AFTER_IT}"
@@ -706,13 +711,17 @@ _ASKED_POLITELY = re.compile(
 # "In five minutes, stop the timer" is not for now either.
 _ONLY_A_TIME = re.compile(
     r"\s*(?:(?:okay|ok|and|und|then|dann) )*(?:in (?:\w+[ -]){1,3}(?:minutes?|minuten?|seconds?|sekunden?"
-    r"|hours?|stunden?)|(?:at|um|after|nach) \w+(?: \w+){0,2}|(?:tomorrow|morgen|tonight)(?: \w+)?)\s*"
+    r"|hours?|stunden?)|(?:\w+[ -]){1,3}(?:minutes?|minuten?|seconds?|sekunden?|hours?|stunden?)"
+    r" (?:from now|later|ab jetzt|von jetzt an)"
+    r"|(?:at|um|after|nach) \w+(?: \w+){0,2}|(?:tomorrow|morgen|tonight)(?: \w+)?)\s*"
 )
 
 
 # "Erinnere mich um zwölf, stopp den Timer" and "Add to my list: stop the timer" are for later as well.
 _ONLY_QUOTED = re.compile(
-    rf"(?:\b(?:remind|erinner\w*|schreib\w*|notier\w*|write|add|note)\b[^.!?]*[,:]|\w:)"
+    r"(?:\b(?:remind|erinner\w*)\b[^.!?]*[,:](?!\s*(?:and|und)\b)|\w:"
+    # "Add milk to my list, then stop the timer" asks for two things.
+    r"|\b(?:schreib\w*|notier\w*|write|add|note)\b[^.!?]*[,:](?!\s*(?:and|und|then|dann|danach)\b))"
     rf"\s*(?:\w+ ){{0,6}}{_STOP.pattern}"
 )
 

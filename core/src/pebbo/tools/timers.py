@@ -349,7 +349,7 @@ def _spoke_of_a_timer(timers: LocalTimers, reply: str) -> bool:
     sentence = re.split(r"[.!?]\s+", reply)[-1]
     last = re.split(r"[,;:]\s|\b(?:and|und|but|aber)\b", sentence)[-1]
     # "The timer has 2 minutes and 10 seconds left" ends with a length.
-    words = r"timers?\b|\b(?:minute|second|hour|sekunde|stunde)"
+    words = r"timers?\b|^\s*\w+ (?:minutes?|minuten?|seconds?|sekunden?|hours?|stunden?)(?: left)?\s*$"
     return all(
         re.search(said, part, re.IGNORECASE) for said, part in ((r"timers?\b", sentence), (words, last))
     )

@@ -516,6 +516,7 @@ def test_a_mistaken_timer_call_needs_a_request(home: Home, said: str, cancel: bo
         "",
         "The timer has 5 minutes left. The lamp is on.",
         "The timer is running and the kitchen light is on.",
+        "The timer is running and the oven has been on for ten minutes.",
         "You can cancel that reminder only in the app or in the control centre.",
         "Der Timer läuft noch, aber das Licht ist an.",
     ],
