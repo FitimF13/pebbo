@@ -36,7 +36,14 @@ from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnS
 from pebbo.voice.floor import Floor
 from pebbo.voice.speaker_tap import JOIN_SECONDS
 from pebbo.voice.speech_order import names_speech, speech_of
-from pebbo.voice.wake import SLEEP_WORDS, is_farewell, is_name, is_sleep_command, without_thanks
+from pebbo.voice.wake import (
+    SLEEP_WORDS,
+    is_farewell,
+    is_name,
+    is_sleep_command,
+    only_a_goodbye,
+    without_thanks,
+)
 
 BACKCHANNELS = frozenset(
     {
@@ -514,7 +521,8 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         overheard = self.overheard(text)
         if self.changes_nothing(text) and not self.second_goodbye(text):
             return
-        if overheard is not None or is_sleep_command(text) or is_hold_command(text):
+        goodbye = is_farewell(text) and only_a_goodbye(text)
+        if overheard is not None or is_sleep_command(text) or is_hold_command(text) or goodbye:
             self._floor.cut(stop=overheard is not Overheard.UNCLEAR)
         else:
             stop = classify(text, self._spoken.recent_words()) is Utterance.STOP

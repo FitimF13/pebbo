@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from fake_ollama import fake_ollama
@@ -390,6 +390,42 @@ def test_a_correction_without_a_running_timer_just_starts_one(home: Home) -> Non
         assert (first.outcome, first.say) == ("started", "Timer gestellt: 10 Minuten.")
         assert (await pebbo.ask("start_timer", seconds=2, replace=True)).outcome == "too short"
         assert pebbo.running() == [600], "a correction that cannot work leaves the timer alone"
+
+    asyncio.run(scene())
+
+
+@pytest.mark.parametrize(
+    ("said", "cancel"),
+    [
+        ("Don't cancel the timer", False),
+        ("Brich den Timer nicht ab", False),
+        ("Don't stop the timer", False),
+        ("Stopp den Timer nicht", False),
+        ("No, thanks", False),
+        ("Nein, danke", False),
+        ("Maybe cancel the timer", False),
+        ("Vielleicht den Timer abbrechen", False),
+        ("Stop the timer", True),
+        ("Stopp den Timer", True),
+        ("Cancel the timer", True),
+        ("Brich den Timer bitte wieder ab", True),
+        ("Can you cancel the timer?", True),
+        ("Kannst du den Timer abbrechen?", True),
+        ("Cancel the reminder, keep the timer", False),
+        ("Lösch die Erinnerung, behalte den Timer", False),
+    ],
+)
+def test_a_mistaken_timer_call_needs_a_request(home: Home, said: str, cancel: bool) -> None:
+    async def given(action: str) -> Literal["given"]:
+        return "given"
+
+    async def scene() -> None:
+        pebbo = home.pebbo()
+        await pebbo.ask("start_timer", minutes=5)
+        context = ToolContext(home.store, home.sara, pebbo.state, origin="voice", utterance=said)
+        context.consent = given
+        await home.registry.call("cancel_timer", {}, context)
+        assert pebbo.running() == ([] if cancel else [300])
 
     asyncio.run(scene())
 

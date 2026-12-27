@@ -7,6 +7,7 @@ import pytest
 from pebbo.voice.refusals import declines, declines_outright, holds_back
 
 OUTRIGHT = [
+    "I don't think so", "I do not think so", "Ich glaube nicht", "That's not needed", "It isn't necessary",
     "Nein", "Nein, danke.", "Nee, lass mal", "Nö, brauch ich nicht", "Nein, das ist nicht nötig",
     "Auf keinen Fall!", "Lieber nicht", "Bitte nicht", "Kein Bedarf, danke", "Muss nicht sein",
     "Nein, das will ich nicht", "Mach das bitte nicht", "Nein, ich denke selbst daran", "Erinner mich nicht",
@@ -17,11 +18,14 @@ OUTRIGHT = [
     "Don't remember that", "I don't want a reminder", "I don't need it",
 ]  # fmt: skip
 PUT_OFF = [
+    "Maybe", "Vielleicht", "Perhaps", "Ja, vielleicht", "Maybe, thanks",
+    "I am not sure", "Bin mir nicht sicher", "Are you sure?", "Bist du sicher?",
     "Yeah no", "Sure, but not now", "Ja, nein", "Ja, aber nicht jetzt", "Noch nicht", "Jetzt nicht",
     "Heute nicht, danke", "Vielleicht später", "Not yet", "Not today", "Maybe later", "Okay, but later",
     "Yes, but please don't", "Klar, aber lieber nicht", "Some other time",
 ]  # fmt: skip
 WANTS_SOMETHING = [
+    "That's needed", "That's necessary", "Das ist nötig", "Das ist notwendig", "Maybe remind me at noon",
     "Ja", "Ja, gern", "Yes, please", "Sure", "Warum nicht?", "Why not?", "Kein Problem", "No problem",
     "Nein, mach das Licht an", "No, turn on the light", "No, at seven", "Nein, erst um acht",
     "Don't let me forget the plants", "Don't forget to remind me", "Vergiss nicht, mich zu erinnern",

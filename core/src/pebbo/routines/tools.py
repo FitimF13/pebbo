@@ -690,11 +690,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return await teach(context, {"text": context.utterance})
         if consent == "failed":
             return ask_again(context, question, ANSWER_NOT_CHECKED)
-        # A yes with a no, a doubt or a condition is none, whatever the second look made of it. An approval
-        # also takes no yes that asks something. This only ever withholds what was asked for.
-        asks = question.approves and "?" in context.utterance
-        doubtful = asks or holds_back(context.utterance)
-        if consent != "given" or doubtful:
+        if consent != "given" or holds_back(context.utterance, saving=question.kind == "save"):
             return ask_again(context, question, NOT_CLEAR)
         # Look again: the routine or the person's role may have changed while the model thought.
         person, routine = speaker(context), routine_meant()

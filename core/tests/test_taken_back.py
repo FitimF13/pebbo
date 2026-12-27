@@ -116,7 +116,7 @@ def spoken_over(
     return room, before, after_restart(room, path)
 
 
-@pytest.mark.parametrize("meaning", ["refused", "change"])
+@pytest.mark.parametrize("meaning", ["refused", "change", "given"])
 @pytest.mark.parametrize("text", REQUESTS)
 def test_what_the_person_took_back_neither_stores_nor_forgets(
     slow: Weighing, path: Path, text: str, meaning: str

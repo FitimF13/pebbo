@@ -504,7 +504,25 @@ def test_switching_a_room_off_says_that_it_unlocks_the_door(home: Home, sara: Pe
     assert len(home.switched) == 2
 
 
-@pytest.mark.parametrize("no", ["Nein, danke", "Ja, aber jetzt nicht", "Lieber nicht, Pebbo", "No, thanks"])
+@pytest.mark.parametrize(
+    "no",
+    [
+        "Nein, danke",
+        "Ja, aber jetzt nicht",
+        "Lieber nicht, Pebbo",
+        "No, thanks",
+        "I don't think so",
+        "Ich glaube nicht",
+        "Maybe",
+        "Vielleicht",
+        "Ja, vielleicht",
+        "Yes, maybe",
+        "Are you sure?",
+        "Bist du sicher?",
+        "Hmm",
+        "Ähm",
+    ],
+)
 def test_a_no_starts_nothing_even_if_the_wrong_tool_is_chosen(home: Home, sara: Person, no: str) -> None:
     """Both looks of the model take it for a yes."""
     phone = home.phone(sara)
@@ -514,12 +532,22 @@ def test_a_no_starts_nothing_even_if_the_wrong_tool_is_chosen(home: Home, sara: 
     assert home.store.reminders() == [] and home.store.memories(sara.id) == [] and home.switched == []
 
 
+@pytest.mark.parametrize("yes", ["That's needed", "That's necessary", "Das ist nötig", "Das ist notwendig"])
+def test_an_affirmative_answer_allows_the_reminder(home: Home, sara: Person, yes: str) -> None:
+    home.phone(sara).says(yes, ("set_reminder", {"text": "Water the plants", "in_minutes": 75}))
+    assert [item.text for item in home.store.reminders()] == ["Water the plants"]
+
+
 @pytest.mark.parametrize(
     ("answer", "consent"),
     [
         # Even if both looks of the model take it for a yes, a question approves nothing.
         ("Ja?", "zustimmung"),
         ("Ja, und was heisst das?", "zustimmung"),
+        ("Ich will das nicht mehr", "zustimmung"),
+        ("I don't want it anymore", "zustimmung"),
+        ("Yes, I don't need it any more", "zustimmung"),
+        ("Ja, ich brauche sie nicht mehr", "zustimmung"),
         ("Ja, vielleicht später", "anderes"),
         # Nor does a yes with a no or a condition in it.
         ("Ja, vielleicht später", "zustimmung"),
@@ -545,6 +573,31 @@ def test_only_a_yes_without_doubt_approves(home: Home, sara: Person, answer: str
     assert said.endswith(APPROVE_QUESTION)
     assert phone.says("Ja, genau so", YES).startswith("Gespeichert und freigegeben:")
     assert home.statuses() == ["active"] and home.only().approved_by == sara.id
+
+
+@pytest.mark.parametrize(
+    ("question", "yes", "delete"),
+    [
+        ("Are you sure?", "Yes", "Yes, delete it"),
+        ("Bist du sicher?", "Ja", "Ja, lösch sie, ich brauche sie nicht mehr"),
+        ("Are you sure", "Yes, please", "Yes, delete it, I don't need it anymore"),
+        ("Bist du sicher", "Ja, bitte", "Ja, weg damit"),
+    ],
+)
+def test_a_question_neither_saves_nor_deletes_a_routine(
+    home: Home, sara: Person, question: str, yes: str, delete: str
+) -> None:
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    assert phone.says(question, YES, consent="zustimmung").endswith(SAVE_QUESTION)
+    assert home.statuses() == ["draft"]
+    phone.says(yes, YES)
+    assert home.statuses() == ["active"]
+    phone.says("Lösch sie", ("discard_routine", {}))
+    assert phone.says(question, YES, consent="zustimmung").endswith("wirklich löschen?")
+    assert home.statuses() == ["active"]
+    phone.says(delete, YES)
+    assert home.statuses() == []
 
 
 def test_a_yes_approves_nothing_pebbo_can_no_longer_check(home: Home, sara: Person) -> None:

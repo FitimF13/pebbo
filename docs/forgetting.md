@@ -30,7 +30,7 @@ In full means the same words in the same order, with nothing left over on either
 
 The question is kept like the one before saving or deleting a [routine](routines.md): one at a time, for this person, in this conversation, about this entry as it read when Pebbo named it, for ten minutes, and in memory only.
 
-- A yes is read a second time, with exactly this entry. Only if that finds a clear yes, and the entry still reads the same, is it deleted.
+- A yes is read a second time, with exactly this entry. Only if that finds a clear yes, and the entry still reads the same, is it deleted. A request to keep it, a hesitation or a question leaves it in place even if the model takes the answer for a yes.
 - After a no, Pebbo says "Okay, das bleibt." If the answer is unclear or could not be checked, nothing is deleted and Pebbo asks again. "Vergiss es" or "Vergiss das" on its own is no yes, because it may mean "never mind".
 - "Nein, das mit der Katze" is a new request, and Pebbo asks about that fact. The one it had asked about then stays, whatever the action agent and the second reading make of the answer. If the answer shares as many words with both facts, it counts like any other answer, and only a clear yes in the second reading deletes the one Pebbo named.
 - With a goodbye in the same sentence ("Vergiss, dass ich Kaffee trinke, tschüss") the request says more than the fact, and nobody is left to say yes. Pebbo does not ask then. It says that it has forgotten nothing and still needed a yes.

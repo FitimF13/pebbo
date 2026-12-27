@@ -27,6 +27,7 @@ from pebbo.timers import (
     spoken_rest,
 )
 from pebbo.tools.registry import CUT_OFF, Preview, Tool, ToolContext, ToolRegistry, ToolResult, flag
+from pebbo.voice.refusals import asks_to_cancel_timer
 
 # Said where there is no Pebbo to say the end at.
 NOT_HERE = Phrase(
@@ -200,6 +201,8 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         return _UNAVAILABLE
     if context.cut_off():
         return _LEFT_ALONE
+    if context.consent is not None and not asks_to_cancel_timer(context.utterance):
+        return ToolResult(ok=False, outcome="unwanted")
     language = timers.language
     try:
         seconds = length_of(arguments)
@@ -324,7 +327,6 @@ def register_timer_tools(registry: ToolRegistry) -> None:
                 },
             },
             run=cancel_timer,
-            takes_a_no=True,
             permission="everyone",
             preview=_not_in_a_routine,
         )

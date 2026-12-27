@@ -208,6 +208,21 @@ def test_a_second_goodbye_drops_what_is_still_open(play: Play) -> None:
     play(scene)
 
 
+@pytest.mark.parametrize("last", ["Bye", "Bye Pebbo", "Goodbye"])
+def test_only_an_echo_leaves_a_pending_reminder_alone(play: Play, last: str) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(REMIND, consent="zustimmung")
+        release = await stage.say_with_goodbye(stage.sara.id, "Remind me in 75 minutes, bye", "decide")
+        conversation = stage.state.conversation
+        await stage.say(stage.sara.id, last)
+        release()
+        await stage.silence()
+        await stage.until(lambda: stage.state.conversation == conversation + 1)
+        assert len(stage.store.reminders()) == int(last == "Goodbye")
+
+    play(scene)
+
+
 def test_a_routine_waits_for_a_yes_that_a_goodbye_does_not_give(play: Play) -> None:
     async def scene(stage: Stage) -> None:
         stage.does(TEACH, routine=ROUTINE)

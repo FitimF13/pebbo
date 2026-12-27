@@ -65,7 +65,7 @@ def phone(home: Home, sara: Person) -> Phone:
 
 
 @pytest.mark.parametrize(
-    "answer", ["Ja", "Ja, vergiss das", "Ja, vergiss den Hund", "Ja, bitte löschen", YES]
+    "answer", ["Ja", "Ja, vergiss das", "Ja, vergiss den Hund", "Ja, bitte löschen", "Yes, delete it", YES]
 )
 @pytest.mark.parametrize("what", [BOTH, "das", "Hund und Katze"])
 def test_a_yes_forgets_exactly_the_entry_that_was_named(
@@ -106,6 +106,27 @@ def test_without_a_clear_yes_pebbo_asks_again(
     assert phone.says("Ja, also", forget(), consent=consent) == f"{why} {ASK}"
     assert known(home.store, sara) == {TEA, BOTH}
     assert GONE in phone.says("Ja", forget())
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Keep it",
+        "Behalte es",
+        "Maybe",
+        "Vielleicht",
+        "Are you sure?",
+        "Bist du sicher?",
+        "Yes, but keep it",
+        "Ja, aber behalte es",
+        "I don't want it anymore",
+        "Ich will das nicht mehr",
+    ],
+)
+def test_a_mistaken_yes_never_forgets_a_fact(home: Home, sara: Person, phone: Phone, answer: str) -> None:
+    assert phone.says(answer, forget(), consent="zustimmung") == f"{NOT_CLEAR} {ASK}"
+    assert known(home.store, sara) == {TEA, BOTH}
+    assert GONE in phone.says("Ja, vergiss das", forget())
 
 
 def test_a_question_about_it_is_no_yes(home: Home, sara: Person, phone: Phone) -> None:

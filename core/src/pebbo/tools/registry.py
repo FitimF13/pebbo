@@ -811,7 +811,7 @@ class ToolRegistry:
             doubtful = meant == "failed" and (careful or any(s.stop for s in said))
             if doubtful:
                 dropped.data["unchecked"] = True
-            if meant in ("refused", "change") or doubtful:
+            if meant in ("refused", "change") or doubtful or any(declines(s.text) for s in said if s.text):
                 return dropped
         context.settled_words = words
         return None

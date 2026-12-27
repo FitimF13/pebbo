@@ -48,6 +48,7 @@ from pebbo.voice.forgetting import (
     subject_words,
 )
 from pebbo.voice.named_fact import refers_back, says_exactly, says_instead, says_of_themselves
+from pebbo.voice.refusals import declines, holds_back
 from pebbo.voice.summary import withdraw_outdated
 
 # From here on (0 to 1) two different texts are almost the same: what differs may be a typing error
@@ -556,7 +557,7 @@ def _answers(question: OpenQuestion, request: Request, sentence: str, what: str)
     "Vergiss das mit dem Hund" is a new request, and "Ich trinke keinen Kaffee mehr" as well. "Ja, vergiss
     das" is an answer, and so is a bare "Vergiss es" right after the question, though not a yes.
     """
-    if not request.allows_deleting(what):
+    if not request.allows_deleting(what) or declines(sentence, to_forget=True):
         return True
     topic = (
         read_request(_THIS_ENTRY_EN.sub("that", _THIS_ENTRY.sub("das", sentence)))
@@ -614,7 +615,13 @@ async def _answered(
         # Even if the agent names the entry that was asked about, and the second look takes this for a yes.
         return _ask_to_forget(context, other)
     means_other = request.asks or (names_an_entry(context.utterance) and not names_an_entry(fact.text))
-    if consent != "given" or request.everyday or (means_other and not _agrees(context.utterance)):
+    if (
+        consent != "given"
+        or request.keeps
+        or request.everyday
+        or holds_back(context.utterance)
+        or (means_other and not _agrees(context.utterance))
+    ):
         return _ask_to_forget(context, fact, ANSWER_NOT_CHECKED if consent == "failed" else NOT_CLEAR)
     talk.question = None
     return _forget_now(context, person, fact)

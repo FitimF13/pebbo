@@ -17,6 +17,12 @@ import re
 _APOSTROPHES = re.compile(r"[’‘`´]")
 _CLAUSE_END = re.compile(r"[.,;:!?…\n]+|\s[-–—]+\s|\b(?:aber|but|und|and|sondern|weil|denn|because)\b")
 _NOT_A_WORD = re.compile(r"[^\w' ]+")
+# Read these before stripping "so", "sure" and "sicher" as fillers.
+_THINK_NOT = re.compile(r"\bi (?:don't|do not) think so\b")
+_HESITATION = re.compile(
+    r"\b(?:maybe|perhaps|vielleicht|wait|warte|moment|hold on|(?:i(?:'m| am) )?not sure"
+    r"|(?:(?:ich )?bin mir )?nicht sicher|are you sure|bist du sicher|hm+|ähm?|uhm?|um)\b"
+)
 
 # Whole phrases that say nothing for or against, removed before the single words below.
 _POLITE = re.compile(
@@ -53,6 +59,13 @@ _FILLERS = (
     )
 )
 _IT = r"(?:das|es|die|den|sie|ihn|dies|so ?was|that|it|this|one|them|any)"
+_NO_LONGER = (
+    rf"(?:ich (?:brauche?|will|möchte|benutze?|nutze?) {_IT} nicht mehr"
+    rf"|i (?:(?:don't|do not) (?:need|want|use) {_IT} any ?more|no longer (?:need|want|use) {_IT}))"
+)
+_DELETE_WITH_REASON = re.compile(
+    rf"(?:yes|ja)[, ]+(?:(?:delete|forget|lösch(?:e)?|vergiss) {_IT}[, ]+)?{_NO_LONGER}[.! ]*"
+)
 # What only Pebbo's tools make. "I don't like dogs" and "I don't need milk" say something else.
 _THING = (
     r"(?:erinnerung(?:en)?|timer|wecker|termine?|routinen?|licht|musik|liste|notiz(?:en)?"
@@ -69,7 +82,7 @@ _NO = (
     rf"|ich (?:will|möchte|brauche?) keine?n? {_THING}"
     rf"|lass(?:e|en)?(?: (?:{_IT}|wir|gut|sein|bleiben|stecken))*"
     r"|no (?:need|way)|under no circumstances|not (?:necessary|needed|interested|at all|for me)"
-    r"|(?:that|it)(?:'s| is| won't be) (?:not )?(?:necessary|needed)"
+    r"|(?:that|it)(?:'s not| is not| isn't| won't be) (?:necessary|needed)"
     rf"|i (?:don't|do not|didn't) (?:want|need)(?: {_IT}| to| you to| (?:an?|any|the|that) {_THING})?"
     r"|i (?:don't|do not) like (?:that|it|this)"
     r"|i(?:'d| would)(?: prefer)? not(?: to)?|(?:leave|skip|drop) it|(?:don't|do not) bother"
@@ -103,9 +116,12 @@ def _plain(text: str) -> str:
 def _clauses(text: str) -> list[str]:
     """What the clauses of a sentence say besides politeness, a yes and words without a meaning."""
     said = []
-    for clause in _CLAUSE_END.split(_plain(text)):
-        words = _POLITE.sub(" ", _NOT_A_WORD.sub(" ", clause)).split()
-        said.append(" ".join(word for word in words if word not in _FILLERS))
+    for clause in _CLAUSE_END.split(_THINK_NOT.sub("no", _plain(text))):
+        words = _POLITE.sub(" ", _NOT_A_WORD.sub(" ", clause))
+        rest = [word for word in _HESITATION.sub(" ", words).split() if word not in _FILLERS]
+        if not rest and _HESITATION.search(words):
+            rest = ["no"]
+        said.append(" ".join(rest))
     return [clause for clause in said if clause]
 
 
@@ -115,6 +131,8 @@ def declines(text: str, *, to_forget: bool = False) -> bool:
     With ``to_forget``, "Don't remember that" and "Forget it" are no refusal, because they ask for just that.
     """
     refusal = _REFUSAL if to_forget else _REFUSAL_OR_NOT_KEPT
+    if re.fullmatch(_NO_LONGER + r"[.! ]*", _plain(text)):
+        return True
     clauses = _clauses(text)
     refused = [clause for clause in clauses if refusal.fullmatch(clause)]
     return bool(refused) and all(c in refused or _OWN_REASON.fullmatch(c) for c in clauses)
@@ -122,30 +140,47 @@ def declines(text: str, *, to_forget: bool = False) -> bool:
 
 def declines_outright(text: str) -> bool:
     """Whether a sentence that :func:`declines` leaves nothing open: no yes in it, and no "not yet"."""
-    words = set(re.findall(r"[\w']+", _POLITE.sub(" ", _plain(text))))
-    later = re.search(rf"\b{_LATER}\b", _plain(text))
-    return declines(text) and not later and words.isdisjoint(_YES | _NOT_YET)
+    plain = _plain(text)
+    words = set(re.findall(r"[\w']+", _POLITE.sub(" ", plain)))
+    later = re.search(rf"\b{_LATER}\b", plain)
+    unsure = _HESITATION.search(plain) or re.search(_NO_LONGER, plain)
+    return declines(text) and not later and not unsure and words.isdisjoint(_YES | _NOT_YET)
 
 
-# These hold a "no" and mean a yes, or say why something can go.
+# These hold a "no" and mean a yes.
 _STILL_A_YES = re.compile(
     r"\b(?:kein problem|no (?:problem|worries|objections?|doubt|changes?)|keine (?:sorge|einwände|frage"
     r"|änderung(?:en)?)|warum (?:auch )?nicht|wieso nicht|why not|nichts (?:dagegen|einzuwenden)"
     r"|nicht schlecht|not bad|don't worry|wouldn't mind|don't mind|nothing against(?: it| that)?"
-    r"|(?:aber|but) (?:ja|gern|gerne|klar|sicher|natürlich|yes|sure|of course|certainly)"
-    r"|(?:brauche?|will|möchte|benutze?|nutze?) (?:ich )?(?:\w+ ){0,2}nicht mehr"
-    r"|(?:don't|do not|no longer) (?:need|want|use) (?:\w+ ){0,3}?any ?more|no longer (?:need|want|use))\b"
+    r"|(?:aber|but) (?:ja|gern|gerne|klar|sicher|natürlich|yes|sure|of course|certainly))\b"
 )
 _DOUBT = re.compile(
     r"\b(?:nicht|nichts|nein|nee|nö|ne|kein\w*|nie|niemals|no|nope|nah|not|never|nothing|none|without|ohne"
     r"|cannot|später|later|andermal|other time|another time"
     r"|warte?|wait|moment|stopp?|halt|hold on|aber|but|ausser|außer|except|unless"
     r"|falls|if|wenn|only|nur|erst|vielleicht|maybe|perhaps|lieber|rather|instead|stattdessen|sondern"
-    r"|abbrechen|cancel|yet)\b|n't\b"
+    r"|abbrechen|cancel|yet)\b|n't\b|\?"
 )
 
 
-def holds_back(text: str) -> bool:
+def holds_back(text: str, *, saving: bool = False) -> bool:
     """Whether a yes comes with any no, doubt or condition: "Yeah no", "Sure, but not now", "Ja, ausser
     am Montag". A yes like that saves nothing for good."""
-    return _DOUBT.search(_STILL_A_YES.sub(" ", _plain(text))) is not None
+    plain = _plain(text)
+    # "Yes, I don't need it any more" can confirm a deletion, never a save or approval.
+    if not saving and _DELETE_WITH_REASON.fullmatch(plain):
+        return False
+    return bool(_HESITATION.search(plain) or _DOUBT.search(_STILL_A_YES.sub(" ", plain)))
+
+
+_CANCEL = re.compile(r"\b(?:cancel|stoppe?|stop|delete|remove|abbrechen|brich|lösch(?:e|en)?|beende?)\b")
+
+
+def asks_to_cancel_timer(text: str) -> bool:
+    """A stop can be the request itself. Any doubt in the rest still counts."""
+    plain = _plain(text)
+    if not any(re.search(r"\btimers?\b", part) and _CANCEL.search(part) for part in _CLAUSE_END.split(plain)):
+        return False
+    if re.match(r"(?:can you|could you|kannst du|könntest du)\b", plain):
+        plain = plain.removesuffix("?")
+    return not holds_back(_CANCEL.sub(" ", plain), saving=True)

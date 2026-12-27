@@ -51,6 +51,23 @@ def quotes(stage: Stage, person: Person) -> list[str]:
     return [memory.text for memory in stored]
 
 
+@pytest.mark.parametrize("last", ["Ciao", "Bis bald, Pebbo", "Tschüss"])
+def test_a_second_goodbye_takes_back_a_reminder(play_with_wake_phrase: Play, last: str) -> None:
+    async def scene(stage: Stage, local: Noted, time: Time) -> None:
+        stage.does(("set_reminder", {"in_minutes": 75, "text": "Blumen giessen"}), consent="zustimmung")
+        release = await stage.say_with_goodbye(
+            stage.sara.id, "Hey Pebbo, erinner mich in 75 Minuten, tschüss", "decide"
+        )
+        conversation = stage.state.conversation
+        await stage.say(stage.sara.id, last)
+        release()
+        await acted(stage)
+        await stage.until(lambda: stage.state.conversation == conversation + 1)
+        assert len(stage.store.reminders()) == int(last == "Tschüss")
+
+    play_with_wake_phrase(scene)
+
+
 def test_who_has_said_goodbye_hears_that_nothing_is_forgotten_without_a_yes(
     play_with_wake_phrase: Play,
 ) -> None:
