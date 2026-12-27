@@ -324,6 +324,26 @@ NO_ORDERS_EN = [
 ]  # fmt: skip
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Cancel the timer. On Monday, remind me to call Mom", True),
+        ("Stopp den Timer. Am Montag, erinnere mich an Oma", True),
+        ("Stop the timer and at six, remind me to call", True),
+        ("In five minutes, the pasta is done, stop the timer", True),
+        ("Stop the timer, okay?", True),
+        ("Heute um sechs, stopp den Timer", False),
+        ("Heute um 18:30, stopp den Timer", False),
+        ("Tomorrow at six in the evening, stop the timer", False),
+        ("At six o'clock tonight, stop the timer", False),
+        ("Stop the timer, on Monday, okay?", False),
+        ("Stop the timer. In five minutes.", False),
+    ],
+)
+def test_a_time_belongs_to_the_request_beside_it(text: str, expected: bool) -> None:
+    assert asks_to_cancel_timer(text, choosing=False, everything=False) is expected
+
+
 @pytest.mark.parametrize("everything", [False, True])
 def test_no_order_for_now_stops_no_timer(everything: bool) -> None:
     for start in NO_ORDERS_DE:

@@ -717,14 +717,42 @@ _ASKED_POLITELY = re.compile(
 
 # "In five minutes, stop the timer" is not for now either.
 _ONLY_A_TIME = re.compile(
-    r"\s*(?:(?:okay|ok|and|und|then|dann) )*(?:in (?:\w+[ -]){1,3}(?:minutes?|minuten?|seconds?|sekunden?"
-    r"|hours?|stunden?)|(?:\w+[ -]){1,3}(?:minutes?|minuten?|seconds?|sekunden?|hours?|stunden?)"
+    # "The second" is a place among the timers.
+    r"\s*(?!(?:\w+ )*the second\s*$)(?:(?:okay|ok|and|und|then|dann) )*"
+    # "Heute um sechs" and "tomorrow at six in the evening" have several parts.
+    r"(?:(?:in (?:\w+[ -]){1,3}(?:minutes?|minuten?|seconds?|sekunden?|hours?|stunden?)"
+    r"|(?:\w+[ -]){1,3}(?:minutes?|minuten?|seconds?|sekunden?|hours?|stunden?)"
     r" (?:from now|later|ab jetzt|von jetzt an)"
-    r"|(?:at|um|after|nach) \w+(?: \w+){0,2}"
+    r"|(?:at|um|after|nach) [\w']+(?: [\w']+){0,2}"
     r"|(?:(?:in|on|this|next|am|im|in der|in the|a|einer?|the"
     r"|heute|today|tomorrow|morgen|diesen|diese|nächste\w*) )*"
-    rf"(?:tonight|tomorrow|heute|{_TIME_WORDS}))\s*"
+    rf"(?:tonight|tomorrow|heute|{_TIME_WORDS}))\s*){{1,4}}"
 )
+
+
+def _is_for_later(text: str) -> bool:
+    """Whether a time such as "On Monday" belongs to what stops a timer, and not to another request."""
+    # Each part with what stands before it: a comma, "and", or the end of a sentence.
+    parts, before, end = [], "", 0
+    for mark in [*_CLAUSE_END.finditer(text), None]:
+        part = text[end : mark.start() if mark else len(text)]
+        if any(word not in _FILLERS for word in _NOT_A_WORD.sub(" ", part).split()):
+            parts.append((part, before.strip()))
+            before = ""
+        if mark:
+            before, end = before + mark[0], mark.end()
+    for i, (part, joined) in enumerate(parts):
+        if not _ONLY_A_TIME.fullmatch(part):
+            continue
+        following = parts[i + 1] if i + 1 < len(parts) else None
+        if following is None or re.search(r"[.;!?\n]", following[1]):
+            return True
+        # "Stop the timer, on Monday, okay?" and "On Monday, stop the timer", but not
+        # "Stop the timer. On Monday, remind me to call".
+        behind = i > 0 and joined == "," and _STOP.search(parts[i - 1][0])
+        if behind or _STOP.search(following[0]) or _ONLY_A_TIME.fullmatch(following[0]):
+            return True
+    return False
 
 
 # "Erinnere mich um zwölf, stopp den Timer" and "Add to my list: stop the timer" are for later as well.
@@ -763,12 +791,14 @@ def asks_to_cancel_timer(
     "Turn it off" means a timer only if the sentence itself or Pebbo's last reply was about one.
     """
     plain = " ".join(re.sub(r"\b(?:hey|pebbo|please|bitte)\b", " ", _plain(text)).split()).strip(" ,.!")
-    plain = _without_another_request(plain).strip(" ,.!")
+    plain = re.sub(r"(\d):(\d)", r"\1 \2", _without_another_request(plain)).strip(" ,.!")
+    # "Stop the timer, okay?" is an order.
+    plain = re.sub(r"[, ]+(?:okay|ok|ja|yeah|alright)\s*\?$", "", plain)
     parts = _CLAUSE_END.split(plain)
     stopping = [part for part in parts if _STOP.search(part)]
     if any(_ASKS_ABOUT.search(_STARTS_TALKING.sub("", part.strip())) for part in stopping or parts):
         return False
-    if any(_ONLY_A_TIME.fullmatch(part) for part in parts) or _ONLY_QUOTED.search(plain):
+    if _is_for_later(plain) or _ONLY_QUOTED.search(plain):
         return False
     # "The pasta is done, can you stop the timer?" is an order, although it ends with a question mark.
     plain = _ASKED_POLITELY.sub(lambda m: f"{m[1]}. " if _STOP.search(m[1]) else m[0], plain)

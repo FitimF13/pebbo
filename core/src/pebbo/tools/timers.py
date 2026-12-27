@@ -22,13 +22,14 @@ from pebbo.timers import (
     MAX_TIMERS,
     MIN_SECONDS,
     LocalTimers,
+    Timer,
     ended_text,
     listed,
     spoken_length,
     spoken_rest,
 )
 from pebbo.tools.registry import CUT_OFF, Preview, Tool, ToolContext, ToolRegistry, ToolResult, flag
-from pebbo.voice.refusals import asks_to_cancel_timer, cancels_all, spoken_number, what_stops
+from pebbo.voice.refusals import asks_to_cancel_timer, cancels_all, picks_all, spoken_number, what_stops
 
 # Said where there is no Pebbo to say the end at.
 NOT_HERE = Phrase(
@@ -272,6 +273,38 @@ def _decimal(match: re.Match[str]) -> str:
     return f"{round(seconds)} seconds"
 
 
+# "Timer number two", "Nummer zwei", "the 2nd" and "den 2."
+_NUMBERED = re.compile(
+    r"\b(?:(?P<timer>timer) )?(?:number|nummer|nr\.?|no\.) ?(?P<a>one|two|three|eins|zwei|drei|[123])\b"
+    r"|\b(?:the |den |der )(?P<b>[123])(?:st|nd|rd|\.(?!\d))"
+)
+
+
+def _place(match: re.Match[str]) -> str:
+    place = ("first", "second", "third")[(spoken_number(match["a"] or match["b"]) or 1) - 1]
+    return f"the {place}{' timer' if match['timer'] else ''}"
+
+
+def _with_a_unit(text: str, lengths: list[int]) -> str:
+    """An answer such as "the five" or "den mit zehn" with the length of the listed timer it means."""
+    words = re.findall(r"\w+", text)
+    numbers = {w: n for w in words if (n := spoken_number(w)) and not re.fullmatch(r"one|eine?[nr]?", w)}
+    if not numbers or _LENGTHS.search(text) or picks_all(text):
+        return text
+    if len(numbers) > 1:
+        # "The five and the fifteen"
+        for word, number in numbers.items():
+            if len(meant := [n for n in lengths if n in (number, number * 60, number * 3600)]) == 1:
+                text = re.sub(rf"\b{word}\b(?! seconds)", f"{meant[0]} seconds", text)
+        return text
+    [(word, number)] = numbers.items()
+    meant = [length for length in lengths if length in (number, number * 60, number * 3600)]
+    if len(meant) == 1:
+        return re.sub(rf"\b{word}\b", f"{meant[0]} seconds", text)
+    places = {1: "the first", 2: "the second", 3: "the third"}
+    return re.sub(rf"\b{word}\b", places.get(number, word), text)
+
+
 def _in_whole_units(text: str) -> str:
     """The sentence with "1,5 Minuten", "anderthalb Minuten" and "half an hour" in whole numbers."""
     text = _DECIMAL.sub(_decimal, text.lower())
@@ -283,7 +316,7 @@ def _in_whole_units(text: str) -> str:
     text = re.sub(
         r"\b(?:a )?quarter (?:of an )?hour\b|\b(?:eine[rn]? )?viertel[ -]?stunden?\b", "15 minutes", text
     )
-
+    text = _NUMBERED.sub(_place, text)
     text = re.sub(r"(\w)[ -]?minütige?[nrsm]?\b", r"\1 minuten", text)
     # "One hour and five minutes" is one length.
     return _FOLLOWING.sub(_together, text)
@@ -341,6 +374,35 @@ def _picked(text: str, lengths: list[int]) -> int | None:
     return None
 
 
+# "The five and ten minute timers" and "den fünf und den zehn Minuten Timer"
+_SHARED_UNIT = re.compile(
+    r"\b(\w+)((?: and (?:the )?| und den )(\w+)[ -]?(hours?|stunden?|minutes?|minuten?|seconds?|sekunden?)\b)"
+)
+
+
+def _each_with_its_unit(text: str) -> str:
+    def full(match: re.Match[str]) -> str:
+        numbers = spoken_number(match[1]), spoken_number(match[3])
+        return match[0] if None in numbers else f"{match[1]} {match[4]} timer{match[2]}"
+
+    return _SHARED_UNIT.sub(full, text)
+
+
+def _several(text: str, lengths: list[int], *, listed: bool) -> list[int]:
+    """The lengths of "the first and the last" or "five minutes and ten minutes", if it names several."""
+    picked: list[int] = []
+    for part in re.split(r",|\b(?:and|und)\b", text):
+        names_one, length = _length_in(_with_a_unit(part, lengths))
+        if not names_one:
+            length = _picked(_with_a_unit(part, lengths), lengths) if listed else None
+            if length is None and not _picked(part, [1, 1, 1]):
+                continue
+        if length is None:
+            return []
+        picked.append(length)
+    return picked if len(set(picked)) > 1 else []
+
+
 def _spoke_of_a_timer(timers: LocalTimers, reply: str) -> bool:
     """Whether the last thing that Pebbo said was about a timer, so that "it" means one."""
     reply = reply.strip(" .!?")
@@ -356,6 +418,27 @@ def _spoke_of_a_timer(timers: LocalTimers, reply: str) -> bool:
     )
 
 
+def _cancelled(timers: LocalTimers, about: list[Timer]) -> ToolResult:
+    lengths = [spoken_length(timer.seconds, timers.language) for timer in about]
+    # All are gone only if none is left. Otherwise the lengths say which ones went.
+    say = (
+        _say(timers, "all cancelled")
+        if len(lengths) > 1 and not timers.running
+        else _say(timers, "cancelled", length=listed(list(dict.fromkeys(lengths)), timers.language))
+    )
+    return ToolResult(say, outcome="cancelled", data={"seconds": [timer.seconds for timer in about]})
+
+
+def _cancel_each(timers: LocalTimers, lengths: list[int], until: int | None) -> ToolResult:
+    """Cancel the timers of these lengths, or none of them if one of them does not run."""
+    running = [length for length, _ in timers.status()]
+    if missing := [length for length in lengths if length not in running]:
+        length = spoken_length(missing[0], timers.language)
+        return ToolResult(_say(timers, "missing", length=length), ok=False, outcome="missing")
+    gone = [timer for length in dict.fromkeys(lengths) for timer in timers.cancel(length, until=until)[1]]
+    return _cancelled(timers, gone) if gone else ToolResult(_say(timers, "none"), ok=False, outcome="none")
+
+
 async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     timers = timers_of(context)
     if timers is None:
@@ -367,14 +450,18 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     if context.consent is not None:
         running = [spoken_length(length, language) for length, _ in timers.status()]
         choosing = len(running) > 1 and context.previous_reply.rstrip().endswith(_which(timers, running))
-        said = _in_whole_units(context.utterance)
-        stops = what_stops(said)
-        names_one, named = _named_length(stops)
         # A timer may have ended since Pebbo asked which one. The answer still belongs to that question.
         asked = context.previous_reply.rstrip().endswith(_which(timers, ["|"]).split("|")[1])
+        said = _each_with_its_unit(_in_whole_units(context.utterance))
+        lengths_now = [length for length, _ in timers.status()]
+        if asked:
+            said = _with_a_unit(said, lengths_now)
+        stops = what_stops(said)
+        several = _several(stops, lengths_now, listed=choosing)
+        names_one, named = _named_length(stops)
         all_of_them = cancels_all(context.utterance, choosing=asked) and not names_one
         # "All of them" means all, even if the call names only one.
-        everything = everything or all_of_them
+        everything = (everything and not several) or all_of_them
         of_timers = asked or _spoke_of_a_timer(timers, context.previous_reply)
         if not asks_to_cancel_timer(said, choosing=asked, everything=everything, talking_of_timers=of_timers):
             return ToolResult(ok=False, outcome="unwanted")
@@ -382,8 +469,12 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         seconds = length_of(arguments)
     except ValueError:
         return ToolResult(_say(timers, "unclear"), ok=False, outcome="invalid")
+    if context.consent is not None and several and not everything:
+        # A model may call once for each of them, or once for all.
+        if seconds is not None and seconds not in several:
+            return ToolResult(_say(timers, "unclear"), ok=False, outcome="unclear")
+        return _cancel_each(timers, [seconds] if seconds and names_one else several, context.timers_until)
     if context.consent is not None:
-        lengths_now = [length for length, _ in timers.status()]
         if lengths_now and not names_one and not everything and _picked(stops, [1, 1, 1]):
             # "The first" belongs to what Pebbo listed. If a timer has ended since, it may be another one.
             place = _picked(stops, lengths_now)
@@ -411,13 +502,7 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         return _ENDED
     lengths = [spoken_length(timer.seconds, language) for timer in about]
     if outcome == "cancelled":
-        # All are gone only if none is left. Otherwise the lengths say which ones went.
-        say = (
-            _say(timers, "all cancelled")
-            if len(lengths) > 1 and not timers.running
-            else _say(timers, "cancelled", length=listed(list(dict.fromkeys(lengths)), language))
-        )
-        return ToolResult(say, outcome=outcome, data={"seconds": [timer.seconds for timer in about]})
+        return _cancelled(timers, about)
     if outcome == "missing" and seconds is not None:
         return ToolResult(
             _say(timers, "missing", length=spoken_length(seconds, language)), ok=False, outcome=outcome
