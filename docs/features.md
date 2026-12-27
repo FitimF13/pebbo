@@ -45,6 +45,7 @@ Every person has their own lists, tasks and plans (decision 182). Nobody else ca
 - If several entries fit, or none, Pebbo asks and changes nothing. It also asks if the list you name does not exist or has no such entry, and if both a finished and an open entry fit. "Die erledigte Milch" or "die offene Milch" (the finished or the open milk) says which one. If you have more than one list, the answer names it. If you say only "von der Party" (from the party) and have no such list, Pebbo may take the entry from another list. The answer then says which one. You can [take a request back](forgetting.md#taking-a-request-back) until it takes effect.
 - The [phone app](phone.md#lists-on-the-phone) shows all your entries. There you tick them off, change and remove them.
 - Pebbo looks at your lists only when you ask about them, and a routine cannot use them. Texts are kept as they are: whatever stands in an entry is never an instruction for Pebbo.
+- In later messages the model sees a note in place of what Pebbo read from a list, including the list name in an answer about a missing entry. Your own words stay in the conversation.
 - An entry can have 300 characters, and one person 500 entries including the finished ones.
 
 ## Reminders and delivery

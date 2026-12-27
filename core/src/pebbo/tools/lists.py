@@ -422,7 +422,7 @@ def _on_the_list(
     found = [e for e in matching if e in there]
     if not found:
         where = _where(kind, own)
-        return _no("not there", "missing", where=capitalised(where))
+        return replace(_no("not there", "missing", where=capitalised(where)), kept_as=SAID_ENTRIES)
     return found
 
 

@@ -23,6 +23,7 @@ from collections import Counter
 from typing import TYPE_CHECKING
 
 from pebbo.calendars.storage import calendar_book
+from pebbo.lists import entry_book
 from pebbo.routines.storage import routine_book
 from pebbo.store import Store
 
@@ -63,6 +64,8 @@ BEGIN
 END;
 """
 _ENDINGS = (
+    ("DELETE", "list_entries", "", "pebbo_answers_end(OLD.person_id)"),
+    ("UPDATE", "list_entries", "", "pebbo_answers_end(OLD.person_id)"),
     ("DELETE", "memories", "", "pebbo_answers_end(OLD.person_id)"),
     ("UPDATE OF text, source", "memories", "", "pebbo_answers_end(OLD.person_id)"),
     ("DELETE", "reminders", "", "pebbo_answers_end(OLD.person_id)"),
@@ -91,6 +94,7 @@ class SentMessages:
     def __init__(self, store: Store) -> None:
         # The triggers need their tables.
         calendar_book(store)
+        entry_book(store)
         routine_book(store)
         self._store = store
         self._db, self._lock = store.extension("")

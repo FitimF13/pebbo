@@ -67,6 +67,26 @@ def test_the_chat_reads_a_list_only_when_asked(
 
 
 @pytest.mark.parametrize("language", ["de", "en"])
+def test_a_missing_entry_never_puts_the_stored_list_name_in_a_prompt(
+    monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    monkeypatch.setattr("pebbo.phones.local_addresses", lambda: ["192.0.2.20"])
+    with fake_ollama(lambda _kind, _body: words("")) as ollama:
+        chat = Chat(ollama, language)
+        name = "Garden-Liste"
+        book = entry_book(chat.store)
+        book.add(chat.sara, "list", name, ["Tulips"], source="app", origin="", pairing="")
+        asked = "Lösch Basil von der Liste Garden" if language == "de" else "Remove Basil from the Garden list"
+        chat.write(asked, ("remove_entry", {"what": "Basil", "list": "Garden"}))
+        assert name in chat.said
+        chat.write("Danke" if language == "de" else "Thanks")
+        for kind in ("answer", "decide"):
+            prompt = str(ollama.asked(kind)[-1]["messages"])
+            assert name not in prompt and asked in prompt
+            assert ("Pebbo hat hier etwas" if language == "de" else "Pebbo said something") in prompt
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
 def test_no_answer_of_a_list_tool_reaches_a_later_prompt(
     monkeypatch: pytest.MonkeyPatch, language: str
 ) -> None:

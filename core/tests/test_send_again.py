@@ -25,6 +25,7 @@ from test_relay_channel import opened, reachable
 from pebbo import phones
 from pebbo.app import create_app
 from pebbo.chat import ALREADY_ANSWERED, ChatModel, TextChat
+from pebbo.lists import entry_book
 from pebbo.routines.storage import routine_book
 from pebbo.sent_messages import KEPT_ANSWERS, KEPT_IDS, KEPT_SECONDS, SentMessages, sent_messages_for
 from pebbo.store import Person, Store
@@ -653,6 +654,29 @@ def test_what_changes_while_the_answer_is_written_is_not_repeated(
     again = home.send(token, "Was weisst du?", LAMP, again=0)
     assert again.status_code == 200 and again.json()["answer"] == str(ALREADY_ANSWERED)
     assert len(home.effects.home.calls) == 1
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+@pytest.mark.parametrize("change", ["remove", "edit", "finish"])
+def test_a_repeat_never_reads_an_old_list_entry(home: Stage, language: str, change: str) -> None:
+    home.chat._language = language
+    _, token = home.pair(home.alex)
+    book = entry_book(home.store)
+    [entry], _ = book.add(home.alex, "list", "Garden", ["Quarzlibelle"], source="app", origin="", pairing="")
+    text = "Was steht auf meinen Listen?" if language == "de" else "What is on my lists?"
+    show: Actions = [("show_entries", {})]
+    answer = home.send(token, text, show)
+    assert "Quarzlibelle" in answer.text
+    assert without_count(home.send(token, text, show, again=0)) == without_count(answer)
+    if change == "remove":
+        book.remove(home.alex, entry, origin="", pairing="")
+    elif change == "edit":
+        book.change(home.alex, entry, text="Butterfly", origin="", pairing="")
+    else:
+        book.change(home.alex, entry, done=True, origin="", pairing="")
+    again = home.send(token, text, show, again=0)
+    expected = str(ALREADY_ANSWERED) if language == "de" else ALREADY_ANSWERED.en
+    assert without_count(again) == {"answer": expected, "emotion": "neutral", "actions": []}
 
 
 def test_a_repeat_whose_answer_is_gone_hears_that_in_english(home: Stage) -> None:

@@ -214,7 +214,7 @@ If the answer to a chat message gets lost, Pebbo may have done what it asked for
 - **If Pebbo is still at it,** the phone gets that answer once it is there. If it is done, the same answer comes again.
 - **If Pebbo never got the message,** it carries it out now.
 - **If nobody can tell,** Pebbo does nothing. That is so if it was restarted in between, if something unexpected failed, if five or more messages were answered since, or if it dropped the message from its list. It is also so at once if Pebbo did something but its language model failed before the answer. The app says that it is unclear and where to look. **Neu schreiben** (**Write it again**) puts the words into the field below, above what you have begun to write there. Sent from there, they are a new message.
-- **If something changed meanwhile,** such as an entry the person deleted, their role or an integration, also while Pebbo was still writing the answer, Pebbo says only that it has dealt with the message, without the earlier answer.
+- **If something changed meanwhile,** such as a list entry the person edited, ticked off or deleted, their role or an integration, also while Pebbo was still writing the answer, Pebbo says only that it has dealt with the message, without the earlier answer.
 
 Writing the same words again is always a new message. An id counts only for the pairing it came from, and ends with it. For each phone the core stores at most 100 ids for seven days, as hashes that do not give away the words. An older one goes with the next message. The answers are only in memory, the last five per phone, and go with the pairing. Whether an id was dropped is told by numbers that only go up, not by the clocks of the phone or the computer, so setting a clock repeats nothing.
 
