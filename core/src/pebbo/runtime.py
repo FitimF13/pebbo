@@ -236,6 +236,8 @@ def _receive(url: str, file: BinaryIO, hosts: Sequence[str]) -> None:
         )
         try:
             path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+            connection.connect()
+            connection.sock.settimeout(_left(until))  # The TLS handshake took some of the time too.
             connection.request("GET", path, headers={"User-Agent": "Python-urllib"})
             with connection.getresponse() as response:
                 if response.status in (301, 302, 303, 307, 308):

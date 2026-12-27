@@ -13,6 +13,7 @@ import ssl
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future
+from http.client import HTTPSConnection
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, BinaryIO
@@ -547,6 +548,30 @@ def test_no_address_is_tried_after_the_time_for_a_download(
     with pytest.raises(TimeoutError, match="takes too long"):
         runtime.download(f"https://github.com:{github.port}/model.onnx", tmp_path / "model.onnx")
     assert tried == [60.0] and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("left", [10.0, 0.0])
+def test_a_request_for_a_download_has_only_the_time_the_handshake_left(
+    github: RawService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: float
+) -> None:
+    clock, connect, request = SimpleNamespace(now=0.0), HTTPSConnection.connect, HTTPSConnection.request
+    monkeypatch.setattr("time.monotonic", lambda: clock.now)
+    sent: list[float | None] = []
+
+    def slow(self: HTTPSConnection) -> None:
+        connect(self)
+        clock.now += runtime.MOST_SECONDS - left
+
+    def send(self: HTTPSConnection, *args: Any, **options: Any) -> None:
+        sent.append(self.sock.gettimeout())
+        request(self, *args, **options)
+
+    monkeypatch.setattr(HTTPSConnection, "connect", slow)
+    monkeypatch.setattr(HTTPSConnection, "request", send)
+    github.answer = lambda: [head(200, f"Content-Length: {len(FILE)}") + FILE]
+    target = tmp_path / "model.onnx"
+    error = ended(lambda: runtime.download(f"https://github.com:{github.port}/model.onnx", target))
+    assert (error is None, sent, target.exists()) == ((True, [left], True) if left else (False, [], False))
 
 
 @pytest.mark.parametrize("second", ["arrives", "fails"])
