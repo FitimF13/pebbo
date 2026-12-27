@@ -312,6 +312,46 @@ def test_a_server_that_refuses_the_token_does_not_get_it_again(
         assert ("DELETE" in server_side.methods) == (status == 0)
 
 
+def test_a_wrong_certificate_counts_whatever_the_next_address_does(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else Pebbo would take the server for one that is only away, and try again by itself."""
+    look_up = socket.getaddrinfo
+
+    def two(host: Any, port: Any, *args: Any, **named: Any) -> Any:
+        if host not in ("home.test", b"home.test"):
+            return look_up(host, port, *args, **named)
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", port, 0, 0)),  # Nobody listens there.
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", two)
+    with running(home) as url:
+        server = home.connect(url.replace("127.0.0.1", "home.test"))
+        assert home.state(server) == ("error", UNTRUSTED) and home.stand_in.tokens == []
+
+
+def test_an_entry_that_changed_before_the_start_is_not_even_looked_up(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[Any] = []
+
+    async def look_up(host: str, port: int) -> list[Any]:
+        asked.append(host)
+        return []
+
+    async def attempt(server: McpServer) -> None:
+        with mcp.only_while(lambda: False):
+            async with mcp.open_session(server):
+                pytest.fail("a session with an entry that is gone")
+
+    monkeypatch.setattr(mcp, "_look_up", look_up)
+    with pytest.raises(mcp.EntryChanged):
+        asyncio.run(attempt(home.store.add_mcp_server("Weg", "https://home.test/mcp", TOKEN)))
+    assert asked == []
+
+
 def test_a_replaced_token_does_not_say_goodbye(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
     """The MCP client ends its session with a request of its own, which would carry the earlier one."""
     server_side = home.stand_in = Keeping()

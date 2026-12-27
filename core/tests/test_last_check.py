@@ -458,7 +458,8 @@ def test_one_inventory_at_most_for_a_lamp(house: House, stale: bool) -> None:
         house.integrations._live[house.server.id].fetched_at = -LIVE_SECONDS
     house.watched.messages.clear()
     assert house.ask().ok
-    expected = ["tools/list", "GetLiveContext", "HassTurnOn"] if stale else ["HassTurnOn", "tools/list"]
+    # The tools are listed before the action, never between it and its answer.
+    expected = ["tools/list", *(["GetLiveContext"] if stale else []), "HassTurnOn"]
     assert house.watched.messages == ["initialize", "notifications/initialized", *expected]
 
 
@@ -583,6 +584,15 @@ def test_a_token_replaced_while_the_devices_are_read_sends_no_action(house: Hous
         )
         assert run and not run.actions[0]["ok"]
     assert house.watched.happens is None and house.watched.sent == []
+
+
+def test_a_token_replaced_during_the_action_is_not_sent_after_it(house: House) -> None:
+    """The answer still counts. The client would list the tools once more to check it."""
+    house.watched.messages.clear()
+    renewed = {"token": "synthetic-new"}
+    house.meanwhile("action", lambda house: change_entry(house.store, house.server.id, **renewed))
+    assert house.ask().ok
+    assert house.watched.happens is None and house.watched.messages[-1] == "HassTurnOn"
 
 
 def test_no_devices_are_read_once_pebbo_stops(house: House) -> None:
@@ -725,7 +735,7 @@ def carried_out(house: House, *, cached: bool = False) -> None:
     assert house.watched.happens is None and house.watched.sent == ["HassTurnOn"]
     # No schema request between the inventory and action, even with redirects.
     messages = (
-        ["HassTurnOn"] * 2 + ["tools/list"] * 2
+        ["tools/list"] * 2 + ["HassTurnOn"] * 2
         if cached
         else ["tools/list"] * 2 + ["GetLiveContext"] * 2 + ["HassTurnOn"] * 2
     )

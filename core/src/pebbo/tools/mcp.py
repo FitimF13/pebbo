@@ -930,6 +930,8 @@ class _AtHome(httpx2.AsyncHTTPTransport):
             try:
                 return await super().handle_async_request(sent)
             except (httpx2.ConnectError, httpx2.ConnectTimeout) as error:
+                if describe(error) == UNTRUSTED:
+                    raise  # For the owner to see, whatever happens at the next address.
                 problem = error  # Nothing was sent yet.
         raise problem
 
@@ -1056,6 +1058,13 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
         raise HostNotAllowed(PART_BLOCKED if hidden_part(server.url) else CLEARTEXT)
     if server.locked:
         raise TokenLocked  # Never connect without the token the owner stored.
+    may_send, still_stored = _MAY_SEND.get(), _STILL_STORED.get()
+
+    def check_entry() -> None:
+        if still_stored is not None and not still_stored():
+            raise EntryChanged
+
+    check_entry()
     addresses = await check_address(server)
     headers = {"Authorization": f"Bearer {server.token}"} if server.token else {}
     credentials = has_credentials(server)
@@ -1072,29 +1081,16 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
             refused.append(Redirected(response.status_code))
             raise refused[-1]  # The MCP client would follow it on the same host.
 
-    may_send, still_stored = _MAY_SEND.get(), _STILL_STORED.get()
-    called = False
-
-    def check_entry() -> None:
-        if still_stored is not None and not still_stored():
-            raise EntryChanged
-
     async def before_any(event: str, _info: dict[str, Any]) -> None:
         # Finding the server and checking its certificate took a moment, in which the owner may have
-        # changed the entry. Once a call is out, its answer still counts.
-        if event.endswith(_BEFORE_SENDING) and not called:
-            check_entry()
-
-    async def before_goodbye(event: str, _info: dict[str, Any]) -> None:
+        # changed the entry. This also holds after a call, for whatever the client sends then.
         if event.endswith(_BEFORE_SENDING):
             check_entry()
 
     async def before_a_call(event: str, _info: dict[str, Any]) -> None:
-        nonlocal called
         if not event.endswith(_BEFORE_SENDING):
             return
-        check_entry()  # Also after an earlier call of this session, such as reading the devices.
-        called = True
+        check_entry()
         body = event.endswith("send_request_body.started")
         if may_send is not None and not may_send(body):
             raise PermissionError("The call is no longer authorised.")
@@ -1105,8 +1101,7 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
         if request.url.scheme != "https" and ("authorization" in request.headers or request.url.userinfo):
             raise HostNotAllowed(CLEARTEXT)
         # A request that follows a redirect brings the check of the first one.
-        check = before_goodbye if request.method == "DELETE" else before_any
-        request.extensions.setdefault("trace", before_a_call if _may_call_a_tool(request) else check)
+        request.extensions.setdefault("trace", before_a_call if _may_call_a_tool(request) else before_any)
 
     # An entry over plain HTTP trusts no certificate: it does not turn into an HTTPS one on the way.
     anchors = (
@@ -1582,9 +1577,13 @@ class McpTools:
                     reading = True
                     devices = await self._read_devices(server_id, client, name)
                     reading = False
-                    # A slow list must not cut off the action, which may then have arrived all the same.
-                    limit.reschedule(asyncio.get_running_loop().time() + CALL_TIMEOUT)
                     stopped = judge_by(devices)
+                else:
+                    # Else the client lists the tools after the call, to check its result. If the entry
+                    # changed by then, that request is stopped and the result is lost.
+                    await self._list(client, needed={name})
+                # A slow list must not cut off the action, which may then have arrived all the same.
+                limit.reschedule(asyncio.get_running_loop().time() + CALL_TIMEOUT)
                 if stopped is None and may_send():
                     result: CallToolResult = await client.call_tool(name, arguments)
                     self._note_answer(server_id)
@@ -1609,15 +1608,14 @@ class McpTools:
     async def _read_devices(self, server_id: int, client: Client, action: str) -> list[dict[str, str]] | None:
         """The devices as the server lists them now, or ``None`` if it does not."""
         live = self._live.get(server_id)
-        if live is None:
-            return None
         # Even a failed or changed reading supersedes a cached list for the next call.
-        live.fetched_at = -LIVE_SECONDS
+        if live is not None:
+            live.fetched_at = -LIVE_SECONDS
         # The SDK otherwise lists tools while validating the first successful result,
         # between GetLiveContext and the action. Load both schemas before that last reading.
-        needed = {live.tool, action}
+        needed = {live.tool, action} if live is not None else {action}
         tools = await self._list(client, needed=needed)
-        if not needed.issubset(tool.name for tool in tools):
+        if live is None or not needed.issubset(tool.name for tool in tools):
             return None
         result: CallToolResult = await client.call_tool(live.tool, {})
         return None if result.is_error else readable_devices(_text(result))
