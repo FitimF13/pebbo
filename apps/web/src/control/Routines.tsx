@@ -83,6 +83,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
   const [editing, setEditing] = useState<Routine>();
   const status = statusOf(routine, t);
   const active = routine.status === 'active';
+  const again = !active && !!routine.approval_missing;
   const days = daysOf(routine);
   const details = [
     owner,
@@ -108,12 +109,12 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
           {/* One button for both, so the keyboard focus survives the change. */}
           {(active || (routine.status === 'paused' && !routine.needs_review)) && (
             <ActionButton
-              label={active ? t.routines.pause : t.routines.resume}
+              label={active ? t.routines.pause : again ? t.routines.approveAgain : t.routines.resume}
               item={routine.name}
               onClick={() =>
                 void run(
                   () => routinesApi.setStatus(routine, active ? 'paused' : 'active'),
-                  active ? t.routines.paused(routine.name) : t.routines.resumed(routine.name),
+                  (active ? t.routines.paused : again ? t.routines.approved : t.routines.resumed)(routine.name),
                 )
               }
             />
@@ -164,6 +165,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
         />
       )}
       {!!routine.blocked?.length && <p className="answer">{t.routines.blocked(routine.blocked.join(', '))}</p>}
+      {again && !routine.needs_review && <p className="answer">{t.routines.approvalMissing}</p>}
       {routine.review_unavailable && <p className="answer">{t.routines.reviewUnavailable}</p>}
       {routine.needs_review && <DeviceReview key={routine.version} routine={routine} run={run} />}
       {answer && (

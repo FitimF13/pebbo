@@ -50,7 +50,7 @@ An entry with an `http://` address and a token stays stored as it is, but it is 
 1. Set up HTTPS as above and check the address in the browser.
 2. Create a **new** token in Home Assistant (step 3 below).
 3. In Pebbo choose **Adresse ändern** and enter the `https://` address and the new token. Pebbo never takes the old token along and does not accept it for the new address.
-4. Choose **Als Home Assistant führen** again. What you allowed for the old address does not hold for the new one, neither for a tool nor for a device: such a rule stays in the list as not current and can only make things stricter, so set relaxed rules again. Each active routine that uses this server shows **Wartet auf Freigabe** and does nothing until you approve it in the control centre. A paused one stays paused and needs your approval to run again. Nothing from the meantime is caught up, and all other routines go on. The same holds whenever you change the address of a server.
+4. Choose **Als Home Assistant führen** again. What you allowed for the old address does not hold for the new one, neither for a tool nor for a device: such a rule stays in the list as not current and can only make things stricter, so set relaxed rules again. Each active routine that uses this server shows **Wartet auf Freigabe** and does nothing until you approve it in the control centre. A paused one stays paused and needs your approval to run again: the control centre says so there and offers **Freigeben und fortsetzen** instead of **Fortsetzen**. Nothing from the meantime is caught up, and all other routines go on. The same holds whenever you change the address of a server.
 5. Delete the old token in Home Assistant yourself.
 
 ## 2. Choose which devices Pebbo may use

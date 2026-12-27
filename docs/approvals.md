@@ -186,7 +186,7 @@ A backup holds the approvals as they were when it was made. Whatever was denied,
 | Waiting requests | Invalid and logged, without their arguments. Their result is unknown. The core does the same when it starts. A request of a routine would not count either way, because the versions of the routines are drawn again. |
 | Calls that were running | Failed and never repeated. |
 | Numbers of requests and rules | Numbers recorded in the backup stay reserved. Rules get new numbers. A backup cannot exclude a chance match with a number issued after it was made. Close old screens and open the list again. |
-| Approved routines (`approval_grants`) | Deleted, and every routine is paused, because the owner may have paused or changed one since. The owner must [review older routines](#reviewing-an-older-routine) again. Other routines that need approval get it when the owner resumes them in the control centre. |
+| Approved routines (`approval_grants`) | Deleted, and every routine is paused, because the owner may have paused or changed one since. The owner must [review older routines](#reviewing-an-older-routine) again. Other routines that need approval get it with **Freigeben und fortsetzen** (**Approve and resume**) in the control centre. |
 | Versions of routines | Drawn again, so no page or question from before the restore can decide about a routine. |
 | Rules, and which server is Home Assistant | Come back as they were in the backup. The review shows each of them, because a stricter rule made since is lost, and the owner can leave out what is not right. |
 | Paired phones | Ended, because a phone that was removed since would be back. Every phone is paired again. |

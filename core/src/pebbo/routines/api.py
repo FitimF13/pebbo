@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from pebbo.approvals.service import Approvals, RoutinePreview
-from pebbo.routines.engine import RoutineScheduler
+from pebbo.routines.engine import RoutineScheduler, approved
 from pebbo.routines.model import RoutineError, on_days, with_text
 from pebbo.routines.storage import Routine, RoutineRun
 from pebbo.routines.tools import dry_run, routine_text, shown_version
@@ -41,6 +41,8 @@ class RoutineOut(BaseModel):
     status: Literal["draft", "active", "paused"]
     waiting_for_owner: bool
     needs_owner: bool
+    # A paused one whose approval is missing or lapsed, so letting it run again here approves it anew.
+    approval_missing: bool
     needs_review: bool
     review_unavailable: bool
     # The integrations it needs that are blocked. It stays as it is, but those steps do nothing.
@@ -133,6 +135,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
             status=routine.status,
             waiting_for_owner=routine.waiting_for_owner,
             needs_owner=routine.needs_owner,
+            approval_missing=routine.status == "paused" and not approved(store, routine),
             needs_review=review == "required",
             review_unavailable=review == "unavailable",
             blocked=blocked_for(store, routine.actions),

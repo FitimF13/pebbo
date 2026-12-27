@@ -139,6 +139,19 @@ test.each(['paused', 'draft'])('an unavailable overview does not prevent activat
   await core.received('POST', '/routines/3/status', { version: 'old', status: 'active' });
 });
 
+test.each(['de', 'en'] as const)('letting a routine without a valid approval run again is an approval in %s', async (language) => {
+  const { common, routines: t } = MESSAGES[language];
+  const moved = { ...routine, id: 3, version: 'moved', name: 'Abends', status: 'paused', needs_owner: true, approval_missing: true };
+  const core = mockCore({ '/routines': [moved, { ...moved, id: 4, name: 'Morgens', approval_missing: false }], '/routine-runs': [] });
+  renderPanel(<Routines people={people} />, language);
+  await screen.findByText(t.approvalMissing);
+  expect(screen.queryByRole('button', { name: common.actionOn(t.resume, 'Abends') })).toBeNull();
+  expect(button(common.actionOn(t.resume, 'Morgens'))).toBeDefined();
+  press(common.actionOn(t.approveAgain, 'Abends'));
+  await core.received('POST', '/routines/3/status', { version: 'moved', status: 'active' });
+  await screen.findByText(t.approved('Abends'));
+});
+
 test('keeps the pause action and the active status next to a review notice', async () => {
   const old = { ...routine, id: 3, version: 'old', name: 'Abends', status: 'active', needs_review: true };
   const core = mockCore({ '/routines': [old], '/routine-runs': [] });
@@ -253,7 +266,7 @@ test.each([
   // Both ways to approve, and how to renew an approval that no longer holds.
   const hint = screen.getByText(texts.hint);
   expect(hint.textContent).toMatch(phone);
-  for (const action of [texts.approve, texts.pause, texts.resume]) expect(hint.textContent).toMatch(new RegExp(`[«“]${action}[»”]`));
+  for (const action of [texts.approve, texts.pause, texts.approveAgain]) expect(hint.textContent).toMatch(new RegExp(`[«“]${action}[»”]`));
 
   fireEvent.click(button(common.actionOn(texts.log, 'Guten Morgen')));
   const log = screen.getByRole('list', { name: texts.log }).textContent;
@@ -275,7 +288,7 @@ test.each([
       'schalte ich die Stehlampe ein (gesendet, Wirkung unbekannt)',
       'schalte ich den Ventilator ein (nicht ausgeführt, die Geräteliste war nicht lesbar)',
     ],
-    /überspringt Pebbo die ganze Routine, bis du sie hier mit «Pausieren» und dann «Fortsetzen» neu freigibst\./,
+    /überspringt Pebbo die ganze Routine, bis du sie hier mit «Pausieren» und dann «Freigeben und fortsetzen» neu freigibst\./,
     /nur ab, wenn allein Uhrzeit, Sonnenaufgang oder Sonnenuntergang die Routine startet\. Spielt Anwesenheit oder ein Gerät mit, braucht dieser Schritt jedes Mal eine eigene Freigabe, auch nach dem Fortsetzen\. Die anderen Schritte laufen trotzdem\./,
   ],
   [
@@ -288,7 +301,7 @@ test.each([
       'schalte ich die Stehlampe ein (sent, effect unknown)',
       'schalte ich den Ventilator ein (not carried out, the list of devices could not be read)',
     ],
-    /Pebbo skips the whole routine until you approve it again here with “Pause” and then “Resume”\./,
+    /Pebbo skips the whole routine until you approve it again here with “Pause” and then “Approve and resume”\./,
     /only if nothing but the time, sunrise or sunset starts the routine\. If presence or a device plays a part, that step needs an approval of its own every time, also after resuming\. The other steps run anyway\./,
   ],
 ] as const)('tells in %s a skipped routine from a single step that was held', async (language, steps, skipped, held) => {

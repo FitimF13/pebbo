@@ -19,6 +19,8 @@ export interface Routine {
   status: RoutineStatus;
   waiting_for_owner: boolean;
   needs_owner: boolean;
+  /** A paused one without a valid approval, so letting it run again approves it anew. */
+  approval_missing?: boolean;
   needs_review?: boolean;
   review_unavailable?: boolean;
   /** The integrations it needs that are blocked, by name. */

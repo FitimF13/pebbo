@@ -396,7 +396,7 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
     waiting = here.held() if taught is approved_routine else None
     if waiting is None:
         here.rule("allow")
-    routine, paused = taught(here), lamp_routine(here)
+    routine, paused = taught(here), taught(here)
     assert book.set_status(paused, "paused")
     say = {"type": "say", "text": "Guten Abend"}
     other = {"type": "tool", "tool": "werkstatt_licht", "arguments": {}, "binding": "another server"}
@@ -416,6 +416,8 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
     # While the entry is blocked the routine says so and stays as it is.
     assert (shown(routine.id)["blocked"], shown(routine.id)["status"]) == (["Home Assistant"], "active")
     assert book.routine(routine.id) == routine and shown(apart[0].id)["blocked"] == []
+    resting = shown(paused.id)
+    assert (resting["status"], resting["approval_missing"]) == ("paused", False)
 
     by_clock, by_hand = Firing("18:00", by_clock=True), Firing("von Hand")
     arrived = Watched(fake_home_assistant().streamable_http_app(stateless_http=True, json_response=True))
@@ -452,8 +454,19 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
         entry = shown(routine.id)
         assert entry["blocked"] == []
         assert (entry["status"], entry["waiting_for_owner"], entry["needs_owner"]) == ("draft", True, True)
-        assert (shown(paused.id)["status"], shown(paused.id)["needs_owner"]) == ("paused", True)
+        at_rest = shown(paused.id)
+        assert (at_rest["status"], at_rest["needs_owner"], at_rest["approval_missing"]) == (
+            "paused",
+            True,
+            True,
+        )
+        assert not entry["approval_missing"]
         assert [shown(one.id)["status"] for one in apart] == ["active", "active"]
+        assert not any(shown(one.id)["approval_missing"] for one in apart)
+        # A page from before the move still says "resume". Its click is no approval.
+        path_of_paused = f"/api/control/routines/{paused.id}/status"
+        late = client.post(path_of_paused, json={"status": "active", "version": resting["version"]})
+        assert late.status_code == 409 and shown(paused.id) == at_rest
 
         if named:
             body = {"status": "active", "version": entry["version"]}
@@ -464,6 +477,14 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
             assert stored is not None
             asyncio.run(RoutineEngine(store, approvals.registry).run(stored, by_clock))
             assert arrived.sent == ["HassTurnOn"]
+            body = {"status": "active", "version": at_rest["version"]}
+            allowed = client.post(path_of_paused, json=body).json()
+            assert (allowed["status"], allowed["approval_missing"]) == ("active", False)
+            assert arrived.sent == ["HassTurnOn"]  # The yes itself does nothing.
+            stored_too = book.routine(paused.id)
+            assert stored_too is not None
+            asyncio.run(RoutineEngine(store, approvals.registry).run(stored_too, by_clock))
+            assert arrived.sent == ["HassTurnOn"] * 2
 
             # From one https:// address to another it is the same: the active routine waits again.
             routine = stored
@@ -474,7 +495,7 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
                 again = change_shown(client, path, {**given, "url": other_url}).json()
                 assert (again["status"]["state"], again["home_assistant"]) == ("connected", True)
                 try_all(approvals.registry)
-                assert next_one.sent == [] and arrived.sent == ["HassTurnOn"]
+                assert next_one.sent == [] and arrived.sent == ["HassTurnOn"] * 2
                 assert shown(routine.id)["waiting_for_owner"]
 
 
