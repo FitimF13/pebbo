@@ -34,7 +34,6 @@ from pebbo.tools.mcp import (
     public_host,
     refused_word,
     same_host,
-    set_home,
     shown_address,
     slug,
     used_before,
@@ -254,6 +253,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
         if keeps_back(body.url, bool(body.token.strip())):
             raise HTTPException(400, CLEARTEXT_NOT_STORED)
         check_name(body.name)
+        approval_book(store)  # Its tables are there before the write that uses them.
         try:
             server = store.add_mcp_server(
                 body.name,
@@ -262,12 +262,14 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
                 body.permission,
                 enabled=body.enabled,
                 allow_public=body.allow_public,
+                with_it=lambda db, new: change_home(
+                    db, new.id, lambda word: word_after(word, new, new, body.home_assistant)
+                ),
             )
         except sqlite3.IntegrityError as error:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.") from error
         except VaultError as error:
             raise HTTPException(409, NOT_STORED) from error
-        set_home(store, server, body.home_assistant)
         await integrations.refresh_server(server.id)
         return out(require(server.id))
 

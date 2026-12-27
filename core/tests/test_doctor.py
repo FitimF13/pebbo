@@ -30,7 +30,7 @@ from pebbo.people.speaker import MODEL_FILE
 from pebbo.setup import doctor, speech
 from pebbo.setup.doctor import run_doctor
 from pebbo.setup.report import Item
-from pebbo.store import Store
+from pebbo.store import McpServer, Store
 
 TOKEN = "synthetic-home-token"  # noqa: S105 (a fake token)
 MODEL = "synthetic-model"
@@ -373,6 +373,35 @@ def test_home_assistant_connection(ready: Run, data_dir: Path, home_assistant: s
     assert code == 1
     assert "refused the access token" in items["integration_4"]["message"]
     assert "does not answer" in items["integration_5"]["message"]
+
+
+@pytest.mark.parametrize("change", ["off", "token", "removed"])
+def test_an_integration_changed_while_doctor_waits_for_another_gets_no_request(
+    ready: Run, data_dir: Path, home_assistant: str, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    add_server(data_dir, "First", home_assistant, TOKEN)
+    add_server(data_dir, "Second", home_assistant, "earlier")  # The server would refuse this one.
+    check = doctor._server
+
+    async def checked(server: McpServer, word: str = "") -> Item:
+        item = await check(server, word)
+        if server.name == "First":
+            store = Store(data_dir / "pebbo.sqlite3")
+            second = store.mcp_servers()[1]
+            if change == "removed":
+                store.remove_mcp_server(second.id)
+            elif change == "off":
+                store.update_mcp_server(second.id, shown=second.url, enabled=False)
+            else:
+                store.update_mcp_server(second.id, shown=second.url, token=TOKEN)
+            store.close()
+        return item
+
+    monkeypatch.setattr(doctor, "_server", checked)
+    code, items = ready()
+    assert code == 0 and items["integration_1"]["status"] == "ok"
+    assert items["integration_2"]["status"] == "skipped"
+    assert "changed while doctor ran" in items["integration_2"]["message"]
 
 
 def test_stored_credentials_are_checked(ready: Run, data_dir: Path, home_assistant: str) -> None:

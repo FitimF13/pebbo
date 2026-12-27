@@ -163,6 +163,46 @@ def test_a_name_does_not_vouch_for_the_ip_address_behind_it(home: Home) -> None:
         assert home.state(server) == ("connected", "")
 
 
+@pytest.mark.parametrize("scheme", ["https", "http"])
+def test_a_name_that_moves_after_the_check_does_not_take_the_connection_along(
+    home: Home, monkeypatch: pytest.MonkeyPatch, scheme: str
+) -> None:
+    """Pebbo connects to the address it checked, not to what a second lookup would find."""
+    asked: list[str] = []
+    look_up = socket.getaddrinfo
+
+    def moving(host: Any, *args: Any, **named: Any) -> Any:
+        name = host.decode() if isinstance(host, bytes) else host
+        if name != "home.test":
+            return look_up(host, *args, **named)
+        asked.append(name)
+        at = "127.0.0.1" if len(asked) == 1 else "8.8.8.8"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (at, args[0] if args else 0))]
+
+    home.authority.certify(home.tls, "home.test")
+    with mcp_url(home.stand_in, home.tls if scheme == "https" else None) as url:
+        monkeypatch.setattr(socket, "getaddrinfo", moving)
+        token = TOKEN if scheme == "https" else ""
+        server = home.connect(url.replace("127.0.0.1", "home.test"), token)
+        assert home.state(server) == ("connected", "") and asked == ["home.test"]
+    assert set(home.stand_in.tokens) == {f"Bearer {token}" if token else ""}
+
+
+def test_a_name_that_leads_to_this_home_still_has_to_be_proven(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The certificate stands for the address that Pebbo connects to, but not for the name."""
+    look_up = socket.getaddrinfo
+
+    def found(host: Any, *args: Any, **named: Any) -> Any:
+        return look_up("127.0.0.1" if host in ("home.test", b"home.test") else host, *args, **named)
+
+    monkeypatch.setattr(socket, "getaddrinfo", found)
+    with running(home) as url:
+        server = home.connect(url.replace("127.0.0.1", "home.test"))
+        assert home.state(server) == ("error", UNTRUSTED) and home.stand_in.tokens == []
+
+
 def test_a_certificate_that_changes_later_ends_the_connection_until_the_owner_acts(home: Home) -> None:
     with running(home) as url:
         server = home.connect(url)
@@ -270,6 +310,25 @@ def test_a_server_that_refuses_the_token_does_not_get_it_again(
         expected = ("error", TOKEN_REFUSED) if status else ("connected", "")
         assert home.state(server)[0] == expected[0] and (not status or home.state(server) == expected)
         assert ("DELETE" in server_side.methods) == (status == 0)
+
+
+def test_a_replaced_token_does_not_say_goodbye(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The MCP client ends its session with a request of its own, which would carry the earlier one."""
+    server_side = home.stand_in = Keeping()
+    list_tools = McpTools._list
+
+    async def replaced_now(client: Any, **named: Any) -> Any:
+        found = await list_tools(client, **named)
+        [entry] = home.store.mcp_servers()
+        home.store.update_mcp_server(entry.id, shown=entry.url, token="synthetic-new")  # noqa: S106
+        server_side.tokens.clear()
+        return found
+
+    monkeypatch.setattr(McpTools, "_list", staticmethod(replaced_now))
+    with running(home) as url:
+        home.connect(url)
+        assert "POST" in server_side.methods and "DELETE" not in server_side.methods
+        assert server_side.tokens == []
 
 
 @pytest.mark.parametrize("moment", ["look-up", "certificate"])

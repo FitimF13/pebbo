@@ -1527,8 +1527,12 @@ class Store:
         *,
         enabled: bool = True,
         allow_public: bool = False,
+        with_it: Callable[[sqlite3.Connection, McpServer], None] = lambda _db, _server: None,
     ) -> McpServer:
-        """Add a server. Raises ``VaultError`` if its token cannot be stored safely."""
+        """Add a server. Raises ``VaultError`` if its token cannot be stored safely.
+
+        ``with_it`` stores in the same write what the owner said about the new entry elsewhere.
+        """
         with self.vault.writing() as seal:
             cursor = self._db.execute(
                 "INSERT INTO mcp_servers "
@@ -1545,6 +1549,8 @@ class Store:
                     time.time(),
                 ),
             )
+            row = self._db.execute("SELECT * FROM mcp_servers WHERE id = ?", (cursor.lastrowid,)).fetchone()
+            with_it(self._db, mcp_server(row, token, False))
         server = self.mcp_server(int(cursor.lastrowid or 0))
         if server is None:
             raise RuntimeError("The integration could not be read back.")

@@ -576,7 +576,17 @@ def _servers(database: Path, report: Report) -> list[Item]:
         homes = home.saved_homes(database)
     except sqlite3.Error:
         return [Item("home_assistant", "skipped", "The database cannot be read.")]
-    return [asyncio.run(_server(server, homes.get(server.id, ""))) for server in servers]
+    from pebbo.tools.mcp import only_while
+
+    items = []
+    for server in servers:
+
+        def stored(server: McpServer = server) -> bool:
+            return server in home.saved_servers(database)
+
+        with only_while(stored):  # The owner may change an entry while doctor waits for another one.
+            items.append(asyncio.run(_server(server, homes.get(server.id, ""))))
+    return items
 
 
 async def _server(server: McpServer, word: str = "") -> Item:
@@ -632,6 +642,8 @@ async def _server(server: McpServer, word: str = "") -> Item:
         async with asyncio.timeout(mcp.LIST_TIMEOUT), mcp.open_session(server) as client:
             tools = (await client.list_tools()).tools  # The first page is enough.
     except Exception as error:
+        if mcp.changed_meanwhile(error):
+            return Item(name, "skipped", "This integration changed while doctor ran. Run doctor again.")
         message, fix = {
             mcp.TOKEN_REFUSED: (
                 f"{where} refused the access token.",

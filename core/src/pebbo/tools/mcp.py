@@ -51,8 +51,8 @@ import ssl
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
@@ -879,8 +879,11 @@ async def _look_up(host: str, port: int) -> list[Any]:
     return await found
 
 
-async def check_address(server: McpServer) -> None:
-    """Refuse servers outside the home network unless the owner allowed a public host."""
+async def check_address(server: McpServer) -> list[str]:
+    """Refuse servers outside the home network unless the owner allowed a public host.
+
+    Returns the addresses that were checked, none for an allowed public host.
+    """
     try:
         parts = urlsplit(server.url)
     except ValueError:
@@ -891,13 +894,44 @@ async def check_address(server: McpServer) -> None:
         # Also for an address stored earlier: nothing is looked up or asked for it.
         raise HostNotAllowed(UNCLEAR)
     if server.allow_public and parts.scheme == "https":
-        return
+        return []
     try:
         infos = await _look_up(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
     except OSError as error:
         raise HostNotAllowed(NOT_FOUND) from error
     if not infos or any(not netguard.is_local_address(str(info[4][0])) for info in infos):
         raise HostNotAllowed(PUBLIC_CLEARTEXT if server.allow_public else NOT_LOCAL)
+    # Over IPv4 first: a server at home that does not listen on IPv6 takes seconds to refuse it.
+    return list(dict.fromkeys(str(info[4][0]) for info in sorted(infos, key=lambda info: ":" in info[4][0])))
+
+
+class _AtHome(httpx2.AsyncHTTPTransport):
+    """Connects to the addresses that were checked. A second lookup could find another one."""
+
+    def __init__(self, host: str, addresses: list[str], anchors: ssl.SSLContext) -> None:
+        super().__init__(verify=anchors, trust_env=False)
+        self._host = host
+        # One with a zone can stand in no URL. It is the only one a server has only without any setup.
+        self._addresses = [address for address in addresses if "%" not in address]
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if request.url.host != self._host:
+            raise HostNotAllowed(NOT_LOCAL)
+        problem: Exception = httpx2.ConnectError("No address to connect to.", request=request)
+        for address in self._addresses:
+            sent = httpx2.Request(
+                request.method,
+                request.url.copy_with(host=address),
+                headers=request.headers,
+                stream=request.stream,
+                # The certificate still has to prove the name, not the address.
+                extensions={**request.extensions, "sni_hostname": self._host},
+            )
+            try:
+                return await super().handle_async_request(sent)
+            except (httpx2.ConnectError, httpx2.ConnectTimeout) as error:
+                problem = error  # Nothing was sent yet.
+        raise problem
 
 
 def public_host(server: McpServer) -> str | None:
@@ -952,6 +986,16 @@ _MAY_SEND: ContextVar[Callable[[bool], bool] | None] = ContextVar("may_send", de
 
 # Whether the entry a session is opened for is still stored as it was read, see ``McpTools._open``.
 _STILL_STORED: ContextVar[Callable[[], bool] | None] = ContextVar("still_stored", default=None)
+
+
+@contextmanager
+def only_while(stored: Callable[[], bool]) -> Iterator[None]:
+    """Let sessions opened inside send only while ``stored`` says that their entry is unchanged."""
+    before = _STILL_STORED.set(stored)
+    try:
+        yield
+    finally:
+        _STILL_STORED.reset(before)
 
 
 class EntryChanged(Exception):
@@ -1012,7 +1056,7 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
         raise HostNotAllowed(PART_BLOCKED if hidden_part(server.url) else CLEARTEXT)
     if server.locked:
         raise TokenLocked  # Never connect without the token the owner stored.
-    await check_address(server)
+    addresses = await check_address(server)
     headers = {"Authorization": f"Bearer {server.token}"} if server.token else {}
     credentials = has_credentials(server)
     # The MCP client turns HTTP errors into a generic error, so remember here why a server is refused.
@@ -1041,6 +1085,10 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
         if event.endswith(_BEFORE_SENDING) and not called:
             check_entry()
 
+    async def before_goodbye(event: str, _info: dict[str, Any]) -> None:
+        if event.endswith(_BEFORE_SENDING):
+            check_entry()
+
     async def before_a_call(event: str, _info: dict[str, Any]) -> None:
         nonlocal called
         if not event.endswith(_BEFORE_SENDING):
@@ -1057,7 +1105,8 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
         if request.url.scheme != "https" and ("authorization" in request.headers or request.url.userinfo):
             raise HostNotAllowed(CLEARTEXT)
         # A request that follows a redirect brings the check of the first one.
-        request.extensions.setdefault("trace", before_a_call if _may_call_a_tool(request) else before_any)
+        check = before_goodbye if request.method == "DELETE" else before_any
+        request.extensions.setdefault("trace", before_a_call if _may_call_a_tool(request) else check)
 
     # An entry over plain HTTP trusts no certificate: it does not turn into an HTTPS one on the way.
     anchors = (
@@ -1068,6 +1117,7 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     # trust_env=False: no proxy from the environment ever sees the token.
     http = httpx2.AsyncClient(
         verify=anchors,
+        transport=_AtHome(httpx2.URL(server.url).host, addresses, anchors) if addresses else None,
         headers=headers,
         timeout=httpx2.Timeout(LIST_TIMEOUT, read=CALL_TIMEOUT),
         trust_env=False,
@@ -1129,6 +1179,11 @@ def not_reached(error: BaseException) -> bool:
     token or a command to the wrong server.
     """
     return describe(error) in (UNREACHABLE, NOT_FOUND)
+
+
+def changed_meanwhile(error: BaseException) -> bool:
+    """Whether nothing more was sent because the entry changed, see :func:`only_while`."""
+    return any(isinstance(cause, EntryChanged) for cause in _causes(error))
 
 
 def answered(error: BaseException) -> bool:
@@ -1386,12 +1441,9 @@ class McpTools:
             raise HostNotAllowed(EVERY_ENTITY)
         if not clear_address(server.url):
             raise HostNotAllowed(UNCLEAR)
-        before = _STILL_STORED.set(lambda: self._store.mcp_server(server.id) == server)
-        try:
+        with only_while(lambda: self._store.mcp_server(server.id) == server):
             async with self._session(server) as client:
                 yield client
-        finally:
-            _STILL_STORED.reset(before)
 
     @staticmethod
     async def _list(client: Client, *, needed: set[str] | None = None) -> list[McpTool]:
@@ -1538,7 +1590,7 @@ class McpTools:
                     self._note_answer(server_id)
                     return result
         except Exception as error:
-            if stopped is None and any(isinstance(cause, EntryChanged) for cause in _causes(error)):
+            if stopped is None and changed_meanwhile(error):
                 may_send()  # Nothing was sent. The last check says why.
             if stopped is None:
                 self._note_failure(server, error)
