@@ -84,10 +84,11 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
   const status = statusOf(routine, t);
   const active = routine.status === 'active';
   const again = !active && !!routine.approval_missing;
-  // A press that began on another button must not end as an approval, so this one is a new element
-  // whenever it starts to approve, and does nothing for a moment.
-  const [approval, setApproval] = useState({ again, round: 0 });
-  if (approval.again !== again) setApproval({ again, round: approval.round + (again ? 1 : 0) });
+  // A press approves only what the page showed when it began. So the button is a new element
+  // whenever it starts to approve or stands for another version, and does nothing for a moment.
+  const version = again || routine.waiting_for_owner ? routine.version : undefined;
+  const [approval, setApproval] = useState({ version, round: 0 });
+  if (approval.version !== version) setApproval({ version, round: approval.round + (version === undefined ? 0 : 1) });
   const settling = useSettling([approval.round]);
   const days = daysOf(routine);
   const details = [
@@ -105,7 +106,9 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
         <>
           {routine.waiting_for_owner && !routine.needs_review && (
             <ActionButton
+              key={`approve-${approval.round}`}
               kind="primary"
+              disabled={settling}
               label={t.routines.approve}
               item={routine.name}
               onClick={() => void run(() => routinesApi.setStatus(routine, 'active'), t.routines.approved(routine.name))}
@@ -114,7 +117,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
           {/* One button for pausing and resuming, so the keyboard focus survives the change. */}
           {(active || (routine.status === 'paused' && !routine.needs_review)) && (
             <ActionButton
-              key={approval.round}
+              key={`switch-${approval.round}`}
               disabled={again && settling}
               label={active ? t.routines.pause : again ? t.routines.approveAgain : t.routines.resume}
               item={routine.name}
