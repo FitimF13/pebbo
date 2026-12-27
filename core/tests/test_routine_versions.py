@@ -74,8 +74,11 @@ def decide(client: Any, view: View, action: str) -> Any:
     shown = {"version": view["version"]} if "version" in view else {}
     if action == "delete":
         return client.request("DELETE", url, params=shown)
-    status = "paused" if action == "pause" else "active"
-    return client.post(f"{url}/status", json={"status": status, **shown})
+    if action == "pause":
+        return client.post(f"{url}/status", json={"status": "paused", **shown})
+    # For a paused routine without a valid approval the button is an approval and says so.
+    wanted = {"status": "active", "approve": view["approval_missing"]}
+    return client.post(f"{url}/status", json={**wanted, **shown})
 
 
 def stored(store: Store) -> list[tuple[str, str, int | None]]:

@@ -525,7 +525,11 @@ def test_open_decisions_end_and_nothing_interrupted_runs_again(
     }
     view = next(view for view in client.get("/api/control/routines").json() if view["name"] == "Aktiv")
     decided = {"status": "active", "version": view["version"]}
-    answer = client.post(f"/api/control/routines/{view['id']}/status", json=decided, headers=mark)
+    path = f"/api/control/routines/{view['id']}/status"
+    # Its approval did not come along, so the owner has to give a new one and not only resume it.
+    assert view["approval_missing"] and client.post(path, json=decided, headers=mark).status_code == 409
+    assert routines.active_versions() == frozenset()
+    answer = client.post(path, json={**decided, "approve": True}, headers=mark)
     assert answer.status_code == 200
     again = next(entry for entry in routines.routines() if entry.name == "Aktiv")
     assert (again.status, again.approved_by) == ("active", old.alex.id)
