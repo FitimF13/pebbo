@@ -246,6 +246,66 @@ def test_a_question_about_a_timer_stops_none(text: str, expected: bool) -> None:
     assert asks_to_cancel_timer(text, choosing=False, everything=False) is expected
 
 
+OPENINGS = ["", "Okay, ", "Nein, ", "Hey Pebbo, ", "Danke, ", "Thanks, ", "Dinner is ready, "]
+GERMAN_ORDERS = [
+    "stopp {}", "mach mir bitte {} aus", "schalt {} bitte ab", "brich {} ab", "kannst du {} stoppen?",
+    "könntest du mir {} abbrechen?", "du kannst {} stoppen", "ich möchte {} abbrechen", "{} bitte stoppen",
+    "{} aus", "beende {}",
+]  # fmt: skip
+ENGLISH_ORDERS = [
+    "please stop {}", "turn {} off", "cancel {}", "can you please cancel {}?", "will you stop {}?",
+    "you can stop {}", "I'd like to stop {}", "go ahead and stop {}", "delete {}",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("opening", OPENINGS)
+@pytest.mark.parametrize(
+    ("orders", "names", "endings"),
+    [
+        (
+            GERMAN_ORDERS,
+            ["den Timer", "den Zehn-Minuten-Timer", "den Timer für die Nudeln"],
+            [", danke", " jetzt"],
+        ),
+        (
+            ENGLISH_ORDERS,
+            ["the timer", "my ten-minute timer", "the timer for the pasta"],
+            [", thanks", " now"],
+        ),
+    ],
+)
+def test_usual_orders_stop_a_timer(
+    opening: str, orders: list[str], names: list[str], endings: list[str]
+) -> None:
+    for order in orders:
+        for name in names:
+            said = opening + order.format(name)
+            for text in (said, *(said.replace("?", "") + ending for ending in endings)):
+                assert asks_to_cancel_timer(text, choosing=False, everything=False), text
+
+
+NO_ORDERS_DE = [
+    "Erinnere mich um zwölf, ", "Um zwölf, ", "In fünf Minuten, ", "Morgen früh, ", "Nach dem Essen, ",
+    "Wenn es klingelt, ", "Schreib auf: ",
+]  # fmt: skip
+NO_ORDERS_EN = [
+    "Remind me at noon to ", "In five minutes, ", "At noon, ", "After dinner, ", "When it rings, ", "Don't ",
+    "Should I ", "Can I ", "How do I ", "Did you ", "Who told you to ", "She said ", "Tell Anna to ",
+    "Maybe ", "I didn't ",
+    "I will not ", "Never ", "Play the song ", "Add to my list: ", "What happens if I ",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("everything", [False, True])
+def test_no_order_for_now_stops_no_timer(everything: bool) -> None:
+    for start in NO_ORDERS_DE:
+        for order in ("stopp den Timer", "mach den Timer aus", "brich alle Timer ab"):
+            assert not asks_to_cancel_timer(start + order, choosing=False, everything=everything), start
+    for start in NO_ORDERS_EN:
+        for order in ("stop the timer", "turn the timer off", "cancel all timers"):
+            assert not asks_to_cancel_timer(start + order, choosing=False, everything=everything), start
+
+
 FRONT_DOOR = "Tür Jeden Tag um 16:00 werde ich sie aufschliessen. Every day at 16:00 I'll unlock it."
 KITCHEN = "Licht Jeden Tag um 07:30 schalte ich das Licht ein. Every day at 07:30 I'll turn on the light."
 
@@ -312,6 +372,17 @@ def test_a_repeated_time_is_the_whole_time(asked: str, text: str, expected: bool
 def test_a_question_without_a_mark_deletes_nothing(text: str) -> None:
     assert not confirms(text, "delete", KITCHEN) and not confirms(text, "forget", "Kaffee")
     assert confirms("Ja, kannst du löschen", "delete", KITCHEN)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Ja, ich brauche sie nicht mehr, danke", True), ("Yes, I don't need it anymore, Pebbo", True),
+        ("Ja, kann weg", True), ("Kann das weg", False), ("Ja, abbrechen", True), ("Okay, abbrechen", False),
+    ],
+)  # fmt: skip
+def test_what_deletes_a_routine(text: str, expected: bool) -> None:
+    assert confirms(text, "delete", KITCHEN) is expected
 
 
 def test_a_number_in_the_name_is_no_time() -> None:

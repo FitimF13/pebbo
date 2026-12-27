@@ -341,6 +341,20 @@ def _picked(text: str, lengths: list[int]) -> int | None:
     return None
 
 
+def _spoke_of_a_timer(timers: LocalTimers, reply: str) -> bool:
+    """Whether the last thing that Pebbo said was about a timer, so that "it" means one."""
+    reply = reply.strip(" .!?")
+    if reply.endswith(_say(timers, "kept", count=2, lengths="|").split("|")[1].strip(" .")):
+        return True
+    sentence = re.split(r"[.!?]\s+", reply)[-1]
+    last = re.split(r"[,;:]\s|\b(?:and|und|but|aber)\b", sentence)[-1]
+    # "The timer has 2 minutes and 10 seconds left" ends with a length.
+    words = r"timers?\b|\b(?:minute|second|hour|sekunde|stunde)"
+    return all(
+        re.search(said, part, re.IGNORECASE) for said, part in ((r"timers?\b", sentence), (words, last))
+    )
+
+
 async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     timers = timers_of(context)
     if timers is None:
@@ -360,9 +374,7 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         all_of_them = cancels_all(context.utterance, choosing=asked) and not names_one
         # "All of them" means all, even if the call names only one.
         everything = everything or all_of_them
-        # What Pebbo said last, such as "The timer has 2 minutes left" or "I cancelled none of them".
-        last = re.split(r"(?<=[.!?])\s+", context.previous_reply.strip())[-1]
-        of_timers = re.search(r"timers?\b|cancel|ab(?:ge)?br[eo]ch", last, re.IGNORECASE) is not None
+        of_timers = asked or _spoke_of_a_timer(timers, context.previous_reply)
         if not asks_to_cancel_timer(said, choosing=asked, everything=everything, talking_of_timers=of_timers):
             return ToolResult(ok=False, outcome="unwanted")
     try:

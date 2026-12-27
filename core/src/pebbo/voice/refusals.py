@@ -73,7 +73,8 @@ _NO_LONGER = (
     rf"|i (?:(?:don't|do not) (?:need|want|use) {_IT} any ?more|no longer (?:need|want|use) {_IT}))"
 )
 _DELETE_WITH_REASON = re.compile(
-    rf"(?:yes|ja)[, ]+(?:(?:delete|forget|lösch(?:e)?|vergiss) {_IT}[, ]+)?{_NO_LONGER}[.! ]*"
+    rf"(?:yes|ja)[, ]+(?:(?:delete|forget|lösch(?:e)?|vergiss) {_IT}[, ]+)?{_NO_LONGER}"
+    r"(?:[,. ]+(?:danke|thanks|thank you|pebbo|bitte|please))*[.! ]*"
 )
 # What only Pebbo's tools make. "I don't like dogs" and "I don't need milk" say something else.
 _THING = (
@@ -241,11 +242,11 @@ _ACTION_WORDS = {
         "save saved approve approved speicher speichere speichern gespeichert freigeben gib frei routine"
     ),
     "delete": _words(
-        "delete remove lösch lösche löschen weg damit cancel brich ab abbrechen routine für immer forever "
-        "endgültig"
+        "delete remove lösch lösche löschen weg damit kann cancel brich ab abbrechen routine für immer "
+        "forever endgültig"
     ),
     "forget": _words(
-        "forget delete remove vergiss vergessen lösch lösche löschen weg damit eintrag "
+        "forget delete remove vergiss vergessen lösch lösche löschen weg damit kann eintrag "
         "entry gedächtnis memory für immer forever endgültig"
     ),
     "remind": _words("remind me about erinnere erinner mich daran dran to of let know sag gib mir bescheid"),
@@ -324,7 +325,7 @@ def confirms(text: str, action: Literal["save", "delete", "forget", "remind"], a
     if (
         action == "delete"
         and "?" not in plain
-        and (_CANCEL_ROUTINE.fullmatch(request) or (first in _YES and rest == "abbrechen"))
+        and (_CANCEL_ROUTINE.fullmatch(request) or (first in ("ja", "yes") and rest == "abbrechen"))
     ):
         return True
     if not words or holds_back(text, saving=action in ("save", "remind")):
@@ -565,6 +566,7 @@ _STOP = re.compile(
     r"\b(?:cancel|stopp?(?:e|en)?|delete|remove|abbrechen|brich|lösch(?:e|en)?|beende(?:n)?|kill"
     r"|clear|dismiss|(?:aus|ab)(?:machen|schalten|stellen)"
     r"|end(?= (?:the|my|this|that|all|both|it)\b)|(?:turn|switch|shut) off|weg mit"
+    r"|schalte?(?= [^.,;!?]* ab\b)|(?:aus|weg)(?= jetzt\b)"
     r"|(?:aus|ab|weg|off)(?=(?: (?:bitte|wieder|mal|danke|please|thanks|for me|now))*\s*(?:[^\w\s]|$)))\b"
 )
 _ASKS_ABOUT = re.compile(
@@ -583,10 +585,11 @@ _ASKS_ABOUT = re.compile(
     r"|(?:set|start|add|make) (?:me )?(?:a|an|another|one)\b"
     r"|(?:stelle?|mache?|starte?) (?:mir )?(?:noch )?(?:ein|einen)\b"
     r"|(?:\w+ ){0,3}\w*timers? (?:läuft|laufen|lief|geht|goes|go|will|ends|endet)\b"
-    r"|can i|could i|may i|shall|will|kann|könnte|darf|dürfte)\b"
+    r"|can i|could i|may i|shall|will(?! you)|kann|könnte|darf|dürfte)\b"
 )
 _TIMER_NOT_NEEDED = re.compile(
     r"(?:ich brauche? (?:den|meinen|diesen) \w*timer nicht mehr"
+    r"|(?:den|meinen|diesen) \w*timer brauche? ich nicht mehr"
     r"|i (?:don't|do not) need (?:the|my|that) (?:\w+ )?timer any ?more)"
 )
 
@@ -628,7 +631,8 @@ _ALL_OF_THEM = re.compile(
 
 
 _STARTS_TALKING = re.compile(
-    r"^(?:(?:okay|ok|yes|yeah|ja|no|nein|so|well|also|and|und|now|hm+|oh|ah|na)\b[, ]+)+"
+    r"^(?:(?:okay|ok|yes|yeah|ja|no|nein|so|well|also|and|und|now|hm+|oh|ah|na|danke"
+    r"|thanks|thank you)\b[,.! ]+)+"
 )
 
 
@@ -669,13 +673,14 @@ _BEFORE_IT = (
     r"(?:(?:okay|ok|yes|yeah|ja|no|nein|hey|now|jetzt|then|dann|so|well|also|and|und|oh|ach|just|doch|mal"
     r"|kurz|sofort|gleich|einfach|noch|erst|first|quickly|schnell|actually|eigentlich|endlich|finally|turn|switch|shut|mach|mache|schalt|schalte"
     r"|stell|stelle|can you|could you|would you|will you|you can|you may|you could|kannst du|könntest du"
-    r"|würdest du|du kannst|du darfst|i want(?: you)? to|i would like(?: you)? to|i'd like(?: you)? to"
+    r"|würdest du|mir|uns|du kannst|du darfst|i want(?: you)? to"
+    r"|i would like(?: you)? to|i'd like(?: you)? to"
     r"|i need(?: you)? to|we can|wir können|can we|können wir|i wanna"
     r"|ich möchte|ich will|ich würde gern|let's|lass uns|let us) )*"
 )
 _AFTER_IT = (
     r"(?: (?:now|jetzt|wieder|mal|doch|danke|thanks|thank you|sofort|gleich|right away|immediately|again"
-    r"|for me|für mich|einfach|kannst du|könntest du|für immer|completely|ganz|running|that's running"
+    r"|for me|für mich|ab|einfach|kannst du|könntest du|für immer|completely|ganz|running|that's running"
     r"|that is running|der (?:noch |gerade )?läuft|die (?:noch |gerade )?laufen|as well|too|auch|then|dann"
     r"|already|endlich"
     r"|(?:that )?i(?: just)? (?:set|started)))*"
@@ -690,6 +695,25 @@ _STOPS_A_TIMER = re.compile(
 )
 _STOPS_THEM = re.compile(
     rf"{_BEFORE_IT}(?:ihn|it|that|them(?: all| both)?|(?:all|both) of them|sie (?:alle|beide)){_AFTER_IT}"
+)
+
+
+_ASKED_POLITELY = re.compile(
+    r"\b((?:(?:can|could|would|will) (?:you|we)|(?:kannst|könntest|würdest) du|können wir)\b[^.!?]*)\?"
+)
+
+
+# "In five minutes, stop the timer" is not for now either.
+_ONLY_A_TIME = re.compile(
+    r"\s*(?:(?:okay|ok|and|und|then|dann) )*(?:in (?:\w+[ -]){1,3}(?:minutes?|minuten?|seconds?|sekunden?"
+    r"|hours?|stunden?)|(?:at|um|after|nach) \w+(?: \w+){0,2}|(?:tomorrow|morgen|tonight)(?: \w+)?)\s*"
+)
+
+
+# "Erinnere mich um zwölf, stopp den Timer" and "Add to my list: stop the timer" are for later as well.
+_ONLY_QUOTED = re.compile(
+    rf"(?:\b(?:remind|erinner\w*|schreib\w*|notier\w*|write|add|note)\b[^.!?]*[,:]|\w:)"
+    rf"\s*(?:\w+ ){{0,6}}{_STOP.pattern}"
 )
 
 
@@ -719,17 +743,19 @@ def asks_to_cancel_timer(
 
     "Turn it off" means a timer only if the sentence itself or Pebbo's last reply was about one.
     """
-    plain = re.sub(r"\b(?:hey|pebbo|please|bitte)\b", " ", _plain(text)).strip(" ,.!")
+    plain = " ".join(re.sub(r"\b(?:hey|pebbo|please|bitte)\b", " ", _plain(text)).split()).strip(" ,.!")
     plain = _without_another_request(plain).strip(" ,.!")
     parts = _CLAUSE_END.split(plain)
     stopping = [part for part in parts if _STOP.search(part)]
     if any(_ASKS_ABOUT.search(_STARTS_TALKING.sub("", part.strip())) for part in stopping or parts):
         return False
-    if re.match(r"(?:can you|could you|would you|kannst du|könntest du|würdest du)\b", plain):
-        plain = plain.removesuffix("?")
+    if any(_ONLY_A_TIME.fullmatch(part) for part in parts) or _ONLY_QUOTED.search(plain):
+        return False
+    # "The pasta is done, can you stop the timer?" is an order, although it ends with a question mark.
+    plain = _ASKED_POLITELY.sub(lambda m: f"{m[1]}. " if _STOP.search(m[1]) else m[0], plain)
     if everything and not cancels_all(plain, choosing=choosing):
         return False
-    if not everything and _TIMER_NOT_NEEDED.fullmatch(plain):
+    if not everything and _TIMER_NOT_NEEDED.fullmatch(_STARTS_TALKING.sub("", plain).strip(" ,.!")):
         return True
     plain = re.sub(r"\b(?:only|nur) (?=the |den )", "", plain)
     # "No, stop the timer" corrects something else and refuses nothing here.

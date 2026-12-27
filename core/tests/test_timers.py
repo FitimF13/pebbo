@@ -22,6 +22,7 @@ from pebbo import clock as wall_clock
 from pebbo import timers
 from pebbo.approvals.service import Approvals
 from pebbo.delivery import Allowed, Announcer, Said
+from pebbo.languages import within
 from pebbo.lists import entry_book
 from pebbo.store import Person, Store
 from pebbo.timers import (
@@ -37,7 +38,7 @@ from pebbo.timers import (
 )
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext, ToolRegistry, ToolResult
-from pebbo.tools.timers import NOT_HERE, NOT_IN_A_ROUTINE, _in_whole_units, _named_length
+from pebbo.tools.timers import NOT_HERE, NOT_IN_A_ROUTINE, _in_whole_units, _named_length, kept_sentence
 from pebbo.voice import backchannel, pipeline, timer_stop
 from pebbo.voice import floor as floor_rules
 from pebbo.voice.assistant import LEFT_UNDONE
@@ -447,6 +448,18 @@ def test_a_correction_without_a_running_timer_just_starts_one(home: Home) -> Non
         ("Stop the timer. What's the weather?", True),
         ("Cancel the timer. What time is it?", True),
         ("Cancel the timer. What is it for?", False),
+        ("Okay, can you cancel the timer?", True),
+        ("The pasta is done, could you stop the timer? Thanks!", True),
+        ("Kannst du den Timer stoppen? Danke.", True),
+        ("Danke, ich brauche den Timer nicht mehr", True),
+        ("Can you stop the timer or not?", False),
+        ("Will you please stop the timer?", True),
+        ("Mach mir bitte den Timer aus", True),
+        ("Kannst du mir den Timer ausschalten?", True),
+        ("In five minutes, stop the timer", False),
+        ("Um zwölf, stopp den Timer", False),
+        ("In Ordnung, stopp den Timer", True),
+        ("Um, stop the timer", True),
         ("Tell me how to stop the timer", False),
         ("Stop the timer? What do you think?", False),
         ("Is the timer still running, or can I cancel the timer?", False),
@@ -502,6 +515,9 @@ def test_a_mistaken_timer_call_needs_a_request(home: Home, said: str, cancel: bo
         "The kitchen lamp is on.",
         "",
         "The timer has 5 minutes left. The lamp is on.",
+        "The timer is running and the kitchen light is on.",
+        "You can cancel that reminder only in the app or in the control centre.",
+        "Der Timer läuft noch, aber das Licht ist an.",
     ],
 )
 @pytest.mark.parametrize(
@@ -531,6 +547,36 @@ def test_it_is_only_a_timer_if_pebbo_spoke_of_one(
         context.consent = given
         await home.registry.call("cancel_timer", {}, context)
         assert pebbo.running() == left
+
+    asyncio.run(scene())
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+@pytest.mark.parametrize("asking", ["start_timer", "timer_status", "kept"])
+def test_it_means_the_timer_pebbo_just_told_about(home: Home, language: str, asking: str) -> None:
+    async def given(action: str) -> Literal["given"]:
+        return "given"
+
+    async def scene() -> None:
+        pebbo = home.pebbo()
+        told = await pebbo.ask("start_timer", minutes=5)
+        pebbo.time.passes(130)
+        if asking == "timer_status":
+            told = await pebbo.ask("timer_status")
+        told_text = within(told.say, language)
+        if asking == "kept":
+            told_text = str(kept_sentence(pebbo.timers, [300, 600]))
+        context = ToolContext(
+            home.store,
+            home.sara,
+            pebbo.state,
+            origin="voice",
+            utterance="Stopp ihn" if language == "de" else "Cancel it",
+            previous_reply=told_text,
+        )
+        context.consent = given
+        await home.registry.call("cancel_timer", {}, context)
+        assert pebbo.running() == []
 
     asyncio.run(scene())
 
