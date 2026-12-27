@@ -330,6 +330,20 @@ def test_a_clear_no_discards_the_routine(play: Play) -> None:
     play(scene)
 
 
+@pytest.mark.parametrize(
+    ("reply", "accept"), [("Yes, uh, please", True), ("No, I don't", False), ("Interesting", False)]
+)
+def test_the_offer_needs_a_clear_answer(play: Play, reply: str, accept: bool) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.answer = "Shall I remind you to water the plants?"
+        await ask(stage, "I always forget the plants")
+        stage.answer = stage.will_do
+        await ask(stage, reply, REMIND)
+        assert bool(stage.store.reminders()) is accept
+
+    play(scene)
+
+
 def test_a_reminder_is_offered_accepted_said_and_cancelled(play: Play) -> None:
     async def scene(stage: Stage) -> None:
         stage.answer = "Shall I remind you to water the plants?"

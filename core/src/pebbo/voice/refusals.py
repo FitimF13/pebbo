@@ -13,15 +13,19 @@ simply asks once more.
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 _APOSTROPHES = re.compile(r"[’‘`´]")
 _CLAUSE_END = re.compile(r"[.,;:!?…\n]+|\s[-–—]+\s|\b(?:aber|but|und|and|sondern|weil|denn|because)\b")
 _NOT_A_WORD = re.compile(r"[^\w' ]+")
 # Read these before stripping "so", "sure" and "sicher" as fillers.
 _THINK_NOT = re.compile(r"\bi (?:don't|do not) think so\b")
+_FILLER_SOUND = re.compile(r"\b(?:hm+|ähm?|uhm?|um)\b")
+_CHANGED_MIND = r"(?:i(?:'ve| have)? changed my mind|ich hab(?:e)?(?:'s| es)? mir anders überlegt)"
 _HESITATION = re.compile(
     r"\b(?:maybe|perhaps|vielleicht|wait|warte|moment|hold on|(?:i(?:'m| am) )?not sure"
-    r"|(?:(?:ich )?bin mir )?nicht sicher|are you sure|bist du sicher|hm+|ähm?|uhm?|um)\b"
+    r"|(?:(?:ich )?bin mir )?nicht sicher|are you sure|bist du sicher|(?:i(?:'m| am) )?unsure"
+    r"|(?:ich bin (?:mir )?)?unsicher|i disagree|ich lehne (?:das )?ab)\b"
 )
 
 # Whole phrases that say nothing for or against, removed before the single words below.
@@ -75,6 +79,7 @@ _LATER = r"(?:(?:ein )?andermal|ein anderes mal|später|later|morgen vielleicht|
 _NO = (
     r"nein|nee|nö|ne|nicht|no|nope|nah|nay|not|never|nie|niemals|keinesfalls|keineswegs|never ?mind"
     rf"|{_LATER}"
+    rf"|{_CHANGED_MIND}|i (?:don't|do not|won't|wouldn't)|ich (?:will|möchte) nicht"
     r"|(?:auf|in) keinen fall|unter keinen umständen|kein (?:bedarf|interesse)|nicht (?:nötig|notwendig)"
     rf"|(?:{_IT} )?(?:ist|wäre|muss|braucht'?s?) (?:{_IT} )?nicht(?: (?:nötig|notwendig|sein))?"
     rf"|(?:{_IT} )?(?:will|möchte|mag|brauche?|wollte) ich (?:{_IT} )?nicht"
@@ -131,9 +136,12 @@ def declines(text: str, *, to_forget: bool = False) -> bool:
     With ``to_forget``, "Don't remember that" and "Forget it" are no refusal, because they ask for just that.
     """
     refusal = _REFUSAL if to_forget else _REFUSAL_OR_NOT_KEPT
-    if re.fullmatch(_NO_LONGER + r"[.! ]*", _plain(text)):
+    plain = _plain(text)
+    if re.fullmatch(_NO_LONGER + r"[.! ]*", plain):
         return True
     clauses = _clauses(text)
+    if not clauses and _FILLER_SOUND.search(plain):
+        return set(re.findall(r"\w+", plain)).isdisjoint(_YES)
     refused = [clause for clause in clauses if refusal.fullmatch(clause)]
     return bool(refused) and all(c in refused or _OWN_REASON.fullmatch(c) for c in clauses)
 
@@ -143,7 +151,7 @@ def declines_outright(text: str) -> bool:
     plain = _plain(text)
     words = set(re.findall(r"[\w']+", _POLITE.sub(" ", plain)))
     later = re.search(rf"\b{_LATER}\b", plain)
-    unsure = _HESITATION.search(plain) or re.search(_NO_LONGER, plain)
+    unsure = _HESITATION.search(plain) or _FILLER_SOUND.search(plain) or re.search(_NO_LONGER, plain)
     return declines(text) and not later and not unsure and words.isdisjoint(_YES | _NOT_YET)
 
 
@@ -159,7 +167,7 @@ _DOUBT = re.compile(
     r"|cannot|später|later|andermal|other time|another time"
     r"|warte?|wait|moment|stopp?|halt|hold on|aber|but|ausser|außer|except|unless"
     r"|falls|if|wenn|only|nur|erst|vielleicht|maybe|perhaps|lieber|rather|instead|stattdessen|sondern"
-    r"|abbrechen|cancel|yet)\b|n't\b|\?"
+    rf"|abbrechen|cancel|yet|{_CHANGED_MIND})\b|n't\b|\?"
 )
 
 
@@ -171,6 +179,57 @@ def holds_back(text: str, *, saving: bool = False) -> bool:
     if not saving and _DELETE_WITH_REASON.fullmatch(plain):
         return False
     return bool(_HESITATION.search(plain) or _DOUBT.search(_STILL_A_YES.sub(" ", plain)))
+
+
+# Only the answer to an open question needs a positive sign. An ordinary request
+# such as "No, remind me at noon instead" stands on its own.
+_AGREE = re.compile(
+    r"^(?:mach(?:e)? das|tu das|go ahead|do (?:it|that)|sounds good|of course|passt"
+    r"|einverstanden|stimmt|natürlich|unbedingt|absolutely|definitely|certainly|exactly|right"
+    r"|(?:that's|that is|it's|it is) (?:needed|necessary)|das ist (?:nötig|notwendig))\b"
+)
+_SAVE = re.compile(r"^(?:save|approve|speichere?|speichern|freigeben|gib (?:sie|das) frei)\b")
+_DELETE = re.compile(r"^(?:delete|remove|lösch(?:e|en)?|weg damit)\b")
+_CANCEL_ROUTINE = re.compile(
+    r"^(?:(?:yes|ja|okay|ok) )?(?:cancel (?:it|the routine)|abbrechen|brich sie ab)$"
+)
+
+
+def confirms(text: str, action: Literal["save", "delete", "forget", "remind"]) -> bool:
+    """A model's yes needs both an affirmative answer and no objection to this action."""
+    plain = _plain(text)
+    words = _NOT_A_WORD.sub(" ", _FILLER_SOUND.sub(" ", plain)).split()
+    answer = " ".join(w for w in words if w not in {"pebbo", "please", "bitte"})
+    if action == "delete" and "?" not in plain and _CANCEL_ROUTINE.fullmatch(answer):
+        return True
+    if not answer or holds_back(text, saving=action in ("save", "remind")):
+        return False
+    first, _, rest = answer.partition(" ")
+    request = rest if first in _YES else answer
+    if action in ("save", "remind") and _DELETE.match(request):
+        return False
+    if action in ("delete", "forget") and (_SAVE.match(request) or re.match(r"(?:keep|behalte?)\b", request)):
+        return False
+    if first in _YES or _AGREE.match(answer) or _STILL_A_YES.fullmatch(answer) or words == ["please", "do"]:
+        return True
+    if action == "save":
+        return bool(_SAVE.match(answer))
+    if action in ("delete", "forget"):
+        return bool(_DELETE.match(answer))
+    return False
+
+
+def accepts_reminder(previous: str, text: str) -> bool:
+    """An offer alone never authorises a reminder. A fresh request can also change the time."""
+    if not re.search(r"\b(?:erinner\w*|remind\w*)\b[^?]*\?", previous, re.IGNORECASE):
+        return True
+    plain = _plain(text)
+    request = re.match(r"^(?:(?:no|nein|please|bitte|pebbo)[, ]+)*(?:remind me|erinnere? mich)\b", plain)
+    if request:
+        # A different time can replace the one offered.
+        rest = re.sub(r"\b(?:instead|lieber|stattdessen|later|später)\b", " ", plain[request.end() :])
+        return not holds_back(rest, saving=True)
+    return confirms(text, "remind")
 
 
 _CANCEL = re.compile(r"\b(?:cancel|stoppe?|stop|delete|remove|abbrechen|brich|lösch(?:e|en)?|beende?)\b")

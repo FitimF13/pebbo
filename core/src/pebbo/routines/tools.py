@@ -76,7 +76,7 @@ from pebbo.tools.registry import (
     speaker,
     text_argument,
 )
-from pebbo.voice.refusals import holds_back
+from pebbo.voice.refusals import confirms
 
 NEEDS_OWNER = Phrase(
     "Weil sie andere betrifft, muss sie danach der Besitzer im Kontrollzentrum freigeben.",
@@ -690,7 +690,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return await teach(context, {"text": context.utterance})
         if consent == "failed":
             return ask_again(context, question, ANSWER_NOT_CHECKED)
-        if consent != "given" or holds_back(context.utterance, saving=question.kind == "save"):
+        if consent != "given" or not confirms(context.utterance, question.kind):
             return ask_again(context, question, NOT_CLEAR)
         # Look again: the routine or the person's role may have changed while the model thought.
         person, routine = speaker(context), routine_meant()

@@ -48,7 +48,7 @@ from pebbo.voice.forgetting import (
     subject_words,
 )
 from pebbo.voice.named_fact import refers_back, says_exactly, says_instead, says_of_themselves
-from pebbo.voice.refusals import declines, holds_back
+from pebbo.voice.refusals import confirms, declines
 from pebbo.voice.summary import withdraw_outdated
 
 # From here on (0 to 1) two different texts are almost the same: what differs may be a typing error
@@ -619,7 +619,7 @@ async def _answered(
         consent != "given"
         or request.keeps
         or request.everyday
-        or holds_back(context.utterance)
+        or not confirms(context.utterance, "forget")
         or (means_other and not _agrees(context.utterance))
     ):
         return _ask_to_forget(context, fact, ANSWER_NOT_CHECKED if consent == "failed" else NOT_CLEAR)

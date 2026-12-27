@@ -223,6 +223,8 @@ class ToolContext:
     # by then someone else may have spoken or the conversation may be over. Tools never read the last
     # sentence from ``state``.
     utterance: str = field(default=None)  # type: ignore[assignment]
+    # What Pebbo said just before this turn, from this speaker's own conversation.
+    previous_reply: str = field(default="", kw_only=True)
     turn: SpokenTurn | None = None
     # Its place among the sentences of the conversation, with what was stored because of each
     # (pebbo.voice.sentences.Sentence).

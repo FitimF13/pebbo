@@ -26,6 +26,7 @@ from pebbo.tools.registry import (
     text_argument,
 )
 from pebbo.voice.honesty import REMINDER_DELETED
+from pebbo.voice.refusals import accepts_reminder
 
 ONLY_IN_A_LIST = Phrase(
     "Diese Erinnerung kannst du nur in der App oder im Kontrollzentrum absagen.",
@@ -155,6 +156,10 @@ async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     person = speaker(context)
     if context.voice_epoch is not None and context.voice_epoch != person.voice_epoch:
         return ToolResult(ok=False, outcome="revoked")
+    if not accepts_reminder(context.previous_reply, context.utterance):
+        return ToolResult(
+            Phrase("Soll ich dich erinnern?", "Shall I remind you?"), ok=False, outcome="unclear"
+        )
     try:
         moment = due_moment(arguments)
     except ValueError as error:

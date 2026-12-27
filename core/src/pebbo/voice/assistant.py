@@ -926,6 +926,11 @@ class ActionAgent:
             origin=self._origin,
             pairing=self._pairing,
             utterance=self._state.last_utterance,
+            previous_reply=(
+                str(messages[-2].get("content", ""))
+                if len(messages) >= 2 and messages[-2].get("role") == "assistant"
+                else ""
+            ),
             turn=spoken,
             sentence=sentence,
             calendar=calendar,

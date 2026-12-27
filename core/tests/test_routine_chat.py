@@ -521,6 +521,12 @@ def test_switching_a_room_off_says_that_it_unlocks_the_door(home: Home, sara: Pe
         "Bist du sicher?",
         "Hmm",
         "Ähm",
+        "No, I don't",
+        "Nein, will ich nicht",
+        "No, I changed my mind",
+        "Nein, ich habe es mir anders überlegt",
+        "I've changed my mind",
+        "Ich hab's mir anders überlegt",
     ],
 )
 def test_a_no_starts_nothing_even_if_the_wrong_tool_is_chosen(home: Home, sara: Person, no: str) -> None:
@@ -530,6 +536,40 @@ def test_a_no_starts_nothing_even_if_the_wrong_tool_is_chosen(home: Home, sara: 
     phone.says(no, ("remember", {"text": "Mag Blumen", "explicit": True}))
     phone.says(no, (TURN_ON, {"name": "Küchenlicht"}))
     assert home.store.reminders() == [] and home.store.memories(sara.id) == [] and home.switched == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("Yes, um, please", True),
+        ("Ja, ähm, bitte", True),
+        ("Sure, please do", True),
+        ("Klar, mach das", True),
+        ("Please do", True),
+        ("Mach das bitte", True),
+        ("Remind me?", False),
+        ("Erinnere mich?", False),
+        ("Remind me, but wait", False),
+        ("Erinnere mich, aber warte", False),
+        ("No, I changed my mind", False),
+        ("Nein, ich habe es mir anders überlegt", False),
+        ("No, I don't", False),
+        ("Nein, will ich nicht", False),
+        ("I disagree", False),
+        ("Ich lehne ab", False),
+        ("Interesting", False),
+        ("Interessant", False),
+        ("Remind me at noon instead", True),
+        ("Erinnere mich lieber mittags", True),
+    ],
+)
+def test_a_reminder_offer_needs_a_yes_or_a_request(
+    home: Home, sara: Person, answer: str, expected: bool
+) -> None:
+    phone = home.phone(sara)
+    phone.says("Meine Blumen!", answer=words("[curious] Soll ich dich ans Giessen erinnern?"))
+    phone.says(answer, ("set_reminder", {"text": "Blumen giessen", "in_minutes": 75}))
+    assert bool(home.store.reminders()) is expected
 
 
 @pytest.mark.parametrize("yes", ["That's needed", "That's necessary", "Das ist nötig", "Das ist notwendig"])
@@ -543,6 +583,16 @@ def test_an_affirmative_answer_allows_the_reminder(home: Home, sara: Person, yes
     [
         # Even if both looks of the model take it for a yes, a question approves nothing.
         ("Ja?", "zustimmung"),
+        ("I disagree", "zustimmung"),
+        ("Ich lehne ab", "zustimmung"),
+        ("I'm unsure", "zustimmung"),
+        ("Ich bin unsicher", "zustimmung"),
+        ("Interesting", "zustimmung"),
+        ("Interessant", "zustimmung"),
+        ("Yes, I'm unsure", "zustimmung"),
+        ("Ja, ich bin unsicher", "zustimmung"),
+        ("Yes, delete it", "zustimmung"),
+        ("Ja, lösch sie", "zustimmung"),
         ("Ja, und was heisst das?", "zustimmung"),
         ("Ich will das nicht mehr", "zustimmung"),
         ("I don't want it anymore", "zustimmung"),
@@ -582,13 +632,17 @@ def test_only_a_yes_without_doubt_approves(home: Home, sara: Person, answer: str
         ("Bist du sicher?", "Ja", "Ja, lösch sie, ich brauche sie nicht mehr"),
         ("Are you sure", "Yes, please", "Yes, delete it, I don't need it anymore"),
         ("Bist du sicher", "Ja, bitte", "Ja, weg damit"),
+        ("Really?", "Yes, um, please", "Yes, cancel it"),
+        ("Wirklich?", "Ja, genau so um sieben Uhr", "Ja, abbrechen"),
+        ("Really?", "Go ahead", "Cancel it"),
+        ("Wirklich?", "Mach das", "Lösch sie"),
     ],
 )
 def test_a_question_neither_saves_nor_deletes_a_routine(
     home: Home, sara: Person, question: str, yes: str, delete: str
 ) -> None:
     phone = home.phone(sara)
-    phone.says("Mach morgens Licht", TEACH, routine=light())
+    phone.says("Mach um sieben Licht", TEACH, routine=light("07:00"))
     assert phone.says(question, YES, consent="zustimmung").endswith(SAVE_QUESTION)
     assert home.statuses() == ["draft"]
     phone.says(yes, YES)
