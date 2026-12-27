@@ -518,7 +518,7 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
             named, clear = ([], True) if all_of_them else _named_timers(stops, listed)
             # "The first one, but not the first one" and "all, neither the first nor the last"
             if {*named} & {*not_these} or (
-                (all_of_them or (asked and says_all(said))) and leaves_some_open(said)
+                (cancels_all(stops, choosing=asked) or (asked and says_all(said))) and leaves_some_open(said)
             ):
                 clear, named, all_of_them = False, [], False
         # "All of them" means all, even if the call names only one.

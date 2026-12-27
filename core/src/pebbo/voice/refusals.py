@@ -793,6 +793,8 @@ _THAT_ONE = re.compile(
 _STILL = re.compile(
     r"\b(?:noch|still|needed|needs|muss|müssen|must|darf|dürfen|may|wichtig|important|kein\w*|never|nie)\b"
 )
+# "Make an exception for the first one", "schalte den anderen nicht aus"
+_NOT_THIS = re.compile(r"\b(?:exceptions?|ausnahmen?|except|auss?er|außer|not|nicht|don't|kein\w*)\b")
 # "I have to go" says why.
 _ABOUT_ONESELF = re.compile(
     r"\s*(?:denn |weil |because )?(?:(?:ich|wir) (?:muss|müssen|soll|sollen|sollte|gehe?n?|bin|sind)"
@@ -819,9 +821,10 @@ def leaves_some_open(text: str) -> bool:
     plain = _plain(text)
     marks = ["", *(mark[0].strip() for mark in _CLAUSE_END.finditer(plain))]
     for mark, part in zip(marks, _CLAUSE_END.split(plain), strict=True):
-        if cancels_all(part, choosing=True) or _ANOTHER_ORDER.fullmatch(part):
+        if cancels_all(part, choosing=True) or _LEAVES_A_DEVICE.fullmatch(part):
             continue
-        if _LEAVES_A_DEVICE.fullmatch(part):
+        spares = _NOT_THIS.search(part) or _THAT_ONE.search(part)
+        if _ANOTHER_ORDER.fullmatch(part) and not spares:
             continue
         # "Die Timer nerven" is about all of them.
         part = re.sub(r"\b((?:die|meine|unsere|diese) \w*timer)\b", r"\1s", part)
@@ -829,7 +832,11 @@ def leaves_some_open(text: str) -> bool:
             return True
         # "Die Nudeln brauche ich noch" names no timer and still means one.
         said = any(word not in _FILLERS for word in _NOT_A_WORD.sub(" ", part).split())
-        limited = _LIMITS.search(part) or (_STILL.search(part) and not _ABOUT_ONESELF.match(part))
+        limited = (
+            _LIMITS.search(part)
+            or _NOT_THIS.search(part)
+            or (_STILL.search(part) and not _ABOUT_ONESELF.match(part))
+        )
         if ((mark in ("but", "aber") and said) or limited) and not _NOT_NEEDED.search(part):
             return True
         if any(spoken_number(number[1]) is not None for number in _A_NUMBER.finditer(part)):
