@@ -324,7 +324,7 @@ def _named_length(text: str) -> tuple[bool, int | None]:
 def _length_in(text: str) -> tuple[bool, int | None]:
     """The length in whole units. Parts that follow each other are one: "one hour and five minutes"."""
     # "The second one" is a place and no length.
-    text = re.sub(r"\bthe second\b", "the other", text)
+    text = re.sub(r"\b(the|my|our|that|this) second\b", r"\1 other", text)
     total, end, smallest = 0, None, 0
     for part in _LENGTHS.finditer(text):
         tens, word, unit = part.groups()
@@ -366,15 +366,17 @@ def _picked(text: str, lengths: list[int]) -> int | None:
 
 # "The five and ten minute timers" and "den fünf und den zehn Minuten Timer"
 _SHARED_UNIT = re.compile(
-    r"(?:(?<=\bthe )|(?<=\bden )|(?<=\bdie ))(?!one\b)(\w+)((?: and (?:the )?| und den )(\w+)"
-    r"[ -]?(hours?|stunden?|minutes?|minuten?|seconds?|sekunden?)\b)"
+    r"\b(the|my|our|these|those|both|den|die|meinen?|unseren?|diesen?|beiden?) (?!one\b)(\w+)"
+    r"((?: and (?:(?:the|my|our) )?| und (?:den|die|meinen|unseren|diesen) )(\w+)"
+    r"[ -]?(hours?|stunden?|minutes?|minuten?|seconds?|sekunden?)\b)",
+    re.IGNORECASE,
 )
 
 
 def _each_with_its_unit(text: str) -> str:
     def full(match: re.Match[str]) -> str:
-        numbers = spoken_number(match[1]), spoken_number(match[3])
-        return match[0] if None in numbers else f"{match[1]} {match[4]} timer{match[2]}"
+        numbers = spoken_number(match[2]), spoken_number(match[4])
+        return match[0] if None in numbers else f"{match[1]} {match[2]} {match[5]} timer{match[3]}"
 
     return _SHARED_UNIT.sub(full, text)
 
@@ -485,10 +487,14 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         said = _each_with_its_unit(_in_whole_units(context.utterance))
         running = [length for length, _ in timers.status()]
         kept: list[int] = []
-        if spared := all_but(said):
-            said = spared[0]
-            kept, clear = _named_timers(spared[1], listed or running)
+        rest, spared = all_but(said)
+        if spared and cancels_all(what_stops(rest), choosing=asked):
+            said = rest
+            kept, clear = _named_timers(spared, listed or running)
+            # "Except the timer I just set" says no length, so Pebbo asks.
+            clear = clear and bool(kept) and {*kept} <= {*(listed or running)}
         else:
+            said, spared = (said if spared else rest), ""
             said = without_excluded(corrected_choice(bare_choice(said)) if asked else said)
         stops = what_stops(said)
         names_a_length = _length_in(stops)[0]
@@ -517,7 +523,8 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
                 return unclear
         if named or not clear:
             # A model may call once for each of them, or once for all.
-            if everything or (seconds not in named if seconds is not None else not clear):
+            wrong = seconds not in named if seconds is not None else not clear
+            if everything or wrong or (spared and not clear):
                 return unclear
             targets = named if seconds is None else [seconds]
             return _cancel_each(timers, targets, listed, context.timers_until)
