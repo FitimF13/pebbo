@@ -8,17 +8,17 @@ A whimsical desk AI assistant: a small, expressive robot that talks, remembers a
 
 **Alpha.** Pebbo is public early so that people and their agents can try it. It has not yet been tested on real hardware in everyday use, and anything may change until version 1 (see the [roadmap](docs/roadmap.md)).
 
-Pebbo holds natural spoken conversations in German on a PC or in its own body, recognises household members by voice, remembers facts per person, speaks reminders on time and acts through tools it picks from the conversation. A second instance for the office and several compute devices are supported. Fully local. See [running Pebbo](docs/running.md), the [release notes](docs/release-notes.md) and the [roadmap](docs/roadmap.md).
+Pebbo holds spoken conversations in German on a PC, recognises household members by voice, remembers facts per person, speaks reminders and acts through tools it picks from the conversation. A second instance for the office and several compute devices are supported. Speech, memory and answers are worked out on your own computers. The firmware for its own body and the phone app exist, but neither has been checked on a real device yet. The [acceptance overview](docs/acceptance.md) says what was shown and how. See also [running Pebbo](docs/running.md), the [release notes](docs/release-notes.md) and the [roadmap](docs/roadmap.md).
 
 ## Highlights
 
-- Hands-free conversation in German: "Hey Pebbo", speak, get an answer, interrupt naturally.
+- Hands-free conversation in German: "Hey Pebbo", speak, get an answer, interrupt naturally. English conversations are not ready yet.
 - Memory, reminders and routines per person, learned in plain language.
 - Recognises household members by voice and treats unknown voices as guests.
-- Local smart home and music through Home Assistant and Music Assistant.
+- Smart home and music through a Home Assistant you already run, and Music Assistant inside it. Pebbo connects to them; it cannot install them yet.
 - A home and an office Pebbo that exchange information only with approval.
-- A phone app for chat, reminders and approvals, also away from home.
-- Nothing leaves the house unless the owner turns it on.
+- A phone app for chat, reminders and approvals, also away from home through a relay you run yourself.
+- In daily use Pebbo contacts nothing outside the home unless the owner turns it on. Installing it and downloading the models needs the internet. [Every outside connection](docs/running.md#every-outside-connection) is listed.
 
 ## Documentation
 
@@ -30,9 +30,15 @@ Pebbo holds natural spoken conversations in German on a PC or in its own body, r
 | [Whose words count](docs/voices.md) | Which voice evidence a request needs, and how long it is good for |
 | [Decisions](docs/decisions.md) | What was decided and why |
 | [Roadmap](docs/roadmap.md) | Phases and acceptance checks |
+| [Acceptance overview](docs/acceptance.md) | Per phase: what was shown, with which test, and what still needs real devices or accounts |
+| [Checks and steps for the owner](docs/owner-checks.md) | Three short checks, and one list of what only the owner can do |
 | [Research](docs/research.md) | Evaluated components and projects, open checks |
 | [Guide for the owner's agent](docs/owner-agent.md) | Setting up your own Pebbo step by step, with hardware selection |
 | [Running Pebbo](docs/running.md) | Setup, start, settings and measured response times |
+| [Phone app](docs/phone.md) | Pairing, using and building the app |
+| [Routines, calendar and briefing](docs/routines.md) | Teaching routines, appointments and the morning overview |
+| [Delivering reminders](docs/delivery.md) | When Pebbo says a reminder and when it goes to the phone |
+| [Forgetting and quotes](docs/forgetting.md) | What is deleted or no longer used, and how to take a request back |
 | [Smart home and music](docs/smart-home.md) | Connecting Home Assistant and Music Assistant through MCP |
 | [Home stack](docs/home-stack.md) | In preparation, not available yet: a Home Assistant and Music Assistant of Pebbo's own |
 | [Approvals](docs/approvals.md) | Which actions wait for a one-time approval, who gives it and what it is bound to |
@@ -46,6 +52,7 @@ Pebbo holds natural spoken conversations in German on a PC or in its own body, r
 | [Office](docs/office.md) | A second instance with approved handoffs |
 | [Compute devices](docs/compute.md) | Where the language model runs and the fallback |
 | [Outside providers](docs/providers.md) | Optional, off by default: a question to a model on the internet when a person asks for it, what goes out and what to check first |
+| [Store listing and release checklist](docs/store.md) | Texts, permissions, data use and open steps for the app stores |
 | [Release notes](docs/release-notes.md) | What each release contains |
 
 ## Contributing

@@ -32,7 +32,8 @@ def describe_hosts() -> str:
 
 
 _PRIVACY_ENVIRONMENT = {
-    # ONNX Runtime's official builds send telemetry to Microsoft unless this is set.
+    # Some builds of ONNX Runtime send telemetry to Microsoft unless this is set. It does not reach
+    # the events other Windows builds hand to Windows, see disable_onnxruntime_telemetry.
     "ORT_DISABLE_TELEMETRY": "1",
     # Hugging Face libraries report usage unless told not to.
     "HF_HUB_DISABLE_TELEMETRY": "1",
@@ -66,7 +67,11 @@ def prepare_environment(*, offline: bool = True) -> None:
 
 
 def disable_onnxruntime_telemetry() -> None:
-    """Switch off ONNX Runtime telemetry events in addition to the environment variable."""
+    """Switch off the events ONNX Runtime hands to Windows, which the environment variable does not.
+
+    The library has to be loaded for this, so an event while it loads cannot be ruled out. The copy
+    inside sherpa-onnx has no known switch.
+    """
     try:
         import onnxruntime
     except ImportError:

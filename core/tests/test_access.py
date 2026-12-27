@@ -14,6 +14,7 @@ import uvicorn
 from clients import LOCAL_ADDRESS, local_client
 from fastapi import BackgroundTasks, FastAPI, WebSocket
 from fastapi.testclient import TestClient
+from sse_starlette.sse import AppStatus
 from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocketDisconnect
 
@@ -385,6 +386,8 @@ def test_a_relay_that_does_not_answer_keeps_no_planned_work_alive(monkeypatch: p
 
 def test_the_signal_itself_ends_all_that_begins_by_itself(monkeypatch: pytest.MonkeyPatch) -> None:
     """The server looks for the signal a moment later, and a tool or a reminder could begin until then."""
+    # The signal also ends the event streams of this process for good, and later tests need them.
+    monkeypatch.setattr(AppStatus, "should_exit", False)
     registry = ToolRegistry()
     monkeypatch.setattr("pebbo.app._registry", lambda: registry)
     store = Store(":memory:")

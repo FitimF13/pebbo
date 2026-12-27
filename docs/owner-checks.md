@@ -1,4 +1,8 @@
-# Three short checks for the owner
+# Checks and steps for the owner
+
+This page has [three short checks](#three-short-checks) that you can do with Pebbo, and one list of [what only the owner can do](#what-only-the-owner-can-do), from buying parts to publishing.
+
+## Three short checks
 
 Each card below takes one area of Pebbo and plans about 15 minutes for it. The cards do not depend on a date or on each other's results. Do one, two or all three, in any order. Preparation is not part of the 15 minutes. If time runs out, go to the clean-up of the card and mark the rest "not checked".
 
@@ -8,7 +12,7 @@ Each card below takes one area of Pebbo and plans about 15 minutes for it. The c
 | [2. Phone](#card-2-reminders-on-the-phone) | Whether a phone can be paired, reminded and locked out again | A phone that already has the Pebbo app |
 | [3. Smart home](#card-3-one-test-light) | Whether Pebbo switches one light only when you want it to | One harmless light in a Home Assistant that you already run |
 
-**Language:** the control centre and the phone app speak German and English. Pebbo itself understands and answers only German for now. So the sentences to say are German, with their meaning beside them. Pebbo words its free answers differently each time. Only the meaning counts, unless a text is quoted as a label. Labels are given as **German / English**.
+**Language:** the control centre and the phone app speak German and English. Conversations with Pebbo itself work only in German for now. So the sentences to say are German, with their meaning beside them. Pebbo words its free answers differently each time. Only the meaning counts, unless a text is quoted as a label. Labels are given as **German / English**.
 
 ## Before any card
 
@@ -157,10 +161,13 @@ On the PC, Pebbo stays asleep during this card, so that it does not say the remi
 
 ## Card 3: One test light
 
+The connection to Home Assistant was tested with stand-ins only, never with a real one ([what was shown](acceptance.md#phase-3-act)).
+
 **Ready when:** all of this is true. Otherwise stop.
 
 - You chose **one** light that may go on and off at any time without harm. It is a plain lamp, not a heater, a socket with something else on it, or a light somebody depends on.
 - You already run Home Assistant, and its Model Context Protocol server is switched on.
+- Home Assistant answers at an `https://` address, and the browser on the PC with Pebbo shows it there without a warning ([use HTTPS](smart-home.md#use-https)). Pebbo sends no token to an `http://` address, so without HTTPS leave this card out. Do not change your Home Assistant only for this check.
 - **The test light is the only entry** in Home Assistant's list of exposed entities, and its name is unique. If there is anything else in the list, stop here. Do not remove entries for this check, because other voice assistants and your normal Pebbo may use the same list.
 - You can see the light and switch it without Pebbo.
 
@@ -168,7 +175,7 @@ On the PC, Pebbo stays asleep during this card, so that it does not say the remi
 
 1. Look at the list yourself: in Home Assistant under **Settings > Voice assistants** (Einstellungen > Sprachassistenten), tab **Expose** (Freigeben). It must contain the test light and nothing else. Check this **before** connecting, because Pebbo can see everything in the list.
 2. Create a new [access token](smart-home.md#3-create-an-access-token) only for this check, with a Home Assistant user you already have. Do not call it "Pebbo" as in that guide, because your normal Pebbo may use that name. Take a name that is not in the list yet, for example "Pebbo Testkarte", and remember it. If Home Assistant refuses the name, take another one. Never replace or delete an existing token.
-3. [Add Home Assistant](smart-home.md#4-add-it-in-pebbo) in the control centre of the test instance. **The address must end in `/api/mcp/assist`.** Check it before you choose **Hinzufügen / Add**. Never enter the address that ends in `/api/mcp`, not even to try it: it can reach every device, whatever the list says. Turn on **Das ist das Home Assistant dieses Haushalts / This is the Home Assistant of this household** and leave the permission at **Haushalt / Household**.
+3. [Add Home Assistant](smart-home.md#4-add-it-in-pebbo) in the control centre of the test instance. **The address must begin with `https://` and end in `/api/mcp/assist`.** Check it before you choose **Hinzufügen / Add**. Never enter the address that ends in `/api/mcp`, not even to try it: it can reach every device, whatever the list says. Turn on **Das ist das Home Assistant dieses Haushalts / This is the Home Assistant of this household** and leave the permission at **Haushalt / Household**.
 4. Under **Integrationen / Integrations**, Home Assistant is the only entry, and the address shown there ends in `/api/mcp/assist`. It shows **Verbunden / Connected**, **kennt den Zustand der Geräte / knows the state of the devices** and **Gilt als Home Assistant dieses Haushalts / Counts as the Home Assistant of this household**.
 5. Let the test instance know who you are: pair your phone as in step 1 of card 2, with the same preconditions, or introduce your voice as in step 1 of card 1. The chat on the phone is easier, because you can read every answer.
 6. Under **Routinen / Routines** there is no routine yet.
@@ -222,6 +229,68 @@ In the sentences, replace "Testlampe" with the name of your light.
 | Clean-up done: routine, connection and test token deleted, test instance stopped | |
 | The light is back in its first state | |
 | Stopped at step | |
+
+## What only the owner can do
+
+One list of everything that no agent and no test can do for you: spending, signing, accounts, real devices, measuring and publishing. Nothing here is needed to try Pebbo on a PC. An agent may prepare each step, but it does not buy, sign up, sign, order or publish.
+
+**Who:** the *owner* runs a Pebbo at home. The *maintainer* publishes the project for everyone, see the [glossary](../GLOSSARY.md#people). For your own Pebbo you can skip the maintainer's steps.
+
+### Payments
+
+| Step | Who | Details |
+| --- | --- | --- |
+| Parts for the body. **Not yet: the [power and wiring](../hardware/README.md#power-and-wiring) are not settled** | Owner | [Shopping list](../hardware/README.md) |
+| Printing the case. **Not yet: the supplied files have errors** | Owner | [Print list](../hardware/print-list.md) |
+| An always-on box | Owner | Decided together at the gate of the [roadmap](roadmap.md) |
+| A small server with a name for the relay, if the app should work away from home | Owner | [Running a relay](relay.md#running-a-relay) |
+| Fees for the Apple developer account and, if wanted, Google Play | Maintainer | [Release checklist](store.md). For your own iPhone a free Apple ID is enough, for 7 days at a time |
+| What an outside provider costs. Set a limit there first | Each person | [Check this before you turn it on](providers.md#check-this-before-you-turn-it-on) |
+
+### Accounts and secrets
+
+| Step | Who | Details |
+| --- | --- | --- |
+| Access token for Pebbo in Home Assistant | Owner | [Create an access token](smart-home.md#3-create-an-access-token) |
+| Password of the backup, kept outside the computer | Owner | [Encrypted backups](backup.md) |
+| Own key with an outside provider | Each person | [Outside providers](providers.md) |
+| Apple developer account, and Google Play and Codemagic if wanted | Maintainer | [Release checklist](store.md) |
+
+### Signing
+
+| Step | Who | Details |
+| --- | --- | --- |
+| Signing key for your own Android build | Whoever builds | [Android](store.md#android) |
+| Team and signature for your own iPhone build, on a Mac | Whoever builds | [On your own iPhone](phone.md#on-your-own-iphone) |
+| Certificates and keys of the published apps, made and kept | Maintainer | [Release checklist](store.md) |
+
+### Hardware and real devices
+
+| Step | Who | Details |
+| --- | --- | --- |
+| Conversation, phone and one lamp | Owner | The [three cards](#three-short-checks) above |
+| Every screen of the app on one iPhone and one Android phone | Maintainer | [Checks on a device](phone.md#checks-on-a-device) |
+| The body: display, mute button, lights, sound, Wi-Fi | Owner | [Still to check on a real body](devices.md#still-to-check-on-a-real-body) |
+| The control centre with a real screen reader | Owner or maintainer | [Running Pebbo](running.md#what-to-expect) |
+
+### Measurements
+
+| Step | Who | Details |
+| --- | --- | --- |
+| Time to the first word on an otherwise idle PC, three rounds | Owner, or an agent with the owner's yes | [How to measure](running.md#measuring-the-time-to-the-first-word) |
+| Recognition of real voices, with noise and distance | Owner | Starts with [card 1](#card-1-conversation-and-memory-on-the-pc) |
+| Sizes of the bought parts | Owner | [Measurements still open](../hardware/print-list.md#measurements-still-open) |
+| Power supply and wiring of the lights, designed and measured by someone qualified | Owner | [Power and wiring](../hardware/README.md#power-and-wiring) |
+| A network monitor beside a running Pebbo | Owner | Compare with [every outside connection](running.md#every-outside-connection) |
+
+### Publishing
+
+All of it is the maintainer's decision. None of it has been done.
+
+- [ ] A tagged release with [release notes](release-notes.md), once the [acceptance overview](acceptance.md) allows it
+- [ ] Name, identifier, icon and listing of the apps, and their release: [release checklist](store.md#only-the-owner)
+- [ ] A privacy policy and a support page
+- [ ] Handing out finished firmware. Some licences are still open: [third-party software](third-party.md#software-for-the-body-and-the-case)
 
 ## Not verified yet
 

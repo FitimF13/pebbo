@@ -1,24 +1,39 @@
 # Running Pebbo on a PC
 
-Phase 1 runs the whole conversation on one PC: the core with speech recognition, the language model and speech synthesis, and the PC app in the browser.
+The whole conversation runs on one PC: the core with speech recognition, the language model and speech synthesis, and the PC app in the browser.
 
 ## Requirements
 
 - Windows or Linux with an NVIDIA GPU with 8 GB of memory (tested on an RTX 4070 laptop GPU). Speech synthesis runs on the CPU.
 - [uv](https://docs.astral.sh/uv/), Node.js 22.13 or newer with Corepack, and [Ollama](https://ollama.com).
 - A microphone and speakers or headphones. Headphones avoid echo, but echo cancellation in the browser and Pebbo's echo filter also work with speakers.
+- [Git](https://git-scm.com), to get Pebbo and its updates.
+
+That is enough for conversation, memory, reminders and routines that speak. Some parts need more:
+
+| Part | Also needs |
+| --- | --- |
+| [Smart home](smart-home.md) | A Home Assistant you already run, with your devices |
+| [Music](smart-home.md#music-through-music-assistant) | Music Assistant inside it, a player, and an account if you use a music service |
+| [Phone app](phone.md#building-the-app) | A phone, and a computer to build the app. An iPhone needs a Mac and an Apple ID. There is no store release |
+| [The app away from home](relay.md) | A small server of your own with a name and a certificate |
+| [Outside provider](providers.md) | An account and key for each person |
+| [A second Pebbo](office.md) | A second installation, on the same network or a private VPN |
+| [Pebbo's own body](../hardware/README.md) | Parts that should not be bought yet |
 
 ## One-time setup (needs internet)
 
 The [guide for the owner's agent](owner-agent.md) covers the same steps in more detail, with hardware selection.
 
 ```sh
-corepack enable
+git clone https://github.com/FitimF13/pebbo.git
+cd pebbo
+corepack enable                        # makes pnpm available
 pnpm install
 pnpm --filter @pebbo/web build
 
 cd core
-uv sync --extra gpu
+uv sync --extra gpu                    # without an NVIDIA card: uv sync
 uv run pebbo setup                     # local only, safe to repeat
 ollama pull ministral-3:8b
 uv run pebbo setup --download-models   # the only setup step that downloads
@@ -35,7 +50,7 @@ The doctor is stricter here than `pebbo serve`. Before they start, `serve` and `
 
 If the data directory is missing, `doctor` stops without probing services or models. `download-models` and `serve` create a missing directory before starting work. It can remain even if a download fails. This keeps a [concurrent restore](backup.md#restore-a-backup) from becoming the instance of a command that already started.
 
-`pebbo setup --download-models` (or `pebbo download-models`) downloads Whisper and the Pocket TTS model and voice for the [speech language](#speech-language), German by default, from Hugging Face, the CAM++ speaker recognition model from the sherpa-onnx releases on GitHub, and then creates the Ollama model `pebbo-ministral` with a small context window. During this step the network guard allows only `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `github.com` and `*.githubusercontent.com`. If your network needs a proxy for this (`HTTPS_PROXY`), write it with its IP address in the home network, because its name is not looked up. The speaker recognition model is always downloaded directly, without a proxy, and only over HTTPS; a download that did not arrive whole is removed. A model that exists in Ollama is kept, so choose a new `PEBBO_LLM_MODEL` name after changing `PEBBO_LLM_BASE_MODEL`. If the language model runs on another computer, nothing is created here. If Ollama or the base model is missing, the command says so and ends with exit code 1, and the speech models stay downloaded. `ollama pull` is Ollama's own download and not covered by Pebbo's guard.
+`pebbo setup --download-models` (or `pebbo download-models`) downloads Whisper and the Pocket TTS model and voice for the [speech language](#speech-language), German by default, from Hugging Face, the CAM++ speaker recognition model from the sherpa-onnx releases on GitHub, and then creates the Ollama model `pebbo-ministral` with a small context window. During this step the network guard allows only [the hosts of this step](#while-you-install). If your network needs a proxy for this (`HTTPS_PROXY`), write it with its IP address in the home network, because its name is not looked up. The speaker recognition model is always downloaded directly, without a proxy, and only over HTTPS; a download that did not arrive whole is removed. A model that exists in Ollama is kept, so choose a new `PEBBO_LLM_MODEL` name after changing `PEBBO_LLM_BASE_MODEL`. If the language model runs on another computer, nothing is created here. If Ollama or the base model is missing, the command says so and ends with exit code 1, and the speech models stay downloaded. `ollama pull` is Ollama's own download and not covered by Pebbo's guard.
 
 On Windows, `uv sync --extra gpu` is all the graphics card's libraries need besides the NVIDIA driver. Every command puts the `nvidia\*\bin` directories of the Python environment it runs in at the front of its own `PATH`, once each, and leaves all other entries as they are. This lasts only for the command and the programs it starts; the settings of Windows and your user variables are not changed. Libraries in other Python environments or on `PYTHONPATH` are not added. If the path of the environment contains a semicolon, its libraries cannot be added to `PATH`, so keep Pebbo in a directory without one. Without the extra, nothing is added and speech recognition runs on the CPU with `PEBBO_WHISPER_DEVICE=cpu`, or with `auto` when there is no NVIDIA graphics card.
 
@@ -48,7 +63,7 @@ cd core
 uv run pebbo serve
 ```
 
-Pebbo serves the PC app built in `apps/web/dist` by itself. If something is missing, `serve` stops and points to `pebbo doctor`.
+Pebbo serves the PC app built in `apps/web/dist` by itself. If something is missing, `serve` stops and points to `pebbo doctor`. It runs as long as its window is open; Ctrl+C stops it.
 
 Ctrl+C in its window stops Pebbo. From then on no reminder, no routine and no new request takes effect, also in a conversation that is still open. What is already on its way gets a few seconds to finish. Reminders that were due meanwhile follow after the next start, routines do not.
 
@@ -189,7 +204,64 @@ Both commands accept `--json` and `--data-dir`, contact nothing and never print 
 - If Pebbo cannot talk, the text says why and what to do, for example when the browser blocks the microphone, no microphone is connected, another program uses it, or the core is not running.
 - **With a screen reader, use headphones.** Pebbo hears what comes out of the loudspeakers. Each of the page's own notices, questions, errors and section titles is worded so that it does not wake Pebbo on its own. Other things can: several texts in a row, because Pebbo joins short pieces of speech, a text it hears only from the middle on, names someone chose, the content of entries, messages the page quotes from the core, what the screen reader adds, and what you move to yourself, such as the window title. In an open conversation Pebbo can take the screen reader for a person.
 - **Weniger Bewegung** (Less motion) in the control centre stops all animations. If your system already asks for reduced motion, Pebbo follows it.
-- Nothing leaves the PC: models load offline, telemetry of all libraries is switched off and the network guard blocks any connection to a public address. It does not even ask for the address of a name you did not enter; what it cannot see is listed under [network and outbound policy](architecture.md#network-and-outbound-policy). MCP servers such as Home Assistant are reached only on the home network, unless the owner allowed a public address for a server, and a calendar subscription reaches an external host only after you allowed it in the control centre. [Outside providers](providers.md) and the [relay](relay.md) for phones away from home are off until you switch them on.
+- In daily use Pebbo contacts nothing outside your home unless you switch it on. What that can be, and what Pebbo cannot control, is listed under [every outside connection](#every-outside-connection).
+
+## Every outside connection
+
+This is the one list of what can leave your home, checked against the code on 2026-12-26. The other guides point here. "Home" means this computer, your home network and a private VPN of your own. No row below is a service of the Pebbo project: it runs none and receives nothing.
+
+### While you install
+
+You start each of these yourself. None of them happens again by itself.
+
+| Step | Contacts | Guide |
+| --- | --- | --- |
+| Getting Pebbo and its updates (`git clone`, `git pull`) | `github.com` | [Update](owner-agent.md#several-instances-and-updates) |
+| Installing uv, Node.js and Ollama | The publishers of these programs | [Install the programs](owner-agent.md#2-install-the-programs) |
+| `corepack enable`, `pnpm install` | `registry.npmjs.org` | The same |
+| `uv sync` | `pypi.org`, `files.pythonhosted.org`, and `github.com` with its download hosts if uv has to install Python | The same |
+| `ollama pull` | `registry.ollama.ai` and the storage it redirects to. Ollama decides, not Pebbo | [Download the models](owner-agent.md#4-download-the-models) |
+| `pebbo setup --download-models` or `pebbo download-models` | `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `github.com`, `*.githubusercontent.com`, and only during this command | [Setup](#one-time-setup-needs-internet) |
+
+`pebbo setup` without `--download-models`, `pebbo doctor`, `pebbo backup` and `pebbo secrets` contact nothing outside the home. The doctor skips servers with a public address.
+
+### While Pebbo runs
+
+**By default nothing.** Speech recognition, voices, answers, memory, reminders and routines work without the internet, and the models are loaded from this computer. Each row is off until the person named switches it on.
+
+| What | Contacts | What goes out | Who switches it on, and where |
+| --- | --- | --- | --- |
+| [Calendar subscription](routines.md#calendar) outside the home | The `https` host of the calendar address, again at every sync | The address, which can contain a secret, and the name "Pebbo" | Owner, **Kalender**, "Externen Host erlauben", for each subscription |
+| [MCP server with a public address](smart-home.md#public-addresses) | That one host | The calls to its tools and its token | Owner, **Integrationen**, "Öffentliche Adresse erlauben", for each server |
+| [Outside provider](providers.md) | The one `https` host the owner entered | The question and the person's key, as the preview shows | Owner adds and allows it, **and** each person consents with their own key |
+| [Relay](relay.md) for phones away from home | The one relay the owner entered | Encrypted messages. Its operator sees when, from which address and how much, and [identifiers and a certificate](relay.md#what-the-relay-still-sees) by which it recognises this Pebbo and each phone | Owner, **Geräte**, "Pebbo unterwegs": from then on the core is connected to it. A phone connects only after its person allowed it in the app |
+
+The control centre shows the host at each of these entries. Withdrawing it closes the host again, unless another entry still allows the same one.
+
+These stay at home and are refused elsewhere: the language model on [another computer](compute.md), a [second Pebbo](office.md), a [Pebbo body](devices.md) and Home Assistant, unless you allow a public address for it.
+
+### Phone and body
+
+| What | Contacts | Default |
+| --- | --- | --- |
+| Phone app | The Pebbo it is paired with, at its home address. Away from home the one relay the person agreed to. The [demo](phone.md#trying-the-app-without-a-pebbo) contacts nothing | Relay off |
+| Push notifications | Nothing. They are [not built yet](push-gateway.md) | - |
+| Pebbo body | Only the core named when its firmware was built, see [what the firmware can reach](devices.md#what-the-firmware-can-reach) | - |
+
+Building them yourself needs the internet: [the app](phone.md#on-your-own-iphone) loads libraries for Android or iOS, and signing for iOS contacts Apple. [The firmware](devices.md#building-the-firmware) loads its sources from `github.com` and `components-file.espressif.com`.
+
+### Other programs
+
+Pebbo's network guard covers the Python process of the core. It cannot speak for:
+
+- **Ollama.** Pebbo asks it only for the local model you chose. Whether Ollama looks for updates or offers models on the internet follows its own settings.
+- **Home Assistant and Music Assistant.** They contact what their own integrations need, for example a music service or the cloud of a device.
+- **The browser and the operating system.** The pages of Pebbo load nothing from elsewhere, and their voice connection uses no STUN or TURN server.
+- **Native code inside libraries.** Pebbo switches off the telemetry it knows of (ONNX Runtime, Hugging Face).
+- **Events of ONNX Runtime on Windows.** This library, which runs the small models for voice activity and the end of a turn, can hand events about itself to the event tracing of Windows. Pebbo turns them off as soon as the library is loaded and before it opens a model. An event while it loads cannot be ruled out. The second copy, inside the library for speaker recognition (sherpa-onnx), can write such events too and has no known switch. Whether Windows collects or sends any of this is decided by the diagnostic data settings of Windows, in a service of its own that neither Pebbo's guard nor its tests can see. Nobody has shown that it does, or that it does not.
+- **Names.** The guard also refuses to ask for the address of a name you did not enter. Your network is asked for the names you did enter. What the guard cannot see is listed under [network and outbound policy](architecture.md#network-and-outbound-policy).
+
+Secrets for these services are [stored encrypted](#stored-credentials-and-their-key). The licences of all parts are in [third-party software](third-party.md).
 
 ## Settings
 
@@ -341,20 +413,37 @@ uv run python tools/persona_probe.py --rounds 10 --model pebbo-ministral
 
 ## Measured on the reference PC
 
-| Step | Time |
-| --- | --- |
-| Speech recognition of a 4-second sentence (Whisper large-v3-turbo, GPU, greedy decoding) | about 0.4 s |
-| First token of the language model (Ministral 3 8B, GPU) | about 0.1 s |
-| First audio of speech synthesis (Pocket TTS, CPU) | about 0.2 to 0.3 s |
-| End of the user's sentence to Pebbo's first word, end to end | 2.2 s (median of 7 turns), see below |
+**The target of phase 1 is a median under 1.5 seconds. It is not reached.** The last measured median is 2.21 seconds, from one short series. The current state of Pebbo has not been measured yet, so no number here describes it.
 
-The phase 1 target is a median under 1.5 seconds. It is not reached yet. Measured with `tools/voice_latency.py` on 2026-12-23 and 24 (a laptop NVIDIA GPU with 8 GB, with other programs running on the computer):
+How the two series below were measured:
+
+| | |
+| --- | --- |
+| Date | 2026-12-23 and 24 |
+| Computer | A laptop with an NVIDIA GPU with 8 GB (RTX 4070), with other programs running |
+| Settings | German. Whisper large-v3-turbo on the GPU, Ministral 3 8B through Ollama on the GPU, Pocket TTS on the CPU, the GPU not kept awake |
+| Begin | The last sample of the spoken sentence was sent |
+| End | The first of three audible 20 ms frames of the answer arrived |
+| Voices | Two synthetic voices over WebRTC on the same computer, no real microphone or loudspeaker |
+| Tool | `tools/voice_latency.py`, in its version of that day |
 
 | Series | Turns | Median | 90 % under | Slowest | No answer |
 | --- | --- | --- | --- | --- | --- |
 | Before decision 100 | 24 | 3.32 s | 4.07 s | 5.20 s | 1 |
-| With decision 100, without keeping the GPU awake | 7 | 2.21 s | 2.42 s | 2.42 s | 0 |
+| With decision 100 | 7 | 2.21 s | 2.42 s | 2.42 s | 0 |
 
 The second series is one round only, and one of its eight turns is left out because the tool took the end of the previous confirmation for its answer (the tool has since been corrected). Both series are from before the tool started its own core, marked turns it could not measure and counted silence as the whole wait, and their conditions differed, so they show a direction and not the size of the gain. A full series with the GPU kept awake was stopped because the computer ran out of memory, and is not counted; keeping the GPU awake is therefore off by default. In that run Pebbo's own log showed the transcript 0.52 s after the end of the speech instead of 0.78 s. A complete series of the final state is still to be measured.
 
 Where the time of a turn goes, as medians of the second series, in seconds after the end of the sentence: transcript 0.99 (0.2 s of silence until the end of the speech is certain, then Whisper), first text of the language model 1.35, start of speech synthesis 1.86, first audible word 2.21. The language model writes about 20 tokens a second on this computer and begins every answer with its emotion tag, so the first clause takes about half a second.
+
+### Earlier single measurements
+
+Of single parts, already in the first public version of 2026-11-21. The number of trials, the exact date and the load of the computer were not recorded, so take them as a rough size only. They do not add up to the time of a whole turn.
+
+| Part | Time |
+| --- | --- |
+| Speech recognition of a 4-second sentence (Whisper large-v3-turbo, GPU, greedy decoding) | about 0.4 s |
+| First token of the language model (Ministral 3 8B, GPU) | about 0.1 s |
+| First audio of speech synthesis (Pocket TTS, CPU) | about 0.2 to 0.3 s |
+
+An earlier version of the roadmap named 0.7 to 1.6 seconds for a whole turn. No recorded series supports that number, and it is withdrawn.

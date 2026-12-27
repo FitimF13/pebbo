@@ -1,6 +1,6 @@
 # Research
 
-Findings from the initial brainstorming in November 2026. Entries marked *to verify* still need a check against the upstream project before they are relied on. Licences apply to code. Model weights and voices often carry their own licences and must be checked separately.
+Findings from the initial brainstorming in November 2026, kept as they were. What Pebbo uses today is in the [component map](architecture.md#component-map). Entries marked *to verify* still need a check against the upstream project before they are relied on. Licences apply to code. Model weights and voices often carry their own licences and must be checked separately.
 
 ## Voice pipeline candidates
 

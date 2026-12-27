@@ -26,7 +26,7 @@ Cheeky and warm. Pebbo jokes, teases a little and has opinions, but stays helpfu
 
 ## Guiding principles
 
-1. **Local first, nothing hidden.** No request leaves the house unless the owner turned it on and it is documented. Every third-party component is audited for telemetry, geo-IP lookups, weather calls and cloud defaults before it is used.
+1. **Local first, nothing hidden.** No request leaves the house unless the owner turned it on and it is [documented](running.md#every-outside-connection). Every third-party component is audited for telemetry, geo-IP lookups, weather calls and cloud defaults before it is used.
 2. **Reuse before build.** Proven open-source building blocks handle audio, speech, the smart home and music. Pebbo builds what makes it unique: personality, memory, household profiles, routines, approvals and the two-instance model.
 3. **Replaceable parts.** Wake word, speech recognition, language model, speech synthesis, memory and integrations each sit behind a small interface.
 4. **Software before hardware.** Pebbo runs completely on a PC first. Hardware is bought and the case is designed only after the software works.

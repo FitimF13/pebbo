@@ -6,6 +6,10 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+# isort: off
+import pebbo.voice.quiet_onnx  # noqa: F401 - first, see there
+# isort: on
+
 from loguru import logger
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer

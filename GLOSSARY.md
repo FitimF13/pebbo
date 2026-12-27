@@ -55,7 +55,7 @@ A language model on the internet that may answer a question, only for a person w
 _Avoid_: Cloud, external AI
 
 **Home stack**:
-The Home Assistant and Music Assistant that Pebbo installs and runs itself for an instance, in containers that only the instance's computer reaches and that have no way to the internet. An owner who already runs Home Assistant connects that one instead.
+The Home Assistant and Music Assistant that Pebbo is to install and run itself for an instance, in containers that only the instance's computer reaches and that have no way to the internet. It is in preparation. Today an owner connects a Home Assistant they already run.
 _Avoid_: Smart home server, bundle, add-on
 
 **Local page**:
