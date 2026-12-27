@@ -441,6 +441,7 @@ def test_old_steps_use_listed_names_and_the_longest_unknown_prefix(
     engine = RoutineEngine(store, registry)
     bound = engine.book.routine(old.id)
     assert bound and bound.actions[0].get("binding")
+    listing.name = "Play"  # Both servers share one stand-in, and the call goes to the first.
     run = asyncio.run(engine.run(old, Firing("Clock", by_clock=True)))
     assert run and run.result == "done" and listing.calls == ["Play"]
 
