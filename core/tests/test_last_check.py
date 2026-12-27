@@ -566,7 +566,10 @@ SESSION = pytest.mark.parametrize(
 
 
 @pytest.mark.parametrize("approved", [True, False])
-def test_a_token_replaced_while_the_devices_are_read_sends_no_action(house: House, approved: bool) -> None:
+@pytest.mark.parametrize("moment", ["tools/list", "tools/call"])
+def test_a_token_replaced_while_the_devices_are_read_sends_no_action(
+    house: House, approved: bool, moment: str
+) -> None:
     """Setup writes to the database while Pebbo runs. The session still has the old token."""
 
     def renew(house: House) -> None:
@@ -574,15 +577,16 @@ def test_a_token_replaced_while_the_devices_are_read_sends_no_action(house: Hous
 
     if approved:
         number = house.held()
-        house.while_it_runs(number, "tools/call", renew)
-        assert house.approve(number).status != "done"
+        house.while_it_runs(number, moment, renew)
+        after = house.approve(number)
+        assert (after.status, after.outcome) == ("invalid", "changed")
     else:
         routine = approved_routine(house)
-        house.meanwhile("tools/call", renew)
+        house.meanwhile(moment, renew)
         run = asyncio.run(
             RoutineEngine(house.store, house.registry).run(routine, Firing("18:00", by_clock=True))
         )
-        assert run and not run.actions[0]["ok"]
+        assert run and (run.actions[0]["ok"], run.actions[0]["outcome"]) == (False, "changed")
     assert house.watched.happens is None and house.watched.sent == []
 
 

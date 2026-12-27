@@ -81,7 +81,15 @@ from pebbo.approvals.storage import approval_book
 from pebbo.mcp_names import slug as slug
 from pebbo.mcp_names import tool_name as tool_name
 from pebbo.store import McpServer, Store
-from pebbo.tools.registry import ContextSource, Preview, Tool, ToolContext, ToolRegistry, ToolResult
+from pebbo.tools.registry import (
+    TOOL_CHANGED,
+    ContextSource,
+    Preview,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+)
 
 DONE = "Erledigt."
 FAILED = "Das hat nicht geklappt."
@@ -1659,8 +1667,9 @@ class McpTools:
                     self._note_answer(server_id)
                     return result
         except Exception as error:
-            if stopped is None and changed_meanwhile(error):
-                may_send()  # Nothing was sent. The last check says why.
+            if stopped is None and changed_meanwhile(error) and may_send():
+                # The last check knows no better reason: only the token is another one.
+                stopped = ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
             if stopped is None:
                 self._note_failure(server, error)
             if judge_by is not None and reading and stopped is None and not_reached(error):
