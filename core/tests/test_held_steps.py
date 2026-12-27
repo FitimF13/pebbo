@@ -564,8 +564,10 @@ def test_a_yes_opens_nothing_once_pebbo_stops(
         assert after.decide(number, via).status_code == 409 and after.stand_in.locked == []
 
 
-def test_nobody_is_asked_for_a_yes_once_pebbo_stops(house: House) -> None:
+def test_nobody_is_asked_for_a_yes_once_pebbo_stops(house: House, monkeypatch: pytest.MonkeyPatch) -> None:
     """The routine began before, and its devices are still being read."""
+    # What was read while the house was set up may be recent enough, and then nothing is read now.
+    monkeypatch.setattr("pebbo.tools.mcp.LIVE_SECONDS", 0)
 
     def stop() -> None:
         house.approvals.registry.stopping = True
