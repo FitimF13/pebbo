@@ -66,11 +66,11 @@ class VoiceRequests:
     def __init__(self, store: Store) -> None:
         self._store = store
         self._thread = ThreadPoolExecutor(1, thread_name_prefix="voice-requests")
-        # Only changed in the thread: the latest request for each name, and what a no right after a
-        # turn ends, with that turn.
+        # Only changed in the thread: the latest request for each name.
         self._made: dict[str, VoiceClaim] = {}
-        self._newest: tuple[set[int], int] | None = None
-        # How often somebody said no, and how many of these the thread has dealt with.
+        # The last turn that agreed, whatever became of it.
+        self._asked: int | None = None
+        # How often somebody took the requests back, and how many of these the thread has dealt with.
         self._refusals = self._settled = 0
 
     def keep(
@@ -87,36 +87,29 @@ class VoiceRequests:
         ``stands`` says whether the body it was heard at is still paired and connected. Returns how the
         log calls the outcome. Nobody in the conversation may learn it.
         """
-        kept = self._thread.submit(self._keep, name, voice, revision, turn, stands)
+        self._asked = turn
+        kept = self._thread.submit(self._keep, name, voice, revision, stands)
         self._store.finish_before_end(kept)
         return kept
 
-    def _keep(
-        self, name: str, voice: np.ndarray, revision: int | None, turn: int, stands: Callable[[], bool]
-    ) -> str:
+    def _keep(self, name: str, voice: np.ndarray, revision: int | None, stands: Callable[[], bool]) -> str:
         before = {claim.id for claim in self._made.values()}
         try:
             if not stands():
-                self._newest = before, turn  # As below.
                 return "refused"
             claim = self._store.add_voice_claim(
                 name, voice, revision=revision, agreed_to=voice_consent.AGREED_TO, earlier=self._made
             )
             if claim.id not in before and not stands():  # Removed while this waited for the database.
-                self._newest = before, turn
                 self._store.withdraw_voice_claims({claim.id})
                 return "refused"
         except LookupError:
             logger.info("Introduction heard, but no voice is kept for this name")
             return "refused"
         except sqlite3.Error as error:
-            # Which open request this sentence repeats is unknown, so a no right after it means each.
-            self._newest = before, turn
             logger.error("A voice request could not be stored: {}", type(error).__name__)
             return "failed"
-        # Also for a request that was open already: a no right after this sentence takes it back.
-        self._newest = {claim.id}, turn
-        # A no that was said meanwhile comes right after this and decides. A later one finds it above.
+        # A no that was said meanwhile decides. A later one finds the request in ``_made``.
         if self._refusals == self._settled:
             self._store.show_voice_claim(claim.id)
         logger.info("Voice claim {} is open", claim.id)
@@ -125,38 +118,30 @@ class VoiceRequests:
     def take_back(self, said: str, *, turn: int) -> Future[None] | None:
         """End the voice requests of this conversation if someone Pebbo does not know says no to them.
 
-        Right after a request any no ends that one. Which unknown voice it was does not matter: a
-        request that is gone can be made again.
+        Right after a request any no does, later one that is about the voice. It always ends all of
+        them: which one it means, or which unknown voice says it, is never sure, and a request that is
+        gone can be made again.
         """
-        newest = voice_consent.takes_back(said, right_after=True)
-        every = voice_consent.takes_back(said, right_after=False)
-        if not newest and not every:
+        now = self._asked is not None and turn == self._asked + 1
+        every = voice_consent.takes_back(said, right_after=now)
+        if not every and not voice_consent.takes_back(said, right_after=True):
             return None
-        self._refusals += 1
-        # From this moment nobody can confirm them any more. A repeated sentence may still wait for its
-        # place, and then only the thread knows which request this no means. Until then all are hidden.
-        self._store.hide_voice_claims([claim.id for claim in list(self._made.values())])
-        self._store.end_voice_claims(self._meant(turn, newest, every))
-        taken_back = self._thread.submit(self._take_back, turn, newest, every)
+        if every:
+            # From this moment nobody can confirm them any more. One that still waits for its place
+            # finds this no when it is stored, and the thread ends it.
+            self._refusals += 1
+            self._store.end_voice_claims([claim.id for claim in list(self._made.values())])
+        taken_back = self._thread.submit(self._take_back, every)
         self._store.finish_before_end(taken_back)
         return taken_back
 
-    def _meant(self, turn: int, newest: bool, every: bool) -> set[int]:
-        meant = {claim.id for claim in list(self._made.values())} if every else set()
-        if newest and (latest := self._newest) is not None and turn == latest[1] + 1:
-            meant |= latest[0]
-        return meant
-
-    def _take_back(self, turn: int, newest: bool, every: bool) -> None:
+    def _take_back(self, every: bool) -> None:
         try:
-            self._store.withdraw_voice_claims(self._meant(turn, newest, every))
+            self._store.withdraw_voice_claims([claim.id for claim in self._made.values()] if every else ())
         except sqlite3.Error as error:
             # They stay ended, and the next write deletes them.
             logger.error("Voice requests could not be deleted yet: {}", type(error).__name__)
-        self._settled += 1
-        if self._refusals == self._settled:
-            for claim in self._made.values():  # Those it did not mean.
-                self._store.show_voice_claim(claim.id)
+        self._settled += every
 
 
 @dataclass(eq=False)

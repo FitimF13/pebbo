@@ -431,8 +431,7 @@ def test_a_no_before_the_request_is_stored_never_lets_anybody_see_it(
     talk.voice_requests.take_back("Nein, doch nicht", turn=2)
     go_on.set()
     settled(talk)
-    # Only once it is gone does the thread let go of what it kept.
-    assert kept.result(20) == "claimed" and store.voice_claims() == [] and len(shown) == 1
+    assert kept.result(20) == "claimed" and store.voice_claims() == [] and shown == []
     assert store._db.execute("SELECT count(*) FROM voice_claims").fetchone()[0] == 0
 
 
@@ -446,10 +445,13 @@ def test_a_no_to_a_repeated_request_that_still_waits_counts_at_once(store: Store
     talk.voice_requests._thread.submit(go_on.wait, 20)
     repeated = talk.voice_requests.keep("Mia", voice(1), revision=None, turn=5)
     talk.voice_requests.take_back("Nein, doch nicht", turn=6 if no else 9)
-    assert store.voice_claims() == [] and not repeated.done()
+    assert store.voice_claims() == ([] if no else [claim]) and not repeated.done()
     go_on.set()
     settled(talk)
-    assert repeated.result(20) == "pending" and store.voice_claims() == ([] if no else [claim])
+    # The no ended the first one at once, so the sentence that waited makes another, which it ends too.
+    assert repeated.result(20) == ("claimed" if no else "pending")
+    assert store.voice_claims() == ([] if no else [claim])
+    assert store._db.execute("SELECT count(*) FROM voice_claims").fetchone()[0] == (0 if no else 1)
 
 
 @pytest.mark.parametrize("fails", ["the database is busy", "the body is gone"])
@@ -475,6 +477,28 @@ def test_a_no_after_a_repeated_request_that_failed_ends_the_earlier_one(
     settled(talk)
     assert store._db.execute("SELECT count(*) FROM voice_claims").fetchone()[0] == 0
     store.close()
+
+
+@pytest.mark.parametrize(
+    ("first", "again", "between"),
+    [("Anna-Lena", "Anna Lena", None), ("Mia", "Mia", "Mia Meier"), ("Mia", "Tom", None)],
+    ids=["written differently", "a profile since", "somebody else"],
+)
+def test_a_no_right_after_an_introduction_ends_every_request(
+    store: Store, first: str, again: str, between: str | None
+) -> None:
+    talk = conversation(store)
+    talk.voice_requests.keep(first, voice(1), revision=None, turn=1)
+    settled(talk)
+    if between is not None:
+        store.add_person(between, "adult")
+    talk.voice_requests.keep(again, voice(1), revision=None, turn=5)
+    settled(talk)
+    assert len(store.voice_claims()) == (2 if again == "Tom" else 1)
+    talk.voice_requests.take_back("Nein, doch nicht", turn=6)
+    assert store.voice_claims() == []
+    settled(talk)
+    assert store._db.execute("SELECT count(*) FROM voice_claims").fetchone()[0] == 0
 
 
 def test_the_end_waits_for_a_no_that_still_waits_for_its_turn(

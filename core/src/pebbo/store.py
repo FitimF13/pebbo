@@ -844,6 +844,10 @@ class Store:
         with self._writing(beside=True):
             person = self.person_called(claimed_name, among=self._people())
             called = person.name if person else claimed_name
+            # The same name may have been written differently, or have had no profile yet.
+            for name, claim in (earlier or {}).items():
+                if same_name(claim.claimed_name, claimed_name):
+                    called = name
             before = earlier.get(called) if earlier is not None else None
             became = self._claim_state(before.id) if before is not None else "gone"
             if before is not None and became == "open":
@@ -894,10 +898,6 @@ class Store:
 
     def _claim_hidden(self, claim_id: int) -> bool:
         return claim_id in self._withdrawn_claims or claim_id in self._held_claims
-
-    def hide_voice_claims(self, claim_ids: Iterable[int]) -> None:
-        """Nobody sees or confirms these requests until :meth:`show_voice_claim`."""
-        self._held_claims.update(claim_ids)
 
     def show_voice_claim(self, claim_id: int) -> None:
         """From now on the request can be seen and confirmed."""
