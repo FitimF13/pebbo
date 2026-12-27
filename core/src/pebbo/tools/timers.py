@@ -256,17 +256,40 @@ def _half(match: re.Match[str]) -> str:
 _UNITS = {"hour": 3600, "stunde": 3600, "minute": 60}
 
 
+_DECIMAL = re.compile(
+    r"\b(?P<whole>\d+|\w+)(?:[.,]| (?:komma|point|punkt) )(?P<part>\d+|(?<= )\w+)"
+    r"[ -]?(?P<unit>hour|stunde|minute)[ns]?\b"
+)
+
+
+def _decimal(match: re.Match[str]) -> str:
+    whole, part = spoken_number(match["whole"]), spoken_number(match["part"])
+    if whole is None or part is None:
+        return match[0]
+    digits = match["part"] if match["part"].isdecimal() else str(part)
+    seconds = float(f"{whole}.{digits}") * _UNITS[match["unit"]]
+    return f"{round(seconds)} seconds"
+
+
+def _in_whole_units(text: str) -> str:
+    """The sentence with "1,5 Minuten", "anderthalb Minuten" and "half an hour" in whole numbers."""
+    text = _DECIMAL.sub(_decimal, text.lower())
+    text = _WITH_A_HALF.sub(_with_a_half, text)
+    text = re.sub(r"\b(?:half an?|(?:eine[rn]? )?halben?)[ -](hour|minute|stunde)n?\b", _half, text)
+    text = re.sub(
+        r"\b(?:eine[rn]? )?drei[ -]?viertel[ -]?stunden?\b|\bthree quarters of an hour\b", "45 minutes", text
+    )
+    return re.sub(
+        r"\b(?:a )?quarter (?:of an )?hour\b|\b(?:eine[rn]? )?viertel[ -]?stunden?\b", "15 minutes", text
+    )
+
+
 def _named_length(text: str) -> tuple[bool, int | None]:
     """Whether a sentence names a length, and which if it is clear.
 
     Parts that follow each other are one: "one hour and five minutes".
     """
-    text = _WITH_A_HALF.sub(_with_a_half, text.lower())
-    text = re.sub(r"\b(?:half an?|(?:eine[rn]? )?halben?)[ -](hour|minute|stunde)n?\b", _half, text)
-    text = re.sub(r"\b(?:eine[rn]? )?dreiviertel[ -]?stunden?\b", "45 minutes", text)
-    text = re.sub(
-        r"\ba quarter (?:of an )?hour\b|\b(?:eine[rn]? )?viertel[ -]?stunden?\b", "15 minutes", text
-    )
+    text = _in_whole_units(text)
     # "The second one" is a place and no length.
     text = re.sub(r"\bthe second\b", "the other", text)
     total, end, smallest = 0, None, 0
@@ -278,7 +301,10 @@ def _named_length(text: str) -> tuple[bool, int | None]:
         together = end is None or (
             factor < smallest and re.fullmatch(r"[\s,]*(?:and|und)?\s*", text[end : part.start()])
         )
-        if number is None or number > 999_999 or not together:
+        # "1/2 minutes", "five or ten minutes": the number before belongs to it too.
+        before = re.search(r"(\w+)(?:[.,/]|[\s,]*\b(?:and|und|or|oder|bis|to)\s+)$", text[: part.start()])
+        half_read = before is not None and spoken_number(before[1]) is not None
+        if number is None or number > 999_999 or not together or half_read:
             return True, None
         total += (number + (spoken_number(tens) or 0 if tens else 0)) * factor
         end, smallest = part.end(), factor
@@ -299,9 +325,17 @@ def _picked(text: str, lengths: list[int]) -> int | None:
         (r"kürze|short", min(lengths)),
         (r"läng|long", max(lengths)),
     ):
-        if re.search(rf"\b(?:{words})", text, re.IGNORECASE):
+        if re.search(rf"\b(?:{words})(?:e?(?:r|st))?(?:e[nrsm]?)?\b", text, re.IGNORECASE):
             return length
     return None
+
+
+_EVERY_TIMER = re.compile(
+    r"\b(?:all|alle|both|beide)(?: (?:of|the|my|our|these|those|die|meine|unsere|running|laufenden))*"
+    r" \w*timers?\b"
+    r"|\ball of them\b|\b(?:them|sie) all(?:e)?\b",
+    re.IGNORECASE,
+)
 
 
 async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -315,17 +349,19 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     if context.consent is not None:
         running = [spoken_length(length, language) for length, _ in timers.status()]
         choosing = len(running) > 1 and context.previous_reply.rstrip().endswith(_which(timers, running))
-        all_of_them = choosing and picks_all(context.utterance) and not _named_length(context.utterance)[0]
+        names_one, named = _named_length(context.utterance)
+        meant = _EVERY_TIMER.search(context.utterance) or (choosing and picks_all(context.utterance))
+        all_of_them = bool(meant) and not names_one
         # "All of them" means all, even if the call names only one.
         everything = everything or all_of_them
-        if not asks_to_cancel_timer(context.utterance, choosing=choosing, everything=everything):
+        said = _in_whole_units(context.utterance)
+        if not asks_to_cancel_timer(said, choosing=choosing, everything=everything):
             return ToolResult(ok=False, outcome="unwanted")
     try:
         seconds = length_of(arguments)
     except ValueError:
         return ToolResult(_say(timers, "unclear"), ok=False, outcome="invalid")
     if context.consent is not None:
-        names_one, named = _named_length(context.utterance)
         if choosing and not names_one and not everything:
             named = _picked(context.utterance, [length for length, _ in timers.status()])
         both = re.search(r"\b(?:both|beide)\b", context.utterance, re.IGNORECASE)

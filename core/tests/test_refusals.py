@@ -228,6 +228,8 @@ def test_a_question_about_a_timer_stops_none(text: str, expected: bool) -> None:
 FRONT_DOOR = "Tür Jeden Tag um 16:00 werde ich sie aufschliessen. Every day at 16:00 I'll unlock it."
 KITCHEN = "Licht Jeden Tag um 07:30 schalte ich das Licht ein. Every day at 07:30 I'll turn on the light."
 
+SPOKEN = "«Termin 18:00» Jeden Tag um 07:30 sage ich «Termin um 18:00»."
+
 
 @pytest.mark.parametrize(
     ("asked", "text", "expected"),
@@ -244,10 +246,25 @@ KITCHEN = "Licht Jeden Tag um 07:30 schalte ich das Licht ein. Every day at 07:3
         (KITCHEN, "Okay, do you turn on the light", False), (KITCHEN, "Ja, mach es wie besprochen", True),
         (KITCHEN, "Routine", False), (KITCHEN, "Yes, I agree", True), (KITCHEN, "Ja, ich stimme zu", True),
         (KITCHEN, "No changes, please", True),
+        (KITCHEN, "Ja, um halb acht", True), (KITCHEN, "Ja, um halb sieben", False),
+        (KITCHEN, "Yes, at half past seven", True), (KITCHEN, "Yes, at quarter past seven", False),
+        (KITCHEN, "Yes, at seven thirty-one", False), (KITCHEN, "Yes, at seven thirty one", False),
+        (KITCHEN, "Yes, at seven oh three", False), (KITCHEN, "Ja, um zehn nach sieben", False),
+        (FRONT_DOOR, "Yes, at quarter to four", False), (FRONT_DOOR, "Ja, um Viertel nach vier", False),
+        (SPOKEN, "Ja, um 18 Uhr", False), (SPOKEN, "Yes, at 6 pm", False), (SPOKEN, "Ja, um halb acht", True),
+        (KITCHEN, "Okay, darfst du das", False), (KITCHEN, "Ja, darfst du", True),
+        (KITCHEN, "Ja, kannst du machen", True), (KITCHEN, "Gib mir die Routine", False),
+        (KITCHEN, "Okay, gib mir die Routine", False), (KITCHEN, "Gib sie frei", True),
     ],
 )  # fmt: skip
 def test_a_repeated_time_is_the_whole_time(asked: str, text: str, expected: bool) -> None:
     assert confirms(text, "save", asked) is expected
+
+
+@pytest.mark.parametrize("text", ["Okay, darfst du das löschen", "Okay, kannst du es löschen"])
+def test_a_question_without_a_mark_deletes_nothing(text: str) -> None:
+    assert not confirms(text, "delete", KITCHEN) and not confirms(text, "forget", "Kaffee")
+    assert confirms("Ja, kannst du löschen", "delete", KITCHEN)
 
 
 def test_a_number_in_the_name_is_no_time() -> None:

@@ -13,6 +13,7 @@ simply asks once more.
 from __future__ import annotations
 
 import re
+from functools import partial
 from typing import Literal
 
 _APOSTROPHES = re.compile(r"[’‘`´]")
@@ -218,6 +219,9 @@ _ASKS_BACK = re.compile(
     r"\b(?:(?:is|ist|was|are|sind|wäre|would) (?:it|that|this|das|es|sie|er|the|die|der)"
     r"|(?:do|did|can|may|could|should|kann|könnte|darf|soll|sollte) (?:i|ich|we|wir)"
     r"|(?:do|did|will|would|can|could|are|were) (?:you|pebbo)"
+    # "Ja, darfst du" and "Ja, kannst du machen" agree, "Okay, darfst du das löschen" asks.
+    r"|(?:darfst|kannst|sollst|musst|machst) du (?:es|das|sie|ihn|die|den|mir|mich|wirklich|eigentlich)"
+    r"|(?:hast|bist|wirst|willst|könntest|würdest|meinst|möchtest) du"
     r"|(?:does|did|will|has|can|could|wird|hat|geht) (?:it|that|this|das|es|sie|die)|what|was|wie|how)\b"
 )
 _MEANS_YES = re.compile(
@@ -340,6 +344,7 @@ def confirms(text: str, action: Literal["save", "delete", "forget", "remind"], a
     known = _BESIDE_A_YES | own | repeated | {"um", "uhr", "at", "am", "pm", "o'clock"}
     rest = plain
     if action != "remind":
+        rest = plain = _in_digits(plain)
         # Read times first: "um" is a filler sound too, and "one" or "ein" stand beside many a yes.
         for said, hour, minute, half in _clock_times(plain):
             if not _read_out(hour, minute, half, asked):
@@ -351,6 +356,9 @@ def confirms(text: str, action: Literal["save", "delete", "forget", "remind"], a
     unfinished = any(
         word in ("und", "and") for word in (*beside[-1:], *[w for w in beside if w not in _YES][:1])
     )
+    # "Gib sie frei" approves, "Gib mir die Routine" does not.
+    if "gib" in words and not {"frei", "bescheid"} & set(words):
+        return False
     if unfinished or _ASKS_BACK.search(" ".join(beside)):
         return False
     if action == "remind":
@@ -368,6 +376,46 @@ _CLOCK_TIME = re.compile(
     r"(?:\b(?P<at>um|at)\s+)?\b(?P<hour>\d{1,2}|[^\W\d]+)(?:[:.](?P<minute>\d{2}))?"
     r"(?:\s*(?P<clock>uhr|o'clock)\b)?(?:\s+(?P<spoken>\d{2}|[^\W\d]+)\b)?(?:\s*(?P<half>[ap])\.?m\b\.?)?"
 )
+
+
+_HOUR = r"(?P<hour>\d{1,2}|[^\W\d]+)(?: uhr| o'clock)?"
+_PARTS_OF_AN_HOUR = (
+    (re.compile(rf"\b(?:half past {_HOUR})\b"), 0, 30),
+    (re.compile(rf"\b(?:halb {_HOUR})\b"), -1, 30),
+    (re.compile(rf"\b(?:(?:a )?quarter past|viertel nach) {_HOUR}\b"), 0, 15),
+    (re.compile(rf"\b(?:(?:a )?quarter to|viertel vor|drei ?viertel) {_HOUR}\b"), -1, 45),
+)
+_MINUTES_BESIDE = re.compile(
+    r"\b(?P<minutes>\d{1,2}|[^\W\d]+)(?: minutes?| minuten?)? (?P<side>past|to|nach|vor)"
+    rf" {_HOUR}\b"
+)
+_TENS_AND_ONE = re.compile(
+    r"\b(twenty|thirty|forty|fifty)[ -](one|two|three|four|five|six|seven|eight|nine)\b"
+)
+_OH_MINUTES = re.compile(r"(?<=\w) (?:oh|o|null|zero) (one|two|three|four|five|six|seven|eight|nine)\b")
+
+
+def _in_digits(text: str) -> str:
+    """The sentence with times of several words as one: "half past seven" and "halb acht" as "um 7:30"."""
+    text = _TENS_AND_ONE.sub(lambda m: str(_TENS[m[1]] + (spoken_number(m[2]) or 0)), text)
+    text = _OH_MINUTES.sub(lambda m: f" 0{spoken_number(m[1])}", text)
+
+    def clock(match: re.Match[str], shift: int, minute: int) -> str:
+        hour = spoken_number(match["hour"])
+        if hour is None or not 0 <= hour <= 24:
+            return match[0]
+        return f"um {(hour + shift) % 24 or (12 if hour == 1 else 0)}:{minute:02d}"
+
+    def beside(match: re.Match[str]) -> str:
+        minutes = spoken_number(match["minutes"])
+        if minutes is None or not 0 < minutes < 60:
+            return match[0]
+        later = match["side"] in ("past", "nach")
+        return clock(match, 0 if later else -1, minutes if later else 60 - minutes)
+
+    for pattern, shift, minute in _PARTS_OF_AN_HOUR:
+        text = pattern.sub(partial(clock, shift=shift, minute=minute), text)
+    return re.sub(r"\b(?:um|at) um ", "um ", _MINUTES_BESIDE.sub(beside, text))
 
 
 def _clock_times(text: str) -> list[tuple[str, int, int, str]]:
@@ -393,11 +441,15 @@ def _clock_times(text: str) -> list[tuple[str, int, int, str]]:
 
 
 def _read_out(hour: int, minute: int, half: str, asked: str) -> bool:
-    """Whether Pebbo read out exactly this time. Without am or pm, four may also be sixteen."""
-    times = {(int(h), int(m)) for h, m in re.findall(r"\b(\d{1,2}):(\d{2})\b", asked)}
+    """Whether Pebbo read out exactly this time. Without am or pm, four may also be sixteen.
+
+    A time in a name or in what Pebbo is to say is not when something happens.
+    """
+    unquoted = re.sub(r"«[^»]*»", " ", asked)
+    times = {(int(h), int(m)) for h, m in re.findall(r"\b(\d{1,2}):(\d{2})\b", unquoted)}
     if half:
         return (hour % 12 + (12 if half == "p" else 0), minute) in times
-    return (hour, minute) in times or (0 < hour < 12 and (hour + 12, minute) in times)
+    return (hour, minute) in times or (0 < hour <= 12 and ((hour + 12) % 24, minute) in times)
 
 
 def _same_numbers(numbers: list[int], asked: str) -> bool:
@@ -506,7 +558,7 @@ _TIMER_NOT_NEEDED = re.compile(
 
 
 _PICKS = re.compile(
-    r"alle|all|beide|both|erst\w*|zweit\w*|dritt\w*|letzt\w*|kürzer\w*|länger\w*|kürzest\w*|längst\w*"
+    r"alle|all|beide|both|(?:erst|zweit|dritt|letzt|kürzer|länger|kürzest|längst)e[nrsm]?"
     r"|first|second|third|last|shorter|longer|shortest|longest|minutes?|minuten?|seconds?|sekunden?"
     r"|hours?|\w*stunden?"
 )

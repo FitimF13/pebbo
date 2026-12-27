@@ -691,7 +691,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if consent == "failed":
             return ask_again(context, question, ANSWER_NOT_CHECKED)
         # The person may repeat it in either wording, whichever they heard.
-        read_out = f"{question.name} {question.text} {within(question.text, 'en')}"
+        read_out = f"«{question.name}» {question.text} {within(question.text, 'en')}"
         if consent != "given" or not confirms(context.utterance, question.kind, read_out):
             return ask_again(context, question, NOT_CLEAR)
         # Look again: the routine or the person's role may have changed while the model thought.

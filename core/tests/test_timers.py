@@ -460,6 +460,7 @@ def test_a_correction_without_a_running_timer_just_starts_one(home: Home) -> Non
         ("I can cancel the timer myself", False),
         ("Ich kann den Timer selbst abbrechen", False),
         ("Can you tell me how to cancel the timer?", False),
+        ("Brich den Timer für 1,5 Minuten ab", False),
         ("Kannst du mir sagen, wie ich den Timer abbrechen kann?", False),
         ("How do I cancel a timer", False),
         ("Wie kann ich den Timer abbrechen", False),
@@ -588,6 +589,10 @@ def test_a_spoken_length_counts_even_if_the_call_leaves_it_out(
         ("The first one", None, [600]), ("The second one", None, [300]), ("Den zweiten", None, [300]),
         ("The longer one", 10, [300]),
         ("The shorter one", 10, [300, 600]), ("Both", 5, []), ("All of them", 5, []), ("Alle", 10, []),
+        ("Cancel all timers", 5, []), ("Brich alle Timer ab", 10, []), ("Cancel both timers", 5, []),
+        ("Cancel the timer, that's all", 5, [600]),
+        ("Erstelle einen 5-Minuten-Timer", 5, [300, 600]), ("Set a five-minute timer", 5, [300, 600]),
+        ("Mach einen 5-Minuten-Timer", 5, [300, 600]),
     ],
 )  # fmt: skip
 def test_the_place_in_the_question_says_which_timer(
@@ -607,6 +612,28 @@ def test_the_place_in_the_question_says_which_timer(
         context.consent = given
         await home.registry.call("cancel_timer", {} if minutes is None else {"minutes": minutes}, context)
         assert pebbo.running() == left
+
+    asyncio.run(scene())
+
+
+@pytest.mark.parametrize(
+    "text", ["Den mit anderthalb Minuten", "The one and a half minute one", "1,5 Minuten"]
+)
+def test_a_choice_may_name_part_of_a_minute(home: Home, text: str) -> None:
+    async def given(action: str) -> Literal["given"]:
+        return "given"
+
+    async def scene() -> None:
+        pebbo = home.pebbo()
+        for seconds in (90, 300):
+            await pebbo.ask("start_timer", seconds=seconds)
+        question = await pebbo.ask("cancel_timer")
+        context = ToolContext(
+            home.store, home.sara, pebbo.state, origin="voice", utterance=text, previous_reply=question.say
+        )
+        context.consent = given
+        await home.registry.call("cancel_timer", {"seconds": 90}, context)
+        assert pebbo.running() == [300]
 
     asyncio.run(scene())
 
@@ -647,6 +674,10 @@ def test_both_means_two_timers(home: Home, text: str) -> None:
         ("zweieinhalb Stunden", (True, 9000)), ("anderthalb Stunden", (True, 5400)),
         ("eineinhalb Minuten", (True, 90)), ("the fourteen-minute one", (True, 840)),
 
+        ("1,5 Minuten", (True, 90)), ("1.5 minutes", (True, 90)), ("0,5 Stunden", (True, 1800)),
+        ("eins Komma fünf Minuten", (True, 90)), ("one point five minutes", (True, 90)),
+        ("5 1/2 minutes", (True, None)), ("five or ten minutes", (True, None)),
+        ("drei viertel Stunden", (True, 2700)), ("three quarters of an hour", (True, 2700)),
         ("a minute", (True, 60)), ("one hour and five minutes", (True, 3900)), ("den Timer", (False, None)),
         ("eine Dreiviertelstunde", (True, 2700)), ("the second one", (False, None)),
         ("fünf Minuten und zehn Minuten", (True, None)),
