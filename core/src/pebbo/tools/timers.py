@@ -28,7 +28,7 @@ from pebbo.timers import (
     spoken_rest,
 )
 from pebbo.tools.registry import CUT_OFF, Preview, Tool, ToolContext, ToolRegistry, ToolResult, flag
-from pebbo.voice.refusals import asks_to_cancel_timer, picks_all, spoken_number
+from pebbo.voice.refusals import asks_to_cancel_timer, cancels_all, spoken_number
 
 # Said where there is no Pebbo to say the end at.
 NOT_HERE = Phrase(
@@ -330,14 +330,6 @@ def _picked(text: str, lengths: list[int]) -> int | None:
     return None
 
 
-_EVERY_TIMER = re.compile(
-    r"\b(?:all|alle|both|beide)(?: (?:of|the|my|our|these|those|die|meine|unsere|running|laufenden))*"
-    r" \w*timers?\b"
-    r"|\ball of them\b|\b(?:them|sie) all(?:e)?\b",
-    re.IGNORECASE,
-)
-
-
 async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     timers = timers_of(context)
     if timers is None:
@@ -350,8 +342,7 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         running = [spoken_length(length, language) for length, _ in timers.status()]
         choosing = len(running) > 1 and context.previous_reply.rstrip().endswith(_which(timers, running))
         names_one, named = _named_length(context.utterance)
-        meant = _EVERY_TIMER.search(context.utterance) or (choosing and picks_all(context.utterance))
-        all_of_them = bool(meant) and not names_one
+        all_of_them = cancels_all(context.utterance, choosing=choosing) and not names_one
         # "All of them" means all, even if the call names only one.
         everything = everything or all_of_them
         said = _in_whole_units(context.utterance)

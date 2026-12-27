@@ -691,7 +691,10 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if consent == "failed":
             return ask_again(context, question, ANSWER_NOT_CHECKED)
         # The person may repeat it in either wording, whichever they heard.
+        # Only the time it starts at counts as its time, not one in a condition or a message.
+        starts = routine.trigger["at"] if routine.trigger["type"] == "time" else ""
         read_out = f"«{question.name}» {question.text} {within(question.text, 'en')}"
+        read_out = re.sub(r"\b\d{1,2}:\d{2}\b", lambda m: m[0] if m[0] == starts else " ", read_out)
         if consent != "given" or not confirms(context.utterance, question.kind, read_out):
             return ask_again(context, question, NOT_CLEAR)
         # Look again: the routine or the person's role may have changed while the model thought.

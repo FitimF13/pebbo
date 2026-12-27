@@ -590,7 +590,11 @@ def test_a_spoken_length_counts_even_if_the_call_leaves_it_out(
         ("The longer one", 10, [300]),
         ("The shorter one", 10, [300, 600]), ("Both", 5, []), ("All of them", 5, []), ("Alle", 10, []),
         ("Cancel all timers", 5, []), ("Brich alle Timer ab", 10, []), ("Cancel both timers", 5, []),
-        ("Cancel the timer, that's all", 5, [600]),
+        ("Cancel the timer, that's all", 5, [600]), ("Cancel the timer and show all timers", 5, [600]),
+        ("Cancel them all", 5, []), ("Brich sie alle ab", 5, []), ("Brich alle ab", 5, []),
+        ("Brich bitte alle meine Timer ab", 5, []), ("Stop all of them, please", None, []),
+        ("Brich den ersten Timer ab und zeig mir alle Timer", 5, [600]),
+        ("Cancel the first one", None, [600]), ("Brich den zweiten ab", None, [300]),
         ("Erstelle einen 5-Minuten-Timer", 5, [300, 600]), ("Set a five-minute timer", 5, [300, 600]),
         ("Mach einen 5-Minuten-Timer", 5, [300, 600]),
     ],
@@ -634,6 +638,30 @@ def test_a_choice_may_name_part_of_a_minute(home: Home, text: str) -> None:
         context.consent = given
         await home.registry.call("cancel_timer", {"seconds": 90}, context)
         assert pebbo.running() == [300]
+
+    asyncio.run(scene())
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Cancel the timer and show all timers", "Brich den ersten Timer ab und zeig mir alle Timer",
+        "Cancel the first timer, that's all", "Cancel the first timer that's all",
+        "All I want is to cancel the timer", "Cancel the timer after all",
+    ],
+)  # fmt: skip
+def test_all_belongs_to_what_is_stopped(home: Home, said: str) -> None:
+    async def given(action: str) -> Literal["given"]:
+        return "given"
+
+    async def scene() -> None:
+        pebbo = home.pebbo()
+        for length in (5, 10):
+            await pebbo.ask("start_timer", minutes=length)
+        context = ToolContext(home.store, home.sara, pebbo.state, origin="voice", utterance=said)
+        context.consent = given
+        await home.registry.call("cancel_timer", {"all": True}, context)
+        assert pebbo.running() == [300, 600]
 
     asyncio.run(scene())
 

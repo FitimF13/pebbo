@@ -714,6 +714,16 @@ def test_a_question_neither_saves_nor_deletes_a_routine(
     assert home.statuses() == []
 
 
+def test_only_the_time_it_starts_at_confirms_a_routine(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    window = {"type": "time_window", "from": "06:00", "to": "09:00"}
+    assert "06:00" in phone.says("Mach Licht", TEACH, routine=light("07:30", conditions=[window]))
+    assert phone.says("Ja, um sechs", YES).endswith(SAVE_QUESTION)
+    assert home.statuses() == ["draft"]
+    phone.says("Ja, um halb acht", YES)
+    assert home.statuses() == ["active"]
+
+
 @pytest.mark.parametrize("text", ["Vielleicht", "Maybe", "Bist du sicher?", "Are you sure?"])
 def test_a_mistaken_discard_keeps_a_draft_open(home: Home, sara: Person, text: str) -> None:
     phone = home.phone(sara)

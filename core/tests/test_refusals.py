@@ -147,6 +147,7 @@ ROUTINE = "Morgenlicht Jeden Tag um 07:00 schalte ich das Licht in der Küche ei
         "Ja, genau so um sieben Uhr", "Ja, um 7", "Ja, schalte das Licht ein", "Ja, das klingt gut",
         "Ja, das will ich", "Yes, I'm sure", "Ja, so machen wir das", "Ja, gib sie frei", "Ja, danke",
         "Klar, aber gern", "Yes, thank you", "Ja, warum nicht", "Auf jeden Fall", "Yes, that's what I want",
+        "Ja, mach's", "Ja, mach’s so", "Ja machs",
         "Of course", "Na klar", "Selbstverständlich", "Yes, that sounds good to me", "Ja, gefällt mir",
     ],
 )  # fmt: skip
@@ -228,6 +229,7 @@ def test_a_question_about_a_timer_stops_none(text: str, expected: bool) -> None:
 FRONT_DOOR = "Tür Jeden Tag um 16:00 werde ich sie aufschliessen. Every day at 16:00 I'll unlock it."
 KITCHEN = "Licht Jeden Tag um 07:30 schalte ich das Licht ein. Every day at 07:30 I'll turn on the light."
 
+GATE = "Tor Jeden Tag um 23:45 schliesse ich das Tor. Every day at 23:45 I'll close the gate."
 SPOKEN = "«Termin 18:00» Jeden Tag um 07:30 sage ich «Termin um 18:00»."
 
 
@@ -252,6 +254,11 @@ SPOKEN = "«Termin 18:00» Jeden Tag um 07:30 sage ich «Termin um 18:00»."
         (KITCHEN, "Yes, at seven oh three", False), (KITCHEN, "Ja, um zehn nach sieben", False),
         (FRONT_DOOR, "Yes, at quarter to four", False), (FRONT_DOOR, "Ja, um Viertel nach vier", False),
         (SPOKEN, "Ja, um 18 Uhr", False), (SPOKEN, "Yes, at 6 pm", False), (SPOKEN, "Ja, um halb acht", True),
+        (KITCHEN, "Yes, at half seven", True), (KITCHEN, "Stimmt das wirklich", False),
+        (KITCHEN, "Passt das so", False), (KITCHEN, "Okay, stimmt das", False), (KITCHEN, "Passt so", True),
+        (KITCHEN, "Ja, das passt so", True), (KITCHEN, "Ja, passt, das ist gut", True),
+        (GATE, "Yes, at quarter to twelve pm", False), (GATE, "Yes, at quarter to twelve am", True),
+        (GATE, "Ja, um Viertel vor zwölf", True), (GATE, "Yes, at 11:45 pm", True),
         (KITCHEN, "Okay, darfst du das", False), (KITCHEN, "Ja, darfst du", True),
         (KITCHEN, "Ja, kannst du machen", True), (KITCHEN, "Gib mir die Routine", False),
         (KITCHEN, "Okay, gib mir die Routine", False), (KITCHEN, "Gib sie frei", True),
@@ -261,7 +268,9 @@ def test_a_repeated_time_is_the_whole_time(asked: str, text: str, expected: bool
     assert confirms(text, "save", asked) is expected
 
 
-@pytest.mark.parametrize("text", ["Okay, darfst du das löschen", "Okay, kannst du es löschen"])
+@pytest.mark.parametrize(
+    "text", ["Okay, darfst du das löschen", "Okay, kannst du es löschen", "Lösche ich das"]
+)
 def test_a_question_without_a_mark_deletes_nothing(text: str) -> None:
     assert not confirms(text, "delete", KITCHEN) and not confirms(text, "forget", "Kaffee")
     assert confirms("Ja, kannst du löschen", "delete", KITCHEN)

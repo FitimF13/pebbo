@@ -121,6 +121,7 @@ _REFUSAL_OR_NOT_KEPT = re.compile(rf"(?:{_NO}|{_DO_NOT}|{_NOT_KEPT})(?: (?:{_NO}
 
 def _plain(text: str) -> str:
     plain = _APOSTROPHES.sub("'", text).lower().replace("dont ", "don't ").replace("weiß", "weiss")
+    plain = re.sub(r"\b(mach|tu|lösch|speicher|vergiss|brich|stopp)'?s\b", r"\1 es", plain)
     return re.sub(r"\b([ap])\.\s?m\b\.?", r"\1m", plain)
 
 
@@ -222,7 +223,9 @@ _ASKS_BACK = re.compile(
     # "Ja, darfst du" and "Ja, kannst du machen" agree, "Okay, darfst du das löschen" asks.
     r"|(?:darfst|kannst|sollst|musst|machst) du (?:es|das|sie|ihn|die|den|mir|mich|wirklich|eigentlich)"
     r"|(?:hast|bist|wirst|willst|könntest|würdest|meinst|möchtest) du"
-    r"|(?:does|did|will|has|can|could|wird|hat|geht) (?:it|that|this|das|es|sie|die)|what|was|wie|how)\b"
+    r"|(?:does|did|will|has|can|could|wird|hat|geht) (?:it|that|this|das|es|sie|die)"
+    r"|(?:stimmt|passt|klingt|gefällt|klappt|reicht|gilt|bleibt) (?:das|es|sie|er|die|dir)"
+    r"|(?:lösche|mache|speichere|vergesse) ich|what|was|wie|how)\b"
 )
 _MEANS_YES = re.compile(
     r"\b(?:what i want|was ich (?:will|möchte|wollte)|auf (?:jeden fall|alle fälle)|in jedem fall"
@@ -359,7 +362,7 @@ def confirms(text: str, action: Literal["save", "delete", "forget", "remind"], a
     # "Gib sie frei" approves, "Gib mir die Routine" does not.
     if "gib" in words and not {"frei", "bescheid"} & set(words):
         return False
-    if unfinished or _ASKS_BACK.search(" ".join(beside)):
+    if unfinished or _ASKS_BACK.search(" ".join(rest.split())):
         return False
     if action == "remind":
         if any(word in _TIMES or spoken_number(word) is not None for word in beside if word != "one"):
@@ -378,9 +381,9 @@ _CLOCK_TIME = re.compile(
 )
 
 
-_HOUR = r"(?P<hour>\d{1,2}|[^\W\d]+)(?: uhr| o'clock)?"
+_HOUR = r"(?P<hour>\d{1,2}|[^\W\d]+)(?: uhr| o'clock)?(?: ?(?P<half>[ap])m)?"
 _PARTS_OF_AN_HOUR = (
-    (re.compile(rf"\b(?:half past {_HOUR})\b"), 0, 30),
+    (re.compile(rf"\b(?:half(?: past)? {_HOUR})\b"), 0, 30),
     (re.compile(rf"\b(?:halb {_HOUR})\b"), -1, 30),
     (re.compile(rf"\b(?:(?:a )?quarter past|viertel nach) {_HOUR}\b"), 0, 15),
     (re.compile(rf"\b(?:(?:a )?quarter to|viertel vor|drei ?viertel) {_HOUR}\b"), -1, 45),
@@ -404,7 +407,12 @@ def _in_digits(text: str) -> str:
         hour = spoken_number(match["hour"])
         if hour is None or not 0 <= hour <= 24:
             return match[0]
-        return f"um {(hour + shift) % 24 or (12 if hour == 1 else 0)}:{minute:02d}"
+        half = match["half"] or ""
+        if half and shift and hour == 12:
+            # "A quarter to twelve pm" is before noon.
+            half = "a" if half == "p" else "p"
+        end = f" {half}m" if half else ""
+        return f"um {(hour + shift) % 24 or (12 if hour == 1 else 0)}:{minute:02d}{end}"
 
     def beside(match: re.Match[str]) -> str:
         minutes = spoken_number(match["minutes"])
@@ -576,6 +584,22 @@ def picks_all(text: str) -> bool:
     )
 
 
+_ALL_OF_THEM = re.compile(
+    r"\b(?:all|alle|both|beide)(?: (?:of|the|my|our|these|those|die|meine|unsere|running|active|laufenden"
+    r"|aktiven|two|three|four|five|zwei|drei|vier|fünf|\d))* \w*timers?\b"
+    r"|\b\w*timer (?:alle|beide)\b|\b(?:all|both) of (?:them|these|those)\b"
+    r"|\b(?:them|sie) (?:all|alle|both|beide)\b|^\s*(?:all|alle|both|beide|alle beide)\s*$"
+)
+
+
+def cancels_all(text: str, *, choosing: bool) -> bool:
+    """Whether the words that stop something say "all": "Show all timers and stop this one" does not."""
+    return (choosing and picks_all(text)) or any(
+        _STOP.search(part) and _ALL_OF_THEM.search(" ".join(_STOP.sub(" ", part).split()))
+        for part in _CLAUSE_END.split(re.sub(r"\b(?:pebbo|please|bitte)\b,?", " ", _plain(text)))
+    )
+
+
 def asks_to_cancel_timer(text: str, *, choosing: bool, everything: bool) -> bool:
     """A request names the timer and what to do, or answers the question of which to stop."""
     plain = re.sub(r"\b(?:hey|pebbo|please|bitte)\b", " ", _plain(text)).strip(" ,.!")
@@ -583,7 +607,7 @@ def asks_to_cancel_timer(text: str, *, choosing: bool, everything: bool) -> bool
         return False
     if re.match(r"(?:can you|could you|would you|kannst du|könntest du|würdest du)\b", plain):
         plain = plain.removesuffix("?")
-    if everything and not re.search(r"\b(?:alle|all|beide|both)\b", plain):
+    if everything and not cancels_all(plain, choosing=choosing):
         return False
     if not everything and _TIMER_NOT_NEEDED.fullmatch(plain):
         return True
@@ -591,11 +615,14 @@ def asks_to_cancel_timer(text: str, *, choosing: bool, everything: bool) -> bool
     if holds_back(_STOP.sub(" ", plain), saving=True):
         return False
     for part in _CLAUSE_END.split(plain):
-        if _STOP.search(part) and re.search(r"\b\w*timers?\b|\b(?:ihn|it|that)\s*$", _STOP.sub(" ", part)):
+        if _STOP.search(part) and re.search(
+            r"\b\w*timers?\b|\b(?:ihn|it|that|them|them all|all of them|sie alle)\s*$", _STOP.sub(" ", part)
+        ):
             return True
-    if not choosing or _STOP.search(plain):
+    if not choosing:
         return False
-    words = _NOT_A_WORD.sub(" ", plain).split()
+    # "The first one", also as "Cancel the first one".
+    words = _NOT_A_WORD.sub(" ", _STOP.sub(" ", plain)).split()
     picked = [w for w in words if _PICKS.fullmatch(w)]
     return bool(picked) and all(
         w in picked or w in _BESIDE_A_CHOICE or spoken_number(w) is not None for w in words
