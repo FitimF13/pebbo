@@ -232,14 +232,27 @@ def accepts_reminder(previous: str, text: str) -> bool:
     return confirms(text, "remind")
 
 
-_CANCEL = re.compile(r"\b(?:cancel|stoppe?|stop|delete|remove|abbrechen|brich|lösch(?:e|en)?|beende?)\b")
+_CANCEL = r"(?:cancel|stopp?(?:e|en)?|delete|remove|abbrechen|lösch(?:e|en)?|beende(?:n)?)"
+_DURATION = r"\w+ (?:minutes?|seconds?|hours?|minuten?|sekunden?|stunden?)"
+_WHICH_TIMER = re.compile(rf"(?:(?:den|the) )?(?:über |for )?{_DURATION}(?: one| timer)?")
+_TIMER = rf"(?:(?:all|alle) )?(?:den |the |die )?(?:{_DURATION} )?timers?(?: (?:über|for) {_DURATION})?"
+_CANCEL_TIMER = re.compile(rf"(?:{_CANCEL} {_TIMER}|brich {_TIMER} (?:wieder )?ab|{_TIMER} {_CANCEL})")
 
 
-def asks_to_cancel_timer(text: str) -> bool:
-    """A stop can be the request itself. Any doubt in the rest still counts."""
-    plain = _plain(text)
-    if not any(re.search(r"\btimers?\b", part) and _CANCEL.search(part) for part in _CLAUSE_END.split(plain)):
+def asks_to_cancel_timer(text: str, *, choosing: bool, everything: bool) -> bool:
+    """Only a direct request or an answer to the timer question can stop a timer."""
+    plain = re.sub(r"\b(?:hey|pebbo|please|bitte)\b", " ", _plain(text)).strip(" ,.!")
+    request = re.match(r"(?:can you|could you|would you|kannst du|könntest du|würdest du)\b", plain)
+    if request:
+        plain = plain[request.end() :].removesuffix("?")
+    if "?" in plain:
         return False
-    if re.match(r"(?:can you|could you|kannst du|könntest du)\b", plain):
-        plain = plain.removesuffix("?")
-    return not holds_back(_CANCEL.sub(" ", plain), saving=True)
+    words = " ".join(_NOT_A_WORD.sub(" ", plain).split())
+    if everything != bool(re.search(r"\b(?:alle|all)\b", words)):
+        return False
+    if choosing and everything and words in ("alle", "all", "all of them", "alle timer", "all timers"):
+        return True
+    words = re.sub(r"\b(?:only|nur) (?=the |den )", "", words)
+    if choosing and not everything and _WHICH_TIMER.fullmatch(words):
+        return not holds_back(words)
+    return bool(_CANCEL_TIMER.fullmatch(words)) and not holds_back(re.sub(rf"\b{_CANCEL}\b", " ", words))

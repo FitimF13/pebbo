@@ -22,6 +22,7 @@ from pebbo import clock as wall_clock
 from pebbo import timers
 from pebbo.approvals.service import Approvals
 from pebbo.delivery import Allowed, Announcer, Said
+from pebbo.lists import entry_book
 from pebbo.store import Person, Store
 from pebbo.timers import (
     MAX_SECONDS,
@@ -413,6 +414,22 @@ def test_a_correction_without_a_running_timer_just_starts_one(home: Home) -> Non
         ("Kannst du den Timer abbrechen?", True),
         ("Cancel the reminder, keep the timer", False),
         ("Lösch die Erinnerung, behalte den Timer", False),
+        ("Cancel only the five-minute timer", True),
+        ("Brich nur den Fünf-Minuten-Timer ab", True),
+        ("Timer abbrechen", True),
+        ("Could you please stop the timer?", True),
+        ("Can you explain how to stop the timer?", False),
+        ("Kannst du erklären, wie man den Timer stoppt?", False),
+        ("Cancel the timer only if I ask again", False),
+        ("Brich den Timer nur ab, wenn ich nochmal frage", False),
+        ("I can cancel the timer myself", False),
+        ("Ich kann den Timer selbst abbrechen", False),
+        ("Can you tell me how to cancel the timer?", False),
+        ("Kannst du mir sagen, wie ich den Timer abbrechen kann?", False),
+        ("How do I cancel a timer", False),
+        ("Wie kann ich den Timer abbrechen", False),
+        ("All of them", False),
+        ("Alle", False),
     ],
 )
 def test_a_mistaken_timer_call_needs_a_request(home: Home, said: str, cancel: bool) -> None:
@@ -426,6 +443,45 @@ def test_a_mistaken_timer_call_needs_a_request(home: Home, said: str, cancel: bo
         context.consent = given
         await home.registry.call("cancel_timer", {}, context)
         assert pebbo.running() == ([] if cancel else [300])
+
+    asyncio.run(scene())
+
+
+@pytest.mark.usefixtures("only_stand_in_models")
+@pytest.mark.parametrize(
+    ("language", "command", "reply", "all_timers"),
+    [
+        ("de", "Brich den Timer ab", "Alle", True),
+        ("en", "Cancel the timer", "All of them", True),
+        ("de", "Brich den Timer ab", "Den über fünf Minuten", False),
+        ("en", "Cancel the timer", "The five-minute one", False),
+    ],
+)
+def test_a_choice_only_answers_an_open_timer_question(
+    monkeypatch: pytest.MonkeyPatch, language: str, command: str, reply: str, all_timers: bool
+) -> None:
+    async def scene() -> None:
+        async with connected(False, monkeypatch, language=language) as (stage, local, _time):
+            local.start(300)
+            local.start(600)
+            choice: tuple[str, dict[str, Any]] = (
+                "cancel_timer",
+                {"all": True} if all_timers else {"minutes": 5},
+            )
+            stage.does(choice)
+            await stage.say(stage.sara.id, reply)
+            await stage.silence()
+            assert len(local.status()) == 2
+            stage.does(("cancel_timer", {}))
+            await stage.say(stage.sara.id, command)
+            await stage.silence()
+            assert ("welchen ich abbrechen soll" if language == "de" else "which one to cancel") in spoken(
+                stage
+            )
+            stage.does(choice)
+            await stage.say(stage.sara.id, reply)
+            await stage.silence()
+            assert local.status() == ([] if all_timers else [(600, 600.0)])
 
     asyncio.run(scene())
 
@@ -1652,6 +1708,35 @@ def test_speaking_over_the_end_of_a_timer_stops_it_and_it_is_not_said_again(play
         assert not reached_a_model_or_caption(stage)
 
     play(scene)
+
+
+@pipeline_tests
+@pytest.mark.parametrize(
+    ("language", "request_text", "timer", "placeholder"),
+    [
+        ("de", "Stell einen Timer und lies meine Liste vor", "Timer gestellt: 5 Minuten.", "aus den Listen"),
+        ("en", "Set a timer and read my list", "Timer set: 5 minutes.", "from the person's lists"),
+    ],
+)
+def test_only_the_list_is_replaced_in_the_next_prompt(
+    monkeypatch: pytest.MonkeyPatch, language: str, request_text: str, timer: str, placeholder: str
+) -> None:
+    async def scene() -> None:
+        async with connected(False, monkeypatch, language=language) as (stage, _local, _time):
+            entry_book(stage.store).add(
+                stage.sara, "list", "Zoo", ["Quarzlibelle"], source="app", origin="", pairing=""
+            )
+            stage.does(START, ("show_entries", {"list": "Zoo"}))
+            await stage.say(stage.sara.id, request_text)
+            await stage.silence()
+            assert "Quarzlibelle" in spoken(stage) and timer in spoken(stage)
+            stage.does()
+            await stage.say(stage.sara.id, "Was noch?" if language == "de" else "What else?")
+            await stage.silence()
+            assert "Quarzlibelle" not in str(stage.seen) + str(stage.requests())
+            assert placeholder in stage.seen[-1] and timer in stage.seen[-1]
+
+    asyncio.run(scene())
 
 
 @pipeline_tests

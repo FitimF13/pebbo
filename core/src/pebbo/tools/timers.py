@@ -140,6 +140,10 @@ def _say(timers: LocalTimers, sentence: str, **values: object) -> str:
     return within(_SENTENCES[sentence].fill(**values), timers.language)
 
 
+def _which(timers: LocalTimers, lengths: list[str]) -> str:
+    return _say(timers, "which", count=len(lengths), lengths=listed(lengths, timers.language))
+
+
 def length_of(arguments: dict[str, Any]) -> int | None:
     """The length a call names in hours, minutes and seconds, in whole seconds. ``None`` if it names none.
 
@@ -227,15 +231,19 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         return _UNAVAILABLE
     if context.cut_off():
         return _LEFT_ALONE
-    if context.consent is not None and not asks_to_cancel_timer(context.utterance):
-        return ToolResult(ok=False, outcome="unwanted")
     language = timers.language
+    everything = flag(arguments, "all")
+    if context.consent is not None:
+        running = [spoken_length(length, language) for length, _ in timers.status()]
+        choosing = len(running) > 1 and context.previous_reply.rstrip().endswith(_which(timers, running))
+        if not asks_to_cancel_timer(context.utterance, choosing=choosing, everything=everything):
+            return ToolResult(ok=False, outcome="unwanted")
     try:
         seconds = length_of(arguments)
     except ValueError:
         return ToolResult(_say(timers, "unclear"), ok=False, outcome="invalid")
     # Which timers a stop word is about is the conversation's to say, so it is no argument.
-    outcome, about = timers.cancel(seconds, everything=flag(arguments, "all"), until=context.timers_until)
+    outcome, about = timers.cancel(seconds, everything=everything, until=context.timers_until)
     if outcome == "ended":
         return _ENDED
     lengths = [spoken_length(timer.seconds, language) for timer in about]
@@ -252,7 +260,7 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
             _say(timers, "missing", length=spoken_length(seconds, language)), ok=False, outcome=outcome
         )
     if outcome == "which":
-        say = _say(timers, "which", count=len(lengths), lengths=listed(lengths, language))
+        say = _which(timers, lengths)
         return ToolResult(
             say, ok=False, outcome=outcome, data={"seconds": [timer.seconds for timer in about]}
         )

@@ -79,7 +79,7 @@ Current state: the voice, the app's requests from the home network and the away 
 
 ## Timers
 
-To cancel a timer, ask to stop it and name the timer in the same request. "No, thanks" and "Don't cancel the timer" leave it running even if the model asks to cancel it.
+To cancel a timer, ask to stop it and name the timer in the same request. When Pebbo asks which of the running timers you mean, you can answer with a length or "all of them". Asking how to cancel a timer leaves it running. "No, thanks" and "Don't cancel the timer" leave it running even if the model asks to cancel it.
 
 Anyone who speaks to Pebbo can set a short timer, also a guest: "Stell einen Timer auf zehn Minuten" (set a timer for ten minutes), "Wie lange noch?" (how long is left?), "Brich den Timer ab" (cancel the timer). A timer is no reminder. It has a length and nothing else, belongs to nobody and is never stored (decision 146).
 

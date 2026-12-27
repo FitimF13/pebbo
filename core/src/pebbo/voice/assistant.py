@@ -1739,7 +1739,8 @@ class PersonalContext(FrameProcessor):
             )
         finally:
             language = self._state.language
-            say = confirmation(results, language)
+            sentences = confirmation_sentences(results, language)
+            kept = {r.say: r.kept_as for _name, r in results if r.kept_as}
             done = _said_later(results)
             # Sara's request was dropped because of what may be someone else's words, or because of
             # words nobody understood. The second is said now, if anyone hears it.
@@ -1750,16 +1751,16 @@ class PersonalContext(FrameProcessor):
                 self._acted = self._agent.acted(results)
                 note, self._left_undone = self._left_undone, ""
                 if note and not self._acted:
-                    say = f"{say} {note}".strip()
+                    sentences.append(note)
                 if speaker is not None and self._gate is not None:
                     if earlier := untold.take(speaker):
-                        say = f"{told_later(earlier, language)} {say}".strip()
+                        sentences.insert(0, told_later(earlier, language))
                         done = [*earlier, *done]
                     # A question to someone who is leaving would get no answer. It waits.
                     not_done = [] if self._leaving() else untold.take_not_done(speaker)
                     for what in not_done:
                         texts = _NOT_DONE_BEFORE[what]
-                        say = f"{say} {texts.get(language, texts['de'])}".strip()
+                        sentences.append(texts.get(language, texts["de"]))
                     if unheard and "left undone" not in not_done:
                         not_done.append("left undone")
                     told = (speaker, done, not_done, next_moment())
@@ -1777,10 +1778,10 @@ class PersonalContext(FrameProcessor):
             if self._gate is not None and not await self._say(
                 turn,
                 speaker,
-                say,
+                " ".join(sentences),
                 if_promised=within(NOT_DONE, language) if undecided else "",
                 if_dropped=if_dropped,
-                kept_as=" ".join(dict.fromkeys(r.kept_as for _name, r in results if r.say and r.kept_as)),
+                kept_as=" ".join(kept.get(part, part) for part in sentences) if kept else "",
             ):
                 # Nobody hears what was just asked. Whoever spoke into it was counted as a cut
                 # when they did, so the turn they began is not cut off by this.
