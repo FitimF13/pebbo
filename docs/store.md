@@ -10,7 +10,7 @@ What a store release of the [phone app](phone.md) needs (decisions 29 to 32, 92 
 
 The limits are those of the two stores, the smaller one where both have the field. **Check before submitting:** all limits, and whether the name is still free. Keywords count in bytes here, so umlauts cannot push them over the limit.
 
-The texts promise only what the app does today. Change them together with the app, above all when push notifications, use away from home or English answers arrive.
+The texts promise only what the app does today. Change them together with the app, above all when push notifications or English answers arrive.
 
 ### Name, at most 30
 
@@ -78,14 +78,14 @@ Das kannst du mit der App:
 • Gedächtnis: Sieh, was Pebbo über dich weiss, und lösche, was es vergessen soll.
 
 Gut zu wissen:
-• Die App funktioniert im Moment nur im gleichen WLAN wie dein Pebbo.
+• Die App funktioniert im gleichen WLAN wie dein Pebbo. Für unterwegs brauchst du ein eigenes Relay, einen kleinen Server, der verschlüsselte Nachrichten weitergibt.
 • Fällige Erinnerungen zeigt sie, solange sie geöffnet ist. Mitteilungen bei geschlossener App gibt es noch nicht.
 • Pebbo antwortet im Moment auf Deutsch. Die App selbst gibt es auf Deutsch und Englisch.
 • Pebbos Antworten schreibt ein Sprachmodell. Sie können falsch sein.
 
 Deine Daten:
 • Kein Konto, keine Werbung, keine Analyse.
-• Die App verbindet sich nur mit dem Pebbo, mit dem du sie koppelst.
+• Die App verbindet sich nur mit dem Pebbo, mit dem du sie koppelst, und unterwegs mit dem Relay, das du erlaubst.
 • Im Heimnetz ist diese Verbindung noch nicht verschlüsselt. Kopple das Handy nur in einem WLAN, dem du vertraust.
 ```
 
@@ -103,14 +103,14 @@ What you can do with the app:
 • Memory: see what Pebbo knows about you, and delete what it should forget.
 
 Good to know:
-• For now, the app only works on the same Wi-Fi as your Pebbo.
+• The app works on the same Wi-Fi as your Pebbo. To use it from elsewhere, you need a relay of your own, a small server that passes on encrypted messages.
 • It shows due reminders while it is open. There are no notifications yet while it is closed.
 • Pebbo answers in German for now. The app itself is available in German and English.
 • Pebbo’s answers are written by a language model. They can be wrong.
 
 Your data:
 • No account, no ads, no analytics.
-• The app connects only to the Pebbo you pair it with.
+• The app connects only to the Pebbo you pair it with, and from elsewhere to the relay you allow.
 • On the home network this connection is not encrypted yet. Pair the phone only on a Wi-Fi you trust.
 ```
 
@@ -146,7 +146,7 @@ Pebbo is the companion app for a self-hosted assistant that runs on the user's o
 7. Settings: change how Pebbo reaches you or the language, or leave the demo.
 8. "Leave demo" is at the bottom of every tab and returns to the pairing screen. Everything from the demo is then gone.
 
-The demo sends nothing and asks for no permission. It also works in flight mode. A paired app connects only to an address on the local network. That is when iOS asks for access to the local network.
+The demo sends nothing and asks for no permission. It also works in flight mode. A paired app connects to an address on the local network. That is when iOS asks for access to it. Use from elsewhere goes through a server the user runs, and is off until the user allows it in the settings.
 ```
 
 What the demo cannot show: pairing, a lost connection and answers of a real language model. If a reviewer asks for them, a video with synthetic data is the way, not a Pebbo of the owner's that is open to the internet.
@@ -156,7 +156,7 @@ What the demo cannot show: pairing, a lost connection and answers of a real lang
 | Platform | Permission | Asked | Why |
 | --- | --- | --- | --- |
 | iOS | Local network (`NSLocalNetworkUsageDescription`) | By the system when the app first contacts a Pebbo, so never in the demo | To reach the paired Pebbo |
-| Android | `INTERNET` | Never, granted on installation | To reach the paired Pebbo |
+| Android | `INTERNET` | Never, granted on installation | To reach the paired Pebbo, and the relay the person allowed |
 | Android | `VIBRATE` | Never, granted on installation | Short vibration when a message is sent, for a due reminder and for the result of pairing |
 
 The question on iOS, from `apps/mobile/locales/`:
@@ -188,6 +188,8 @@ What the code does, as the basis for the privacy policy and the stores' forms:
 | Data | Where it goes | Source |
 | --- | --- | --- |
 | Address and name of each paired Pebbo, the phone's token and name there, name and role of the person, and which Pebbo was shown last | Stay on the phone in the Keychain or Keystore, not in backups | `src/pairing.ts`, `src/storage.ts` |
+| Address of the relay the person allowed, with the phone's access there | Stays on the phone, in the same place. The access goes to the relay when the phone connects | `src/pairing.ts`, `src/relay/` |
+| Everything in the rows below for the person's own Pebbo, when used from elsewhere | Encrypted through that relay, which its operator cannot read. They see when and from which internet address the phone connects, and how much it sends | `src/relay/` |
 | Chosen language | Stays on the phone, in the same place | `src/i18n/index.tsx`, `src/storage.ts` |
 | Pairing code and name of the phone | To the person's own Pebbo, once | `pair` in `src/api/client.ts` |
 | Chat messages, which reminders and memories were deleted or seen, decisions about approvals and routines, and the person's delivery settings such as "I am away" | To the person's own Pebbo | `createClient` in `src/api/client.ts` |
@@ -195,7 +197,7 @@ What the code does, as the basis for the privacy policy and the stores' forms:
 | Demo | Nowhere, only in the app's memory | `src/demo/` |
 
 - The project operates no server for the app and receives nothing from it. There are no analytics, crash reports, ads, tracking or update service ([what the app contacts](phone.md#what-the-app-contacts)).
-- The app accepts only addresses on the local network and follows no redirects (`localAddress` in `packages/contracts/src/phone.ts`, `call` in `src/api/client.ts`).
+- As a Pebbo the app accepts only addresses on the local network and follows no redirects (`localAddress` in `packages/contracts/src/phone.ts`, `call` in `src/api/client.ts`). A relay is used only after the person agreed to its address, over TLS ([away from home](phone.md#away-from-home)).
 - On the home network the connection is usually plain HTTP (decision 82). Where a form asks whether data is encrypted in transit, the answer is **no**.
 - **Deleting:** a person deletes reminders and memories in the app or the control centre. Unpairing deletes the access to that Pebbo on the phone. On iOS, entries in the Keychain can outlast the removal of the app, so unpair first.
 - What Pebbo itself stores on the owner's computer, and any external service the owner turns on there, is not part of the app. The policy should say so and link to the documentation.
@@ -205,7 +207,7 @@ Proposed answers for the forms. **Check before submitting:** the definitions of 
 - **App Store privacy label:** "Data Not Collected". Neither the project nor anyone working for it can access what the app sends.
 - **Google Play data safety:** no data shared. Whether data sent to the person's own computer counts as "collected" has to be read in Google's current definition. If it does: messages and the name of the phone, for the app's function only, not encrypted in transit.
 - **Privacy manifest on iOS:** the ones that React Native and the Expo packages bring declare no tracking and no collected data, only reasons for using system functions such as the stored settings. Check the combined one in Xcode's privacy report of the archive.
-- **Encryption (export rules):** the app has no encryption of its own. It uses the system's HTTPS and Keychain only.
+- **Encryption (export rules):** besides the system's HTTPS and Keychain, the app carries standard encryption for the use from elsewhere (HPKE with P-256 and AES-256-GCM, ECDSA), from open-source libraries and code in `src/relay/`. So the answer is no longer that it uses only what the system brings. The owner has to read which declaration that needs.
 - **Age rating:** answers come from the language model on the owner's computer and are not filtered by the app. Say so where a form asks about generated content. Google Play may ask for a way to report generated content in the app, which does not exist.
 
 ## Images

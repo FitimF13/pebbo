@@ -2,7 +2,7 @@
 
 The phone app is the daily companion to Pebbo (decision 42): chat with Pebbo, see and cancel your reminders, see, pause and delete your routines, approve or turn down what Pebbo may only do after a yes, see and delete what Pebbo knows about you, set how Pebbo reaches you, and get due reminders while the app is open. It is a native iOS and Android app built with Expo and React Native (decision 29) in [`apps/mobile`](../apps/mobile). Everything else stays in the web control centre.
 
-This is the first part of phase 4 of the [roadmap](roadmap.md). The app speaks German and English and uses the platforms' own tab bar, headers and buttons (decision 102). It works on the home network without any external account. Push notifications, using the app away from home over the [relay](relay.md) and the App Store release are still open, see [what is still open](#what-is-still-open). One phone can be paired with [several Pebbos](#several-pebbos-on-one-phone), such as home and office. Without a Pebbo, the app can be tried in a [demo](#trying-the-app-without-a-pebbo).
+This is the first part of phase 4 of the [roadmap](roadmap.md). The app speaks German and English and uses the platforms' own tab bar, headers and buttons (decision 102). It works on the home network without any external account, and [away from home](#away-from-home) through a relay of your own. Push notifications and the App Store release are still open, see [what is still open](#what-is-still-open). One phone can be paired with [several Pebbos](#several-pebbos-on-one-phone), such as home and office. Without a Pebbo, the app can be tried in a [demo](#trying-the-app-without-a-pebbo).
 
 ## Pairing a phone
 
@@ -15,7 +15,7 @@ Every phone belongs to exactly one person. Only the owner pairs phones, in the c
 
 How it works:
 
-- The QR code contains a link `pebbo://pair?address=http://192.168.1.20:8100&code=123456`. It is drawn in the browser by [uqr](https://github.com/unjs/uqr). No QR service is contacted.
+- The QR code contains a link `pebbo://pair?address=http://192.168.1.20:8100&code=123456`, and `&identity=` with the fingerprint of the Pebbo if it has an [identity](#identity-for-encrypted-connections). It is drawn in the browser by [uqr](https://github.com/unjs/uqr). No QR service is contacted.
 - The code is valid for ten minutes and only once. Creating a new code for the same person ends the earlier one. After five wrong codes every open code ends, so the six digits cannot be guessed. See [when a code ends](#when-a-code-ends).
 - The phone exchanges the code once at `POST /api/app/pair` for its own random token (256 bit). The token is kept in the Keychain on iOS and the Keystore on Android (expo-secure-store, only on this device and not in backups). The core stores only a SHA-256 hash of the token and of the code.
 - The app forgets a token only for the pairing it belongs to. An answer that arrives after unpairing, for example from a chat that took long, does not touch a new pairing.
@@ -82,7 +82,7 @@ A phone can be paired with up to four Pebbos, for example at home and at the off
 
 ### When a Pebbo does not know the phone
 
-A Pebbo refuses a phone that was removed in its control centre. In another Wi-Fi a different Pebbo can have the same address, and it refuses the phone as well. The app cannot tell the two apart, so it never deletes its access because of a refusal, also with a single pairing.
+A Pebbo refuses a phone that was removed in its control centre. In another Wi-Fi a different Pebbo can have the same address, and it refuses the phone as well. On the home network the app cannot tell the two apart, so it never deletes its access because of a refusal there, also with a single pairing. If you allowed the use [away from home](#away-from-home), the app asks over the relay, where your Pebbo proves who it is, and goes on. If your Pebbo itself says that the pairing has ended, the app deletes the access and tells you.
 
 It says: "Dieses Pebbo kennt das Handy nicht (mehr). Vielleicht bist du in einem anderen WLAN." (This Pebbo does not know the phone (any more). You may be on another Wi-Fi.) Chat, lists and settings are gone from the screen, and the app asks this Pebbo nothing more by itself.
 
@@ -125,6 +125,24 @@ The tab **Freigaben** lists the [requests](approvals.md) you asked for or are to
 
 **Einstellungen > Wie Pebbo dich erreicht** (**Settings > How Pebbo reaches you**) holds your own [delivery settings](delivery.md#settings-per-person): **Ich bin weg** (**I am away**), on request for 8 hours only, whether Pebbo may say your reminders out loud, after how long a spoken reminder also comes to the phone, and the quiet hours of the household, your own or none. It also says where Pebbo thinks you are. The app shows what the core answered, and asks again each time you open the settings or come back to them from another app. If a change fails, it says so, asks the core for the state and shows that, and the change can be made again. Quiet hours you typed stay in their fields.
 
+### Away from home
+
+**Einstellungen > Von unterwegs** (**Settings > Away from home**) lets the app reach your Pebbo from anywhere, through a [relay](relay.md): a small server that passes on encrypted messages and cannot read them (decision 171). It is off until you allow it, for each Pebbo separately.
+
+**Before:** the owner has created the identity, entered a relay and switched it on in the control centre ([switching it on](relay.md#switching-it-on)). The phone was paired with the QR code after that identity existed. A phone paired earlier, or by typing the address, cannot recognise its Pebbo from elsewhere. The app says so, and you pair it again.
+
+1. At home, tap **Von unterwegs erlauben** (**Allow from elsewhere**). The app asks your Pebbo for its relay and shows the address.
+2. Look at the address and tap **Erlauben** (**Allow**). Whoever runs this relay sees when and from which internet address your phone is connected and how much it sends, but not what.
+
+After that the section shows the relay and which way the app uses right now. **Ausschalten und zurücksetzen** (**Switch off and reset**) ends it at once, and the phone forgets the relay. If the phone cannot store that, the app says that the relay can be on again after a restart or a change of Pebbo.
+
+- **At home directly, otherwise over the relay.** The app first asks the home address, without its access, whether a Pebbo is there. If one answers, everything goes there. The page or the sign-in of a router does not count. If not, it goes over the relay. The app looks again when you come back to it, and every now and then.
+- **No weaker way.** Over the relay goes only what your Pebbo alone can open, and only after it has proved that it is the one of your QR code. If it cannot, the app says so and sends nothing.
+- **Another relay:** if the owner enters another one, the app names the new address and asks you again. Until then it does not use it.
+- **What you can do from there:** everything the app can do, except pairing and deleting a routine. For Pebbo you are then away, so it does not say your reminders out loud at home. If another phone of yours is at home at the same time, Pebbo does not know where you are.
+- **If the connection breaks,** the app asks again for what it only reads. Everything else it never sends twice, and says that nobody knows whether it counted.
+- **Unpairing** works from there too. If the owner removes the phone while it is connected, its access ends at once, and the app says so within 15 seconds. A phone that was not connected at that moment only sees that it cannot reach Pebbo, and learns the reason at home.
+
 ### Your own voice
 
 **Einstellungen > Deine Stimme** (**Settings > Your voice**) shows what Pebbo may do with your voice and since when you agreed. You read what is stored and agree there, pause recognition, resume it, or take it back, which asks once more and deletes the stored voice. After agreeing, introduce yourself to Pebbo once, so it can learn your voice. This is about your own voice only: nobody can decide for you, and you cannot decide for others. After an update from a version that recorded no consent, the app asks you to agree or to delete the stored voice. A child cannot agree, but can delete a voice that is still stored. See [consent](voices.md#consent-to-voice-recognition).
@@ -166,6 +184,8 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 | The connection is checked in the settings | That it is connecting, then the result. **Verbindung prüfen** (**Check connection**) is off while a check is under way. An answer that has not arrived completely after 15 seconds (45 for a decision, 90 in the chat) counts as too late, also if it had begun. |
 | A message was not answered | The reason under the message and **Nochmals senden** (**Send again**) |
 | The language model is not running | What to check on the computer |
+| No way over the relay, or a Pebbo there that is not the one of the QR code | The reason. The pairing stays, and at home everything works. |
+| Pebbo ended the pairing, and the app heard it over the relay | That it has ended, and pairing or the next Pebbo |
 | A Pebbo refuses the phone, because it was removed or because this is another Pebbo | That it does not know the phone, with three ways on, see [above](#when-a-pebbo-does-not-know-the-phone). The pairing stays. |
 | A code is wrong or no longer valid | One sentence for both, with the hint to create a new code in the control centre |
 | The connection breaks off while pairing | Whether the phone is paired, and what to do, see [above](#when-the-connection-breaks-off-while-pairing) |
@@ -184,7 +204,7 @@ An answer can take up to 15 seconds, for a decision about an approval up to 45, 
 - **Another tab:** the result of something the person started is said once, also if they have moved to another tab. The exception is an [unpairing that fails](#when-unpairing-fails).
 - **Coming back to a tab:** the settings, the reminders, the approvals and the memories ask again each time they are opened. Until the new answer arrives, the previous status or list stays on the screen, also a previous error. **Verbindung prüfen** shows **Verbinde …** instead. The good result of such a refresh is not said, an error is. The result of a check someone tapped is said.
 - **Coming back to the app:** it asks for due reminders and approvals at once, and for the delivery settings and the state of your voice if they are open. An older question that ends after a newer one changes nothing.
-- **After unpairing or a refusal:** nothing that was still on its way is shown, said or signalled by vibration, neither on the screen that follows nor in the next pairing. The only messages left are that the phone was unpaired or that Pebbo does not know it, each said once. A confirmation to unpair that was still open does not end the next pairing.
+- **After unpairing or a refusal:** nothing that was still on its way is shown, said or signalled by vibration, neither on the screen that follows nor in the next pairing. The only messages left are that the phone was unpaired, that Pebbo ended the pairing or that Pebbo does not know it, each said once. A confirmation to unpair that was still open does not end the next pairing.
 - **After changing to another Pebbo** the same holds for the one before. If that one refuses the phone meanwhile, the app says so once it is shown again.
 - **While pairing:** if a QR code with another address or another code is scanned before an attempt has failed, the error of that attempt is neither shown nor said, because the form holds the new one. If the same QR code is scanned again, the error still applies and appears as usual.
 
@@ -256,9 +276,9 @@ The core answers `/api/app/` and the body endpoints `/xiaozhi/` from private add
 
 `PEBBO_APP_ADDRESS` overrides the address put into the QR code, for example `http://pebbo.local:8100`. The app accepts only [local addresses](#pairing-a-phone). With any other address here, it refuses the QR code and says why.
 
-On the home network the app talks to the core over plain HTTP. The Wi-Fi encryption protects it from outside, but other devices on the same network could read the traffic, including the token. Encrypted connections come with the relay (decision 38). Until then, pair phones only on a home network you trust.
+On the home network the app talks to the core over plain HTTP. The Wi-Fi encryption protects it from outside, but other devices on the same network could read the traffic, including the token. Connections over the [relay](relay.md) are encrypted from the phone to the core, those at home are not yet. So pair phones only on a home network you trust. In another Wi-Fi, a device at the same address that answers like a Pebbo would be sent the token, also with the relay allowed. Within ten seconds of the last answer from home the app does not ask first, so right after a change of Wi-Fi any device at that address could be sent it once.
 
-### Identity for encrypted connections (prepared)
+### Identity for encrypted connections
 
 At home it is not in use yet: the app and the core still talk as described above. The [relay](relay.md) is its first use: a phone gets the fingerprint with the QR code (`identity=` in the pairing link, as soon as the instance has an identity) and accepts only a session that this identity signed (decision 169). By it a phone can recognise its own instance before it sends a code or a token, also in a foreign Wi-Fi where another device has the same address, and behind a relay that only passes bytes on (`pebbo.identity`, decision 143).
 
@@ -283,7 +303,7 @@ An instance's identity is a certificate of its own, the anchor. A paired phone t
 
 The control centre has a button that creates a missing identity, with a request and its confirmation in one step (see [relay](relay.md#switching-it-on)). It never replaces one that is there.
 
-Still to come, each as a step of its own: the command for the owner to change an identity, a listener, the check in the app on iOS and Android, which has to be proved on devices, and the app's side of the relay.
+Still to come, each as a step of its own: the command for the owner to change an identity, a listener for the home network, and the check of its certificates in the app on iOS and Android, which has to be proved on devices.
 
 ## Building the app
 
@@ -341,7 +361,7 @@ The steps for a store release, and what is known about building on the developme
 
 ### What the app contacts
 
-Only the Pebbos it was paired with, and of those the one that is shown. It has no analytics, no crash reporting, no update service (expo-updates is not included) and no in-app camera. The QR code is read by the phone's own camera app, which opens the `pebbo://pair` link. An in-app scanner was left out because expo-camera scans codes on Android with Google ML Kit, which according to Google's terms may contact Google's servers and send usage metrics.
+Only the Pebbos it was paired with, and of those the one that is shown: at its address at home, and, once you [allowed it](#away-from-home), through the one relay you agreed to. It has no analytics, no crash reporting, no update service (expo-updates is not included) and no in-app camera. The QR code is read by the phone's own camera app, which opens the `pebbo://pair` link. An in-app scanner was left out because expo-camera scans codes on Android with Google ML Kit, which according to Google's terms may contact Google's servers and send usage metrics.
 
 ## How the app is built
 
@@ -354,21 +374,22 @@ Only the Pebbos it was paired with, and of those the one that is shown. It has n
 | Safe area of a tab | `src/components/Screen.tsx` | Every tab is built in it. It carries the bar at the bottom (`Bars.tsx`): which Pebbo is shown if there are several, or that this is the demo. |
 | Texts | `src/i18n/` | `de.ts` defines which texts exist and `en.ts` must have the same ones, or the type check fails. `locales/` holds the system's own question for access to the local network. |
 | Errors | `src/errors.ts` | Codes that are translated when they are shown |
-| Services | `src/App.tsx` | `Services` is everything the app needs from outside: `fetch` and the stores for the access to each Pebbo, the last choice and the language |
+| Services | `src/App.tsx` | `Services` is everything the app needs from outside: `fetch`, the WebSocket, random numbers and the clock for the relay, and the stores for the access to each Pebbo, the last choice and the language |
+| Away from home | `src/relay/` | `way.ts` decides for each request between home and relay, and the client does not notice. `line.ts` keeps the connection, `session.ts` and `hpke.ts` seal and check, `away.ts` holds the person's consent. |
 | Several Pebbos | `src/pebbos.ts`, `src/App.tsx` | The places in the secure storage and the names. `Paired` is one session with its own client. It is keyed by the token, so another Pebbo gets new screens. |
 | Session | `src/session.tsx` | The Pebbo the screens talk to: the client for the core with its pairing, or the made-up one of the demo |
 | Asking again | `src/polling.ts` | Every 15 seconds while the app is open, for due reminders and approvals. An older answer never replaces a newer one. |
 | Approvals | `src/approvals.tsx`, `src/approvalText.ts` | The list, the one way to decide, and the words for what the core sends as codes |
 | Demo | `src/demo/` | `client.ts` answers in place of the core, from memory. It gets nothing of `Services`. |
 
-Later parts of phase 4 connect here: push notifications feed `NotificationsProvider` (`src/notifications.tsx`), and the relay extends `localAddress`.
+Later parts of phase 4 connect here: push notifications feed `NotificationsProvider` (`src/notifications.tsx`).
 
 ## What is still open
 
 These parts of phase 4 need external accounts or services and are not built yet:
 
 - **Push notifications while the app is closed:** the push gateway for the App Store app, Apple Push Notification service, UnifiedPush or Firebase Cloud Messaging, and the end-to-end encryption of notifications (see [architecture](architecture.md#network-and-outbound-policy)). The gateway's own rules exist as a separate package that is checked against stand-in providers only and is not used by the core or the app (see [push gateway](push-gateway.md)). Until then, due reminders reach the phone only while the app is open.
-- **Away from home:** the relay (decision 38). The app works only on the home network. The [relay](relay.md) and the core's side exist, the app's side is open.
+- **A relay on a server:** the app, the core and the [relay](relay.md) work together on one computer. None is deployed, and it was not tried on a phone.
 - **App Store release** and signed builds, also through Codemagic (decision 29). The texts, the notes for the review and the list of what is missing are in [store listing and release checklist](store.md).
 - **Urgent reminders.** You can [ask for one in chat](delivery.md#urgent-reminders). Changing the priority later requires the app API.
 
@@ -388,6 +409,7 @@ Also not in this first version: talking to Pebbo by voice in the app, the owner'
   - The whole app on react-native-web with a synthetic Pebbo (`App.test.tsx`): pairing, switching the language, chat, reminders, memories, settings and signing out, with their empty, error and offline states and what a screen reader is told. The stand-in for the native buttons must take a tap as soon as it looks free. A `Pressable` of react-native-web does not, because it learns about `disabled` only in an effect after the render, and tests then fail on a busy computer. `onceShown` in `test/phone.tsx` acts in exactly that moment.
   - Pairing that breaks off (`App.pairing.test.tsx`): a lost answer to the code or to the confirmation, a pairing the core has dropped, another code after it, and an app closed in between, in both languages.
   - Several Pebbos (`App.pebbos.test.tsx`), two synthetic ones at two addresses: taking over an earlier pairing, pairing and leaving a second, changing with late answers, refusals and decisions on their way, the same numbers at both, unpairing during a request, one that does not answer, an access that cannot be read, and a core from before the outbox. Refusals from one pairing on: two Wi-Fis with the same address, a scan there and a second pairing, back in the first Wi-Fi, a restart, a phone that really was removed, and that nothing is asked again by itself.
+  - Away from home (`App.relay.test.tsx`, `src/relay/`), and the same app against real cores and a real relay (`App.stage.test.tsx`), see [the tests of the relay](relay.md#tests).
   - Routines (`App.routines.test.tsx`): the list, pausing, resuming and deleting, several taps, a version that changed, refusals, a lost answer and an older core.
   - Late answers (`App.late.test.tsx`), held back until the test releases them: a change of language in both directions, another tab, the background, unpairing, also when it fails, removal, a new pairing and a QR code scanned during an attempt, with what is shown, what a screen reader is told and how the phone vibrates.
   - Approvals (`App.approvals.test.tsx`, `approvalText.test.ts`): what a request shows, the order of the core, only the allowed buttons, the second question, double taps, a list that moves or is replaced while someone decides, every refusal and reason, answers that are lost and made up for later, a second decision after a lost answer, unpairing during a decision, and an older core.
@@ -420,3 +442,4 @@ The tests do not compile or run any native view. The native tab bar, headers, bu
 14. How Pebbo reaches you: turn off the Wi-Fi and change each setting. Each shows the earlier value again and can be changed once the Wi-Fi is back. With VoiceOver, check where the focus is after such an error, because the choices are built anew. Also the switches, both choices and the fields for own quiet hours, above the open keyboard and at the largest text size.
 15. Two Pebbos: update an app of the version before that is paired, and it still is. Pair a second Pebbo from the camera app and change between them on every tab, also with VoiceOver and TalkBack, and with long names at the largest text size: the bar stands between the content and the tab bar and says which one is shown. Turn one Pebbo off: the other works as before. Unpair one, then close and open the app. Remove the phone in the control centre: the app says that this Pebbo does not know it, and the pairing goes only with **Kopplung entfernen**.
 16. Routines: the choice at the top of the reminders tab, and pausing, resuming and deleting one, also with VoiceOver and TalkBack.
+17. Away from home, with a relay that has a real certificate: allow it, turn off the Wi-Fi and use every tab over mobile data, then come back into the Wi-Fi. The settings name the way each time. Measure how long the first answer takes, with one new and one old phone. Put the app into the background for ten minutes and come back. Remove the phone in the control centre while the app is open. The question with the address and the section with VoiceOver and TalkBack, and at the largest text size.

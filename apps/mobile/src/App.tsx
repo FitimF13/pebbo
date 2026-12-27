@@ -1,18 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, View } from 'react-native';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, AppState, Linking, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { isPublicPairingLink, parsePairingLink, type PairingTarget } from '@pebbo/contracts';
 import { announce } from './accessibility';
-import { createClient, type Fetch } from './api/client';
+import { createClient } from './api/client';
 import { ApprovalsProvider } from './approvals';
 import { DemoMode } from './demo/DemoMode';
 import { errorCode } from './errors';
 import { LanguageProvider, useLatestStrings, useStrings } from './i18n';
 import { Navigation } from './navigation';
 import { NotificationsProvider } from './notifications';
-import { rememberName, unpairPhone, type Credentials } from './pairing';
+import { forgetCredentials, rememberChange, rememberName, unpairPhone, type Credentials } from './pairing';
 import { freePlace, indexAt, loadPebbos, namesOf, PebbosContext, type PairedPebbo, type Pebbos } from './pebbos';
+import { Away } from './relay/away';
+import type { RelaySocket } from './relay/line';
+import { phoneRandom } from './relay/random';
+import { Way, type WayParts } from './relay/way';
 import { PairingScreen, type NoticeReason, type PairingNotice } from './screens/PairingScreen';
 import { RefusedScreen } from './screens/RefusedScreen';
 import { SessionContext, type Session } from './session';
@@ -20,8 +24,7 @@ import { languageStore, securePairings, selectionStore, type ValueStore } from '
 import { useTheme } from './theme';
 
 /** Everything the app needs from outside. Tests pass their own, and the demo mode gets none of it. */
-export interface Services {
-  fetch: Fetch;
+export interface Services extends WayParts {
   /** One place for the access to each Pebbo. */
   pairings: ValueStore[];
   selection: ValueStore;
@@ -30,6 +33,11 @@ export interface Services {
 
 const PHONE: Services = {
   fetch: (input, init) => fetch(input, init),
+  relay: {
+    open: (url) => new WebSocket(url) as unknown as RelaySocket,
+    random: phoneRandom,
+    now: () => performance.now(),
+  },
   pairings: securePairings,
   selection: selectionStore,
   language: languageStore,
@@ -40,8 +48,11 @@ const PAIRING_LINK = /^\s*pebbo:(\/\/)?pair\b/i;
 
 type Scan = { target: PairingTarget } | { problem: NoticeReason };
 
-/** How a pairing ended, always by the person. `unpairedHereOnly`: the core did not confirm it. */
-type End = 'unpaired' | 'unpairedHereOnly';
+/**
+ * How a pairing ended: by the person, where `unpairedHereOnly` means that the core did not confirm it,
+ * or `ended` by the core itself, which only the relay's session can prove.
+ */
+type End = 'unpaired' | 'unpairedHereOnly' | 'ended';
 
 function readScan(url: string | null | undefined): Scan | undefined {
   if (!url || !PAIRING_LINK.test(url)) return undefined;
@@ -280,11 +291,15 @@ function Main({ services }: { services: Services }) {
         <RefusedScreen
           key={current.credentials.token}
           pebbo={current}
-          fetch={services.fetch}
+          services={services}
           onAccepted={() => forgive(current.credentials)}
           onRemoved={(told) => {
             forgive(current.credentials);
             leave(current.credentials, told ? 'unpaired' : 'unpairedHereOnly');
+          }}
+          onEnded={() => {
+            forgive(current.credentials);
+            leave(current.credentials, 'ended');
           }}
         />
       ) : (
@@ -318,17 +333,33 @@ function Paired({
 }) {
   // A new name for the same pairing must not begin another session.
   const [{ store, credentials }] = useState(initial);
-  const { session, close } = useMemo(() => {
+  const { session, way, close } = useMemo(() => {
     const { address, token } = credentials;
-    const client = createClient({ address, token, fetch: services.fetch });
+    const way = new Way(credentials, credentials.relay, services);
+    const client = createClient({ address, token, fetch: way.fetch });
     // Requests can outlive the session: an answer in the chat takes up to 90 seconds. By then the
     // phone may show another Pebbo or be paired again, so a late answer must not touch that.
     let ended = false;
     let closed = false;
     const active = () => !ended && !closed;
     let known = credentials;
-    /** The name is written before the access is deleted, or not at all. */
-    let naming = Promise.resolve();
+    /** What changes is written one after the other, and before the access is deleted or not at all. */
+    let writing = Promise.resolve();
+    const write = (change: () => Promise<Credentials>): Promise<void> => {
+      const written = writing.then(async () => {
+        const next = active() ? await change() : known;
+        if (next === known) return;
+        known = next;
+        rename(next);
+      });
+      writing = written.catch(() => undefined);
+      return written;
+    };
+    const away = new Away(credentials, {
+      way,
+      ask: client.relay,
+      keep: (relay) => write(() => rememberChange(store, known, { ...known, relay })),
+    });
 
     const opened: Session = {
       person: credentials.person,
@@ -344,22 +375,25 @@ function Paired({
           ended = true;
           refuse(credentials);
         }
+        if (code === 'ended' && active()) {
+          ended = true;
+          // If it cannot be deleted, the core refuses it all the same.
+          void writing
+            .then(() => forgetCredentials(store, token))
+            .catch(() => undefined)
+            .then(() => leave(credentials, 'ended'));
+        }
         return code;
       },
       pairing: {
         address,
         role: credentials.person.role,
         phoneName: credentials.phoneName,
+        away,
         version: async () => {
           const { version, instance } = await client.me();
-          naming = naming
-            .then(async () => {
-              const next = active() ? await rememberName(store, known, instance) : known;
-              if (next === known) return;
-              known = next;
-              rename(next);
-            })
-            .catch(() => undefined);
+          // Without its name the pairing is just as good.
+          write(() => rememberName(store, known, instance)).catch(() => undefined);
           return version;
         },
         unpair: async () => {
@@ -367,7 +401,7 @@ function Paired({
           if (!active()) return;
           ended = true;
           try {
-            await naming;
+            await writing;
             const told = await unpairPhone(client.unpair, store, token);
             leave(credentials, told ? 'unpaired' : 'unpairedHereOnly');
           } catch (error) {
@@ -379,13 +413,21 @@ function Paired({
     };
     return {
       session: opened,
+      way,
       close: () => {
         closed = true;
+        way.close();
       },
     };
   }, [credentials, store, services, refuse, rename, leave]);
 
   useEffect(() => close, [close]);
+  // Whoever leaves the app may come back to it somewhere else. In a layout effect, so that this hears
+  // of it before the screens, which ask at once.
+  useLayoutEffect(() => {
+    const subscription = AppState.addEventListener('change', () => way.unsure());
+    return () => subscription.remove();
+  }, [way]);
 
   return (
     <SessionContext.Provider value={session}>

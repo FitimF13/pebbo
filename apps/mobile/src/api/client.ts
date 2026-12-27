@@ -1,8 +1,8 @@
 /**
  * Client for the core's phone app API (`/api/app/`, see core/src/pebbo/phones.py).
  *
- * It talks only to the Pebbo it was paired with. `fetch` is passed in, so the client can be
- * tested without a network.
+ * It talks only to the Pebbo it was paired with. `fetch` is passed in: the way of the pairing, which
+ * goes there directly or over the relay (src/relay/way.ts), or a test's own.
  */
 import type {
   AcknowledgeRequest,
@@ -63,7 +63,9 @@ async function call<T>(
     try {
       // A Pebbo never redirects, so the app talks only to the address it was paired with.
       response = await fetchImpl(url, { ...init, redirect: 'error', signal: controller.signal });
-    } catch {
+    } catch (error) {
+      // The way over the relay knows more about what went wrong (src/relay/way.ts).
+      if (error instanceof AppError) throw error;
       throw new ApiError(controller.signal.aborted ? 'timeout' : 'offline', 0);
     }
     if (response.redirected) throw new ApiError('failed', 0);
@@ -124,7 +126,7 @@ export interface ClientOptions {
 export type AppClient = ReturnType<typeof createClient>;
 
 /** What the screens ask for a person. The demo has its own (src/demo/client.ts), without a core behind it. */
-export type DataClient = Omit<AppClient, 'me' | 'unpair'>;
+export type DataClient = Omit<AppClient, 'me' | 'unpair' | 'relay'>;
 
 /** The API for a paired phone. Every request carries the phone's token. */
 export function createClient({ address, token, fetch: fetchImpl }: ClientOptions) {
@@ -140,6 +142,8 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
   return {
     me: () => request<MeResponse>('GET', '/me'),
     unpair: () => request<void>('DELETE', '/me'),
+    /** The way to this Pebbo from elsewhere, or null while the owner offers none. Only at home. */
+    relay: () => request<unknown>('GET', '/relay').catch(outdated),
     reminders: () => request<AppReminder[]>('GET', '/reminders'),
     cancelReminder: (id: number) => remove(`/reminders/${id}`),
     memories: () => request<AppMemory[]>('GET', '/memories'),

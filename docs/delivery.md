@@ -193,7 +193,7 @@ Push notifications are not built yet. The router reports every change of an outb
 ## Limits
 
 - The phone gets due reminders only while the app is open, until push is built. The app shows the outbox and acknowledges what it shows, and has the settings and the away switch, but no separate priority switch for an existing reminder.
-- The app does not use the relay yet, so in practice only the away switch says "away from home".
+- Only the away switch and the [app over a relay](phone.md#away-from-home) say "away from home". If one phone of a person is at home and another one comes over the relay, Pebbo does not know where they are.
 - A reminder cannot be acknowledged by voice. Every spoken reminder therefore also appears on the phone after the waiting time.
 - Caution costs spoken reminders. The person's own short "ok" or "ja", a cough, or a sentence Pebbo is not sure about silence personal speech for the near window just like a guest does, and so do a television, a radio or Pebbo's own voice from a loudspeaker. Any speech Pebbo notices while a reminder plays stops it, also the person's own and, where the microphone hears the loudspeaker, Pebbo's own voice. In a lively room most reminders arrive on the phone.
 - Pebbo notices speech only when its voice detection does, a fraction of a second after the first sound. Until then a reminder goes on.

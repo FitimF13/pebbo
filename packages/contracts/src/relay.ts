@@ -144,6 +144,16 @@ const KEY_PREFIX = [
 
 const utf8 = (text: string): Bytes => new TextEncoder().encode(text) as Bytes;
 
+/**
+ * The text of UTF-8 bytes. Throws for anything else. Not with `TextDecoder`, because the app's
+ * JavaScript engine is not known to have one on every phone.
+ */
+function utf8Text(value: Uint8Array): string {
+  let escaped = '';
+  for (const byte of value) escaped += `%${byte < 16 ? '0' : ''}${byte.toString(16)}`;
+  return decodeURIComponent(escaped);
+}
+
 function joined(...parts: (Uint8Array | number[])[]): Bytes {
   const all = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
   let at = 0;
@@ -262,7 +272,7 @@ export function writeRelayMessage(message: RelayPhoneMessage): Bytes {
 export function readRelayMessage(plaintext: Uint8Array, secret: string): RelayCoreMessage | undefined {
   let message: Partial<Record<string, unknown>> | null;
   try {
-    message = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext)) as typeof message;
+    message = JSON.parse(utf8Text(plaintext)) as typeof message;
   } catch {
     return undefined;
   }

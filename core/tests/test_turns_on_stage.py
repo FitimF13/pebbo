@@ -726,3 +726,93 @@ def test_the_name_of_a_routine_is_no_goodbye(
         assert "active" in stage.routines()
 
     play(scene)
+
+
+@pytest.mark.parametrize("text", [f"{SWITCH_ON} tschüss", f"{SWITCH_ON}, bis morgen"])
+def test_a_request_with_a_clear_goodbye_is_done_and_ends_the_conversation(
+    play: Play, strategies: list[wake.PebboWakeStrategy], text: str
+) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(LIGHT)
+        conversation = stage.state.conversation
+        release = await stage.say_with_goodbye(stage.sara.id, text, "consent")
+        release()
+        await stage.silence()
+        assert stage.lit() == 1 and stage.played == ["Tschüss!", DONE]
+        assert strategies[0].asleep and stage.state.conversation == conversation + 1
+
+    play(scene)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Erstelle eine Routine «Tschüss», die das Küchenlicht anmacht",
+        "Create a routine called bye",
+        "Every time I say, good night, turn on the kitchen light",
+        "Mach das Küchenlicht jeden Morgen an, aber nur bis morgen",
+    ],
+)
+def test_a_quoted_goodbye_or_a_time_keeps_the_question(
+    play: Play, strategies: list[wake.PebboWakeStrategy], text: str
+) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(TEACH, routine=light())
+        await stage.say(stage.sara.id, text)
+        await stage.silence()
+        assert question(stage) and NO_YES_ANY_MORE not in " ".join(stage.played)
+        assert not strategies[0].asleep and not strategies[0].leaving
+        stage.does(YES)
+        await stage.say(stage.sara.id, "Ja, speichere die Routine")
+        await stage.silence()
+        assert "active" in stage.routines()
+
+    play(scene)
+
+
+@pytest.mark.parametrize("who", ["Alex", "a guest"])
+@pytest.mark.parametrize("wants", ["the yes", "the light"])
+@pytest.mark.parametrize("missed", ["Erstelle eine neue Routine, gute Nacht", "Sag Anna, tschüss"])
+def test_after_a_missed_goodbye_the_next_person_speaks_only_for_themselves(
+    play: Play, strategies: list[wake.PebboWakeStrategy], missed: str, who: str, wants: str
+) -> None:
+    """Pebbo takes the goodbye for a name or a message and goes on listening. The next sentence comes
+    without a wake word, while a question of the first person is still open."""
+
+    async def scene(stage: Stage) -> None:
+        await stage.say(stage.sara.id, "Mein Quarzlibellenkurs dauert noch drei Wochen")
+        await stage.silence()
+        stage.does(TEACH, routine=light())
+        if missed == "Sag Anna, tschüss":
+            await stage.say(stage.sara.id, "Mach jeden Morgen um halb sieben das Küchenlicht an")
+            await stage.silence()
+            stage.quiet()
+        await stage.say(stage.sara.id, missed)
+        await stage.silence()
+        assert "Quarzlibellen" in stage.seen[-1]
+        assert question(stage) and stage.routines() == ["draft"]
+        assert not strategies[0].asleep and not strategies[0].leaving, "the goodbye was missed"
+
+        seen = len(stage.seen)
+        text = "Ja, speichere die Routine" if wants == "the yes" else SWITCH_ON
+        stage.does(YES if wants == "the yes" else LIGHT)
+        await stage.say(stage.alex.id if who == "Alex" else GUEST, text)
+        await stage.silence()
+
+        assert stage.routines() == ["draft"], "nobody else answers her question"
+        assert len(stage.seen) > seen and text in stage.seen[-1]
+        requests = [body for body in stage.requests() if text in str(body["messages"])]
+        assert requests, "the action agent was asked as well"
+        for prompt in [*stage.seen[seen:], *map(str, requests)]:
+            assert "Quarzlibellen" not in prompt and "Anna" not in prompt
+        # The descriptions of the tools have "Sara" as an example and quote the question.
+        for prompt in [*stage.seen[seen:], *(str(body["messages"]) for body in requests)]:
+            assert "Sara" not in prompt and SAVE_QUESTION not in prompt
+        person = stage.state.person
+        if who == "Alex":
+            assert person is not None and person.name == "Alex"
+            assert stage.lit() == (wants == "the light"), "their own request, with their own rights"
+        else:
+            assert person is None and stage.lit() == 0
+
+    play(scene)

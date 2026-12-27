@@ -12,6 +12,7 @@ import { usePebbos } from '../pebbos';
 import { useReport, useSession, type Pairing } from '../session';
 import { useSingleRun } from '../singleRun';
 import { column, useTheme } from '../theme';
+import { AwaySection } from './AwaySection';
 import { DeliverySection } from './DeliverySection';
 import { VoiceSection } from './VoiceSection';
 
@@ -30,6 +31,7 @@ export function SettingsScreen() {
         contentContainerStyle={styles.content}
       >
         {demo ? <AboutDemo leave={demo.leave} /> : <PhoneAndConnection pairing={pairing} />}
+        {pairing && <AwaySection away={pairing.away} />}
         <DeliverySection />
         <VoiceSection />
         <LanguageChoice />

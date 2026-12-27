@@ -5,7 +5,7 @@
  * it, they are opened here a second time, step by step with Web Crypto. That part is for this test
  * only: an app uses a library.
  */
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import known from '../vectors/relay-v1.json';
 import {
   type Bytes,
@@ -167,6 +167,29 @@ describe('messages', () => {
   ])('of the core are refused: %s', (message) => {
     expect(readRelayMessage(text(message), SECRET)).toBeUndefined();
     expect(readRelayMessage(text(message), '')).toBeUndefined();
+  });
+
+  test('are read without a TextDecoder, which not every phone has', () => {
+    vi.stubGlobal('TextDecoder', undefined);
+    try {
+      const body = 'Grüezi, 7 °C und ein 🐦';
+      const answer = { type: 'answer', secret: SECRET, to: 1, status: 200, body };
+      expect(readRelayMessage(text(JSON.stringify(answer)), SECRET)).toEqual(answer);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test.each([
+    ['a lone continuation byte', '80'],
+    ['a character that is cut off', 'c3'],
+    ['a longer form than needed', 'c0af'],
+    ['half of a pair', 'eda080'],
+    ['a number beyond Unicode', 'f4908080'],
+  ])('of the core are refused if they are not UTF-8: %s', (_, wrong) => {
+    const [before, after] = JSON.stringify({ type: 'answer', secret: SECRET, to: 1, status: 200, body: '|' }).split('|');
+    expect(readRelayMessage(cat(text(before ?? ''), text('x'), text(after ?? '')), SECRET)).toBeDefined();
+    expect(readRelayMessage(cat(text(before ?? ''), bytes(wrong), text(after ?? '')), SECRET)).toBeUndefined();
   });
 
   test('stop at the limits', () => {

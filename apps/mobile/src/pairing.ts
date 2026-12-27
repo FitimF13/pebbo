@@ -2,9 +2,10 @@
  * Pairing this phone with a Pebbo: from the QR code's link or a typed address and code to
  * stored credentials. The token is kept in the platform's secure storage (see storage.ts).
  */
-import { isPairingCode, localAddress, type PairingTarget, type PersonInfo } from '@pebbo/contracts';
+import { isPairingCode, localAddress, type PairingTarget, type PersonInfo, type RelayAccess } from '@pebbo/contracts';
 import { createClient, pair, type Fetch } from './api/client';
 import { AppError, errorCode } from './errors';
+import { readAccess } from './relay/access';
 import type { ValueStore } from './storage';
 
 export interface Credentials {
@@ -15,12 +16,21 @@ export interface Credentials {
   person: PersonInfo;
   /** What the owner called this Pebbo. Missing if its core does not say. */
   instance?: string;
+  /**
+   * SHA-256 of the Pebbo's identity from the QR code, by which the phone recognises it away from home.
+   * Missing if the address was typed.
+   */
+  identity?: string;
+  /** The way over the relay the person agreed to. Missing while it is off, which it is at first. */
+  relay?: RelayAccess | undefined;
 }
 
 export interface PairingInput {
   address: string;
   code: string;
   name: string;
+  /** Only if address and code are those of the QR code it was in. */
+  identity?: string | undefined;
 }
 
 /** Whether an attempt used the address and code of this QR code, also if the address was typed in a shorter way. */
@@ -70,6 +80,7 @@ export async function pairPhone(input: PairingInput, deps: Deps): Promise<Creden
     phoneId: reply.phone.id,
     phoneName: reply.phone.name,
     person: reply.person,
+    ...(input.identity && { identity: input.identity }),
   };
   try {
     await deps.store.save(JSON.stringify(credentials));
@@ -85,13 +96,17 @@ function named(credentials: Credentials, instance: unknown): Credentials {
   return name && name !== credentials.instance ? { ...credentials, instance: name } : credentials;
 }
 
-/** Keep the name the core gives itself, for as long as the pairing is stored. */
-export async function rememberName(store: ValueStore, credentials: Credentials, instance: unknown): Promise<Credentials> {
-  const next = named(credentials, instance);
-  if (next !== credentials && parseCredentials(await store.load())?.token === next.token) {
+/** Store a change of the credentials, for as long as the pairing is stored. */
+export async function rememberChange(store: ValueStore, known: Credentials, next: Credentials): Promise<Credentials> {
+  if (next !== known && parseCredentials(await store.load())?.token === next.token) {
     await store.save(JSON.stringify(next));
   }
   return next;
+}
+
+/** Keep the name the core gives itself. */
+export async function rememberName(store: ValueStore, credentials: Credentials, instance: unknown): Promise<Credentials> {
+  return rememberChange(store, credentials, named(credentials, instance));
 }
 
 /** Ask the core whether the pairing stands. The first such request also completes it. */
@@ -126,8 +141,15 @@ function parseCredentials(raw: string | null): Credentials | undefined {
       typeof value.phoneName === 'string' &&
       typeof value.person?.name === 'string'
     ) {
-      // Throws, like unreadable credentials, if the address is not on the local network.
-      return { ...(value as Credentials), address: localAddress(value.address) };
+      const { identity, relay, ...rest } = value as Credentials;
+      const access = readAccess(relay);
+      return {
+        ...rest,
+        // Throws, like unreadable credentials, if the address is not on the local network.
+        address: localAddress(value.address),
+        ...(typeof identity === 'string' && { identity }),
+        ...(access && { relay: access }),
+      };
     }
   } catch {
     // Unusable credentials are treated as not paired.
