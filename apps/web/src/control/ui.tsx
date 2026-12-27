@@ -32,8 +32,8 @@ export function CoreText({ written, children }: { written: Language | undefined;
   );
 }
 
-/** A status message of the core: translated if it is known, otherwise quoted as it is. Most are always German. */
-export function CoreMessage({ text, written = 'de' }: { text: string; written?: Language | undefined }) {
+/** A status message of the core: translated if it is known, otherwise quoted as it is. */
+export function CoreMessage({ text, written }: { text: string; written: Language | undefined }) {
   const { language } = useI18n();
   return translateFromCore(language, text) ?? <CoreText written={written}>{text}</CoreText>;
 }

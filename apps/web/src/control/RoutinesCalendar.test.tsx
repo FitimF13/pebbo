@@ -553,13 +553,16 @@ const markOf = (element: Element, page: string) => element.closest('[lang]')?.ge
 
 const SAID = { de: 'Jeden Tag um 07:00 sage ich «Guten Morgen».', en: 'Every day at 07:00, I\'ll say «Guten Morgen».' };
 const DID = { de: 'sage ich «Guten Morgen»', en: 'I\'ll say «Guten Morgen»' };
+/** Steps of the log that did not work out. They take another way to the page than the others. */
+const UNMET = { de: 'niemand mehr zu Hause ist', en: 'nobody is at home any more' };
+const UNHEARD = { de: 'sage ich «Ciao»', en: 'I\'ll say «Ciao»' };
 
 /** A core that speaks this language and wrote its log in it. */
 function coreSpeaking(spoken: 'de' | 'en', change: object = {}) {
   const [run] = responses['/routine-runs'] as object[];
   return mockCore({
     '/routines': [{ ...routine, id: 1, version: 'v', name: 'Guten Morgen', status: 'active', description: SAID[spoken], ...change }],
-    '/routine-runs': [{ ...run, trigger: '07:00', conditions: [], actions: [{ text: DID[spoken], ok: true, outcome: 'spoken' }] }],
+    '/routine-runs': [{ ...run, trigger: '07:00', conditions: [{ text: UNMET[spoken], ok: false }], actions: [{ text: DID[spoken], ok: true, outcome: 'spoken' }, { text: UNHEARD[spoken], ok: false, outcome: 'not heard' }] }],
     'POST /routines/1/test': { say: `(${DID[spoken]})`, run: {} },
   });
 }
@@ -581,7 +584,10 @@ describe.each([
 
     // The log can be older than the choice of English, so its language is not known there.
     fireEvent.click(button(common.actionOn(t.log, 'Guten Morgen')));
-    expect(markOf(within(screen.getByRole('list', { name: t.log })).getByText(around(DID[spoken])), page)).toBe(spoken === 'de' ? 'de' : '');
+    const log = within(screen.getByRole('list', { name: t.log }));
+    for (const step of [UNMET, DID, UNHEARD]) {
+      expect(markOf(log.getByText(around(step[spoken])), page)).toBe(spoken === 'de' ? 'de' : '');
+    }
   });
 });
 
@@ -589,7 +595,11 @@ test.each(['de', 'en'] as const)('names and marks no language of the core while 
   coreSpeaking('en');
   renderPanel(<Routines people={people} />, page, null);
   expect(markOf(await screen.findByText(whole(SAID.en)), page)).toBe('');
-  expect(screen.queryByText(MESSAGES[page].routines.otherLanguage)).toBeNull();
+  const { common, routines: t } = MESSAGES[page];
+  expect(screen.queryByText(t.otherLanguage)).toBeNull();
+  fireEvent.click(button(common.actionOn(t.log, 'Guten Morgen')));
+  const log = within(screen.getByRole('list', { name: t.log }));
+  for (const step of [UNMET, DID, UNHEARD]) expect(markOf(log.getByText(around(step.en)), page)).toBe('');
 });
 
 test.each([

@@ -11,7 +11,7 @@ const TONES: Record<Integration['status']['state'], Tone> = { connected: 'good',
 
 function statusText({ status }: Integration, t: Messages): ReactNode {
   if (status.state === 'disabled') return t.integrations.disabled;
-  if (status.state === 'error') return status.message ? <CoreMessage text={status.message} /> : t.integrations.notConnected;
+  if (status.state === 'error') return status.message ? <CoreMessage text={status.message} written="de" /> : t.integrations.notConnected;
   const tools = t.integrations.tools(status.tools.length);
   return status.live_context ? `${tools} · ${t.integrations.liveContext}` : tools;
 }
@@ -193,7 +193,7 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
     >
       <p className={status.state === 'error' ? 'entry-problem' : 'entry-meta'}>{statusText(integration, t)}</p>
       {status.state === 'connected' && status.message && (
-        <p className="entry-problem"><CoreMessage text={status.message} /></p>
+        <p className="entry-problem"><CoreMessage text={status.message} written="de" /></p>
       )}
       <p className="entry-meta">
         {integration.url} · {integration.has_token ? t.integrations.hasToken : t.integrations.noToken}
