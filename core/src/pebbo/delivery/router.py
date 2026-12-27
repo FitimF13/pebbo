@@ -23,8 +23,8 @@ Each step is written to the database before it happens. After a restart nothing 
 second time, and whatever was not finished continues from where it was. Saying a reminder
 never holds up the others: the router starts it and looks at the outcome on a later round.
 
-What is being said belongs to one reminder, not to its number, which the database gives to
-a later reminder once a person was removed. If its reminder is gone, it is stopped, and
+What is being said belongs to one reminder, not to its number, which an earlier version gave
+to a later reminder once a person was removed. If its reminder is gone, it is stopped, and
 nothing it still reports counts for another one.
 """
 
@@ -118,6 +118,8 @@ class DeliveryRouter:
         self._book = book
         self._assess = assess
         self._now = now
+        # Pebbo ends (pebbo.app). No round begins any more, and what is being said counts as lost.
+        self.stopping = False
         # The connected conversations, by the source their voices are reported with.
         self._speakers: dict[object, Announcer] = {}
         self._saying: dict[int, _Saying] = {}
@@ -228,6 +230,8 @@ class DeliveryRouter:
         """
         self._event_loop = asyncio.get_running_loop()
         async with self._running:
+            if self.stopping:
+                return []
             now = self._now() if now is None else now
             self._book.take_due(now)
             steps: list[Step] = []
@@ -290,7 +294,7 @@ class DeliveryRouter:
     def _still_allowed(self, saying: _Saying) -> bool:
         """Asked by the conversation right before the first word."""
         reminder_id = saying.delivery.reminder_id
-        if saying.given_up or self._saying.get(reminder_id) is not saying:
+        if self.stopping or saying.given_up or self._saying.get(reminder_id) is not saying:
             return False
         delivery = self._book.find(reminder_id)
         if delivery is None or not saying.delivery.same_reminder(delivery):

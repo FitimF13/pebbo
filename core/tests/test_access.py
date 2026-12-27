@@ -1,19 +1,29 @@
 """Where a request may come from: the real address, the Host, the Origin and WebSockets."""
 
 import asyncio
-from typing import Any
+import signal
+import socket
+import time
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any, cast
 
+import httpx
 import pytest
 import uvicorn
 from clients import LOCAL_ADDRESS, local_client
-from fastapi import WebSocket
+from fastapi import BackgroundTasks, FastAPI, WebSocket
 from fastapi.testclient import TestClient
 from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocketDisconnect
 
 from pebbo.access import RELAY_HEADERS, SERVER_OPTIONS, allowed
 from pebbo.app import create_app
+from pebbo.delivery import delivery_for
+from pebbo.serving import Server
 from pebbo.store import Store
+from pebbo.tools.registry import Guard, Tool, ToolContext, ToolRegistry, ToolResult
+from pebbo.voice.session import ConversationState
 
 HOST = "127.0.0.1:8100"
 PAGE = f"http://{HOST}"
@@ -222,3 +232,189 @@ def test_the_server_takes_the_address_from_the_connection_not_from_headers() -> 
 
     assert seen == [LOCAL_ADDRESS]
     assert config.proxy_headers is False and config.access_log is False and config.server_header is False
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_pebbo_stops_although_a_conversation_is_open(
+    answers: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A conversation is what a request goes on with after its answer, for as long as the page is open.
+    What Pebbo planned ends first, then the conversation, and then the rest of the core. Only a
+    conversation that does not end when it is asked to is broken off by the server, with an error."""
+    monkeypatch.setattr("pebbo.serving.CONVERSATION_SECONDS", 0.2)
+    told: list[str] = []
+    page_closed, ended = asyncio.Event(), asyncio.Event()
+
+    async def talk() -> None:
+        told.append("talks")
+        try:
+            await page_closed.wait()
+            told.append("said goodbye")
+        finally:
+            told.append("conversation ended")
+            ended.set()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> Any:
+        yield
+        told.append("core stopped")
+
+    async def stop_planned() -> None:
+        """A tool that takes long to end keeps no page waiting: here it ends only after the page."""
+        told.append("nothing planned begins")
+        await asyncio.wait_for(ended.wait(), 10)
+        told.append("all planned ended")
+
+    app = FastAPI(lifespan=lifespan)
+
+    async def end_conversations() -> None:
+        if answers:
+            page_closed.set()
+
+    app.state.stop_planned = stop_planned
+    app.state.end_conversations = end_conversations
+
+    @app.post("/talk")
+    async def offer(background: BackgroundTasks) -> None:
+        background.add_task(talk)
+
+    async def scene(listening: socket.socket) -> float:
+        server = Server(app, **SERVER_OPTIONS)
+        serving = asyncio.create_task(server.serve([listening]))
+        async with httpx.AsyncClient(trust_env=False, timeout=10) as page:
+            while not server.started:
+                await asyncio.sleep(0.01)
+            await page.post(f"http://127.0.0.1:{listening.getsockname()[1]}/talk")
+            while not told:
+                await asyncio.sleep(0.01)
+            began = time.monotonic()
+            server.should_exit = True  # What Ctrl+C sets.
+            await asyncio.wait_for(serving, 20)
+            return time.monotonic() - began
+
+    with socket.socket() as listening:
+        listening.bind(("127.0.0.1", 0))
+        took = asyncio.run(scene(listening))
+    assert told[:2] == ["talks", "nothing planned begins"] and took < 15
+    errors = [record.getMessage() for record in caplog.records if record.levelname == "ERROR"]
+    if answers:
+        assert told[2:] == ["said goodbye", "conversation ended", "all planned ended", "core stopped"]
+        assert not errors
+    else:
+        assert sorted(told[2:]) == ["all planned ended", "conversation ended", "core stopped"] and errors
+
+
+def test_no_tool_begins_once_pebbo_stops_and_a_running_one_acts_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also over a conversation that is still open. After the next start everything works again."""
+    registry = ToolRegistry()
+    monkeypatch.setattr("pebbo.app._registry", lambda: registry)
+    store = Store(":memory:")
+    app = create_app(store=store)
+    context = ToolContext(store, None, ConversationState(store, recognizer=None))
+    began: list[str] = []
+    done: list[str] = []
+
+    async def switch(_context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+        began.append(arguments["lamp"])
+        await asyncio.sleep(0.05)
+        done.append(arguments["lamp"])
+        return ToolResult("Erledigt.")
+
+    registry.register(Tool("switch", "Schaltet.", {"type": "object"}, switch, permission="everyone"))
+
+    async def stopped_meanwhile() -> tuple[ToolResult, ToolResult]:
+        running = asyncio.create_task(registry.call("switch", {"lamp": "before"}, context))
+        while not began:
+            await asyncio.sleep(0)
+        # What the signal handler does, before the server even notices the signal.
+        app.state.begin_nothing()
+        after = await registry.call("switch", {"lamp": "after"}, context)
+        await app.state.stop_planned()
+        await app.state.stop_planned()
+        return await running, after
+
+    for start in (1, 2):
+        began.clear()
+        with local_client(app) as page:
+            assert page.portal is not None
+            before, after = page.portal.call(stopped_meanwhile)
+        assert before.ok and before.say == "Erledigt."
+        assert not after.ok and "Erledigt" not in after.say
+        assert began == ["before"] and done == ["before"] * start
+
+
+def test_a_call_that_still_waits_for_its_checks_is_not_sent_once_pebbo_stops() -> None:
+    registry = ToolRegistry()
+    store = Store(":memory:")
+    began: list[str] = []
+
+    async def check(*_: object) -> None:
+        registry.stopping = True  # Ctrl+C, while the devices are read.
+
+    async def switch(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        began.append("switch")
+        return ToolResult("Erledigt.")
+
+    registry.guard = cast(Guard, SimpleNamespace(check=check))
+    registry.register(Tool("switch", "Schaltet.", {"type": "object"}, switch, permission="everyone"))
+    context = ToolContext(store, None, ConversationState(store, recognizer=None))
+    result = asyncio.run(registry.call("switch", {}, context))
+    assert (result.ok, result.outcome, began) == (False, "failed", [])
+
+
+def test_a_relay_that_does_not_answer_keeps_no_planned_work_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Saying goodbye to the relay can take seconds. By then all that Pebbo planned has ended."""
+    told: list[str] = []
+
+    async def silent_relay(_link: object) -> None:
+        told.append("relay")
+
+    async def planned(_scheduler: object) -> None:
+        told.append("planned")
+
+    monkeypatch.setattr("pebbo.remote.link.RelayLink.stop", silent_relay)
+    monkeypatch.setattr("pebbo.routines.engine.RoutineScheduler.stop", planned)
+    app = create_app(store=Store(":memory:"))
+    with local_client(app) as page:
+        assert page.portal is not None
+        page.portal.call(app.state.stop_planned)
+        # The server only now begins to wait for open pages, for two and three seconds.
+        assert told == ["planned"]
+    assert told == ["planned", "relay"]
+
+
+def test_the_signal_itself_ends_all_that_begins_by_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server looks for the signal a moment later, and a tool or a reminder could begin until then."""
+    registry = ToolRegistry()
+    monkeypatch.setattr("pebbo.app._registry", lambda: registry)
+    store = Store(":memory:")
+    app = create_app(store=store)
+    router = delivery_for(store).router
+    server = Server(app, **SERVER_OPTIONS)
+    assert not registry.stopping and not router.stopping
+    server.handle_exit(signal.SIGINT, None)
+    assert registry.stopping and router.stopping and server.should_exit
+    with local_client(app):  # The next start.
+        assert not registry.stopping and not router.stopping
+
+
+def test_all_that_is_planned_ends_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A routine whose tool takes long to end must not leave the reminders running meanwhile. The core
+    still waits for it before it closes, and an error in one of them stops none of the others."""
+    told: list[str] = []
+    store = Store(":memory:")
+    router = delivery_for(store).router
+
+    async def slow(_scheduler: object) -> None:
+        for _ in range(20):
+            await asyncio.sleep(0)
+        told.append("reminders ended" if router._task is None else "reminders go on")
+
+    async def broken(_calendars: object) -> None:
+        raise OSError("synthetic")
+
+    monkeypatch.setattr("pebbo.routines.engine.RoutineScheduler.stop", slow)
+    monkeypatch.setattr("pebbo.calendars.sync.CalendarSync.stop", broken)
+    with local_client(create_app(store=store)) as page:
+        assert page.portal is not None and router._task is not None
+    assert told == ["reminders ended"]

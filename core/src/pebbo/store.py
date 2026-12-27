@@ -13,7 +13,8 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import Future, wait
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
@@ -23,7 +24,7 @@ from typing import Any, Literal
 import numpy as np
 from loguru import logger
 
-from pebbo import mcp_names, restored, voice_consent
+from pebbo import mcp_names, restored, row_ids, voice_consent
 from pebbo.public_hosts import HomeNames, PublicHosts
 from pebbo.vault import BODY_TOKENS_TABLE, Vault, default_key_dir
 from pebbo.voice_consent import (
@@ -53,6 +54,8 @@ QUOTED_SUMMARY = "quoted"
 # A quoted summary from before the person asked to forget something or a fact in it was corrected.
 # Kept, but no longer used.
 WITHDRAWN_SUMMARY = "withdrawn"
+# How long a write waits for another program that holds the database.
+BUSY_SECONDS = 5
 ROLES: tuple[Role, ...] = ("owner", "adult", "child", "colleague")
 # Voice requests below this number are from a version that counted them up from one and left them
 # open when a voice was taken back. Whether that happened is not recorded, so they link nobody.
@@ -142,8 +145,8 @@ class Person:
     # Whether Pebbo may recognise this voice and learn from it right now (``voice_status`` "on").
     voice_enabled: bool
     voice_samples: int
-    # Grows when this number's stored voice is deleted or paused or the person is removed. The database
-    # gives the numbers of removed people away again, so a conversation compares both.
+    # Grows when this number's stored voice is deleted or paused or the person is removed. An earlier
+    # version gave the numbers of removed people away again, so a conversation compares both.
     voice_epoch: int = 0
     voice_status: VoiceStatus = "off"
     voice_consent: VoiceConsent | None = None
@@ -350,7 +353,7 @@ class Store:
             if restored.is_work_directory(Path(path).absolute().parent):
                 raise restored.NotReleased
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(str(path), check_same_thread=False)
+        self._db = sqlite3.connect(str(path), timeout=BUSY_SECONDS, check_same_thread=False)
         try:
             found = restored.found_in(self._db)
             if found is not None and found.state != "released":
@@ -370,6 +373,12 @@ class Store:
         self._phones_changed: list[Callable[[], None]] = []
         # The voice requests rejected since the core started, with the person each one named.
         self._rejected_claims: dict[int, int | None] = {}
+        # Those a voice took back, until they are deleted. They count as gone from the moment of the no.
+        self._withdrawn_claims: set[int] = set()
+        # Those of which it is not sure yet that nobody said no and that the body is still paired.
+        self._held_claims: set[int] = set()
+        # What the conversations still have to do with them.
+        self._voice_work: set[Future[Any]] = set()
         self._memory_generations: dict[int, int] = {}
         # Until when each open phone pairing lasts, measured by ``steady``.
         self._pairings_until: dict[int, float] = {}
@@ -391,6 +400,7 @@ class Store:
             self._db.execute("PRAGMA foreign_keys = ON")
             # What a changed or removed row held is overwritten in its place instead of only released.
             self._db.execute("PRAGMA secure_delete = ON")
+            new = self._db.execute("SELECT 1 FROM sqlite_master").fetchone() is None
             self._db.executescript(SCHEMA)
             self._db.executescript(voice_consent.SCHEMA)
             voice_consent.add_missing_columns(self._db)
@@ -405,6 +415,8 @@ class Store:
                     logger.warning("The database file could not be rewritten: {}", type(error).__name__)
             mcp_names.add_missing_columns(self._db)
             self._db.executescript(PHONE_SCHEMA)
+            self._db.executescript(row_ids.SCHEMA)
+            row_ids.start(self._db, new=new)
             with self._db:
                 voice_consent.switch_off_without_consent(self._db)
             for row in self._db.execute("SELECT id, person_id FROM phone_pairings"):
@@ -413,6 +425,7 @@ class Store:
         self.vault = Vault(None if memory else key_dir or default_key_dir(Path(path)), self._db, self._lock)
 
     def close(self) -> None:
+        self.finish_withdrawals()
         with self._lock:
             self._db.close()
         self.public_hosts.close()
@@ -430,8 +443,8 @@ class Store:
             if role == "owner" and self._db.execute("SELECT 1 FROM people WHERE role = 'owner'").fetchone():
                 raise ValueError("This Pebbo already has an owner.")
             cursor = self._db.execute(
-                "INSERT INTO people (name, role, voice_enabled, created_at) VALUES (?, ?, 0, ?)",
-                (name, role, time.time()),
+                "INSERT INTO people (id, name, role, voice_enabled, created_at) VALUES (?, ?, ?, 0, ?)",
+                (row_ids.next_number(self._db, "people"), name, role, time.time()),
             )
             self._people_revision += 1
         person = self.person(int(cursor.lastrowid or 0))
@@ -664,16 +677,54 @@ class Store:
         return "done"
 
     @contextmanager
-    def _writing(self) -> Iterator[None]:
-        """Hold the write lock of the database from the first read, so nothing comes in between."""
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
+    def _writing(self, *, beside: bool = False) -> Iterator[None]:
+        """Hold the write lock of the database from the first read, so nothing comes in between.
+
+        ``beside`` lets everything else go on while another program holds that lock. Only for a thread
+        that may wait by itself.
+        """
+        with self._begun_beside() if beside else self._lock:
+            if not beside:
+                self._db.execute("BEGIN IMMEDIATE")
             try:
+                # Also those that could not be deleted when a voice took them back.
+                withdrawn = tuple(self._withdrawn_claims)
+                self._db.executemany("DELETE FROM voice_claims WHERE id = ?", [(n,) for n in withdrawn])
                 yield
                 self._db.commit()
             except BaseException:
                 self._db.rollback()
                 raise
+            self._withdrawn_claims.difference_update(withdrawn)
+            self._held_claims.difference_update(withdrawn)
+
+    @contextmanager
+    def _begun_beside(self) -> Iterator[None]:
+        """Our own lock with a transaction that has begun, without holding it while the database is busy."""
+        until = time.monotonic() + BUSY_SECONDS
+        while True:
+            with self._lock:
+                if self._begin_now(last=time.monotonic() > until):
+                    yield
+                    return
+            time.sleep(0.02)
+
+    def _begin_now(self, *, last: bool) -> bool:
+        """Begin a transaction if nobody else uses the database. The ``last`` attempt raises instead.
+
+        Exclusive, so its end does not have to wait for another program that is still reading.
+        """
+        [waits] = self._db.execute("PRAGMA busy_timeout").fetchone()
+        self._db.execute("PRAGMA busy_timeout = 0")
+        try:
+            self._db.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError:
+            if last:
+                raise
+            return False
+        finally:
+            self._db.execute(f"PRAGMA busy_timeout = {int(waits)}")
+        return True
 
     # Voices ---------------------------------------------------------------
 
@@ -774,6 +825,7 @@ class Store:
         *,
         revision: int | None = None,
         agreed_to: str | None = None,
+        earlier: list[VoiceClaim] | None = None,
     ) -> VoiceClaim:
         """Keep a voice that introduced itself, until someone confirms whose it is, under the name as
         it was said: whoever confirms has to see it when it is not quite the name of the profile.
@@ -782,11 +834,25 @@ class Store:
         this name must have agreed before, or it raises ``NotAgreed`` and keeps nothing. So does a name that
         fits several people (``NameUnclear``). With ``revision``
         it only proposes the introduction if the people have not changed since speech began.
+
+        ``earlier`` holds the latest request of the same conversation for each name, and this one from now
+        on. While one for this name is open, it stays the only one. Once it was rejected, saying the name
+        again must not ask the same question again. Nobody sees a new one before :meth:`show_voice_claim`.
+        All of this, whom the name means included, is decided
+        under the write lock, so a refusal waits for the database like a request.
         """
-        with self._lock, self._db:
+        with self._writing(beside=True):
+            person = self.person_called(claimed_name, among=self._people())
+            # The same name may have been written differently, or have had no profile yet.
+            same = [claim for claim in earlier or () if self._names_the_same(claim, claimed_name, person)]
+            before = same[-1] if same else None
+            became = self._claim_state(before.id) if before is not None else "gone"
+            if before is not None and became == "open":
+                return before
+            if became == "rejected":
+                raise LookupError("This request was rejected.")
             if revision is not None and revision != self._people_revision:
                 raise LookupError("The people this voice was proposed for have changed.")
-            person = self.person_called(claimed_name, among=self._people())
             if person is not None and person.role == "child":
                 raise ChildsVoice("Pebbo keeps no voice of a child.")
             stands = person is not None and person.voice_enabled and same_name(claimed_name, person.name)
@@ -811,6 +877,10 @@ class Store:
                     claim.agreed_to,
                 ),
             )
+            if earlier is not None:
+                self._held_claims.add(claim.id)
+        if earlier is not None:
+            earlier[:] = [each for each in earlier if each is not before] + [claim]
         return claim
 
     def voice_claims(self) -> list[VoiceClaim]:
@@ -820,7 +890,15 @@ class Store:
         return [
             VoiceClaim(row["id"], row["claimed_name"], row["person_id"], row["created_at"], row["agreed_to"])
             for row in rows
+            if not self._claim_hidden(row["id"])
         ]
+
+    def _claim_hidden(self, claim_id: int) -> bool:
+        return claim_id in self._withdrawn_claims or claim_id in self._held_claims
+
+    def show_voice_claim(self, claim_id: int) -> None:
+        """From now on the request can be seen and confirmed."""
+        self._held_claims.discard(claim_id)
 
     def claim_candidates(self, claim: VoiceClaim) -> list[int]:
         """The people this request can be confirmed for right now, as :meth:`confirm_voice_claim` decides."""
@@ -836,23 +914,56 @@ class Store:
         """Remove a request and its voice for good. ``False`` if it is no longer open."""
         with self._lock, self._db:
             row = self._db.execute("SELECT person_id FROM voice_claims WHERE id = ?", (claim_id,)).fetchone()
-            if row is None:
-                return False
+            if row is None or self._claim_hidden(claim_id):
+                return False  # Also if the voice took it back. That is no rejection: it may agree again.
             self._db.execute("DELETE FROM voice_claims WHERE id = ?", (claim_id,))
             self._rejected_claims[claim_id] = row["person_id"]
         return True
 
-    def withdraw_voice_claim(self, claim_id: int) -> None:
-        """Remove a request because the voice took its consent back. It may agree again."""
-        with self._lock, self._db:
-            self._db.execute("DELETE FROM voice_claims WHERE id = ?", (claim_id,))
+    def end_voice_claims(self, claim_ids: Iterable[int]) -> None:
+        """From now on nobody sees or confirms these requests. Does not wait for the database."""
+        self._withdrawn_claims.update(claim_ids)
 
-    def voice_claim_state(self, claim_id: int) -> ClaimState:
-        """What became of a request made since the core started."""
-        with self._lock:
-            if claim_id in self._rejected_claims:
-                return "rejected"
-            row = self._db.execute("SELECT 1 FROM voice_claims WHERE id = ?", (claim_id,)).fetchone()
+    def withdraw_voice_claims(self, claim_ids: Iterable[int]) -> None:
+        """Remove requests because the voice took its consent back. It may agree again.
+
+        If the database cannot be written now, they stay ended and the next write deletes them.
+        """
+        self.end_voice_claims(claim_ids)
+        with self._writing(beside=True):
+            pass  # It deletes them, and whatever could not be deleted earlier.
+
+    def finish_before_end(self, work: Future[Any]) -> None:
+        """Have :meth:`finish_withdrawals` wait for something a conversation does with its requests."""
+        self._voice_work.add(work)
+        work.add_done_callback(self._voice_work.discard)
+
+    def finish_withdrawals(self) -> None:
+        """Before Pebbo ends: delete what a voice took back while the database could not be written."""
+        # A no that still waits for its turn knows only then which request it means.
+        if wait(tuple(self._voice_work), timeout=2 * BUSY_SECONDS).not_done:
+            logger.error(
+                "The database is still busy, so a voice request that was taken back may stay stored. "
+                "Check the open requests in the control centre after the next start."
+            )
+        if not self._withdrawn_claims:
+            return
+        try:
+            self.withdraw_voice_claims(())
+        except sqlite3.Error:
+            logger.error(
+                "The database could not be written, so {} voice requests that were taken back are still "
+                "stored. Reject the open requests in the control centre after the next start.",
+                len(self._withdrawn_claims),
+            )
+
+    def _claim_state(self, claim_id: int) -> ClaimState:
+        """What became of a request made since the core started. The caller holds the lock."""
+        if claim_id in self._rejected_claims:
+            return "rejected"
+        if claim_id in self._withdrawn_claims:
+            return "gone"
+        row = self._db.execute("SELECT 1 FROM voice_claims WHERE id = ?", (claim_id,)).fetchone()
         return "open" if row else "gone"
 
     def confirm_voice_claim(self, claim_id: int, person_id: int, merge: Merge) -> ClaimAnswer:
@@ -861,15 +972,23 @@ class Store:
         The write lock of the database is held from the first read, so a withdrawal, a removed
         profile or another decision happens completely before or completely after this one.
         """
-        with self._lock:
-            self._db.execute("BEGIN IMMEDIATE")
-            try:
-                answer = self._confirm_voice_claim(claim_id, person_id, merge)
-                self._db.commit()
-            except BaseException:
-                self._db.rollback()
-                raise
-        return answer
+        with self._writing():
+            return self._confirm_voice_claim(claim_id, person_id, merge)
+
+    def _names_the_same(self, claim: VoiceClaim, name: str, person: Person | None) -> bool:
+        """Whether an earlier request is about whom a name means now, ``person`` if that is a profile."""
+        if claim.person_id is not None:
+            return person is not None and person.id == claim.person_id
+        if same_name(claim.claimed_name, name):
+            return True
+        return person is not None and self._who_is_called(claim.claimed_name) == person
+
+    def _who_is_called(self, name: str) -> Person | None:
+        """The one person a name means right now, if it is not more. The caller holds the lock."""
+        try:
+            return self.person_called(name, among=self._people())
+        except NameUnclear:
+            return None
 
     def _claim_refused(
         self, claim_id: int, name: str, named: int | None, agreed_to: str | None, person: Person
@@ -887,10 +1006,7 @@ class Store:
             return "not_agreed"
         # The voice agreed under its own name. That is no consent of someone with another name, also
         # when the profile it was taken for has been given another one since.
-        try:
-            called = self.person_called(name, among=self._people())
-        except NameUnclear:
-            called = None
+        called = self._who_is_called(name)
         return None if called is not None and called.id == person.id else "not_agreed"
 
     def _confirm_voice_claim(self, claim_id: int, person_id: int, merge: Merge) -> ClaimAnswer:
@@ -898,7 +1014,7 @@ class Store:
         if person is None:
             return "no_person"
         claim = self._db.execute("SELECT * FROM voice_claims WHERE id = ?", (claim_id,)).fetchone()
-        if claim is None:
+        if claim is None or self._claim_hidden(claim_id):
             return "gone"
         refused = self._claim_refused(
             claim_id, claim["claimed_name"], claim["person_id"], claim["agreed_to"], person
@@ -932,6 +1048,8 @@ class Store:
         source: str = "said",
         *,
         epoch: int | None = None,
+        origin: str = "",
+        pairing: str = "",
         replaces: Memory | None = None,
         duplicates: Sequence[Memory] = (),
     ) -> Memory:
@@ -940,20 +1058,24 @@ class Store:
         ``replaces`` is the entry of the same person that goes for it, and ``duplicates`` are other
         entries that go with that one, such as the same text stored twice. All of it happens or
         nothing, and each entry must still be stored as it was read. With ``epoch``, raises
-        ``LookupError`` if this number's voice was deleted since.
+        ``LookupError`` if this number's voice was deleted since, and with ``origin`` if the pairing
+        of the phone it was asked through ended.
         """
         text = " ".join(text.split())
         if not text:
             raise ValueError("A memory needs text.")
         now = time.time()
-        with self._lock, self._db:
+        with self._writing():
             self.check_voice_epoch_locked(person_id, epoch)
+            if person_id is not None and origin.startswith("phone:"):
+                self.check_pairing_locked(person_id, origin, pairing)
             for old in ([replaces] if replaces is not None else []) + list(duplicates):
                 if old.person_id != person_id or not self._delete_same(old):
                     raise MemoryChanged
             cursor = self._db.execute(
-                "INSERT INTO memories (person_id, kind, text, source, created_at) VALUES (?, ?, ?, ?, ?)",
-                (person_id, kind, text, source, now),
+                "INSERT INTO memories (id, person_id, kind, text, source, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (row_ids.next_number(self._db, "memories"), person_id, kind, text, source, now),
             )
             number = int(cursor.lastrowid or 0)
             generation = self._memory_generations.get(number, 0) + 1
@@ -1091,9 +1213,9 @@ class Store:
             raise ValueError("A reminder needs text.")
         now = time.time()
         cursor = self._db.execute(
-            "INSERT INTO reminders (person_id, text, due_at, status, created_at) "
-            "VALUES (?, ?, ?, 'pending', ?)",
-            (person_id, text, due_at, now),
+            "INSERT INTO reminders (id, person_id, text, due_at, status, created_at) "
+            "VALUES (?, ?, ?, ?, 'pending', ?)",
+            (row_ids.next_number(self._db, "reminders"), person_id, text, due_at, now),
         )
         return Reminder(int(cursor.lastrowid or 0), person_id, text, due_at, "pending", now)
 
@@ -1271,9 +1393,9 @@ class Store:
                 ).fetchone()
             else:
                 device = self._db.execute(
-                    "INSERT INTO devices (device_id, client_id, name, board, status, created_at) "
-                    "VALUES (?, ?, 'Pebbo', ?, 'paired', ?) RETURNING *",
-                    (row["device_id"], *names, time.time()),
+                    "INSERT INTO devices (id, device_id, client_id, name, board, status, created_at) "
+                    "VALUES (?, ?, ?, 'Pebbo', ?, 'paired', ?) RETURNING *",
+                    (row_ids.next_number(self._db, "devices"), row["device_id"], *names, time.time()),
                 ).fetchone()
         return self._device(device)
 
@@ -1406,9 +1528,11 @@ class Store:
         """Add a server. Raises ``VaultError`` if its token cannot be stored safely."""
         with self.vault.writing() as seal:
             cursor = self._db.execute(
-                "INSERT INTO mcp_servers (name, url, token, permission, enabled, allow_public, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO mcp_servers "
+                "(id, name, url, token, permission, enabled, allow_public, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
+                    row_ids.next_number(self._db, "mcp_servers"),
                     name.strip(),
                     url.strip(),
                     seal(token),
@@ -1643,9 +1767,16 @@ class Store:
                 return None
             self._db.execute("DELETE FROM phone_pairings WHERE id = ?", (row["id"],))
             cursor = self._db.execute(
-                "INSERT INTO phones (person_id, name, token_hash, created_at, notified_until) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (row["person_id"], name.strip() or "Handy", token_hash, now, now),
+                "INSERT INTO phones (id, person_id, name, token_hash, created_at, notified_until) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    row_ids.next_number(self._db, "phones"),
+                    row["person_id"],
+                    name.strip() or "Handy",
+                    token_hash,
+                    now,
+                    now,
+                ),
             )
             phone = self._db.execute("SELECT * FROM phones WHERE id = ?", (cursor.lastrowid,)).fetchone()
             self._end_pairing(row, "used")

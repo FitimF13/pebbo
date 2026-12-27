@@ -2314,3 +2314,21 @@ def test_no_timer_is_set_once_pebbo_waits_no_longer_after_the_goodbye(play_with_
         assert local.status() == [] and spoken(stage) == "Tschüss!"
 
     play_with_wake_phrase(scene)
+
+
+@pytest.mark.parametrize("moment", ["before", "while someone speaks"])
+def test_no_end_is_said_once_pebbo_stops(home: Home, moment: str) -> None:
+    stopping = moment == "before"
+
+    async def hear_out() -> None:
+        nonlocal stopping
+        stopping = True
+
+    async def scene() -> None:
+        pebbo = home.pebbo(hear_out=hear_out, stopping=lambda: stopping)
+        await pebbo.ask("start_timer", minutes=5)
+        pebbo.time.passes(300)
+        assert said(await pebbo.timers.run()) == ([] if moment == "before" else [(300, "withheld")])
+        assert pebbo.loudspeaker.heard == []
+
+    asyncio.run(scene())

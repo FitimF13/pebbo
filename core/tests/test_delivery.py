@@ -26,6 +26,7 @@ from clients import local_client
 from consents import known_by_voice
 from fastapi.testclient import TestClient
 from loguru import logger
+from number_reuse import give_numbers_again
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -742,6 +743,7 @@ def test_a_removed_person_leaves_no_signals_for_the_next_one(tmp_path: Path) -> 
         await desk.sound(home.alex)
         await desk.end(wait=False)
         assert api.control.delete(f"/api/control/people/{home.alex.id}").status_code == 204
+        give_numbers_again(home.store)
         kim = home.store.add_person("Kim", "adult")
         home.voices.hold.set()
         await desk.identified()
@@ -1696,7 +1698,7 @@ def test_a_body_that_stops_taking_audio_in_the_middle_of_a_reminder_gets_no_more
     scene(play)
 
 
-@pytest.mark.parametrize("change", ["away", "speech", "consent", "reset", "quiet", "remove"])
+@pytest.mark.parametrize("change", ["away", "speech", "consent", "pause", "reset", "quiet", "remove"])
 @pytest.mark.parametrize("blocks", [0, 1, 24])
 def test_withdrawal_at_the_loudspeaker_stops_only_this_reminder(change: str, blocks: int) -> None:
     home = Home()
@@ -1710,6 +1712,8 @@ def test_withdrawal_at_the_loudspeaker_stops_only_this_reminder(change: str, blo
             assert api.wifi.put("/api/app/delivery/away", json={"away": True}, headers=alex).is_success
         elif change == "consent":
             assert api.control.patch(person, json={"voice_enabled": False}).is_success
+        elif change == "pause":
+            assert api.wifi.post("/api/app/voice/pause", headers=alex).is_success
         elif change == "reset":
             assert api.control.delete(person + "/voice").is_success
         elif change == "remove":
@@ -2322,6 +2326,7 @@ def test_a_phone_that_gets_the_number_of_a_removed_one_inherits_nothing() -> Non
     assert home.place(home.sara) == "home"
 
     assert api.control.delete(f"/api/control/phones/{old_id}").status_code == 204
+    give_numbers_again(home.store)
     new_id, alex = api.pair(home.alex, "Alex' Handy")
     assert new_id == old_id  # the database gives the number to the next phone
 
@@ -2776,6 +2781,7 @@ def replace_alex(home: Home, api: Phones | None) -> Person:
     else:
         home.store.remove_person(home.alex.id)
         home.delivery.whereabouts.forget_person(home.alex.id)
+    give_numbers_again(home.store)
     kim = home.store.add_person("Kim", "adult")
     assert kim.id == home.alex.id
     home.enrol(kim)
@@ -2893,3 +2899,15 @@ def test_removing_a_person_stops_their_reminder_while_it_is_said() -> None:
             assert await home.round() == []
 
     scene(play)
+
+
+def test_once_pebbo_stops_a_due_reminder_waits_for_the_next_start() -> None:
+    home = Home()
+    desk = home.desk()
+    home.hear(desk, home.sara)
+    reminder = home.remind(home.sara, "Paket mitnehmen")
+    home.delivery.router.stopping = True
+    assert home.run() == [] and home.said == [] and home.outbox(home.sara) == []
+    assert home.status(reminder) == "pending"
+    home.delivery.router.stopping = False
+    assert home.run() == [("spoken", None)] and len(home.said) == 1

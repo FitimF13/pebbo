@@ -13,6 +13,7 @@ import type {
   AppRoutine,
   ApprovalDecision,
   AwayChange,
+  ChatRequest,
   ChatResponse,
   DeliverySettingsChange,
   DeliveryView,
@@ -21,7 +22,8 @@ import type {
   RoutineStatusChange,
 } from '@pebbo/contracts';
 import { ACKNOWLEDGE_LIMIT } from '@pebbo/contracts';
-import { AppError, type ErrorCode } from '../errors';
+import type { ChatMessage } from '../chat';
+import { AppError, errorCode, neverSent, type ErrorCode } from '../errors';
 import { voiceCalls } from './voice';
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -110,6 +112,11 @@ function notAcknowledged(error: unknown): never {
   throw error instanceof ApiError && [404, 405, 422].includes(error.status) ? new ApiError('outdated', error.status) : error;
 }
 
+/** The core does not know what became of the message, and did not carry it out again. */
+function unclear(error: unknown): never {
+  throw error instanceof ApiError && error.status === 409 ? new ApiError('unclear', 409) : error;
+}
+
 /** Why the core did not carry out a decision about an entry it had listed. */
 function notDecided(error: unknown): never {
   const status = error instanceof ApiError ? error.status : 0;
@@ -139,8 +146,17 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
       if (!(error instanceof ApiError && error.status === 404)) throw error;
     });
 
+  const me = () => request<MeResponse>('GET', '/me');
+  /** The `chat_count` the core said last, 0 if it is too old to say. Not asked for yet if undefined. */
+  let counted: number | undefined;
+  /**
+   * The messages that got no answer: the count before their first attempt, and whether nobody knows what
+   * became of one of the attempts. As long as the chat, which lives in the memory of the session as well.
+   */
+  const unanswered = new Map<string, { before: number; unsure: boolean }>();
+
   return {
-    me: () => request<MeResponse>('GET', '/me'),
+    me,
     unpair: () => request<void>('DELETE', '/me'),
     /** The way to this Pebbo from elsewhere, or null while the owner offers none. Only at home. */
     relay: () => request<unknown>('GET', '/relay').catch(outdated),
@@ -148,7 +164,28 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
     cancelReminder: (id: number) => remove(`/reminders/${id}`),
     memories: () => request<AppMemory[]>('GET', '/memories'),
     deleteMemory: (id: number) => remove(`/memories/${id}`),
-    chat: (text: string) => request<ChatResponse>('POST', '/chat', { text }, CHAT_TIMEOUT_MS),
+    /** Carried out at most once for each id, however often it is called with it (decision 200). */
+    chat: async ({ id, text }: Pick<ChatMessage, 'id' | 'text'>) => {
+      const unsure = unanswered.get(id)?.unsure ?? false;
+      if (counted === undefined || unsure) {
+        const { chat_count } = await me();
+        // An older core would take it for a new message and could do it twice.
+        if (unsure && chat_count === undefined) throw new ApiError('unclear', 0);
+        counted = chat_count ?? 0;
+      }
+      const before = unanswered.get(id)?.before ?? counted;
+      const message: ChatRequest = { text, message_id: id, ...(unsure && { repeated_after: before }) };
+      unanswered.set(id, { before, unsure: true });
+      try {
+        const reply = await request<ChatResponse>('POST', '/chat', message, CHAT_TIMEOUT_MS);
+        unanswered.delete(id);
+        counted = reply.chat_count ?? 0;
+        return reply;
+      } catch (error) {
+        if (neverSent(errorCode(error))) unanswered.set(id, { before, unsure });
+        return unclear(error);
+      }
+    },
     notifications: () => request<AppNotification[]>('GET', '/notifications'),
     acknowledge: async (ids: number[]) => {
       // The core takes a limited number at once. If a part fails, the rest stays in the

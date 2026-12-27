@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 from loguru import logger
 
+from pebbo import row_ids
 from pebbo.local_http import fetch
 from pebbo.netguard import is_home_address
 from pebbo.store import Store
@@ -150,6 +151,7 @@ class ModelRouter:
         self._waiting = 0
         self._checked_at = 0.0
         self._task: asyncio.Task[None] | None = None
+        self.stopping = False  # Pebbo ends (pebbo.app). No device is asked any more.
         with store._lock, store._db:
             store._db.executescript(SCHEMA)
             add_missing_columns(store._db)
@@ -174,9 +176,15 @@ class ModelRouter:
         base_url = device_address(base_url)
         with self.store._lock, self.store._db:
             self.store._db.execute(
-                "INSERT INTO compute_devices (name, base_url, model, position, created_at) "
-                "SELECT ?, ?, ?, COALESCE(MAX(position), 0) + 1, ? FROM compute_devices",
-                (name.strip()[:40], base_url, model.strip(), time.time()),
+                "INSERT INTO compute_devices (id, name, base_url, model, position, created_at) "
+                "SELECT ?, ?, ?, ?, COALESCE(MAX(position), 0) + 1, ? FROM compute_devices",
+                (
+                    row_ids.next_number(self.store._db, "compute_devices"),
+                    name.strip()[:40],
+                    base_url,
+                    model.strip(),
+                    time.time(),
+                ),
             )
             added = self._devices()[-1]
         self._checked_at = 0.0
@@ -240,11 +248,14 @@ class ModelRouter:
     def refresh(self) -> None:
         """Check every device once. Blocking: call it in a thread."""
         devices = self.devices()
-        reachable = {
+        reachable = {}
+        for device in devices:
+            if self.stopping:
+                return
             # A device that waits for its address is not asked: there is nothing to ask.
-            self._key(device): not device.needs_address and bool(self._check(device.base_url, device.model))
-            for device in devices
-        }
+            reachable[self._key(device)] = not device.needs_address and bool(
+                self._check(device.base_url, device.model)
+            )
         changed = reachable != self._reachable
         self._reachable, self._checked_at = reachable, time.monotonic()
         if changed:

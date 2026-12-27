@@ -10,6 +10,7 @@ from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from loguru import logger
 from starlette.types import ASGIApp
 
 from pebbo import __version__
@@ -70,8 +71,26 @@ def create_app(
         # call is held for approval whoever asks for it.
         approvals = registry.guard = Approvals(store, registry, integrations)
 
+    connecting: list[asyncio.Task[None]] = []
+    stopping: asyncio.Task[None] | None = None
+    # Everything that asks this flag before it begins something by itself.
+    beginners = [
+        registry,
+        calendars,
+        delivery.router if delivery is not None else None,
+        voice.router if voice is not None else None,
+    ]
+
+    def set_stopping(value: bool) -> None:
+        for beginner in beginners:
+            if beginner is not None:
+                beginner.stopping = value
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        nonlocal stopping
+        stopping = None
+        set_stopping(False)
         if delivery is not None:
             # Due reminders reach the phone outbox also when no voice pipeline is loaded.
             delivery.router.start()
@@ -83,7 +102,8 @@ def create_app(
             routines.start()
             calendars.start()
         # Connect to the MCP servers in the background, so a slow one never delays the start.
-        connecting = asyncio.create_task(integrations.refresh()) if integrations is not None else None
+        if integrations is not None:
+            connecting.append(asyncio.create_task(integrations.refresh()))
         if approvals is not None:
             approvals.start()
         try:
@@ -92,25 +112,51 @@ def create_app(
             yield
         finally:
             try:
-                await shutdown(connecting)
+                await stop_planned()
+                # Here and not above: a relay that no longer answers takes seconds, and until then
+                # neither planned work nor an open page may wait for it.
+                if relay is not None:
+                    await relay.stop()
             finally:
                 if approvals is not None:
                     approvals.stop()
+                if store is not None:
+                    await asyncio.to_thread(store.finish_withdrawals)
 
-    async def shutdown(connecting: asyncio.Task[None] | None) -> None:
-        if relay is not None:
-            await relay.stop()
-        if connecting is not None:
-            connecting.cancel()
+    def begin_nothing() -> None:
+        """From now on no tool, reminder, routine, end of a timer or planned check begins. The signal
+        handler calls this too (pebbo.serving), so it does nothing else."""
+        set_stopping(True)
+
+    async def stop_planned() -> None:
+        """End what Pebbo does by itself. The server calls this as it begins to wait for open pages
+        (pebbo.serving). Every later call waits for the first one."""
+        nonlocal stopping
+        begin_nothing()
+        if stopping is None:
+            logger.info("Pebbo stops. Nothing begins any more.")
+            stopping = asyncio.create_task(end_planned())
+        await asyncio.shield(stopping)
+
+    async def end_planned() -> None:
+        for task in connecting:
+            task.cancel()
+        ends = []
         if routines is not None and calendars is not None:
-            await routines.stop()
-            await calendars.stop()
+            ends += [routines.stop(), calendars.stop()]
         if voice is not None:
-            await voice.scheduler.stop()
+            ends.append(voice.scheduler.stop())
             if voice.router is not None:
-                await voice.router.stop()
+                ends.append(voice.router.stop())
         if delivery is not None:
-            await delivery.router.stop()
+            ends.append(delivery.router.stop())
+        # All at once, so that none goes on while another one takes long to end.
+        for error in await asyncio.gather(*ends, return_exceptions=True):
+            if isinstance(error, Exception):
+                logger.error("Something Pebbo had planned did not end: {}", type(error).__name__)
+
+    async def no_conversations() -> None:
+        pass
 
     app = FastAPI(
         title="Pebbo core",
@@ -120,6 +166,9 @@ def create_app(
         openapi_url=None,
         lifespan=lifespan,
     )
+    app.state.begin_nothing = begin_nothing
+    app.state.stop_planned = stop_planned
+    app.state.end_conversations = no_conversations  # Replaced where there is a voice.
 
     from pebbo.access import LocalAccess
     from pebbo.restored import SamePage
@@ -256,10 +305,13 @@ def _add_voice_routes(app: FastAPI, voice: "VoiceServices") -> None:
     )
 
     from pebbo.voice.pipeline import run_conversation, webrtc_transport
+    from pebbo.voice.webrtc import keep_connections_sound
 
+    keep_connections_sound()
     # No ICE servers: the browser and the core talk directly on the local network, and
     # aiortc would otherwise fall back to a public STUN server.
     handler = SmallWebRTCRequestHandler(ice_servers=[])
+    app.state.end_conversations = handler.close
 
     @app.post("/api/offer")
     async def offer(request: SmallWebRTCRequest, background_tasks: BackgroundTasks) -> dict[str, Any] | None:

@@ -147,7 +147,7 @@ def _problem(error: BaseException) -> Item | None:
 
 def _bring_up_to_date(db: sqlite3.Connection) -> None:
     """Give a database every table and column this Pebbo uses, as starting the core does."""
-    from pebbo import briefing, mcp_names, models_router, store, voice_consent
+    from pebbo import briefing, mcp_names, models_router, row_ids, sent_messages, store, voice_consent
     from pebbo.approvals import storage as approvals
     from pebbo.calendars import storage as calendars
     from pebbo.delivery import book as delivery
@@ -161,6 +161,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
         voice_consent.SCHEMA,
         store.INTEGRATIONS_SCHEMA,
         store.PHONE_SCHEMA,
+        row_ids.SCHEMA,
         routines.SCHEMA,
         calendars.SCHEMA,
         approvals.SCHEMA,
@@ -170,6 +171,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
         providers.SCHEMA,
         remote.SCHEMA,
         briefing.SCHEMA,
+        sent_messages.SCHEMA,
         restored.SCHEMA,
     ):
         db.executescript(schema)
@@ -257,6 +259,7 @@ def _prepared(contents: archive.Contents, now: float) -> tuple[bytes, list[Item]
 
 def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item]:
     """Remove what must not have an effect any more. What people told Pebbo stays."""
+    from pebbo import row_ids
     from pebbo.approvals.storage import void_in
     from pebbo.delivery.book import adopt_earlier_in
     from pebbo.providers.storage import end_all_in
@@ -266,6 +269,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     def ended(statement: str) -> int:
         return db.execute(statement).rowcount
 
+    row_ids.skip_ahead(db)
     adopt_earlier_in(db)  # Looks at the paired phones one last time.
     phones, bodies = ended("DELETE FROM phones"), ended("DELETE FROM devices WHERE status = 'paired'")
     instances = ended("DELETE FROM peers")

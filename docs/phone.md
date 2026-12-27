@@ -140,12 +140,12 @@ After that the section shows the relay and which way the app uses right now. **A
 - **No weaker way.** Over the relay goes only what your Pebbo alone can open, and only after it has proved that it is the one of your QR code. If it cannot, the app says so and sends nothing.
 - **Another relay:** if the owner enters another one, the app names the new address and asks you again. Until then it does not use it.
 - **What you can do from there:** everything the app can do, except pairing and deleting a routine. For Pebbo you are then away, so it does not say your reminders out loud at home. If another phone of yours is at home at the same time, Pebbo does not know where you are.
-- **If the connection breaks,** the app asks again for what it only reads. Everything else it never sends twice, and says that nobody knows whether it counted.
+- **If the connection breaks,** the app asks again for what it only reads. Everything else it never sends twice by itself, and says that nobody knows whether it counted. A chat message can be [sent again](#sending-a-message-again).
 - **Unpairing** works from there too. If the owner removes the phone while it is connected, its access ends at once, and the app says so within 15 seconds. A phone that was not connected at that moment only sees that it cannot reach Pebbo, and learns the reason at home.
 
 ### Your own voice
 
-**Einstellungen > Deine Stimme** (**Settings > Your voice**) shows what Pebbo may do with your voice and since when you agreed. You read what is stored and agree there, pause recognition, resume it, or take it back, which asks once more and deletes the stored voice. After agreeing, introduce yourself to Pebbo once, so it can learn your voice. This is about your own voice only: nobody can decide for you, and you cannot decide for others. After an update from a version that recorded no consent, the app asks you to agree or to delete the stored voice. A child cannot agree, but can delete a voice that is still stored. See [consent](voices.md#consent-to-voice-recognition).
+**Einstellungen > Deine Stimme** (**Settings > Your voice**) shows what Pebbo may do with your voice and since when you agreed. You read what is stored and agree there, pause recognition, resume it, or take it back, which asks once more and deletes the stored voice. After agreeing, say the sentence the app shows to Pebbo once, so it can learn your voice. This is about your own voice only: nobody can decide for you, and you cannot decide for others. After an update from a version that recorded no consent, the app asks you to agree or to delete the stored voice. A child cannot agree, but can delete a voice that is still stored. See [consent](voices.md#consent-to-voice-recognition).
 
 ### Updating Pebbo and the app
 
@@ -156,6 +156,7 @@ Update Pebbo on the computer first, then the app. With several Pebbos, update ea
 | Newer app, Pebbo without these routes | **Freigaben**, **Routinen** and the section in the settings say that Pebbo has to be updated. Everything else works, and due reminders stay in the outbox until they are acknowledged. After the update, opening the tab is enough. |
 | Newer app, Pebbo from before the [outbox](delivery.md#app-api) | **Gesehen** closes nothing, because that Pebbo expects a time instead of the entries. The app never sends it that, since it would also close reminders nobody saw. The reminders stay on the screen, and the app says that Pebbo has to be updated. |
 | Newer app, Pebbo that does not tell its name | With several Pebbos, the address stands in place of the name |
+| Newer app, Pebbo that does not know the ids of [messages](#sending-a-message-again) | The chat works. If nobody knows what became of a message, the app does not send it again but says where to look. If it certainly did not count, it can be sent again. |
 | Older app, newer Pebbo | The app works as before and shows no requests, so they expire after five minutes. Nothing runs without a yes. An app from before the [outbox](delivery.md#app-api) can no longer acknowledge reminders and keeps showing them. |
 
 ### Trying the app without a Pebbo
@@ -182,7 +183,8 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 | Nothing there yet | Pebbo's face, one sentence on how to start and a button to the chat |
 | Pebbo cannot be reached, or answers too late | The reason and **Nochmals versuchen** (**Try again**), which shows that it is loading and asks only once at a time. A list that was loaded before stays, marked as the last state. |
 | The connection is checked in the settings | That it is connecting, then the result. **Verbindung prüfen** (**Check connection**) is off while a check is under way. An answer that has not arrived completely after 15 seconds (45 for a decision, 90 in the chat) counts as too late, also if it had begun. |
-| A message was not answered | The reason under the message and **Nochmals senden** (**Send again**) |
+| A message was not answered | The reason under the message and **Nochmals senden** (**Send again**), which has no [second effect](#sending-a-message-again) |
+| Nobody knows whether a message had its effect | That it is unclear and where to look, and **Neu schreiben** (**Write it again**) |
 | The language model is not running | What to check on the computer |
 | No way over the relay, or a Pebbo there that is not the one of the QR code | The reason. The pairing stays, and at home everything works. |
 | Pebbo ended the pairing, and the app heard it over the relay | That it has ended, and pairing or the next Pebbo |
@@ -195,6 +197,21 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 | A QR code while the phone is already paired | A question whether to pair another Pebbo. A code that cannot be used gets its reason in the same dialog, and so does a phone with four Pebbos. |
 | One of several pairings ended | A dialog with its name and, if the app changed, which Pebbo it shows now |
 | A routine was changed or deleted meanwhile | That nothing happened, and the list as it is now |
+
+### Sending a message again
+
+If the answer to a chat message gets lost, Pebbo may have done what it asked for all the same. **Nochmals senden** (**Send again**) therefore sends the same message, and Pebbo carries it out at most once, at home and over the relay (decision 200):
+
+- **If Pebbo is still at it,** the phone gets that answer once it is there. If it is done, the same answer comes again.
+- **If Pebbo never got the message,** it carries it out now.
+- **If nobody can tell,** Pebbo does nothing. That is so if it was restarted in between, if something unexpected failed, if five or more messages were answered since, or if it dropped the message from its list. It is also so at once if Pebbo did something but its language model failed before the answer. The app says that it is unclear and where to look. **Neu schreiben** (**Write it again**) puts the words into the field below, above what you have begun to write there. Sent from there, they are a new message.
+- **If something changed meanwhile,** such as an entry the person deleted, their role or an integration, also while Pebbo was still writing the answer, Pebbo says only that it has dealt with the message, without the earlier answer.
+
+Writing the same words again is always a new message. An id counts only for the pairing it came from, and ends with it. For each phone the core stores at most 100 ids for seven days, as hashes that do not give away the words. An older one goes with the next message. The answers are only in memory, the last five per phone, and go with the pairing. Whether an id was dropped is told by numbers that only go up, not by the clocks of the phone or the computer, so setting a clock repeats nothing.
+
+**Limit:** an app from before this version sends every message as a new one, so there **Nochmals senden** can still do something twice. Update the app as well.
+
+The other buttons have no second effect: a decision about an approval counts once, a change of a routine only for the version that was shown, and removing, acknowledging and the settings lead to the same state however often they arrive. "I am away" for some hours starts its time anew.
 
 ### Late answers
 
@@ -250,12 +267,12 @@ All routes are under `/api/app/` and, except pairing, need `Authorization: Beare
 | Route | Purpose |
 | --- | --- |
 | `POST /pair` `{code, name}` | Exchange a pairing code for a token. Returns `{token, phone, person}`. The first request with the token completes the pairing. `404` for every code that cannot be used, without the reason. |
-| `GET /me` | The phone's person, the phone, the core's version and the name of the instance |
+| `GET /me` | The phone's person, the phone, the core's version and the name of the instance. `chat_count` is how many messages with a `message_id` this phone has sent, and never goes back; an older core, which does not know `message_id`, leaves it out. |
 | `DELETE /me` | Unpair this phone |
 | `GET /relay` | What the phone needs to reach this Pebbo over the [relay](relay.md), only on the home network |
 | `GET /reminders`, `DELETE /reminders/{id}` | The person's open reminders, cancel one |
 | `GET /memories`, `DELETE /memories/{id}` | The person's memories, delete one |
-| `POST /chat` `{text}` | Pebbo's answer `{answer, emotion, actions}`. `actions` are the confirmations of what Pebbo did. `text` has 1 to 1000 characters after trimming. |
+| `POST /chat` `{text}` | Pebbo's answer `{answer, emotion, actions, chat_count}`. `actions` are the confirmations of what Pebbo did. `text` has 1 to 1000 characters after trimming. With `message_id` (16 to 64 letters, digits or hyphens, new for every message) the message is carried out at most once, see [sending a message again](#sending-a-message-again). A repeat has the same id and text, and in `repeated_after` the `chat_count` the phone knew before it first sent the message. `409` if nobody can tell whether it was carried out, or what an attempt that broke off had done; a repeat then did nothing. `503` if the language model is not there and nothing was done. `422` for an id that came with another text. Both fields are optional. |
 | `GET /notifications` | The person's outbox of due reminders |
 | `POST /notifications/ack` `{ids}` | Acknowledge the entries with these numbers, as far as this phone was given them |
 | `GET /voice`, `POST /voice/agree`, `POST /voice/pause`, `POST /voice/resume`, `DELETE /voice` | What Pebbo may do with the person's own voice, with the types in [`voice.ts`](../packages/contracts/src/voice.ts). `agree` names the text the person read; the core refuses any other. `DELETE` takes the consent back and deletes the voice. Every change checks the pairing again as it is stored. |

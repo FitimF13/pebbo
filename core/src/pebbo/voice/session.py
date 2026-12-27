@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import combinations
 from typing import TYPE_CHECKING, Any
@@ -52,6 +54,96 @@ def _unclear(result: Identification, seconds: float) -> bool:
         and result.score >= OTHER_VOICE_THRESHOLD
         and seconds < _SECONDS_TO_LOSE_IDENTITY
     )
+
+
+class VoiceRequests:
+    """What unknown voices of one conversation agreed to, kept and taken back in the order of the turns.
+
+    One thread does it beside the conversation, and always with the same steps in the database. So
+    nobody can tell from the time of an answer whether there was something to keep or to delete.
+    """
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
+        self._thread = ThreadPoolExecutor(1, thread_name_prefix="voice-requests")
+        # Only changed in the thread: the latest request for each name.
+        self._made: list[VoiceClaim] = []
+        # The last turn in which a voice agreed, whatever becomes of it.
+        self._asked: int | None = None
+        # How often somebody took the requests back, and how many of these the thread has dealt with.
+        self._refusals = self._settled = 0
+
+    def keep(
+        self,
+        name: str,
+        voice: np.ndarray,
+        *,
+        revision: int | None,
+        stands: Callable[[], bool] = lambda: True,
+    ) -> Future[str]:
+        """Keep the voice of a turn that agreed, until someone confirms whose it is, or keep nothing.
+
+        ``stands`` says whether the body it was heard at is still paired and connected. Returns how the
+        log calls the outcome. Nobody in the conversation may learn it.
+        """
+        kept = self._thread.submit(self._keep, name, voice, revision, stands)
+        self._store.finish_before_end(kept)
+        return kept
+
+    def _keep(self, name: str, voice: np.ndarray, revision: int | None, stands: Callable[[], bool]) -> str:
+        before = {claim.id for claim in self._made}
+        try:
+            if not stands():
+                return "refused"
+            claim = self._store.add_voice_claim(
+                name, voice, revision=revision, agreed_to=voice_consent.AGREED_TO, earlier=self._made
+            )
+            if claim.id not in before and not stands():  # Removed while this waited for the database.
+                self._store.withdraw_voice_claims({claim.id})
+                return "refused"
+        except LookupError:
+            logger.info("Introduction heard, but no voice is kept for this name")
+            return "refused"
+        except sqlite3.Error as error:
+            logger.error("A voice request could not be stored: {}", type(error).__name__)
+            return "failed"
+        # A no that was said meanwhile decides. A later one finds the request in ``_made``.
+        if self._refusals == self._settled:
+            self._store.show_voice_claim(claim.id)
+        logger.info("Voice claim {} is open", claim.id)
+        return "pending" if claim.id in before else "claimed"
+
+    def heard(self, said: str, *, turn: int) -> Future[None] | None:
+        """End the voice requests of this conversation if someone Pebbo does not know says no to them.
+
+        Call it with every turn of an unknown voice as soon as it is heard: a no may follow before the
+        action agent has decided about the sentence that agreed. Right after that one any no counts,
+        later one that is about the voice. It always ends all of them: which one it means, or which
+        unknown voice says it, is never sure, and a request that is gone can be made again.
+        """
+        if voice_consent.agreed_name(said) is not None:
+            self._asked = turn
+            return None
+        now = self._asked is not None and turn == self._asked + 1
+        every = voice_consent.takes_back(said, right_after=now)
+        if not every and not voice_consent.takes_back(said, right_after=True):
+            return None
+        if every:
+            # From this moment nobody can confirm them any more. One that still waits for its place
+            # finds this no when it is stored, and the thread ends it.
+            self._refusals += 1
+            self._store.end_voice_claims([claim.id for claim in list(self._made)])
+        taken_back = self._thread.submit(self._take_back, every)
+        self._store.finish_before_end(taken_back)
+        return taken_back
+
+    def _take_back(self, every: bool) -> None:
+        try:
+            self._store.withdraw_voice_claims([claim.id for claim in self._made] if every else ())
+        except sqlite3.Error as error:
+            # They stay ended, and the next write deletes them.
+            logger.error("Voice requests could not be deleted yet: {}", type(error).__name__)
+        self._settled += every
 
 
 @dataclass(eq=False)
@@ -281,10 +373,8 @@ class ConversationState:
     # The same of the last conversations, so an old fact that is said again there takes nothing away.
     earlier_changes: list[list[MemoryChange]] = field(default_factory=list)
     people_in_conversation: set[int] = field(default_factory=set)
-    # The latest voice request made in this conversation for each name.
-    claims: dict[str, VoiceClaim] = field(default_factory=dict)
-    # The newest of them and the turn it was made in.
-    newest_claim: tuple[int, int] | None = None
+    # What unknown voices of this conversation asked to be remembered as.
+    voice_requests: VoiceRequests = field(init=False)
     # What the speaker said last, so tools can check what was really said.
     last_utterance: str = ""
     # The recognised person whose turns are in the language model's context. When someone else
@@ -342,6 +432,9 @@ class ConversationState:
     _parted: bool = False
     # The voice epoch (see ``Person``) under which each person was recognised in this conversation.
     _epochs: dict[int, int] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.voice_requests = VoiceRequests(self.store)
 
     @property
     def is_guest(self) -> bool:
@@ -425,28 +518,6 @@ class ConversationState:
         ids |= {self.history_owner, self.person.id if self.person is not None else None}
         people = [self.store.person(person_id) for person_id in ids if person_id is not None]
         return [p for p in people if p is not None and self._epochs.get(p.id) == p.voice_epoch]
-
-    def awaits_confirmation(self) -> bool:
-        """Whether a voice request made in this conversation is still open."""
-        return any(self.store.voice_claim_state(claim.id) == "open" for claim in self.claims.values())
-
-    def claimed(self, name: str, claim: VoiceClaim) -> None:
-        self.claims[name] = claim
-        self.newest_claim = claim.id, self.turn_count
-
-    def take_back_claims(self, said: str) -> None:
-        """End the voice requests of this conversation if someone Pebbo does not know says no to them.
-
-        Right after a request any no ends that one. Which unknown voice it was does not matter: a
-        request that is gone can be made again.
-        """
-        if self.newest_claim is not None:
-            number, turn = self.newest_claim
-            if self.turn_count == turn + 1 and voice_consent.takes_back(said, right_after=True):
-                self.store.withdraw_voice_claim(number)
-        if self.claims and voice_consent.takes_back(said, right_after=False):
-            for claim in self.claims.values():
-                self.store.withdraw_voice_claim(claim.id)
 
     def surely(self, person_id: int, turn: SpokenTurn | None = None) -> bool:
         """Whether the last message, or that of ``turn``, is certainly from this person, not just carried
@@ -805,8 +876,7 @@ class ConversationState:
         self.earlier_changes = [*self.earlier_changes, self.memory_changes][-_EARLIER:]
         # A new list: the decisions still under way keep the one of their own conversation.
         self.memory_changes = []
-        self.claims.clear()
-        self.newest_claim = None
+        self.voice_requests = VoiceRequests(self.store)
         self.last_utterance = ""
         self.history_owner = None
         self.history_guest = False

@@ -38,6 +38,11 @@ export interface MeResponse {
   version: string;
   /** What the owner called this Pebbo. A core from before decision 170 does not say. */
   instance?: string;
+  /**
+   * How many chat messages with a `message_id` this phone has sent. The core carries out each of them at
+   * most once. A core from before decision 200 does not say, and takes every message for a new one.
+   */
+  chat_count?: number;
 }
 
 export interface AppReminder {
@@ -60,6 +65,16 @@ export interface AppMemory {
 /** `POST /api/app/chat` */
 export interface ChatRequest {
   text: string;
+  /**
+   * Made up at random for each message and kept when it is sent again. The core carries out one id at
+   * most once per phone, and gives its answer again.
+   */
+  message_id?: string;
+  /**
+   * Only if nobody knows what became of an earlier attempt: the `chat_count` this phone knew before the
+   * first one. If the core cannot tell either, it answers 409 and does nothing.
+   */
+  repeated_after?: number;
 }
 
 export interface ChatResponse {
@@ -67,6 +82,8 @@ export interface ChatResponse {
   emotion: string;
   /** What Pebbo did, as short sentences, for example "Hab ich mir gemerkt: Mag Tee." */
   actions: string[];
+  /** As in `MeResponse`, with this message. */
+  chat_count?: number;
 }
 
 /** `GET /api/app/notifications`: due reminders the phone has not acknowledged yet. */

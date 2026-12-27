@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from clients import change_shown
 from known_presence import everyone_away
+from number_reuse import give_numbers_again
 from routine_probe import TURN_OFF
 from test_backup import clean_process, data_dir, database, password_file, target
 from test_held_steps import LIVE, LOCK_UP, House, StandIn, running, sql, stand_in
@@ -593,6 +594,7 @@ def test_replacement_device_invalidates_the_preview(paused: Home, sara: Person, 
 def test_only_the_preview_counts(paused: Home, sara: Person, change: str) -> None:
     def new_owner() -> None:
         paused.store.remove_person(sara.id)
+        give_numbers_again(paused.store)
         assert paused.store.add_person("Sara", "owner").id == sara.id
 
     before = preview(paused)

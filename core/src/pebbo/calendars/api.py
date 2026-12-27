@@ -141,15 +141,16 @@ def calendar_router(store: Store, sync: CalendarSync) -> APIRouter:
         return _occurrence(Occurrence(event, start, end))
 
     @router.delete("/events/{event_id}", status_code=204)
-    def delete_event(event_id: int, version: str | None = None, entire_series: bool = False) -> None:
+    def delete_event(event_id: int, version: str = "", entire_series: bool = False) -> None:
         event = book.event(event_id)
         if event is None:
             raise HTTPException(404, "Diesen Termin gibt es nicht mehr.")
         if event.source_id is not None:
             raise HTTPException(400, "Termine aus einem abonnierten Kalender sind nur lesbar.")
-        if event.rrule and (not entire_series or version is None):
+        if event.rrule and not entire_series:
             raise HTTPException(400, "Bitte bestätige das Löschen der ganzen Serie.")
-        if not book.delete_event(event_id, version=event.version if version is None else version):
+        # A page that names no version may be late, and its number belongs to another entry by now.
+        if not book.delete_event(event_id, version=version):
             raise HTTPException(409, "Dieser Termin hat sich geändert. Bitte prüfe ihn noch einmal.")
 
     @router.get("/sources")

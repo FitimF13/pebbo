@@ -11,6 +11,7 @@ import threading
 from typing import Any
 
 import pytest
+from number_reuse import give_numbers_again
 from test_turn_speakers import (
     COFFEE,
     DENTIST,
@@ -823,6 +824,7 @@ def test_a_reused_number_is_not_the_same_memory(slow: Slow) -> None:
         last = await begin(room, slow, room.sara.id, FORGET_IT, forget("zuletzt"))
         # Deleted in the control centre, and the number goes to something else.
         room.store.delete_memory(old.id)
+        give_numbers_again(room.store)
         new = room.store.add_memory(room.sara.id, "fact", "Mag Wandern")
         assert new.id == old.id
         await decided(slow, last)

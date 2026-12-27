@@ -13,7 +13,7 @@ export const voiceDe = {
     off: 'Pebbo erkennt dich nicht an der Stimme und speichert nichts davon.',
   } satisfies Record<VoiceStatus, string>,
   introduce: (name: string) =>
-    `Pebbo kennt deine Stimme noch nicht. Sag «Hey Pebbo, ich bin ${name}» und lass die Anfrage im Kontrollzentrum bestätigen.`,
+    `Pebbo kennt deine Stimme noch nicht. Sag «Hey Pebbo, ich bin ${name} und du darfst dir meine Stimme merken» und lass die Anfrage im Kontrollzentrum bestätigen.`,
   agreed: (when: string, way: string) => `Zugestimmt: ${when}, ${way}`,
   ways: { conversation: 'im Gespräch', phone: 'am Handy', 'control centre': 'im Kontrollzentrum' } satisfies Record<VoiceAgreedVia, string>,
   child: 'Pebbo speichert keine Stimmen von Kindern.',
@@ -49,7 +49,7 @@ export const voiceEn: typeof voiceDe = {
     off: 'Pebbo does not recognise your voice and stores nothing of it.',
   },
   introduce: (name) =>
-    `Pebbo does not know your voice yet. Say “Hey Pebbo, ich bin ${name}” and have the request confirmed in the control centre.`,
+    `Pebbo does not know your voice yet. Say “Hey Pebbo, ich bin ${name} und du darfst dir meine Stimme merken” and have the request confirmed in the control centre.`,
   agreed: (when, way) => `Agreed: ${when}, ${way}`,
   ways: { conversation: 'in a conversation', phone: 'on a phone', 'control centre': 'in the control centre' },
   child: 'Pebbo stores no voices of children.',

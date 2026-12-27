@@ -566,6 +566,8 @@ def test_the_core_gives_a_voice_connection_no_stun_or_turn_server(monkeypatch: p
         def __init__(self, **options: Any) -> None:
             made.append(options)
 
+        async def close(self) -> None: ...
+
     monkeypatch.setattr(request_handler, "SmallWebRTCRequestHandler", Handler)
 
     _add_voice_routes(FastAPI(), object())  # type: ignore[arg-type]

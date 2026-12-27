@@ -695,6 +695,8 @@ class ActionAgent:
         # Where the person's words come from: a voice, or "phone:<id>" for the text chat. With the
         # hash of the token of the phone or body they came through.
         self._origin, self._pairing = origin, pairing
+        # Whether a tool was started, whatever became of it.
+        self.called = False
 
     async def source_context(self, person: Person | None) -> list[str]:
         """What the tool sources add to a person's context, for example device states. Never for guests."""
@@ -904,6 +906,7 @@ class ActionAgent:
         for index, (name, arguments) in enumerate(chosen):
             result, before = CUT_OFF, talk.question
             if not (talk.ended and name in ROUTINE_TOOLS):
+                self.called = True
                 result = await self._registry.call(name, arguments, context)
             if name == "remember":
                 kept = kept and result.outcome in ("stored", "known")
@@ -1198,7 +1201,7 @@ class PersonalContext(FrameProcessor):
                 if self._unsure and spoken is not None:
                     asking = [*self._state.may_have_asked(spoken)]
                 if self._speaker is None:
-                    self._state.take_back_claims(str(self._turn["content"]))
+                    self._state.voice_requests.heard(str(self._turn["content"]), turn=self._state.turn_count)
                 for each in asking:
                     withdraw_if_asked(self._state.store, each, self._turn["content"])
                 if self._speaker is not None and read_request(str(self._turn["content"])).asks:

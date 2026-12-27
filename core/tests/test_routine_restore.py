@@ -22,6 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from number_reuse import give_numbers_again
 from test_backup import clean_process, data_dir, database, password_file, target
 from test_restore import Cli, cli, home_network, into, release
 from test_routine_schedule import LIGHT, tick
@@ -409,6 +410,7 @@ def test_a_copy_still_knows_whom_a_routine_names(
     for who in (owner, removed):
         active_routine(store, owner, trigger={"type": "arrive", "who": who.id}, actions=[LIGHT])
     store.remove_person(removed.id)
+    give_numbers_again(store)
     somebody = store.add_person("Noah", "adult")
     assert somebody.id == removed.id
     store.close()
