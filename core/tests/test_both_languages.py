@@ -151,6 +151,7 @@ def test_tools_keep_both_wordings_in_a_phrase(module: str) -> None:
     ("module", "names"),
     [
         ("voice/assistant.py", {"FROM_BEFORE", "WHERE_TO_LOOK", "WHERE_LISTS_ARE", "_DONE_BEFORE"}),
+        ("voice/assistant.py", {"FORGOT_TOO_LATE", "LEFT_UNDONE_BEFORE"}),
         ("timers.py", {"_ENDED"}),
         ("approvals/policy.py", {"_AWAY", "_NOTHING_DONE"}),
     ],

@@ -302,18 +302,18 @@ _DONE_BEFORE: dict[Done, Phrase] = {
 }
 # Said once with the next answer, after a request to forget that was not carried out before its
 # conversation ended (issue 138). It never says what the request was about.
-FORGOT_TOO_LATE = {
-    "de": "Deine letzte Bitte, etwas zu vergessen, kam zu spät. Gelöscht habe ich nichts. Was meintest du?",
-    "en": "Your last request to forget something came too late. I deleted nothing. What did you mean?",
-}
+FORGOT_TOO_LATE = Phrase(
+    "Deine letzte Bitte, etwas zu vergessen, kam zu spät. Gelöscht habe ich nichts. Was meintest du?",
+    "Your last request to forget something came too late. I deleted nothing. What did you mean?",
+)
 # Said once with the person's next answer if something they asked for was dropped because of words that
 # nobody could place, and they did not hear so. It never says what it was.
-LEFT_UNDONE_BEFORE = {
-    "de": "Etwas, das du vorhin wolltest, habe ich nicht gemacht. Sag es mir noch einmal, wenn du es noch "
+LEFT_UNDONE_BEFORE = Phrase(
+    "Etwas, das du vorhin wolltest, habe ich nicht gemacht. Sag es mir noch einmal, wenn du es noch "
     "möchtest.",
-    "en": "I did not do something you asked for earlier. Tell me again if you still want it.",
-}
-_NOT_DONE_BEFORE: dict[NotDone, dict[str, str]] = {
+    "I did not do something you asked for earlier. Tell me again if you still want it.",
+)
+_NOT_DONE_BEFORE: dict[NotDone, Phrase] = {
     "forgot too late": FORGOT_TOO_LATE,
     "left undone": LEFT_UNDONE_BEFORE,
 }
@@ -1759,8 +1759,7 @@ class PersonalContext(FrameProcessor):
                     # A question to someone who is leaving would get no answer. It waits.
                     not_done = [] if self._leaving() else untold.take_not_done(speaker)
                     for what in not_done:
-                        texts = _NOT_DONE_BEFORE[what]
-                        sentences.append(texts.get(language, texts["de"]))
+                        sentences.append(within(_NOT_DONE_BEFORE[what], language))
                     if unheard and "left undone" not in not_done:
                         not_done.append("left undone")
                     told = (speaker, done, not_done, next_moment())

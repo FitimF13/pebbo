@@ -19,6 +19,7 @@ from test_taken_back import COFFEE, FORGET, KEEP, UNCLEAR, Weighing, after_resta
 from test_turn_speakers import GUEST, Room, scene
 from withdrawals import end
 
+from pebbo.languages import Phrase, within
 from pebbo.store import Person, Store
 from pebbo.voice.assistant import FORGOT_TOO_LATE, told_later
 from pebbo.voice.untold import Untold, untold_for
@@ -27,7 +28,7 @@ __all__ = ["home", "path", "sara", "slow", "store"]  # Fixtures.
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
-DE, EN = FORGOT_TOO_LATE["de"], FORGOT_TOO_LATE["en"]
+DE, EN = within(FORGOT_TOO_LATE, "de"), within(FORGOT_TOO_LATE, "en")
 WEATHER = "Wie wird das Wetter morgen?"
 # What is asked, and what the model makes of it. None of them names the fact in full.
 VAGUE: list[tuple[str, list[Call]]] = [
@@ -68,12 +69,12 @@ def test_she_hears_once_that_nothing_was_deleted(
         said.extend([await answer(room, room.sara.id), await answer(room, room.sara.id)])
 
     room = scene(play, slow)
-    assert said == [[FORGOT_TOO_LATE[language]], []]
+    assert said == [[within(FORGOT_TOO_LATE, language)], []]
     assert after_restart(room, path) == before
 
 
 def test_neither_sentence_names_what_it_was_about() -> None:
-    assert set(FORGOT_TOO_LATE) == {"de", "en"} and "{" not in DE + EN
+    assert isinstance(FORGOT_TOO_LATE, Phrase) and DE and EN and DE != EN and "{" not in DE + EN
 
 
 def test_nobody_else_hears_it(slow: Weighing) -> None:

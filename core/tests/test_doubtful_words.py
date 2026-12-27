@@ -34,7 +34,7 @@ UNCLEAR_WORDS = "Quittenmus einkochen, lass den Eintrag doch stehen"
 ECHO = "Quittenmus einkochen"
 NO_THANKS = "Nein, das mag ich heute nicht"
 WEATHER = "Wie wird eigentlich das Wetter morgen?"
-UNDONE = LEFT_UNDONE_BEFORE["de"]
+UNDONE = LEFT_UNDONE_BEFORE
 DONE: dict[str, Done] = {"set_reminder": "reminder set", "remember": "remembered", "forget": "forgotten"}
 
 
@@ -229,7 +229,7 @@ def test_a_yes_before_the_end_that_deleted_nothing_is_mentioned(slow: Weighing) 
         for who in (room.alex.id, room.sara.id, room.sara.id):
             await say(room, who, WEATHER)
             said.append(await room.acted())
-        assert said == [[], [FORGOT_TOO_LATE["de"]], []]
+        assert said == [[], [FORGOT_TOO_LATE], []]
         await yes(room)  # To nothing, so nothing is left to say.
         await say(room, room.sara.id, WEATHER)
         assert await room.acted() == []
