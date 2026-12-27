@@ -72,15 +72,24 @@ def create_app(
         approvals = registry.guard = Approvals(store, registry, integrations)
 
     stopping: asyncio.Task[None] | None = None
+    # Everything that asks this flag before it begins something by itself.
+    beginners = [
+        registry,
+        calendars,
+        delivery.router if delivery is not None else None,
+        voice.router if voice is not None else None,
+    ]
+
+    def set_stopping(value: bool) -> None:
+        for beginner in beginners:
+            if beginner is not None:
+                beginner.stopping = value
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         nonlocal stopping
         stopping = None
-        if registry is not None:
-            registry.stopping = False
-        if delivery is not None:
-            delivery.router.stopping = False
+        set_stopping(False)
         if delivery is not None:
             # Due reminders reach the phone outbox also when no voice pipeline is loaded.
             delivery.router.start()
@@ -110,14 +119,13 @@ def create_app(
             finally:
                 if approvals is not None:
                     approvals.stop()
+                if store is not None:
+                    await asyncio.to_thread(store.finish_withdrawals)
 
     def begin_nothing() -> None:
-        """From now on no tool, reminder, routine or end of a timer begins. The signal handler calls
-        this too (pebbo.serving), so it does nothing else."""
-        if registry is not None:
-            registry.stopping = True
-        if delivery is not None:
-            delivery.router.stopping = True
+        """From now on no tool, reminder, routine, end of a timer or planned check begins. The signal
+        handler calls this too (pebbo.serving), so it does nothing else."""
+        set_stopping(True)
 
     async def stop_planned() -> None:
         """End what Pebbo does by itself. The server calls this as it begins to wait for open pages

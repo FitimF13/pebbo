@@ -16,7 +16,7 @@ from pebbo import clock, netguard
 from pebbo.app import create_app
 from pebbo.briefing import briefing_hint, briefing_text
 from pebbo.calendars.ics import day_window, occurrences, parse_ics
-from pebbo.calendars.storage import calendar_book
+from pebbo.calendars.storage import CalendarBook, CalendarSource, calendar_book
 from pebbo.calendars.sync import CalendarAddressError, CalendarSync, check_address, sync_source
 from pebbo.presence import PresenceEvent, PresenceService, presence_for
 from pebbo.routines.storage import routine_book
@@ -273,6 +273,44 @@ def test_external_calendar_hosts_are_off_until_the_owner_allows_them(
     book.allow_external(source.id, False)
     sync.refresh_guard()
     assert {"-", "calendar.example.test"} in allowed, "withdrawing the permission revokes the host"
+
+
+def test_no_further_calendar_is_read_once_pebbo_stops(store: Store) -> None:
+    book, read = calendar_book(store), []
+    for name in ("Schule", "Verein"):
+        book.add_source(None, name, f"http://192.168.1.20/{name}.ics", "192.168.1.20", external=False)
+
+    def fetch(address: str) -> str:
+        read.append(address)
+        sync.stopping = True  # The signal comes while the first one is read.
+        return ICS
+
+    sync = CalendarSync(store, fetch)
+    asyncio.run(sync.sync_all())
+    asyncio.run(sync.sync_all())
+    assert len(read) == 1
+
+
+def test_a_reading_that_waited_for_the_database_asks_again_before_it_goes_out(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    book, read = calendar_book(store), []
+    book.add_source(None, "Schule", "http://192.168.1.20/a.ics", "192.168.1.20", external=False)
+    [before] = book.sources()
+
+    def fetch(address: str) -> str:
+        read.append(address)
+        return ICS
+
+    sync, check = CalendarSync(store, fetch), CalendarBook.check_source
+
+    def signal(self: CalendarBook, source: CalendarSource) -> None:
+        check(self, source)
+        sync.stopping = True
+
+    monkeypatch.setattr(CalendarBook, "check_source", signal)
+    asyncio.run(sync.sync_all())
+    assert read == [] and book.sources() == [before]
 
 
 def test_calendar_tools_add_list_and_delete(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
