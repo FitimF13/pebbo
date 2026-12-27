@@ -19,6 +19,7 @@ import httpcore2
 import pytest
 import truststore
 from clients import change_entry
+from mcp import Client
 from mcp.types import INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND
 from mcp_server import mcp_url
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -417,14 +418,14 @@ def test_a_replaced_token_does_not_say_goodbye(
     with running(home) as url:
         if after == "call":
             home.connect(url)
-            call_tool = mcp.Client.call_tool
+            call_tool = Client.call_tool
 
             async def called(client: Any, *given: Any, **named: Any) -> Any:
                 result = await call_tool(client, *given, **named)
                 replace_it()
                 return result
 
-            monkeypatch.setattr(mcp.Client, "call_tool", called)
+            monkeypatch.setattr(Client, "call_tool", called)
             server_side.methods.clear()
             assert home.greet()  # What had arrived still counts.
         else:
