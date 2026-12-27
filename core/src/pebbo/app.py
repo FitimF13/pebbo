@@ -180,7 +180,9 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict[str, str]:
-        return {"status": "ok", "version": __version__}
+        # The page names the language Pebbo speaks and marks its words with it.
+        spoken = {"language": store.language} if store is not None else {}
+        return {"status": "ok", "version": __version__, **spoken}
 
     # Integrations with device states (StateSource) attach to app.state.routines.
     app.state.routines = routines

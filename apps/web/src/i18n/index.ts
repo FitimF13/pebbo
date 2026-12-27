@@ -13,7 +13,7 @@ export type Language = (typeof LANGUAGES)[number];
 
 export const MESSAGES: Record<Language, Messages> = { de, en };
 
-const isLanguage = (value: string | null): value is Language => value === 'de' || value === 'en';
+export const isLanguage = (value: unknown): value is Language => value === 'de' || value === 'en';
 
 /** The first supported language the browser asks for, otherwise English. */
 export function detectLanguage(preferred: readonly string[] = navigator.languages ?? []): Language {

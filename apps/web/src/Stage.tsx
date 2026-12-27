@@ -1,10 +1,11 @@
-import { useEffect, useRef, type Ref } from 'react';
+import { useContext, useEffect, useRef, type Ref } from 'react';
 import { focusIfLost } from './focus';
 import { faceOf, modeOf } from './face/expressions';
 import { useI18n, type Messages } from './i18n';
 import { Icon, Wordmark } from './icons';
 import { LanguageSwitch } from './LanguageSwitch';
 import { Robot } from './Robot';
+import { SpokenLanguage } from './spoken';
 import type { Pebbo } from './voice/usePebbo';
 
 interface StageProps {
@@ -23,6 +24,8 @@ export function statusOf(pebbo: Pebbo, t: Messages): { title: string; hint: stri
 /** The face view: Pebbo on its desk, what it is doing, what was said and the controls. */
 export function Stage({ pebbo, hidden, onOpenControl, controlButton }: StageProps) {
   const { t } = useI18n();
+  // An empty mark says that nobody knows the language. Without one it would be that of the page.
+  const spoken = useContext(SpokenLanguage) ?? '';
   const mainButton = useRef<HTMLButtonElement>(null);
   const mode = modeOf(pebbo);
   const face = faceOf(pebbo);
@@ -70,16 +73,16 @@ export function Stage({ pebbo, hidden, onOpenControl, controlButton }: StageProp
         </div>
 
         {connected && (pebbo.heard || pebbo.says) && (
-          // Pebbo hears and speaks German for now, whatever the interface speaks.
+          // Pebbo hears and speaks its own language, whatever the interface speaks.
           <section className="captions" aria-label={t.face.captions}>
             {pebbo.heard && (
               <p className="caption-user">
-                <span className="caption-name">{t.face.youSaid}:</span> <span lang="de">{pebbo.heard}</span>
+                <span className="caption-name">{t.face.youSaid}:</span> <span lang={spoken}>{pebbo.heard}</span>
               </p>
             )}
             {pebbo.says && (
               <p className="caption-pebbo">
-                <span className="caption-name">{t.face.pebboSaid}:</span> <span lang="de">{pebbo.says}</span>
+                <span className="caption-name">{t.face.pebboSaid}:</span> <span lang={spoken}>{pebbo.says}</span>
               </p>
             )}
           </section>

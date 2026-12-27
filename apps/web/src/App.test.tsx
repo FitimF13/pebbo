@@ -384,3 +384,61 @@ test('less motion keeps a still speaking face and skips the audio tail', async (
   block(110, 20);
   expect(showsSpeech()).toBe(false);
 });
+
+const OWNER = { id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'control centre' };
+const NOTES = {
+  de: ['Gilt für diese Oberfläche. Pebbo selbst hört und spricht Deutsch.', 'Applies to this interface. Pebbo itself listens and speaks in German.'],
+  en: ['Gilt für diese Oberfläche. Pebbo selbst hört und spricht Englisch.', 'Applies to this interface. Pebbo itself listens and speaks in English.'],
+  none: ['Gilt für diese Oberfläche.', 'Applies to this interface.'],
+};
+const note = () => document.querySelector('.rail-note')?.textContent?.trim();
+
+test.each([
+  ['speaks German', { status: 'ok', version: '1', language: 'de' }, NOTES.de],
+  ['speaks English', { status: 'ok', version: '1', language: 'en' }, NOTES.en],
+  ['is older and does not say it', { status: 'ok', version: '1' }, NOTES.none],
+  ['names a language this page does not know', { status: 'ok', version: '1', language: 'fr' }, NOTES.none],
+  ['answers something else', null, NOTES.none],
+])('the language switch says in both languages what a core speaks that %s', async (_, health, [german, english]) => {
+  setLanguage('de');
+  const asked = vi.fn(() => Response.json(health));
+  mockCore({ '/people': [OWNER], '/health': asked });
+  render(<App />);
+  await open('#/control/people');
+  await waitFor(() => expect(note()).toBe(german));
+  act(() => setLanguage('en'));
+  expect(note()).toBe(english);
+  expect(asked).toHaveBeenCalled();
+});
+
+test('follows a core that restarts in another language, and names none while it is away', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  setLanguage('en');
+  let health = () => Response.json({ status: 'ok', version: '1', language: 'de' });
+  mockCore({ '/people': [OWNER], '/health': () => health() });
+  render(<App />);
+  await open('#/control/people');
+  await waitFor(() => expect(note()).toBe(NOTES.de[1]));
+  health = () => {
+    throw new TypeError('Failed to fetch');
+  };
+  await act(() => vi.advanceTimersByTimeAsync(4000));
+  expect(note()).toBe(NOTES.none[1]);
+  health = () => Response.json({ status: 'ok', version: '2', language: 'en' });
+  await act(() => vi.advanceTimersByTimeAsync(4000));
+  expect(note()).toBe(NOTES.en[1]);
+});
+
+test('asks for the language again when a conversation begins, so the captions get the right mark', async () => {
+  setLanguage('de');
+  mockVoice();
+  let language = 'de';
+  mockCore({ '/health': () => Response.json({ status: 'ok', version: '1', language }) });
+  render(<App />);
+  await act(async () => undefined);
+  language = 'en';
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Pebbo aufwecken' })));
+  await screen.findByRole('button', { name: 'Stummschalten' });
+  act(() => FakePeer.last.message('server-message', { type: 'says', text: 'Good morning.' }));
+  await waitFor(() => expect(screen.getByText('Good morning.').lang).toBe('en'));
+});

@@ -312,7 +312,7 @@ Pebbo deletes nothing here. `settings.json.bak` is always the file as it was bef
 
 ### Speech language
 
-Each core listens, thinks and speaks in one language, German unless you choose English. What a browser or a phone displays is a separate choice and does not change it.
+Each core listens, thinks and speaks in one language, German unless you choose English. What a browser or a phone displays is a separate choice and does not change it. The control centre says next to its own language switch which language the core is set to. It asks the core for it at `/health`, which answers on this computer only.
 
 **English was not tested with real models yet.** With `en` Pebbo's personality, instructions, questions, confirmations, routines, reminders, briefing, approvals, handoffs and text answers are English, and the same rules protect you in both languages: a no is never a yes, a stop comes before the action, and a guest hears nothing personal. The tests check this with stand-ins for the models. How well the language model, the speech recognition and the voice do in real English conversations is not measured yet; `pebbo doctor` and the log of `pebbo serve` say so as well. That follows in issues [43](https://github.com/FitimF13/pebbo/issues/43) and [44](https://github.com/FitimF13/pebbo/issues/44).
 
@@ -321,7 +321,9 @@ Some things do not change with the setting:
 - Names and everything someone stored stay as they were said or written: memories, reminders, appointments and the texts of routines. A routine that was taught in German is read back in English, but names its device steps in German until you teach it again.
 - Times are spoken and shown with 24 hours in both languages.
 - "Tomorrow morning" without a time means 07:30 for everyone, as "morgen früh" does.
-- The control centre marks texts that Pebbo wrote as German, also when they are English.
+- For screen readers the captions and the texts of routines are marked with the language the core is set to. No mark covers what someone dictated between « and », because that can be in any language. If the page cannot find out the language, for example while the core is not reachable or is an older one, it names none and marks none.
+- An English core marks no language for a routine with a device step that has no English words, and none for the log of routines. The log stays in the language it was written in, and Pebbo does not store which one that was. A German core marks both as German. That is wrong only for what is left from a time when it was set to English: entries in the log, and a device step the language model put into words then.
+- Error messages of the core are German in both settings. The control centre translates the ones it knows and quotes any other one as German.
 - An outside provider, if you connected one, still gets its instruction in German. It asks for an answer in the language of the question.
 
 To switch to English, and to go back:
@@ -346,6 +348,7 @@ Restart Pebbo after a change. In `settings.json` the choice looks like this:
 }
 ```
 
+- **A page that was open before an update** keeps its old script and old translations until you reload it. If it is older than the display of the speech language, it goes on saying that Pebbo speaks German for now. If a decision about a routine is refused because the view is out of date, the core's message now asks to reload the page. An old page in German shows it as it is, an old page in English shows it as a German quotation after "The core says:". Nothing is changed or carried out in either case. The message does not say that the page is old, because the core cannot tell that from a routine that changed.
 - Only `de` and `en` are accepted, in upper or lower case. Regional forms such as `en-US` or `de-CH` are refused.
 - **Whisper** is the same model for both languages. A model whose name ends in `.en` understands only English and is refused for German. For a folder of your own this shows only when the model is loaded; `pebbo serve` and the download then say so. The download takes the current version from the publisher, so it can also fetch a newer Whisper than the one you have.
 - **Pocket TTS** has one model per language, and one file per language for each voice it knows by name. A voice you chose stays when you change the language, but its file for the new language has to be downloaded once. The models and voices of the other language stay on the computer, so going back downloads nothing.

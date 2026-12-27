@@ -5,12 +5,14 @@ import { useDocumentLanguage, useI18n } from './i18n';
 import { useMotionAttribute } from './motion';
 import { addressOf, useSection } from './route';
 import { Stage } from './Stage';
+import { SpokenLanguage, useSpokenLanguage } from './spoken';
 import { usePebbo } from './voice/usePebbo';
 
 export function App() {
   const pebbo = usePebbo();
   const { t } = useI18n();
   const section = useSection();
+  const spoken = useSpokenLanguage(pebbo.status, section !== undefined);
   const controlButton = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
 
@@ -24,7 +26,7 @@ export function App() {
   }, [section]);
 
   return (
-    <>
+    <SpokenLanguage value={spoken}>
       {section && <ControlCenter section={section} pebbo={pebbo} />}
       {/* Stays mounted, so a conversation goes on while the control centre is open. */}
       <Stage
@@ -36,6 +38,6 @@ export function App() {
         }}
       />
       <Announcer pebbo={pebbo} />
-    </>
+    </SpokenLanguage>
   );
 }

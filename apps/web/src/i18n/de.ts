@@ -8,8 +8,9 @@
 export const de = {
   language: {
     label: 'Sprache',
-    /** Pebbo itself still speaks German only, see decision 90. */
-    note: 'Gilt für diese Oberfläche. Pebbo selbst spricht vorerst Deutsch.',
+    note: 'Gilt für diese Oberfläche.',
+    /** What the core is set to. It is left out while nobody knows it. */
+    spoken: { de: 'Pebbo selbst hört und spricht Deutsch.', en: 'Pebbo selbst hört und spricht Englisch.' },
   },
   motion: {
     label: 'Weniger Bewegung',
@@ -350,8 +351,9 @@ export const de = {
       saying: 'wird gerade gesagt',
       'not heard': 'nicht oder nicht ganz zu hören',
     } as Record<string, string>,
-    /** Shown only where the interface is not German. */
-    germanNote: '',
+    /** Only while Pebbo speaks another language than this one. */
+    otherLanguage:
+      'Pebbo liest Routinen auf Englisch vor, darum erscheinen ihre Beschreibungen auf Englisch. Das Protokoll bleibt in der Sprache, in der es geschrieben wurde.',
     hint: 'Routinen bringst du Pebbo im Gespräch bei, zum Beispiel «Wenn ich gehe und niemand mehr da ist, sag mir tschüss». Pebbo liest sie vor und speichert sie erst nach deinem Ja. Betrifft eine Routine andere oder zum Beispiel ein Türschloss, gilt sie erst mit der Freigabe des Besitzers: hier mit «Freigeben» oder im Chat auf seinem gekoppelten Handy, wenn er sie dort beibringt und Pebbo ihn nach der Freigabe fragt. Seine Stimme allein genügt nicht. Gilt die Freigabe nicht mehr, etwa nach einem Wechsel des Besitzers, überspringt Pebbo die ganze Routine, bis du sie hier mit «Pausieren» und dann «Freigeben und fortsetzen» neu freigibst. Einen geschützten Schritt wie ein Türschloss deckt die Freigabe nur ab, wenn allein Uhrzeit, Sonnenaufgang oder Sonnenuntergang die Routine startet. Spielt Anwesenheit oder ein Gerät mit, braucht dieser Schritt jedes Mal eine eigene Freigabe, auch nach dem Fortsetzen. Die anderen Schritte laufen trotzdem. «Testen» zeigt nur, was die Routine tun würde.',
   },
 

@@ -189,7 +189,7 @@ function SourceEntry({ source, owner, run }: { source: CalendarSource; owner: st
       <p className="entry-meta">{details.join(' · ')}</p>
       {source.last_error && (
         <p className="entry-problem">
-          {t.calendar.syncError} <CoreMessage text={source.last_error} />
+          {t.calendar.syncError} <CoreMessage text={source.last_error} written="de" />
         </p>
       )}
       <p className="entry-meta" role="status">

@@ -4,7 +4,8 @@ import type { Messages } from './de';
 export const en: Messages = {
   language: {
     label: 'Language',
-    note: 'Applies to this interface. Pebbo itself speaks German for now.',
+    note: 'Applies to this interface.',
+    spoken: { de: 'Pebbo itself listens and speaks in German.', en: 'Pebbo itself listens and speaks in English.' },
   },
   motion: {
     label: 'Less motion',
@@ -341,7 +342,8 @@ export const en: Messages = {
       saying: 'being said',
       'not heard': 'not heard, or not to the end',
     },
-    germanNote: 'Pebbo reads routines back in German for now, so their descriptions and history appear in German.',
+    otherLanguage:
+      'Pebbo reads routines back in German, so their descriptions appear in German. The log stays in the language it was written in.',
     hint: 'You teach Pebbo routines in conversation, for example “Wenn ich gehe und niemand mehr da ist, sag mir tschüss” (when I leave and nobody else is here, say goodbye). Pebbo reads them back and saves them only after your yes. A routine that affects others or, for example, a door lock applies only with the owner’s approval: here with “Approve”, or in the chat on the owner’s paired phone, if they teach it there and Pebbo asks for the approval. The owner’s voice alone is not enough. If the approval no longer holds, for example after a change of owner, Pebbo skips the whole routine until you approve it again here with “Pause” and then “Approve and resume”. The approval covers a protected step, such as a door lock, only if nothing but the time, sunrise or sunset starts the routine. If presence or a device plays a part, that step needs an approval of its own every time, also after resuming. The other steps run anyway. “Test” only shows what the routine would do.',
   },
 

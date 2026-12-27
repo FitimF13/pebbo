@@ -1,22 +1,41 @@
 import { createContext, useContext, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { FaceName } from '../face/expressions';
 import { Face } from '../face/Face';
-import { errorMessage, translateFromCore, useI18n, type ErrorMessage } from '../i18n';
+import { errorMessage, translateFromCore, useI18n, type ErrorMessage, type Language } from '../i18n';
 import type { ErrorKind } from '../i18n/core';
 import { Icon } from '../icons';
 import { InTray, isRepeat, useShell } from './shell';
 import type { Resource } from './useResource';
 
-/** Text the core wrote itself. It is German, so other languages mark it for screen readers. */
-export function CoreText({ children }: { children: ReactNode }) {
+/**
+ * Text the core wrote itself, marked for screen readers unless it is in the language of the page. An
+ * empty mark says that nobody knows the language. What people dictated stands between « and » and can
+ * be in any language, so no mark covers it.
+ */
+export function CoreText({ written, children }: { written: Language | undefined; children: string }) {
   const { language } = useI18n();
-  return language === 'de' ? children : <span lang="de">{children}</span>;
+  if (written === language) return children;
+  // From the first « to the last », because dictated words can contain such marks themselves.
+  const [, before, dictated, after] = (written && /^([^«]*«)(.*)(».*)$/s.exec(children)) || [];
+  return (
+    <span lang={written ?? ''}>
+      {dictated ? (
+        <>
+          {before}
+          <span lang="">{dictated}</span>
+          {after}
+        </>
+      ) : (
+        children
+      )}
+    </span>
+  );
 }
 
 /** A status message of the core: translated if it is known, otherwise quoted as it is. */
-export function CoreMessage({ text }: { text: string }) {
+export function CoreMessage({ text, written }: { text: string; written: Language | undefined }) {
   const { language } = useI18n();
-  return translateFromCore(language, text) ?? <CoreText>{text}</CoreText>;
+  return translateFromCore(language, text) ?? <CoreText written={written}>{text}</CoreText>;
 }
 
 /** Replaces `{name}` in a text with an element, wherever the language puts it. */

@@ -34,8 +34,7 @@ test('both languages have every text with the same values', () => {
   expect([...english.keys()].sort()).toEqual(german.map(([name]) => name).sort());
   const values = (text: string) => (text.match(/\{\w+\}|7/g) ?? []).sort();
   for (const [name, text] of german) {
-    // The German interface needs no note about German texts.
-    if (name !== 'routines.germanNote') expect(text, name).not.toBe('');
+    expect(text, name).not.toBe('');
     expect(english.get(name), name).not.toBe('');
     expect(values(english.get(name)!), name).toEqual(values(text));
   }
@@ -397,6 +396,21 @@ describe('errors of the core', () => {
     const said = errorMessage('en', en, new CoreError(400, message));
     expect(said.original).toBeUndefined();
     expect(said.text).not.toBe(message);
+  });
+
+  test.each([
+    ['this core', 'Diese Ansicht der Routine ist nicht mehr aktuell. Lade die Seite neu, lies die Routine noch einmal und entscheide dann.'],
+    ['an earlier core', 'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.'],
+  ])('about an outdated routine say to reload the page, from %s', (_, message) => {
+    const error = new CoreError(409, message);
+    expect(errorMessage('de', de, error)).toEqual({
+      kind: 'generic',
+      text: 'Diese Ansicht der Routine ist nicht mehr aktuell. Lade die Seite neu, lies die Routine noch einmal und entscheide dann.',
+    });
+    expect(errorMessage('en', en, error)).toEqual({
+      kind: 'generic',
+      text: 'This view of the routine is out of date. Reload the page, read the routine again and then decide.',
+    });
   });
 
   test('say who did not confirm a handoff', () => {

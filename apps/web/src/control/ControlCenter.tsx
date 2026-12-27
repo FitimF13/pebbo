@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Face } from '../face/Face';
 import { faceOf } from '../face/expressions';
 import { errorMessage, useI18n } from '../i18n';
@@ -6,6 +6,7 @@ import { Icon } from '../icons';
 import { LanguageSwitch } from '../LanguageSwitch';
 import { setReducedMotion, useMotion } from '../motion';
 import { addressOf, HOME, SECTION_GROUPS, type Section, type SectionGroup } from '../route';
+import { SpokenLanguage } from '../spoken';
 import { statusOf } from '../Stage';
 import type { Pebbo } from '../voice/usePebbo';
 import { controlApi, type Person, type VoiceClaim } from './api';
@@ -271,10 +272,13 @@ function Rail({ section, pebbo, reachable, locked }: { section: Section; pebbo: 
 function DisplaySettings() {
   const { t } = useI18n();
   const { reduced, fromSystem } = useMotion();
+  const spoken = useContext(SpokenLanguage);
   return (
     <section className="display-settings" aria-label={t.control.display}>
       <LanguageSwitch />
-      <p className="rail-note">{t.language.note}</p>
+      <p className="rail-note">
+        {t.language.note} {spoken && t.language.spoken[spoken]}
+      </p>
       <Switch
         label={t.motion.label}
         checked={reduced}
