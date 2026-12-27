@@ -633,8 +633,8 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
                 return False
             return not waits or not self._changes_nothing(frame.text) or self._second_goodbye(frame.text)
         answering = self._goodbye is _Goodbye.ANSWERING
-        if answering and said and self._second_goodbye(said):
-            # The conversation still ends with the goodbye that Pebbo is saying.
+        if (answering or self._goodbye is _Goodbye.HEARD) and said and self._second_goodbye(said):
+            # The first farewell still ends the conversation, even if Pebbo has yet to speak.
             self._on_last_words(said)
             return False
         if is_farewell(said) and not (answering and self._changes_nothing(said)):

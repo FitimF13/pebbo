@@ -633,6 +633,28 @@ def test_a_greeting_from_before_the_end_is_no_half_of_a_call_but_one_after_it_is
     play(scene)
 
 
+@pytest.mark.parametrize(
+    ("request_text", "last"),
+    [("Erinner mich in 75 Minuten, tschüss", "Ciao"), ("Remind me in 75 minutes, goodbye", "Bye")],
+)
+def test_a_second_goodbye_before_pebbo_speaks_takes_the_request_back(
+    play: Play, strategies: list[wake.PebboWakeStrategy], request_text: str, last: str
+) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(("set_reminder", {"in_minutes": 75, "text": "Zoo"}), consent="zustimmung")
+        stage.answer = ""
+        decide = stage.hold("decide")
+        await stage.say(stage.sara.id, request_text)
+        await stage.while_thinking("decide")
+        assert strategies[0]._goodbye is wake._Goodbye.HEARD
+        await stage.say(stage.sara.id, last)
+        decide.set()
+        await stage.silence()
+        assert not stage.store.reminders()
+
+    play(scene)
+
+
 def test_a_second_goodbye_into_pebbos_own_changes_nothing(
     play: Play, strategies: list[wake.PebboWakeStrategy]
 ) -> None:
