@@ -9,11 +9,13 @@ import asyncio
 import json
 import socket
 import ssl
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpcore2
 import pytest
 import truststore
 from clients import change_entry
@@ -316,20 +318,68 @@ def test_a_wrong_certificate_counts_whatever_the_next_address_does(
     home: Home, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Else Pebbo would take the server for one that is only away, and try again by itself."""
-    look_up = socket.getaddrinfo
-
-    def two(host: Any, port: Any, *args: Any, **named: Any) -> Any:
-        if host not in ("home.test", b"home.test"):
-            return look_up(host, port, *args, **named)
-        return [
-            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
-            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", port, 0, 0)),  # Nobody listens there.
-        ]
-
-    monkeypatch.setattr(socket, "getaddrinfo", two)
     with running(home) as url:
+        port = int(url.split(":")[2].split("/")[0])
+        leads_to(monkeypatch, ("127.0.0.1", port), ("::1", port, 0, 0))  # Nobody listens at the second.
         server = home.connect(url.replace("127.0.0.1", "home.test"))
         assert home.state(server) == ("error", UNTRUSTED) and home.stand_in.tokens == []
+
+
+def leads_to(monkeypatch: pytest.MonkeyPatch, *found: tuple[Any, ...]) -> None:
+    """The name ``home.test`` has these addresses."""
+    look_up = socket.getaddrinfo
+
+    def answer(host: Any, *args: Any, **named: Any) -> Any:
+        if host not in ("home.test", b"home.test"):
+            return look_up(host, *args, **named)
+        families = [socket.AF_INET6 if ":" in address[0] else socket.AF_INET for address in found]
+        return [
+            (family, socket.SOCK_STREAM, 6, "", address)
+            for family, address in zip(families, found, strict=True)
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", answer)
+
+
+@pytest.mark.parametrize("first", ["hangs", "refuses"])
+def test_another_address_of_the_same_name_is_tried_beside_one_that_does_not_answer(
+    home: Home, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    connect, tried = httpcore2.AnyIOBackend.connect_tcp, []
+
+    async def slow(self: Any, host: str, *args: Any, **named: Any) -> Any:
+        tried.append(host)
+        if host == "127.0.0.1":
+            return await connect(self, host, *args, **named)
+        if first == "hangs":
+            await asyncio.Event().wait()
+        raise httpcore2.ConnectError("refused")
+
+    home.authority.certify(home.tls, "home.test")
+    with running(home) as url:
+        port = int(url.split(":")[2].split("/")[0])
+        leads_to(monkeypatch, ("192.168.1.30", port), ("127.0.0.1", port))
+        monkeypatch.setattr(httpcore2.AnyIOBackend, "connect_tcp", slow)
+        started = time.monotonic()
+        server = home.connect(url.replace("127.0.0.1", "home.test"))
+        assert home.state(server) == ("connected", "") and time.monotonic() - started < 10
+    assert tried[:2] == ["192.168.1.30", "127.0.0.1"]
+
+
+def test_an_address_keeps_the_network_interface_it_was_found_with(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tried: list[str] = []
+
+    async def refuses(_self: Any, host: str, *_args: Any, **_named: Any) -> Any:
+        tried.append(host)
+        raise httpcore2.ConnectError("refused")
+
+    leads_to(monkeypatch, ("fe80::1", 443, 0, 7), ("192.168.1.30", 443))
+    monkeypatch.setattr(httpcore2.AnyIOBackend, "connect_tcp", refuses)
+    server = home.connect("https://home.test/mcp")
+    assert home.state(server)[0] == "error"
+    assert tried == ["192.168.1.30", "fe80::1%7"]
 
 
 def test_an_entry_that_changed_before_the_start_is_not_even_looked_up(
@@ -352,21 +402,41 @@ def test_an_entry_that_changed_before_the_start_is_not_even_looked_up(
     assert asked == []
 
 
-def test_a_replaced_token_does_not_say_goodbye(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("after", ["list", "call"])
+def test_a_replaced_token_does_not_say_goodbye(
+    home: Home, monkeypatch: pytest.MonkeyPatch, after: str
+) -> None:
     """The MCP client ends its session with a request of its own, which would carry the earlier one."""
     server_side = home.stand_in = Keeping()
-    list_tools = McpTools._list
 
-    async def replaced_now(client: Any, **named: Any) -> Any:
-        found = await list_tools(client, **named)
+    def replace_it() -> None:
         [entry] = home.store.mcp_servers()
         home.store.update_mcp_server(entry.id, shown=entry.url, token="synthetic-new")  # noqa: S106
         server_side.tokens.clear()
-        return found
 
-    monkeypatch.setattr(McpTools, "_list", staticmethod(replaced_now))
     with running(home) as url:
-        home.connect(url)
+        if after == "call":
+            home.connect(url)
+            call_tool = mcp.Client.call_tool
+
+            async def called(client: Any, *given: Any, **named: Any) -> Any:
+                result = await call_tool(client, *given, **named)
+                replace_it()
+                return result
+
+            monkeypatch.setattr(mcp.Client, "call_tool", called)
+            server_side.methods.clear()
+            assert home.greet()  # What had arrived still counts.
+        else:
+            list_tools = McpTools._list
+
+            async def listed(client: Any, **named: Any) -> Any:
+                found = await list_tools(client, **named)
+                replace_it()
+                return found
+
+            monkeypatch.setattr(McpTools, "_list", staticmethod(listed))
+            home.connect(url)
         assert "POST" in server_side.methods and "DELETE" not in server_side.methods
         assert server_side.tokens == []
 

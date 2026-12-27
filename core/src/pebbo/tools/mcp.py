@@ -59,6 +59,7 @@ from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 from weakref import WeakValueDictionary
 
+import httpcore2
 import httpx2
 from loguru import logger
 from mcp import Client
@@ -902,38 +903,89 @@ async def check_address(server: McpServer) -> list[str]:
     if not infos or any(not netguard.is_local_address(str(info[4][0])) for info in infos):
         raise HostNotAllowed(PUBLIC_CLEARTEXT if server.allow_public else NOT_LOCAL)
     # Over IPv4 first: a server at home that does not listen on IPv6 takes seconds to refuse it.
-    return list(dict.fromkeys(str(info[4][0]) for info in sorted(infos, key=lambda info: ":" in info[4][0])))
+    return list(
+        dict.fromkeys(_address(info[4]) for info in sorted(infos, key=lambda info: ":" in info[4][0]))
+    )
 
 
-class _AtHome(httpx2.AsyncHTTPTransport):
-    """Connects to the addresses that were checked. A second lookup could find another one."""
+def _address(found: Any) -> str:
+    """The address of a lookup as text, with the network interface that one of IPv6 may need."""
+    host = str(found[0])
+    zone = found[3] if len(found) > 3 else 0
+    return f"{host}%{zone}" if zone and "%" not in host else host
 
-    def __init__(self, host: str, addresses: list[str], anchors: ssl.SSLContext) -> None:
-        super().__init__(verify=anchors, trust_env=False)
+
+# How long an attempt at one address has before the next one begins beside it, in seconds.
+_NEXT_ADDRESS_AFTER = 0.25
+
+
+class _AtHome(httpcore2.AnyIOBackend):
+    """Connects to the addresses that were checked. A second lookup could find another one.
+
+    Only the connection is made here. The certificate still has to prove the name, and the request goes
+    out once, on the connection that stood first.
+    """
+
+    def __init__(self, host: str, addresses: list[str]) -> None:
         self._host = host
-        # One with a zone can stand in no URL. It is the only one a server has only without any setup.
-        self._addresses = [address for address in addresses if "%" not in address]
+        self._addresses = addresses
 
-    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
-        if request.url.host != self._host:
+    async def connect_tcp(
+        self, host: str, port: int, timeout: float | None = None, *arguments: Any, **options: Any
+    ) -> httpcore2.AsyncNetworkStream:
+        if host != self._host:
             raise HostNotAllowed(NOT_LOCAL)
-        problem: Exception = httpx2.ConnectError("No address to connect to.", request=request)
-        for address in self._addresses:
-            sent = httpx2.Request(
-                request.method,
-                request.url.copy_with(host=address),
-                headers=request.headers,
-                stream=request.stream,
-                # The certificate still has to prove the name, not the address.
-                extensions={**request.extensions, "sni_hostname": self._host},
-            )
-            try:
-                return await super().handle_async_request(sent)
-            except (httpx2.ConnectError, httpx2.ConnectTimeout) as error:
-                if describe(error) == UNTRUSTED:
-                    raise  # For the owner to see, whatever happens at the next address.
-                problem = error  # Nothing was sent yet.
-        raise problem
+
+        async def attempt(number: int, address: str) -> httpcore2.AsyncNetworkStream:
+            waited = number * _NEXT_ADDRESS_AFTER
+            left = None if timeout is None else max(timeout - waited, _NEXT_ADDRESS_AFTER)
+            return await super(_AtHome, self).connect_tcp(address, port, left, *arguments, **options)
+
+        ahead = list(enumerate(self._addresses))
+        attempts: set[asyncio.Task[httpcore2.AsyncNetworkStream]] = set()
+        chosen: httpcore2.AsyncNetworkStream | None = None
+        problem: BaseException = httpcore2.ConnectError("There is no address to connect to.")
+        started: list[asyncio.Task[httpcore2.AsyncNetworkStream]] = []
+        try:
+            while chosen is None and (ahead or attempts):
+                if ahead:
+                    started.append(asyncio.create_task(attempt(*ahead.pop(0))))
+                    attempts.add(started[-1])
+                wait = _NEXT_ADDRESS_AFTER if ahead else None
+                done, attempts = await asyncio.wait(
+                    attempts, timeout=wait, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in done:
+                    error = task.exception()
+                    if error is not None:
+                        problem = error
+                    elif chosen is None:
+                        chosen = task.result()
+        finally:
+            for task in started:
+                task.cancel()
+            for ended in await asyncio.gather(*started, return_exceptions=True):
+                if isinstance(ended, httpcore2.AsyncNetworkStream) and ended is not chosen:
+                    await ended.aclose()
+        if chosen is None:
+            raise problem
+        return chosen
+
+
+def _connecting(
+    server: McpServer, addresses: list[str], anchors: ssl.SSLContext
+) -> httpx2.AsyncHTTPTransport:
+    """The usual transport without a proxy, bound to the checked addresses if there are any."""
+    transport = httpx2.AsyncHTTPTransport(verify=anchors, trust_env=False)
+    if addresses:
+        host = httpx2.URL(server.url).raw_host.decode("ascii")
+        transport._pool = httpcore2.AsyncConnectionPool(
+            ssl_context=anchors,
+            max_connections=100,
+            keepalive_expiry=5,
+            network_backend=_AtHome(host, addresses),
+        )
+    return transport
 
 
 def public_host(server: McpServer) -> str | None:
@@ -1111,8 +1163,7 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     )
     # trust_env=False: no proxy from the environment ever sees the token.
     http = httpx2.AsyncClient(
-        verify=anchors,
-        transport=_AtHome(httpx2.URL(server.url).host, addresses, anchors) if addresses else None,
+        transport=_connecting(server, addresses, anchors),
         headers=headers,
         timeout=httpx2.Timeout(LIST_TIMEOUT, read=CALL_TIMEOUT),
         trust_env=False,
