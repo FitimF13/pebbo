@@ -283,22 +283,22 @@ NOT_FORGOTTEN_ANY_MORE = Phrase(
 )
 # Said before what took effect earlier without the person hearing so, and after it. Others may be
 # listening by then and the entry may be gone, so none of it says what the entry is.
-FROM_BEFORE = {"de": "Von vorhin:", "en": "From earlier:"}
-WHERE_TO_LOOK = {
-    "de": "Deine Einträge stehen in der App und im Kontrollzentrum.",
-    "en": "Your entries are in the app and in the control centre.",
-}
+FROM_BEFORE = Phrase("Von vorhin:", "From earlier:")
+WHERE_TO_LOOK = Phrase(
+    "Deine Einträge stehen in der App und im Kontrollzentrum.",
+    "Your entries are in the app and in the control centre.",
+)
 # The control centre shows nobody's lists (decision 182).
-WHERE_LISTS_ARE = {"de": "Deine Listen stehen in der App.", "en": "Your lists are in the app."}
-_DONE_BEFORE: dict[Done, dict[str, str]] = {
-    "remembered": {"de": "Das habe ich mir gemerkt.", "en": "I remembered that."},
-    "changed": {"de": "Das habe ich geändert.", "en": "I changed that."},
-    "forgotten": {
-        "de": "Was du vergessen haben wolltest, ist gelöscht.",
-        "en": "What you wanted me to forget is deleted.",
-    },
-    "reminder set": {"de": "Deine Erinnerung ist gestellt.", "en": "Your reminder is set."},
-    "listed": {"de": "Das steht jetzt so bei deinen Listen.", "en": "Your lists are up to date with that."},
+WHERE_LISTS_ARE = Phrase("Deine Listen stehen in der App.", "Your lists are in the app.")
+_DONE_BEFORE: dict[Done, Phrase] = {
+    "remembered": Phrase("Das habe ich mir gemerkt.", "I remembered that."),
+    "changed": Phrase("Das habe ich geändert.", "I changed that."),
+    "forgotten": Phrase(
+        "Was du vergessen haben wolltest, ist gelöscht.",
+        "What you wanted me to forget is deleted.",
+    ),
+    "reminder set": Phrase("Deine Erinnerung ist gestellt.", "Your reminder is set."),
+    "listed": Phrase("Das steht jetzt so bei deinen Listen.", "Your lists are up to date with that."),
 }
 # Said once with the next answer, after a request to forget that was not carried out before its
 # conversation ended (issue 138). It never says what the request was about.
@@ -469,7 +469,7 @@ def told_later(done: Sequence[Done], language: str = "de") -> str:
     if "listed" in done:
         where.append(WHERE_LISTS_ARE)
     texts = [FROM_BEFORE, *(_DONE_BEFORE[what] for what in dict.fromkeys(done)), *where]
-    return " ".join(text.get(language, text["de"]) for text in texts)
+    return within(joined(" ", texts), language)
 
 
 def confirmation_sentences(results: list[tuple[str, ToolResult]], language: str = DEFAULT) -> list[str]:

@@ -147,6 +147,19 @@ def test_tools_keep_both_wordings_in_a_phrase(module: str) -> None:
             assert not {"de", "en"} <= keys, (module, node.lineno)
 
 
+@pytest.mark.parametrize(
+    ("module", "names"),
+    [
+        ("voice/assistant.py", {"FROM_BEFORE", "WHERE_TO_LOOK", "WHERE_LISTS_ARE", "_DONE_BEFORE"}),
+        ("timers.py", {"_ENDED"}),
+        ("approvals/policy.py", {"_AWAY", "_NOTHING_DONE"}),
+    ],
+)
+def test_spoken_notices_use_phrases(module: str, names: set[str]) -> None:
+    tree = ast.parse((SOURCE / module).read_text("utf-8"))
+    assert names <= {name_of(node) for node in tree.body if phrases(node)}
+
+
 @pytest.mark.parametrize("module", modules())
 def test_no_sentence_is_german_only(module: str) -> None:
     tree = ast.parse((SOURCE / module).read_text("utf-8"))

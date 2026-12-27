@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from pebbo.approvals.storage import Policy, Rule
-from pebbo.languages import Phrase
+from pebbo.languages import Phrase, within
 from pebbo.tools.registry import Tool
 
 ORDER: dict[Policy, int] = {"allow": 0, "confirm": 1, "owner": 2, "refuse": 3}
@@ -138,16 +138,14 @@ QUIET_TOOLS = frozenset(
 )
 
 
-_AWAY = {
-    "de": ("{name} ist gerade nicht erreichbar.", " Getan habe ich nichts."),
-    "en": ("{name} cannot be reached right now.", " I have done nothing."),
-}
+_AWAY = Phrase("{name} ist gerade nicht erreichbar.", "{name} cannot be reached right now.")
+_NOTHING_DONE = Phrase(" Getan habe ich nichts.", " I have done nothing.")
 
 
 def away(name: str, language: str = "de", *, nothing_done: bool = False) -> str:
     """What Pebbo says when a source of tools, such as Home Assistant, does not answer."""
-    says, nothing = _AWAY.get(language, _AWAY["de"])
-    return says.format(name=name) + (nothing if nothing_done else "")
+    says = _AWAY.fill(name=name)
+    return within(says + _NOTHING_DONE if nothing_done else says, language)
 
 
 @dataclass(frozen=True)

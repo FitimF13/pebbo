@@ -36,6 +36,7 @@ from typing import Literal
 from loguru import logger
 
 from pebbo.delivery import Announcer, Said
+from pebbo.languages import Phrase, within
 
 # The shortest and the longest timer, in seconds.
 MIN_SECONDS = 5
@@ -118,10 +119,7 @@ _UNITS: dict[Language, tuple[tuple[str, str], ...]] = {
     "en": (("1 hour", "hours"), ("1 minute", "minutes"), ("1 second", "seconds")),
 }
 _AND: dict[Language, str] = {"de": "und", "en": "and"}
-_ENDED: dict[Language, str] = {
-    "de": "Der Timer über {length} ist abgelaufen.",
-    "en": "The timer for {length} is done.",
-}
+_ENDED = Phrase("Der Timer über {length} ist abgelaufen.", "The timer for {length} is done.")
 
 
 def language_of(code: str) -> Language:
@@ -159,7 +157,7 @@ def spoken_rest(left: float, language: str) -> str:
 def ended_text(seconds: int, language: str) -> str:
     """The one sentence Pebbo says when a timer is over. It names its length and nothing else."""
     chosen = language_of(language)
-    return _ENDED[chosen].format(length=spoken_length(seconds, chosen))
+    return within(_ENDED.fill(length=spoken_length(seconds, chosen)), chosen)
 
 
 @dataclass(eq=False)

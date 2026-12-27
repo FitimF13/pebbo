@@ -817,8 +817,8 @@ async def overtaken(
     said = " ".join(await room.acted())
     # What Pebbo did for the first sentence was not heard. Whoever said it hears so now, without what it
     # was (decision 176), and nobody else does.
-    note, found, rest = said.partition(WHERE_TO_LOOK["de"])
-    assert note.startswith(FROM_BEFORE["de"]) if one == two else not found, said
+    note, found, rest = said.partition(WHERE_TO_LOOK)
+    assert note.startswith(FROM_BEFORE) if one == two else not found, said
     return [text for text in [(rest if found else said).strip()] if text]
 
 
