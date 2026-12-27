@@ -846,7 +846,8 @@ class Store:
             called = person.name if person else claimed_name
             # The same name may have been written differently, or have had no profile yet.
             for name, claim in (earlier or {}).items():
-                if same_name(claim.claimed_name, claimed_name):
+                means = self._who_is_called(claim.claimed_name) if person else None
+                if same_name(claim.claimed_name, claimed_name) or (means and means == person):
                     called = name
             before = earlier.get(called) if earlier is not None else None
             became = self._claim_state(before.id) if before is not None else "gone"
@@ -978,6 +979,13 @@ class Store:
         with self._writing():
             return self._confirm_voice_claim(claim_id, person_id, merge)
 
+    def _who_is_called(self, name: str) -> Person | None:
+        """The one person a name means right now, if it is not more. The caller holds the lock."""
+        try:
+            return self.person_called(name, among=self._people())
+        except NameUnclear:
+            return None
+
     def _claim_refused(
         self, claim_id: int, name: str, named: int | None, agreed_to: str | None, person: Person
     ) -> ClaimAnswer | None:
@@ -994,10 +1002,7 @@ class Store:
             return "not_agreed"
         # The voice agreed under its own name. That is no consent of someone with another name, also
         # when the profile it was taken for has been given another one since.
-        try:
-            called = self.person_called(name, among=self._people())
-        except NameUnclear:
-            called = None
+        called = self._who_is_called(name)
         return None if called is not None and called.id == person.id else "not_agreed"
 
     def _confirm_voice_claim(self, claim_id: int, person_id: int, merge: Merge) -> ClaimAnswer:

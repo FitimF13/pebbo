@@ -513,8 +513,13 @@ def test_a_no_counts_while_the_action_agent_still_decides(monkeypatch: pytest.Mo
 
 @pytest.mark.parametrize(
     ("first", "again", "between"),
-    [("Anna-Lena", "Anna Lena", None), ("Mia", "Mia", "Mia Meier"), ("Mia", "Tom", None)],
-    ids=["written differently", "a profile since", "somebody else"],
+    [
+        ("Anna-Lena", "Anna Lena", None),
+        ("Mia", "Mia", "Mia Meier"),
+        ("Mia", "Mia Meier", "Mia Meier"),
+        ("Mia", "Tom", None),
+    ],
+    ids=["written differently", "a profile since", "its full name", "somebody else"],
 )
 def test_a_no_right_after_an_introduction_ends_every_request(
     store: Store, first: str, again: str, between: str | None
@@ -531,6 +536,28 @@ def test_a_no_right_after_an_introduction_ends_every_request(
     assert store.voice_claims() == []
     settled(talk)
     assert store._db.execute("SELECT count(*) FROM voice_claims").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("became", ["open", "rejected"])
+def test_the_full_name_of_a_new_profile_asks_nothing_twice(store: Store, became: str) -> None:
+    talk = conversation(store)
+    keeps(talk, "Mia", turn=1)
+    settled(talk)
+    store.add_person("Mia Meier", "adult")
+    [claim] = store.voice_claims()
+    if became == "rejected":
+        store.reject_voice_claim(claim.id)
+    assert keeps(talk, "Mia Meier", turn=2).result(20) == ("pending" if became == "open" else "refused")
+    assert store.voice_claims() == ([claim] if became == "open" else [])
+
+
+def test_a_no_counts_after_an_agreement_that_was_heard_badly(store: Store) -> None:
+    talk = conversation(store)
+    keeps(talk, "Mia", turn=1)
+    settled(talk)
+    assert "noch einmal" in hears(talk, UNCLEAR + AGREES)[0][1]
+    hears(talk, "Nein, doch nicht")
+    assert store.voice_claims() == []
 
 
 def test_the_end_waits_for_a_no_that_still_waits_for_its_turn(
