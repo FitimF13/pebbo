@@ -360,11 +360,12 @@ def confirms(text: str, action: Literal["save", "delete", "forget", "remind"], a
     rest = _MEANS_YES.sub(" ", _STILL_A_YES.sub(" ", _FILLER_SOUND.sub(" ", rest)))
     beside = _NOT_A_WORD.sub(" ", rest).split()
     # "You can delete it, right" asks, "That's right" does not.
+    told = [w for w in answer.split() if w not in {"danke", "thanks", "hey"}] or words
     seeks_a_yes = (
-        len(words) > 1
-        and words[-1] in ("right", "correct", "richtig", "korrekt")
-        and words[-2] not in _BEFORE_RIGHT
-    ) or (words[0] in ("you", "du") and words[-1] in _YES)
+        len(told) > 1
+        and told[-1] in ("right", "correct", "richtig", "korrekt")
+        and told[-2] not in _BEFORE_RIGHT
+    ) or (told[0] in ("you", "du") and told[-1] in _YES)
     # "Ja, und" has more to come.
     unfinished = any(
         word in ("und", "and") for word in (*beside[-1:], *[w for w in beside if w not in _YES][:1])
@@ -570,6 +571,12 @@ _ASKS_ABOUT = re.compile(
     r"\b(?:wie|how|erklär\w*|explain|sag mir|mir sagen|tell me|myself|selbst|selber"
     r"|ich (?:kann|könnte)|i (?:can|could)|why|warum|wieso|should i|soll ich|whether|ob|check|prüf\w*"
     r"|schau\w*|went|gegangen|timer (?:is|was|ist|war) (?:already |schon )?(?:off|aus|weg|over|vorbei))\b"
+    # What is to happen later is no order for now: "Remind me at noon to stop the timer".
+    r"|\b(?:remind\w*|erinner\w*|wake|weck\w*|before|bevor|tomorrow|morgen|noon|midnight|mittags?"
+    r"|mitternacht|zu (?:stoppen|löschen|beenden)"
+    r"|in (?:\w+[ -]){1,3}(?:minutes?|minuten?|seconds?|sekunden?|hours?|stunden?)"
+    r"|(?:at|um) (?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|eins?|zwei|drei|vier"
+    r"|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf))\b"
     r"|^(?:did|does|do you|has|have|is|was|are|when|which|where|hast|hat|ist|sind|läuft|geht|wurde|war|wann"
     r"|wo"
     # A timer that starts, runs or ends by itself is not to be stopped.
@@ -656,6 +663,36 @@ def what_stops(text: str) -> str:
     )
 
 
+# What stands beside "stop", "off" or "ab" in an order, and nothing else. So "remind me at noon to stop the
+# timer" or "she said stop the timer" is none, however it is worded.
+_BEFORE_IT = (
+    r"(?:(?:okay|ok|yes|yeah|ja|no|nein|hey|now|jetzt|then|dann|so|well|also|and|und|oh|ach|just|doch|mal"
+    r"|kurz|sofort|gleich|einfach|noch|erst|first|quickly|schnell|actually|eigentlich|endlich|finally|turn|switch|shut|mach|mache|schalt|schalte"
+    r"|stell|stelle|can you|could you|would you|will you|you can|you may|you could|kannst du|könntest du"
+    r"|würdest du|du kannst|du darfst|i want(?: you)? to|i would like(?: you)? to|i'd like(?: you)? to"
+    r"|i need(?: you)? to|we can|wir können|can we|können wir|i wanna"
+    r"|ich möchte|ich will|ich würde gern|let's|lass uns|let us) )*"
+)
+_AFTER_IT = (
+    r"(?: (?:now|jetzt|wieder|mal|doch|danke|thanks|thank you|sofort|gleich|right away|immediately|again"
+    r"|for me|für mich|einfach|kannst du|könntest du|für immer|completely|ganz|running|that's running"
+    r"|that is running|der (?:noch |gerade )?läuft|die (?:noch |gerade )?laufen|as well|too|auch|then|dann"
+    r"|already|endlich"
+    r"|(?:that )?i(?: just)? (?:set|started)))*"
+)
+_WHICH_TIMERS = (
+    r"(?:the|my|our|that|this|those|these|den|der|die|das|meinen|meine|unseren|unsere|diesen|diese|all|alle"
+    r"|both|beide|every|jeden|sämtliche|of|other|anderen|andere|only|just|nur)"
+)
+_STOPS_A_TIMER = re.compile(
+    rf"{_BEFORE_IT}(?:(?:{_WHICH_TIMERS} )+(?:\w+ ){{0,4}}|(?:(?!{_WHICH_TIMERS} )\w+ ){{0,2}})\w*timers?"
+    rf"(?: (?:for|für|mit|über|von|with|of|named|called|namens|in|on|auf)(?: \w+){{1,4}}?)?{_AFTER_IT}"
+)
+_STOPS_THEM = re.compile(
+    rf"{_BEFORE_IT}(?:ihn|it|that|them(?: all| both)?|(?:all|both) of them|sie (?:alle|beide)){_AFTER_IT}"
+)
+
+
 # "Stop the timer. What time is it?" asks for two things, and the second says nothing about the first.
 _ANOTHER_REQUEST = re.compile(
     r"(?:^|[.!?;,]\s*|\s(?:and|und)\s+)(?:(?:and|und|then|dann|please|bitte) )*"
@@ -668,8 +705,9 @@ _ABOUT_THE_FIRST = re.compile(
 
 def _without_another_request(text: str) -> str:
     def kept(match: re.Match[str]) -> str:
-        said = match[0]
-        return said if _ABOUT_THE_FIRST.search(said) or _STOP.search(said) else ". "
+        # The "it" in "What time is it?" stands for nothing.
+        said = re.sub(r"\b(time|day|date|late|cold|warm|hot|weather) is it\b", r"\1", match[0])
+        return match[0] if _ABOUT_THE_FIRST.search(said) or _STOP.search(said) else ". "
 
     return _ANOTHER_REQUEST.sub(kept, text)
 
@@ -694,18 +732,19 @@ def asks_to_cancel_timer(
     if not everything and _TIMER_NOT_NEEDED.fullmatch(plain):
         return True
     plain = re.sub(r"\b(?:only|nur) (?=the |den )", "", plain)
-    if holds_back(_STOP.sub(" ", plain), saving=True):
+    # "No, stop the timer" corrects something else and refuses nothing here.
+    without_no = re.sub(r"^(?:no|nein|nope)\b[, ]+(?=\w)", "", _STOP.sub(" ", plain))
+    if holds_back(without_no if _STOP.search(plain) else plain, saving=True):
         return False
-    pointing = talking_of_timers or re.search(r"\b\w*timers?\b", plain)
+    # "It" is what was named last: "The timer is fine. The light is too bright. Turn it off."
+    pointing = talking_of_timers
     for part in _CLAUSE_END.split(plain):
         words = " ".join(_STOP.sub(" ", part).split())
         if not _STOP.search(part):
+            if any(word not in _FILLERS for word in _NOT_A_WORD.sub(" ", part).split()):
+                pointing = re.search(r"\b\w*timers?\b", part) is not None
             continue
-        if re.search(r"\b\w*timers?\b", words):
-            return True
-        if pointing and re.search(
-            r"\b(?:ihn|it|that|them(?: all| both)?|(?:all|both) of them|sie (?:alle|beide))$",
-            words,
-        ):
+        words = " ".join(_NOT_A_WORD.sub(" ", words).split())
+        if _STOPS_A_TIMER.fullmatch(words) or (pointing and _STOPS_THEM.fullmatch(words)):
             return True
     return choosing and _only_a_choice(plain)

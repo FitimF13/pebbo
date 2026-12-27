@@ -360,7 +360,9 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         all_of_them = cancels_all(context.utterance, choosing=asked) and not names_one
         # "All of them" means all, even if the call names only one.
         everything = everything or all_of_them
-        of_timers = re.search(r"timers?\b", context.previous_reply, re.IGNORECASE) is not None
+        # What Pebbo said last, such as "The timer has 2 minutes left" or "I cancelled none of them".
+        last = re.split(r"(?<=[.!?])\s+", context.previous_reply.strip())[-1]
+        of_timers = re.search(r"timers?\b|cancel|ab(?:ge)?br[eo]ch", last, re.IGNORECASE) is not None
         if not asks_to_cancel_timer(said, choosing=asked, everything=everything, talking_of_timers=of_timers):
             return ToolResult(ok=False, outcome="unwanted")
     try:

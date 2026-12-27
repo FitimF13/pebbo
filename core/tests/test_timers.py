@@ -445,6 +445,8 @@ def test_a_correction_without_a_running_timer_just_starts_one(home: Home) -> Non
         ("Stopp den Timer. Wie spät ist es?", True),
         ("Wie spät ist es? Und stopp den Timer", True),
         ("Stop the timer. What's the weather?", True),
+        ("Cancel the timer. What time is it?", True),
+        ("Cancel the timer. What is it for?", False),
         ("Tell me how to stop the timer", False),
         ("Stop the timer? What do you think?", False),
         ("Is the timer still running, or can I cancel the timer?", False),
@@ -493,7 +495,15 @@ def test_a_mistaken_timer_call_needs_a_request(home: Home, said: str, cancel: bo
     asyncio.run(scene())
 
 
-@pytest.mark.parametrize("before", ["Das Küchenlicht ist an.", "The kitchen lamp is on.", ""])
+@pytest.mark.parametrize(
+    "before",
+    [
+        "Das Küchenlicht ist an.",
+        "The kitchen lamp is on.",
+        "",
+        "The timer has 5 minutes left. The lamp is on.",
+    ],
+)
 @pytest.mark.parametrize(
     ("said", "left"),
     [
@@ -501,6 +511,9 @@ def test_a_mistaken_timer_call_needs_a_request(home: Home, said: str, cancel: bo
         ("Mach es aus", [300]),
         ("Brich ihn ab", [300]),
         ("The timer is too loud, turn it off", []),
+        ("The timer is too loud. Okay, turn it off", []),
+        ("Turn it off. Show me my timers", [300]),
+        ("The timer is fine. The light is too bright. Turn it off.", [300]),
     ],
 )
 def test_it_is_only_a_timer_if_pebbo_spoke_of_one(
