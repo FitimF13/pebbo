@@ -171,7 +171,7 @@ _DOUBT = re.compile(
     r"|cannot|später|later|andermal|other time|another time"
     r"|warte?|wait|moment|stopp?|halt|hold on|aber|but|ausser|außer|except|unless"
     r"|falls|if|wenn|only|nur|erst|vielleicht|maybe|perhaps|lieber|rather|instead|stattdessen|sondern"
-    r"|as long as|provided|solange|sofern|vorausgesetzt|when"
+    r"|as long as|provided|solange|sofern|vorausgesetzt|when|let me think|überleg\w*"
     rf"|abbrechen|cancel|yet|{_CHANGED_MIND}|{_OBJECTION})\b|n't\b|\?"
 )
 
@@ -183,6 +183,9 @@ def holds_back(text: str, *, saving: bool = False) -> bool:
     # "Yes, I don't need it any more" can confirm a deletion, never a save or approval.
     if not saving and _DELETE_WITH_REASON.fullmatch(plain):
         return False
+    # A wrong fact is a reason to forget it, but nobody saves what is wrong.
+    if saving and re.search(r"\b(?:falsch|wrong|incorrect)\b", plain):
+        return True
     return bool(_HESITATION.search(plain) or _DOUBT.search(_STILL_A_YES.sub(" ", plain)))
 
 
@@ -269,7 +272,9 @@ def accepts_reminder(previous: str, text: str) -> bool:
         plain = re.sub(r"^(?:no|nein)[, ]+|\b(?:instead|lieber|stattdessen|later|später)\b", " ", plain)
         return not holds_back(plain, saving=True)
     if re.search(r"\b(?:wann|woran|was|um wie viel uhr|when|what)\b[^?]*\?", previous, re.I):
-        return not declines(text) and not holds_back(plain, saving=True)
+        # "Lieber morgen" names a time and refuses nothing.
+        chosen = re.sub(r"^(?:lieber|rather)\b|\b(?:instead|stattdessen)\b", " ", plain)
+        return not declines(text) and not holds_back(chosen, saving=True)
     return confirms(text, "remind")
 
 
