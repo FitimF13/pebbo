@@ -13,7 +13,7 @@ import ipaddress
 import sqlite3
 from collections.abc import Callable, Mapping
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -226,7 +226,16 @@ def connect(
     (``homes`` are the entries named so far, see :func:`saved_homes`). Pebbo then judges its
     device tools by the devices they reach instead of holding each call for an approval.
     """
-    from pebbo.tools.mcp import blocked, corrected, hidden_part, home_anchor, keeps_back, used_before
+    from pebbo.approvals.storage import change_home
+    from pebbo.tools.mcp import (
+        blocked,
+        corrected,
+        hidden_part,
+        home_anchor,
+        keeps_back,
+        used_before,
+        word_after,
+    )
 
     entry = existing_entry(servers, url)
     if entry is None:
@@ -269,6 +278,8 @@ def connect(
         )
     what = f"Use {url} for the existing entry" if moved else f"Replace the access token for {url}"
 
+    after = replace(entry, url=url) if moved else entry
+
     def change(store: Store) -> None:
         try:
             store.update_mcp_server(
@@ -278,10 +289,13 @@ def connect(
                 allow_public=False if moved else None,
                 same_server=corrected(entry.url, url),
                 shown=entry.url,
+                had_token=bool(entry.token or entry.locked),
+                with_it=lambda db: change_home(
+                    db, entry.id, lambda word: word_after(word, entry, after, True)
+                ),
             )
         except AddressChanged:
             raise SetupError(MOVED) from None
-        _name_home(store, entry.id, url if moved else entry.url)
 
     return "changed", f"{what}. Its name, permission and on/off switch stay.", change
 

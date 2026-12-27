@@ -564,6 +564,34 @@ SESSION = pytest.mark.parametrize(
 )
 
 
+@pytest.mark.parametrize("approved", [True, False])
+def test_a_token_replaced_while_the_devices_are_read_sends_no_action(house: House, approved: bool) -> None:
+    """Setup writes to the database while Pebbo runs. The session still has the old token."""
+
+    def renew(house: House) -> None:
+        change_entry(house.store, house.server.id, token="synthetic-new")  # noqa: S106
+
+    if approved:
+        number = house.held()
+        house.while_it_runs(number, "tools/call", renew)
+        assert house.approve(number).status != "done"
+    else:
+        routine = approved_routine(house)
+        house.meanwhile("tools/call", renew)
+        run = asyncio.run(
+            RoutineEngine(house.store, house.registry).run(routine, Firing("18:00", by_clock=True))
+        )
+        assert run and not run.actions[0]["ok"]
+    assert house.watched.happens is None and house.watched.sent == []
+
+
+def test_no_devices_are_read_once_pebbo_stops(house: House) -> None:
+    house.registry.stopping = True
+    before = house.watched.requests
+    assert asyncio.run(house.integrations.overview("mcp:Home Assistant", fresh=True)) is None
+    assert house.watched.requests == before
+
+
 @SESSION
 @pytest.mark.parametrize("approved", [True, False])
 def test_a_lamp_that_moved_while_connecting_never_gets_the_action(

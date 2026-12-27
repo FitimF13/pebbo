@@ -1572,6 +1572,7 @@ class Store:
         allow_public: bool | None = None,
         same_server: bool = False,
         shown: str,
+        had_token: bool = False,
         with_it: Callable[[sqlite3.Connection], None] = lambda _db: None,
     ) -> None:
         """Change the given fields. A ``token`` of ``None`` keeps the stored one.
@@ -1582,9 +1583,11 @@ class Store:
         With another address the routines that use the server wait for the owner and the rules for
         its devices relax nothing any more, in the same write. ``same_server`` says that only the
         path was corrected, see ``mcp.corrected``. With another name the rules relax nothing either.
+        ``had_token`` says that whoever changes the address knows of the stored token and lets it go along.
         ``with_it`` changes in the same write what the owner said about the entry elsewhere.
 
-        Raises ``AddressChanged`` if the entry has another address by now or is gone, and
+        Raises ``AddressChanged`` if the entry has another address by now, got a token that nobody
+        meant for the new one, or is gone, and
         ``VaultError`` if a new token cannot be stored safely. Nothing is changed then.
         """
         changes: dict[str, object] = {
@@ -1598,9 +1601,13 @@ class Store:
         changes = {column: value for column, value in changes.items() if value is not None}
         assignments = ", ".join(f"{column} = ?" for column in changes)
         with self.vault.writing() as seal:
-            row = self._db.execute("SELECT name, url FROM mcp_servers WHERE id = ?", (server_id,)).fetchone()
+            row = self._db.execute(
+                "SELECT name, url, token FROM mcp_servers WHERE id = ?", (server_id,)
+            ).fetchone()
             if row is None or row["url"] != shown:
                 raise AddressChanged("The integration has another address by now.")
+            if changes.get("url", shown) != shown and token is None and row["token"] and not had_token:
+                raise AddressChanged("The integration has got a token by now.")
             with_it(self._db)
             if not changes:
                 return

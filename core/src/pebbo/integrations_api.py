@@ -297,6 +297,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
                 allow_public=public_after(body, server),
                 same_server=body.url is not None and corrected(server.url, body.url),
                 shown=server.url,
+                had_token=bool(server.token or server.locked),
                 with_it=lambda db: change_home(
                     db,
                     server_id,

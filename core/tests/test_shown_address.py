@@ -6,6 +6,7 @@ entry before, must not give the next server a token, rights or the word that it 
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 import pytest
@@ -136,3 +137,37 @@ def test_the_store_compares_in_the_write_itself(store: Store) -> None:
     with pytest.raises(AddressChanged):
         store.update_mcp_server(server.id + 1, token=LATE_TOKEN, shown=server.url)
     assert store.mcp_servers() == [server]
+
+
+def test_a_token_stored_meanwhile_does_not_move_to_another_address(store: Store) -> None:
+    """The page saw no token, so it said nothing about one."""
+    server = store.add_mcp_server("Zuhause", "https://home.test/mcp", "")
+    store.update_mcp_server(server.id, token=LATE_TOKEN, shown=server.url)
+    with pytest.raises(AddressChanged):
+        store.update_mcp_server(server.id, url="https://other.test/mcp", shown=server.url)
+    [entry] = store.mcp_servers()
+    assert (entry.url, entry.token) == (server.url, LATE_TOKEN)
+
+
+def test_setup_stores_the_address_and_the_word_together_or_not_at_all(
+    store: Store, home: StandIn, elsewhere: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = store.add_mcp_server("Home Assistant", home.url(ASSIST), TOKEN)
+    before = stored(store, server.id)
+
+    def move() -> None:
+        _, _, change = setup_home.connect(store.mcp_servers(), elsewhere.url(ASSIST), OTHER_TOKEN)
+        assert change is not None
+        change(store)
+
+    def busy(*_arguments: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as fails:
+        fails.setattr("pebbo.approvals.storage.change_home", busy)
+        with pytest.raises(sqlite3.OperationalError):
+            move()
+    assert stored(store, server.id) == before
+    move()
+    entry, word = stored(store, server.id)
+    assert entry is not None and entry.url == elsewhere.url(ASSIST) and word != ""

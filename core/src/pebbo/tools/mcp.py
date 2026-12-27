@@ -1019,6 +1019,8 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     refused: list[Exception] = []
 
     async def note_refusal(response: httpx2.Response) -> None:
+        # The MCP client ignores this for its goodbye: a server that only refuses to end a session has
+        # answered everything else, and the next message finds out whether the token still counts.
         if response.status_code in (401, 403):
             refused.append(TokenRefused(response.status_code))
             raise refused[-1]
@@ -1029,17 +1031,21 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     may_send, still_stored = _MAY_SEND.get(), _STILL_STORED.get()
     called = False
 
+    def check_entry() -> None:
+        if still_stored is not None and not still_stored():
+            raise EntryChanged
+
     async def before_any(event: str, _info: dict[str, Any]) -> None:
         # Finding the server and checking its certificate took a moment, in which the owner may have
         # changed the entry. Once a call is out, its answer still counts.
-        if event.endswith(_BEFORE_SENDING) and not called and still_stored is not None and not still_stored():
-            raise EntryChanged
+        if event.endswith(_BEFORE_SENDING) and not called:
+            check_entry()
 
     async def before_a_call(event: str, _info: dict[str, Any]) -> None:
         nonlocal called
-        await before_any(event, _info)
         if not event.endswith(_BEFORE_SENDING):
             return
+        check_entry()  # Also after an earlier call of this session, such as reading the devices.
         called = True
         body = event.endswith("send_request_body.started")
         if may_send is not None and not may_send(body):
@@ -1372,6 +1378,8 @@ class McpTools:
     @asynccontextmanager
     async def _open(self, server: McpServer) -> AsyncIterator[Client]:
         """A session with the server, unless its address is one Pebbo does not connect to."""
+        if self._registry.stopping:
+            raise ConnectionError("Pebbo ends. No connection begins any more.")
         if hidden_part(server.url):
             raise HostNotAllowed(PART_BLOCKED)  # First, because the old key has to be deleted too.
         if beyond_assist(self._store, server):
