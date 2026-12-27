@@ -199,6 +199,10 @@ def nothing(_house: House) -> None:
     pass
 
 
+def store_a_token(house: House) -> None:
+    change_entry(house.store, house.server.id, token="synthetic-new")  # noqa: S106
+
+
 def lose_the_asking_phone(house: House) -> None:
     house.store.remove_phone(house.phones["Jonas"])
     give_numbers_again(house.store)
@@ -571,18 +575,14 @@ def test_a_token_replaced_while_the_devices_are_read_sends_no_action(
     house: House, approved: bool, moment: str
 ) -> None:
     """Setup writes to the database while Pebbo runs. The session still has the old token."""
-
-    def renew(house: House) -> None:
-        change_entry(house.store, house.server.id, token="synthetic-new")  # noqa: S106
-
     if approved:
         number = house.held()
-        house.while_it_runs(number, moment, renew)
+        house.while_it_runs(number, moment, store_a_token)
         after = house.approve(number)
         assert (after.status, after.outcome) == ("invalid", "changed")
     else:
         routine = approved_routine(house)
-        house.meanwhile(moment, renew)
+        house.meanwhile(moment, store_a_token)
         run = asyncio.run(
             RoutineEngine(house.store, house.registry).run(routine, Firing("18:00", by_clock=True))
         )
@@ -593,8 +593,7 @@ def test_a_token_replaced_while_the_devices_are_read_sends_no_action(
 def test_a_token_replaced_during_the_action_is_not_sent_after_it(house: House) -> None:
     """The answer still counts. The client would list the tools once more to check it."""
     house.watched.messages.clear()
-    renewed = {"token": "synthetic-new"}
-    house.meanwhile("action", lambda house: change_entry(house.store, house.server.id, **renewed))
+    house.meanwhile("action", store_a_token)
     assert house.ask().ok
     assert house.watched.happens is None and house.watched.messages[-1] == "HassTurnOn"
 
@@ -684,7 +683,7 @@ def test_a_request_to_play_without_an_approval_is_judged_by_them_too(
 
 
 @pytest.mark.parametrize("status", [307, 308])
-@pytest.mark.parametrize("change", [lose_the_asking_phone, let_the_time_run_out])
+@pytest.mark.parametrize("change", [lose_the_asking_phone, let_the_time_run_out, store_a_token])
 def test_the_first_address_already_had_the_action(
     house: House, status: int, change: Callable[[House], None]
 ) -> None:
@@ -697,6 +696,13 @@ def test_the_first_address_already_had_the_action(
     assert house.log()[-1] == ("failed", "unknown")
     with pytest.raises(ApprovalError):
         house.approve(number)
+
+
+def test_a_token_stored_after_the_action_left_does_not_call_it_unsent(house: House) -> None:
+    house.watched.redirect, house.watched.redirected = 307, "action"
+    house.meanwhile("action", store_a_token)
+    assert house.ask().outcome == "effect unknown"
+    assert house.watched.happens is None and not house.watched.sent
 
 
 @pytest.mark.parametrize("status", [307, 308])

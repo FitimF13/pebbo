@@ -1633,14 +1633,17 @@ class McpTools:
         nobody can say that nothing happened.
         """
         stopped: ToolResult | None = None
+        sent = False
 
         def may_send(body: bool = False) -> bool:
-            nonlocal stopped
+            nonlocal stopped, sent
             stopped = withdrawn() if withdrawn is not None else None
             # Headers alone cannot trigger the action. Once its body starts, even a write
             # failure cannot prove the home did nothing. A device lookup is not the action.
-            if stopped is None and body and not reading and sending is not None:
-                sending()
+            if stopped is None and body and not reading:
+                sent = True
+                if sending is not None:
+                    sending()
             return stopped is None
 
         server = self._store.mcp_server(server_id)
@@ -1668,8 +1671,13 @@ class McpTools:
                     return result
         except Exception as error:
             if stopped is None and changed_meanwhile(error) and may_send():
-                # The last check knows no better reason: only the token is another one.
-                stopped = ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+                # The last check knows no better reason: only the token is another one. An address
+                # that sent the action on had it already, so then nobody knows what it did.
+                stopped = (
+                    ToolResult(FAILED, ok=False, outcome="effect unknown")
+                    if sent
+                    else ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+                )
             if stopped is None:
                 self._note_failure(server, error)
             if judge_by is not None and reading and stopped is None and not_reached(error):
