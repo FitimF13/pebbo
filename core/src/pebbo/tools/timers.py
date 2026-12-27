@@ -355,10 +355,13 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         said = _in_whole_units(context.utterance)
         stops = what_stops(said)
         names_one, named = _named_length(stops)
-        all_of_them = cancels_all(context.utterance, choosing=choosing) and not names_one
+        # A timer may have ended since Pebbo asked which one. The answer still belongs to that question.
+        asked = context.previous_reply.rstrip().endswith(_which(timers, ["|"]).split("|")[1])
+        all_of_them = cancels_all(context.utterance, choosing=asked) and not names_one
         # "All of them" means all, even if the call names only one.
         everything = everything or all_of_them
-        if not asks_to_cancel_timer(said, choosing=choosing, everything=everything):
+        of_timers = re.search(r"timers?\b", context.previous_reply, re.IGNORECASE) is not None
+        if not asks_to_cancel_timer(said, choosing=asked, everything=everything, talking_of_timers=of_timers):
             return ToolResult(ok=False, outcome="unwanted")
     try:
         seconds = length_of(arguments)
@@ -369,10 +372,10 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         if lengths_now and not names_one and not everything and _picked(stops, [1, 1, 1]):
             # "The first" belongs to what Pebbo listed. If a timer has ended since, it may be another one.
             place = _picked(stops, lengths_now)
-            listed_before = context.previous_reply.rstrip().endswith(_which(timers, ["|"]).split("|")[1])
+            named_before = len(re.findall(r"\btimers?\b", context.previous_reply, re.IGNORECASE))
             if (
                 place is None
-                or (listed_before and not choosing)
+                or (not choosing and (asked or named_before > len(lengths_now)))
                 or (len(lengths_now) > 1 and seconds not in (None, place))
             ):
                 return ToolResult(_say(timers, "unclear"), ok=False, outcome="unclear")

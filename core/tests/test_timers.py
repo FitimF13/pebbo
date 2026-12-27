@@ -441,6 +441,13 @@ def test_a_correction_without_a_running_timer_just_starts_one(home: Home) -> Non
         ("Cancel the pasta timer", True),
         ("Stop the timer now", True),
         ("Stop the timer, that's all", True),
+        ("Cancel the timer and tell me the time", True),
+        ("Stopp den Timer. Wie spät ist es?", True),
+        ("Wie spät ist es? Und stopp den Timer", True),
+        ("Stop the timer. What's the weather?", True),
+        ("Tell me how to stop the timer", False),
+        ("Stop the timer? What do you think?", False),
+        ("Is the timer still running, or can I cancel the timer?", False),
         ("Stopp ihn", True),
         ("Brich ihn ab", True),
         ("Cancel it", True),
@@ -475,11 +482,42 @@ def test_a_mistaken_timer_call_needs_a_request(home: Home, said: str, cancel: bo
 
     async def scene() -> None:
         pebbo = home.pebbo()
-        await pebbo.ask("start_timer", minutes=5)
-        context = ToolContext(home.store, home.sara, pebbo.state, origin="voice", utterance=said)
+        told = await pebbo.ask("start_timer", minutes=5)
+        context = ToolContext(
+            home.store, home.sara, pebbo.state, origin="voice", utterance=said, previous_reply=told.say
+        )
         context.consent = given
         await home.registry.call("cancel_timer", {}, context)
         assert pebbo.running() == ([] if cancel else [300])
+
+    asyncio.run(scene())
+
+
+@pytest.mark.parametrize("before", ["Das Küchenlicht ist an.", "The kitchen lamp is on.", ""])
+@pytest.mark.parametrize(
+    ("said", "left"),
+    [
+        ("Turn it off", [300]),
+        ("Mach es aus", [300]),
+        ("Brich ihn ab", [300]),
+        ("The timer is too loud, turn it off", []),
+    ],
+)
+def test_it_is_only_a_timer_if_pebbo_spoke_of_one(
+    home: Home, before: str, said: str, left: list[int]
+) -> None:
+    async def given(action: str) -> Literal["given"]:
+        return "given"
+
+    async def scene() -> None:
+        pebbo = home.pebbo()
+        await pebbo.ask("start_timer", minutes=5)
+        context = ToolContext(
+            home.store, home.sara, pebbo.state, origin="voice", utterance=said, previous_reply=before
+        )
+        context.consent = given
+        await home.registry.call("cancel_timer", {}, context)
+        assert pebbo.running() == left
 
     asyncio.run(scene())
 
@@ -675,9 +713,12 @@ def test_all_belongs_to_what_is_stopped(home: Home, said: str) -> None:
     asyncio.run(scene())
 
 
-@pytest.mark.parametrize("said", ["Cancel the first timer", "Brich den zweiten Timer ab"])
+@pytest.mark.parametrize("asking", ["cancel_timer", "timer_status"])
+@pytest.mark.parametrize("said", ["Cancel the first timer", "Brich den zweiten Timer ab", "Den zweiten"])
 @pytest.mark.parametrize("minutes", [None, 5, 10])
-def test_a_place_belongs_to_the_timers_that_were_named(home: Home, minutes: int | None, said: str) -> None:
+def test_a_place_belongs_to_the_timers_that_were_named(
+    home: Home, minutes: int | None, said: str, asking: str
+) -> None:
     async def given(action: str) -> Literal["given"]:
         return "given"
 
@@ -685,7 +726,7 @@ def test_a_place_belongs_to_the_timers_that_were_named(home: Home, minutes: int 
         pebbo = home.pebbo()
         for length in (5, 10):
             await pebbo.ask("start_timer", minutes=length)
-        question = await pebbo.ask("cancel_timer")
+        question = await pebbo.ask(asking)
         # The first one ends before the answer.
         pebbo.time.passes(301)
         await pebbo.timers.run()
@@ -699,8 +740,12 @@ def test_a_place_belongs_to_the_timers_that_were_named(home: Home, minutes: int 
             previous_reply=question.say,
         )
         context.consent = given
-        await home.registry.call("cancel_timer", {} if minutes is None else {"minutes": minutes}, context)
+        call = {} if minutes is None else {"minutes": minutes}
+        result = await home.registry.call("cancel_timer", call, context)
         assert pebbo.running() == [600]
+        assert result.outcome == (
+            "unwanted" if (said, asking) == ("Den zweiten", "timer_status") else "unclear"
+        )
 
     asyncio.run(scene())
 

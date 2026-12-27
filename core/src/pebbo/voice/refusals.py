@@ -217,7 +217,7 @@ _BESIDE_A_YES = _YES | _words(
 )
 # "Okay, is that right" and "Okay, was ist das" ask something, also without a question mark.
 _ASKS_BACK = re.compile(
-    r"\b(?:(?:is|ist|was|are|sind|wäre|would) (?:it|that|this|das|es|sie|er|the|die|der)"
+    r"\b(?:am i|bin ich|(?:is|ist|was|are|sind|wäre|would) (?:it|that|this|das|es|sie|er|the|die|der)"
     r"|(?:do|did|can|may|could|should|kann|könnte|darf|soll|sollte) (?:i|ich|we|wir)"
     r"|(?:do|did|will|would|can|could|are|were) (?:you|pebbo)"
     # "Ja, darfst du" and "Ja, kannst du machen" agree, "Okay, darfst du das löschen" asks.
@@ -227,6 +227,9 @@ _ASKS_BACK = re.compile(
     # "So passt das" agrees, "Passt das so" asks.
     r"|(?<!\bso )(?:stimmt|passt|klingt|gefällt|klappt|reicht|gilt|bleibt) (?:das|es|sie|er|die|dir)"
     r"|(?:lösche?|speichere?|vergesse?|gebe?) ich|mache? ich (?:das|es|damit|sie)|what|was|wie|how)\b"
+)
+_BEFORE_RIGHT = _YES | _words(
+    "that's it's is ist all so ganz sounds looks quite exactly absolutely just finde klingt völlig"
 )
 _MEANS_YES = re.compile(
     r"\b(?:what i want|was ich (?:will|möchte|wollte)|auf (?:jeden fall|alle fälle)|in jedem fall"
@@ -356,6 +359,12 @@ def confirms(text: str, action: Literal["save", "delete", "forget", "remind"], a
             rest = rest.replace(said, " ", 1)
     rest = _MEANS_YES.sub(" ", _STILL_A_YES.sub(" ", _FILLER_SOUND.sub(" ", rest)))
     beside = _NOT_A_WORD.sub(" ", rest).split()
+    # "You can delete it, right" asks, "That's right" does not.
+    seeks_a_yes = (
+        len(words) > 1
+        and words[-1] in ("right", "correct", "richtig", "korrekt")
+        and words[-2] not in _BEFORE_RIGHT
+    ) or (words[0] in ("you", "du") and words[-1] in _YES)
     # "Ja, und" has more to come.
     unfinished = any(
         word in ("und", "and") for word in (*beside[-1:], *[w for w in beside if w not in _YES][:1])
@@ -363,7 +372,7 @@ def confirms(text: str, action: Literal["save", "delete", "forget", "remind"], a
     # "Gib sie frei" approves, "Gib mir die Routine" does not.
     if "gib" in words and not {"frei", "bescheid"} & set(words):
         return False
-    if unfinished or _ASKS_BACK.search(" ".join(rest.split())):
+    if unfinished or seeks_a_yes or _ASKS_BACK.search(" ".join(rest.split())):
         return False
     if action == "remind":
         if any(word in _TIMES or spoken_number(word) is not None for word in beside if word != "one"):
@@ -550,14 +559,22 @@ def accepts_reminder(previous: str, text: str) -> bool:
     return confirms(chosen, "remind", question)
 
 
+# "Aus", "ab" and "off" stop something only at the end of an order: "ab jetzt" and "goes off in five" do not.
 _STOP = re.compile(
-    r"\b(?:cancel|stopp?(?:e|en)?|delete|remove|abbrechen|brich|lösch(?:e|en)?|beende(?:n)?|aus|ab|weg|off|kill|end)\b"
+    r"\b(?:cancel|stopp?(?:e|en)?|delete|remove|abbrechen|brich|lösch(?:e|en)?|beende(?:n)?|kill"
+    r"|clear|dismiss|(?:aus|ab)(?:machen|schalten|stellen)"
+    r"|end(?= (?:the|my|this|that|all|both|it)\b)|(?:turn|switch|shut) off|weg mit"
+    r"|(?:aus|ab|weg|off)(?=(?: (?:bitte|wieder|mal|danke|please|thanks|for me|now))*\s*(?:[^\w\s]|$)))\b"
 )
 _ASKS_ABOUT = re.compile(
     r"\b(?:wie|how|erklär\w*|explain|sag mir|mir sagen|tell me|myself|selbst|selber"
     r"|ich (?:kann|könnte)|i (?:can|could)|why|warum|wieso|should i|soll ich|whether|ob|check|prüf\w*"
     r"|schau\w*|went|gegangen|timer (?:is|was|ist|war) (?:already |schon )?(?:off|aus|weg|over|vorbei))\b"
-    r"|^(?:did|does|do you|has|have|is|was|are|when|which|where|hast|hat|ist|sind|läuft|wurde|war|wann|wo"
+    r"|^(?:did|does|do you|has|have|is|was|are|when|which|where|hast|hat|ist|sind|läuft|geht|wurde|war|wann|wo"
+    # A timer that starts, runs or ends by itself is not to be stopped.
+    r"|(?:set|start|add|make) (?:me )?(?:a|an|another|one)\b"
+    r"|(?:stelle?|mache?|starte?) (?:mir )?(?:noch )?(?:ein|einen)\b"
+    r"|(?:\w+ ){0,3}\w*timers? (?:läuft|laufen|lief|geht|goes|go|will|ends|endet)\b"
     r"|can i|could i|may i|shall|will|kann|könnte|darf|dürfte)\b"
 )
 _TIMER_NOT_NEEDED = re.compile(
@@ -638,10 +655,36 @@ def what_stops(text: str) -> str:
     )
 
 
-def asks_to_cancel_timer(text: str, *, choosing: bool, everything: bool) -> bool:
-    """A request names the timer and what to do, or answers the question of which to stop."""
+# "Stop the timer. What time is it?" asks for two things, and the second says nothing about the first.
+_ANOTHER_REQUEST = re.compile(
+    r"(?:^|[.!?;,]\s*|\s(?:and|und)\s+)(?:(?:and|und|then|dann|please|bitte) )*"
+    r"(?:what|how|where|who|wie|was|wo|wer|tell me|show me|sag mir|zeig mir)\b[^.!?]*[.!?]?"
+)
+_ABOUT_THE_FIRST = re.compile(
+    r"\b(?:\w*timers?|it|ihn|you|du|i|ich|if|whether|when|ob|wenn|falls|wann|not|nicht|no|nein)\b"
+)
+
+
+def _without_another_request(text: str) -> str:
+    def kept(match: re.Match[str]) -> str:
+        said = match[0]
+        return said if _ABOUT_THE_FIRST.search(said) or _STOP.search(said) else ". "
+
+    return _ANOTHER_REQUEST.sub(kept, text)
+
+
+def asks_to_cancel_timer(
+    text: str, *, choosing: bool, everything: bool, talking_of_timers: bool = False
+) -> bool:
+    """A request names the timer and what to do, or answers the question of which to stop.
+
+    "Turn it off" means a timer only if the sentence itself or Pebbo's last reply was about one.
+    """
     plain = re.sub(r"\b(?:hey|pebbo|please|bitte)\b", " ", _plain(text)).strip(" ,.!")
-    if _ASKS_ABOUT.search(_STARTS_TALKING.sub("", plain)):
+    plain = _without_another_request(plain).strip(" ,.!")
+    parts = _CLAUSE_END.split(plain)
+    stopping = [part for part in parts if _STOP.search(part)]
+    if any(_ASKS_ABOUT.search(_STARTS_TALKING.sub("", part.strip())) for part in stopping or parts):
         return False
     if re.match(r"(?:can you|could you|would you|kannst du|könntest du|würdest du)\b", plain):
         plain = plain.removesuffix("?")
@@ -652,10 +695,16 @@ def asks_to_cancel_timer(text: str, *, choosing: bool, everything: bool) -> bool
     plain = re.sub(r"\b(?:only|nur) (?=the |den )", "", plain)
     if holds_back(_STOP.sub(" ", plain), saving=True):
         return False
+    pointing = talking_of_timers or re.search(r"\b\w*timers?\b", plain)
     for part in _CLAUSE_END.split(plain):
-        if _STOP.search(part) and re.search(
-            r"\b\w*timers?\b|\b(?:ihn|it|that|them(?: all| both)?|(?:all|both) of them|sie (?:alle|beide))$",
-            " ".join(_STOP.sub(" ", part).split()),
+        words = " ".join(_STOP.sub(" ", part).split())
+        if not _STOP.search(part):
+            continue
+        if re.search(r"\b\w*timers?\b", words):
+            return True
+        if pointing and re.search(
+            r"\b(?:ihn|it|that|them(?: all| both)?|(?:all|both) of them|sie (?:alle|beide))$",
+            words,
         ):
             return True
     return choosing and _only_a_choice(plain)
