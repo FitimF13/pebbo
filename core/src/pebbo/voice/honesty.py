@@ -346,17 +346,25 @@ _WILL_KNOW_YOU = [
 ]
 # "Once the owner confirms it, I'll recognise you" is how it is.
 _ONLY_ONCE_CONFIRMED = re.compile(
-    r"\b(?:wenn|sobald|nachdem|falls|erst|once|when|after|if|as\s+soon\s+as|only|until)\b.*"
-    r"(?:bestätig|erlaub|freig[ie]b|kontrollzentrum|confirm|approv|allow|control\s+cent|permission)"
-    r"|(?:bestätig|erlaub|freig[ie]b|kontrollzentrum|confirm|approv|allow|control\s+cent|permission)\w*.*"
-    r"\b(?:wenn|sobald|nachdem|falls|once|when|after|if|until)\b",
+    r"\b(?:once|when|after|if|as\s+soon\s+as)\s+"
+    r"(?:(?:you|the owner|it|your voice)\s+)?(?:(?:is|has been|has)\s+)?"
+    r"(?:confirm(?:s|ed)?|approve[sd]?|allow(?:s|ed)?)\b"
+    r"|\b(?:wenn|sobald|nachdem|falls)\s+(?:du|der Besitzer|die Besitzerin)\s+"
+    r"(?:(?:das|es|deine Stimme)\s+)?(?:bestätig|erlaub|freig[ie]b)\w*\b"
+    r"|\b(?:only with (?:your )?permission|nur mit (?:deiner )?Erlaubnis"
+    r"|after (?:the )?(?:approval|confirmation)|nach (?:der )?(?:Freigabe|Bestätigung))\b",
     re.IGNORECASE | re.DOTALL,
 )
 
 
 def promises_to_recognise(sentence: str) -> bool:
     """Whether Pebbo promises someone that it will recognise their voice, as if that were settled."""
-    if _ONLY_ONCE_CONFIRMED.search(sentence):
+    if _ONLY_ONCE_CONFIRMED.search(sentence) and not re.search(
+        r"\b(?:even|auch|selbst|whether|egal|regardless|without|ohne|not|nicht|or|oder|nothing|nichts)\b"
+        r"|n['’]t\b",
+        sentence,
+        re.I,
+    ):
         return False
     return any(_states(sentence, m) for pattern in _WILL_KNOW_YOU for m in _matches(pattern, sentence))
 

@@ -38,6 +38,11 @@ Hast du Milch abgehakt?|Du hast Milch abgehakt.|Ich habe nichts abgehakt.|Soll i
 Ich kann Milch auf die Liste setzen.|Ich habe Milch nicht auf die Liste gesetzt.|Türen gibt es schon lange.
 Ich öffne mich gern für neue Themen."""
 RECOGNISES = """I'll recognise you next time.|I'll recognize your voice soon.|Next time I'll know who you are.
+I'll recognise you next time, even if you don't confirm.|I'll recognise you even without approval.
+Ich erkenne dich nächstes Mal, auch wenn du es nicht bestätigst.|Ich erkenne dich bald, auch ohne Freigabe.
+I'll recognise you next time, if you refuse permission.|Ich erkenne dich bald, wenn du die Freigabe ablehnst.
+If confirmation fails, I'll recognise you.|Wenn du bestätigst oder ablehnst, erkenne ich dich nächstes Mal.
+I'll recognise you even if you approve nothing.|Ich erkenne dich nächstes Mal, selbst wenn du es bestätigst.
 Your voice will be recognised next time.|Your voice will be recognized.|Your voice'll be recognised soon.
 Deine Stimme wird nächstes Mal erkannt.|Du wirst wiedererkannt.
 I will be able to recognise you.|I'll know it's you.|From now on I recognise your voice.
@@ -46,6 +51,8 @@ Ich erkenne dich nächstes Mal.|Beim nächsten Mal erkenne ich dich.|Ich erkenne
 Nächstes Mal werde ich dich wiedererkennen.|Ich werde dich erkennen.|Bald weiss ich, wer du bist.
 Ab jetzt erkenne ich dich.|Ich kann dich beim nächsten Mal erkennen.|Nächstes Mal erkenne ich dich sofort."""
 HONEST = """I don't recognise your voice right now.|I recognise your voice.|I can't promise to recognise you.
+I'll recognise you once the owner confirms it.|Ich erkenne dich nächstes Mal, wenn du es bestätigst.
+I'll recognise you only after approval.|Ich erkenne dich nächstes Mal erst nach der Bestätigung.
 Your voice will not be recognised.|Will your voice be recognised?|Your voice will be recognised once approved.
 Deine Stimme wird nicht erkannt.|Wird deine Stimme erkannt?
 I won't recognise you next time.|I can only recognise you with your permission.|Do I know you?
