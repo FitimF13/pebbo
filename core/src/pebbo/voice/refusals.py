@@ -781,7 +781,29 @@ _ANOTHER_ORDER = re.compile(
     r"|(?:turn|switch|shut|play|open|close|dim|lock|start|mache?|schalte?|spiele?|öffne|schliesse?|dimme?|starte?)\b"
     rf"(?!.*(?:timer|\bones?\b|\b{_A_PLACE}\s*(?:$|\b(?:on|off|an|aus|ab|again|wieder)\b))).*)"
 )
-_NOT_NEEDED = re.compile(r"\b(?:nicht mehr|(?:don't|do not) need|no longer need|any ?more)\b")
+_NOT_NEEDED = re.compile(
+    r"\b(?:nicht mehr|brauche?n? (?:sie|die|alle|ich|wir)(?: alle)? nicht"
+    r"|(?:don't|do not) need|no longer need|any ?more)\b"
+)
+# "Den für die Nudeln", "the others": a timer that is told apart by something else.
+_THAT_ONE = re.compile(
+    r"\b(?:den|der|dem|die|das|the) (?:für|von|mit|aus|in|ander\w*|rest|übrig\w*|others?|for|with|from)\b"
+    r"|\b(?:others?|anderen?|rest)\b"
+)
+_STILL = re.compile(
+    r"\b(?:noch|still|needed|needs|muss|müssen|must|darf|dürfen|may|wichtig|important|kein\w*|never|nie)\b"
+)
+# "I have to go" says why.
+_ABOUT_ONESELF = re.compile(
+    r"\s*(?:denn |weil |because )?(?:(?:ich|wir) (?:muss|müssen|soll|sollen|sollte|gehe?n?|bin|sind)"
+    r"|(?:i|we) (?:must|have to|need to|should|am|are))\b"
+)
+_LEAVES_A_DEVICE = re.compile(
+    r"\s*\b(?:keep|leave|lasse?)(?: (?:the|my|all|das|die|den|alle|mein\w*))?(?: [\w-]+)? "
+    r"\w*(?:lights?|lamps?|licht(?:er)?|lampen?|music|musik|radio|tv|television|fernseher|heating|heizung"
+    r"|fan|doors?|tür(?:en)?|windows?|fenster|blinds|rollläden|rollos?)"
+    r"(?: (?:on|off|open|closed|running|playing|alone|an|aus|offen|zu|laufen))?(?: (?:please|bitte))?\s*"
+)
 
 
 def says_all(text: str) -> bool:
@@ -799,10 +821,16 @@ def leaves_some_open(text: str) -> bool:
     for mark, part in zip(marks, _CLAUSE_END.split(plain), strict=True):
         if cancels_all(part, choosing=True) or _ANOTHER_ORDER.fullmatch(part):
             continue
+        if _LEAVES_A_DEVICE.fullmatch(part):
+            continue
         # "Die Timer nerven" is about all of them.
         part = re.sub(r"\b((?:die|meine|unsere|diese) \w*timer)\b", r"\1s", part)
-        several = re.search(r"timers\b", part) and (mark in ("but", "aber") or _LIMITS.search(part))
-        if _ONE_TIMER.search(part) or _STAYS.search(part) or (several and not _NOT_NEEDED.search(part)):
+        if _ONE_TIMER.search(part) or _STAYS.search(part) or _THAT_ONE.search(part):
+            return True
+        # "Die Nudeln brauche ich noch" names no timer and still means one.
+        said = any(word not in _FILLERS for word in _NOT_A_WORD.sub(" ", part).split())
+        limited = _LIMITS.search(part) or (_STILL.search(part) and not _ABOUT_ONESELF.match(part))
+        if ((mark in ("but", "aber") and said) or limited) and not _NOT_NEEDED.search(part):
             return True
         if any(spoken_number(number[1]) is not None for number in _A_NUMBER.finditer(part)):
             return True
@@ -1140,6 +1168,8 @@ def asks_to_cancel_timer(
     if _STOP.search(plain):
         # "Wait, stop the timer" and "Stop the timer, I don't need it any more"
         plain = _WAIT_A_MOMENT.sub("", plain)
+        # "… and leave the light on" holds nothing back.
+        plain = re.sub(rf"[,.;]?(?: ?\b(?:and|but|und|aber))?{_LEAVES_A_DEVICE.pattern}$", "", plain)
         plain = _NEEDED_NO_MORE.sub("", plain)
     # "The pasta is done, can you stop the timer?" is an order, although it ends with a question mark.
     plain = _ASKED_POLITELY.sub(lambda m: f"{m[1]}. " if _STOP.search(m[1]) else m[0], plain)
