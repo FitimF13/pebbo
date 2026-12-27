@@ -228,7 +228,8 @@ def test_two_permissions_for_a_host_end_with_the_last_one(hub_name: Resolver, fo
 
     # The first one goes, and with it only the host that nobody else needs.
     hosts.update("integrations", set())
-    assert not open_to(OTHER_ADDRESS)
+    # The noted addresses of all are forgotten, so the one still allowed is looked up again.
+    assert not open_to(OTHER_ADDRESS) and not open_to(HUB_ADDRESS)
     FORMS[form](HUB)
     assert open_to(HUB_ADDRESS)
 

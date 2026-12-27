@@ -10,15 +10,26 @@ import asyncio
 import json
 import socket
 import ssl
+import threading
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, BinaryIO
 
 import httpcore2
 import httpx2
 import pytest
+from pipecat.frames.frames import (
+    ErrorFrame,
+    Frame,
+    LLMContextFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+)
 from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.frame_processor import FrameDirection
 from raw_service import RawService, raw_service
 from tls import Authority
 
@@ -312,6 +323,53 @@ def test_an_interruption_closes_the_streamed_answer(
     asyncio.run(scene())
 
 
+def tool_call() -> bytes:
+    call = {"index": 0, "id": "c", "type": "function", "function": {"name": "synthetic", "arguments": "{}"}}
+    choice = {"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": None}
+    data = {"id": "s", "object": "chat.completion.chunk", "created": 0, "model": MODEL, "choices": [choice]}
+    return chunk(f"data: {json.dumps(data)}\n\n".encode())
+
+
+@pytest.mark.parametrize("cut_off", [False, True])
+def test_an_answer_that_is_cut_off_is_no_complete_one(
+    service: RawService, monkeypatch: pytest.MonkeyPatch, cut_off: bool
+) -> None:
+    """What was handed on stays. Pipecat reports an error and runs no tool the answer asked for."""
+    if cut_off:
+        monkeypatch.setattr(local_llm, "MOST_SECONDS", 2.0)
+    end = [] if cut_off else [chunk(b"data: [DONE]\n\n"), b"0\r\n\r\n"]
+    service.answer = lambda: [STREAMED, event("Hallo"), tool_call(), *end]
+    passed: list[Frame] = []
+    called: list[Any] = []
+
+    async def scene() -> None:
+        llm = LocalOllamaLLMService(
+            base_url=f"{service.url}/v1", settings=LocalOllamaLLMService.Settings(model=MODEL)
+        )
+
+        async def push(frame: Frame, _direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
+            passed.append(frame)
+
+        async def run(calls: Any) -> None:
+            called.extend(calls)
+
+        monkeypatch.setattr(llm, "push_frame", push)
+        monkeypatch.setattr(llm, "run_function_calls", run)
+        context = LLMContext()
+        context.add_message({"role": "user", "content": "Hallo"})
+        try:
+            await llm.process_frame(LLMContextFrame(context), FrameDirection.DOWNSTREAM)
+        finally:
+            await llm._client.close()
+
+    asyncio.run(scene())
+    kinds = (LLMFullResponseStartFrame, LLMTextFrame, ErrorFrame, LLMFullResponseEndFrame)
+    seen = [type(frame) for frame in passed if isinstance(frame, kinds)]
+    assert seen == [kind for kind in kinds if cut_off or kind is not ErrorFrame]
+    assert [frame.text for frame in passed if isinstance(frame, LLMTextFrame)] == ["Hallo"]
+    assert len(called) == (0 if cut_off else 1)
+
+
 # Downloading the speaker model --------------------------------------------------------------------
 
 FILE = b"synthetic model " * 1000
@@ -412,3 +470,108 @@ def test_what_did_not_arrive_whole_leaves_nothing_behind(
         runtime.download(f"https://github.com:{github.port}/model.onnx", target)
     assert target.read_bytes() == b"an earlier file" and list(tmp_path.iterdir()) == [target]
     assert github.closed.wait(10)
+
+
+def ended(work: Callable[[], None]) -> Exception | None:
+    """How ``work`` ended. Fails if it still waits long after its time."""
+    result: Future[Exception | None] = Future()
+
+    def run() -> None:
+        try:
+            work()
+        except Exception as error:
+            result.set_result(error)
+        else:
+            result.set_result(None)
+
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        return result.result(15)
+    except TimeoutError:
+        pytest.fail("The download waits longer than its time.")
+
+
+@pytest.mark.parametrize("redirected", [False, True], ids=["first host", "after a redirect"])
+@pytest.mark.parametrize("stuck", ["look-up", "handshake"])
+def test_the_time_for_a_download_covers_every_step(
+    github: RawService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stuck: str, redirected: bool
+) -> None:
+    monkeypatch.setattr(runtime, "MOST_SECONDS", 3.0 if redirected else 0.5)
+    host = "files.githubusercontent.com" if redirected else "github.com"
+    release, late, lookup = threading.Event(), threading.Event(), socket.getaddrinfo
+
+    def names(name: Any, *args: Any, **options: Any) -> Any:
+        if stuck == "look-up" and name == host:
+            release.wait(60)
+            try:
+                return lookup(name, *args, **options)
+            finally:
+                late.set()
+        return lookup(name, *args, **options)
+
+    monkeypatch.setattr(socket, "getaddrinfo", names)
+    # Takes a connection and never says a word, not even for TLS.
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        port = silent.getsockname()[1] if stuck == "handshake" else github.port
+        address = f"https://{host}:{port}/model.onnx"
+        github.answer = lambda: [redirect(address)]
+        first = f"https://github.com:{github.port}/model.onnx" if redirected else address
+        try:
+            error = ended(lambda: runtime.download(first, tmp_path / "model.onnx"))
+        finally:
+            release.set()
+    assert isinstance(error, TimeoutError) and list(tmp_path.iterdir()) == []
+    if stuck == "look-up":
+        assert late.wait(10)  # An answer that comes too late opens no connection any more.
+    assert len(github.requests) == int(redirected)
+
+
+def test_no_address_is_tried_after_the_time_for_a_download(
+    github: RawService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lookup, clock = socket.getaddrinfo, SimpleNamespace(now=0.0)
+    monkeypatch.setattr("time.monotonic", lambda: clock.now)
+    tried: list[float | None] = []
+
+    def twice(name: Any, *args: Any, **options: Any) -> Any:
+        clock.now += runtime.MOST_SECONDS - 60
+        return lookup(name, *args, **options) * 2
+
+    def refuse(self: socket.socket, _address: Any) -> None:
+        tried.append(self.gettimeout())
+        clock.now += self.gettimeout() or 0.0
+        raise TimeoutError
+
+    monkeypatch.setattr(socket, "getaddrinfo", twice)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    with pytest.raises(TimeoutError, match="takes too long"):
+        runtime.download(f"https://github.com:{github.port}/model.onnx", tmp_path / "model.onnx")
+    assert tried == [60.0] and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("second", ["arrives", "fails"])
+def test_two_downloads_of_a_file_at_the_same_time_do_not_disturb_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second: str
+) -> None:
+    target, other = tmp_path / "model.onnx", FILE.upper()
+    target.write_bytes(b"an earlier file")
+
+    def receive(url: str, file: BinaryIO, _hosts: Any) -> None:
+        if url.endswith("/second"):
+            file.write(other)
+            if second == "fails":
+                raise ConnectionResetError("synthetic")
+            return
+        file.write(FILE[:100])
+        file.flush()
+        if second == "fails":
+            with pytest.raises(ConnectionResetError, match="synthetic"):
+                runtime.download("https://github.com/second", target)
+        else:
+            runtime.download("https://github.com/second", target)
+        assert target.read_bytes() == (b"an earlier file" if second == "fails" else other)
+        file.write(FILE[100:])
+
+    monkeypatch.setattr(runtime, "_receive", receive)
+    runtime.download("https://github.com/first", target)
+    assert target.read_bytes() == FILE and list(tmp_path.iterdir()) == [target]
