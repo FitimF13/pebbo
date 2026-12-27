@@ -468,6 +468,21 @@ def test_the_two_times_have_to_agree_to_the_precision_given(
         assert ("zwei verschiedene Zeiten" if language == "de" else "two different times") in result.say
 
 
+@pytest.mark.parametrize("language", ["de", "en"])
+@pytest.mark.parametrize("second", ["00", "20"])
+def test_a_short_delay_can_end_in_the_current_minute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str, second: str
+) -> None:
+    house = Household(tmp_path, monkeypatch, f"2027-11-02T12:10:{second}+01:00")
+    house.runner.state.language = language
+    due = "2027-11-02T12:10"
+    assert house.remind(due=due).outcome == "invalid"
+    assert house.remind(in_minutes=0.5, due=due + ":00").outcome == "invalid"
+    assert house.due() == []
+    assert house.remind(in_minutes=0.5, due=due).outcome == "planned"
+    assert house.due() == [house.time() + 30]
+
+
 def test_both_times_use_the_same_reading_of_the_clock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

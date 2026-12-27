@@ -134,7 +134,7 @@ def due_moment(arguments: dict[str, Any]) -> datetime:
 def _means(due: str, moment: datetime, reference: datetime) -> bool:
     """Compare just the digits given, on the same side of any clock change."""
     try:
-        stated = clock.parse_due(due, reference)
+        stated = clock.read_due(due, reference)
     except ValueError:
         return False
     # Leave the offset out when counting digits. An explicit :00 counts as seconds too.
@@ -145,7 +145,7 @@ def _means(due: str, moment: datetime, reference: datetime) -> bool:
     if time[1]:
         digits = min(6, len(time[2] or ""))
         precision = timedelta(microseconds=10 ** (6 - digits))
-    return timedelta(0) <= moment.astimezone(UTC) - stated.astimezone(UTC) < precision
+    return timedelta(0) <= moment.astimezone(UTC) - stated < precision
 
 
 async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:

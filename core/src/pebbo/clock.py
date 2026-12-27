@@ -140,13 +140,25 @@ def describe_now(reference: datetime | None = None) -> Phrase:
 
 
 def parse_due(value: str, reference: datetime | None = None) -> datetime:
-    """Parse an ISO 8601 reminder date with an explicit clock time and check it is plausible.
+    """Check that an absolute reminder time is ahead and return it in the reference zone."""
+    reference = reference or now()
+    moment = read_due(value, reference)
+    # Times in the same zone are subtracted as the clock shows them, so one side is in UTC.
+    ahead = moment - reference.astimezone(UTC)
+    if ahead <= timedelta(0):
+        raise ValueError(Phrase("Dieser Zeitpunkt liegt in der Vergangenheit.", "That time is in the past."))
+    if ahead > MAX_REMINDER_AHEAD:
+        raise ValueError(TOO_FAR_AHEAD)
+    return moment.astimezone(reference.tzinfo)
+
+
+def read_due(value: str, reference: datetime) -> datetime:
+    """Read an ISO 8601 reminder date with an explicit clock time.
 
     A time with an offset names one instant and is taken as it is. Without one it is local time,
     which the clocks leave out or repeat when they change. Such a time is refused, not guessed.
-    The result is in the zone of the reference.
+    This may be the start of the minute in which a delay ends, even the current minute.
     """
-    reference = reference or now()
     value = value.strip()
     # fromisoformat carries excess offset minutes and seconds into the next unit.
     offset = _NUMERIC_OFFSET.search(value)
@@ -175,13 +187,7 @@ def parse_due(value: str, reference: datetime | None = None) -> datetime:
         moment = _only_instant(moment.replace(tzinfo=reference.tzinfo))
     elif offset and offset["fraction"]:
         moment = _preserve_offset_fraction(moment, offset)
-    # Times in the same zone are subtracted as the clock shows them, so one side is in UTC.
-    ahead = moment - reference.astimezone(UTC)
-    if ahead <= timedelta(0):
-        raise ValueError(Phrase("Dieser Zeitpunkt liegt in der Vergangenheit.", "That time is in the past."))
-    if ahead > MAX_REMINDER_AHEAD:
-        raise ValueError(TOO_FAR_AHEAD)
-    return moment.astimezone(reference.tzinfo)
+    return moment
 
 
 def _require_explicit_time(value: str) -> None:
