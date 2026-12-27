@@ -12,6 +12,11 @@ interface Translation {
 
 const same = (de: string, en: string): [string, Translation] => [de, { de, en }];
 
+const OUTDATED_ROUTINE: Translation = {
+  de: 'Diese Ansicht der Routine ist nicht mehr aktuell. Lade die Seite neu, lies die Routine noch einmal und entscheide dann.',
+  en: 'This view of the routine is out of date. Reload the page, read the routine again and then decide.',
+};
+
 const KNOWN = new Map<string, Translation>([
   // People and voices
   same('Diese Person gibt es nicht.', 'This person does not exist.'),
@@ -120,10 +125,9 @@ const KNOWN = new Map<string, Translation>([
     'Der Server ist neuer als die Routine. Prüfe das Gerät und den Schritt.',
     'The server was added after the routine. Check the device and the step.',
   ),
-  same(
-    'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.',
-    'This view of the routine is out of date. Read it again and then decide.',
-  ),
+  same(OUTDATED_ROUTINE.de, OUTDATED_ROUTINE.en),
+  // An earlier core sends this while it still runs beside the updated page.
+  ['Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.', OUTDATED_ROUTINE],
   same('Diese Seite ist älter als der Kern. Lade sie bitte neu.', 'This page is older than the core. Please reload it.'),
   same('Diese Routine hat die Person noch nicht bestätigt.', 'The person has not confirmed this routine yet.'),
   same('Die Routine braucht einen Namen.', 'The routine needs a name.'),

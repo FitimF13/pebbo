@@ -2,6 +2,8 @@
 export interface HealthResponse {
   status: 'ok';
   version: string;
+  /** What the core listens and speaks in. An older core does not say it. */
+  language?: 'de' | 'en';
 }
 
 export * from './approvals';

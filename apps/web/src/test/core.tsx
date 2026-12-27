@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { expect, vi } from 'vitest';
 import { Shell } from '../control/shell';
 import { setLanguage, type Language } from '../i18n';
+import { SpokenLanguage } from '../spoken';
 import { NetworkBlockedError } from './network-guard';
 
 export interface Call {
@@ -36,6 +37,10 @@ export function mockCore(given: Record<string, Answer> = {}) {
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/offer' && voice) return voice(url, init);
+      if (url === '/health') {
+        const health = answers['/health'] ?? { status: 'ok', version: '0' };
+        return typeof health === 'function' ? (health as () => Response)() : Response.json(health);
+      }
       if (!url.startsWith('/api/control/')) throw new NetworkBlockedError(url);
       const call: Call = { url: url.slice('/api/control'.length), method: init?.method ?? 'GET' };
       if (init?.body) call.body = JSON.parse(String(init.body));
@@ -59,10 +64,14 @@ export function mockCore(given: Record<string, Answer> = {}) {
   };
 }
 
-/** Renders one panel of the control centre in a language. */
-export function renderPanel(panel: ReactNode, language: Language = 'de') {
+/** Renders one panel of the control centre in a language, with a core that speaks German or the one given. */
+export function renderPanel(panel: ReactNode, language: Language = 'de', spoken: Language | null = 'de') {
   setLanguage(language);
-  return render(<Shell>{panel}</Shell>);
+  return render(
+    <SpokenLanguage value={spoken ?? undefined}>
+      <Shell>{panel}</Shell>
+    </SpokenLanguage>,
+  );
 }
 
 export const button = (name: string | RegExp) => screen.getByRole('button', { name }) as HTMLButtonElement;

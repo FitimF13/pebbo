@@ -57,6 +57,8 @@ async function receivedThrough(proxy: (target: string) => string | ProxyOptions)
 
 test('the proxy is configured to keep the Host of the page', () => {
   expect(configured).toEqual({ target: 'http://127.0.0.1:8100', changeOrigin: false });
+  // The page asks there which language the core speaks.
+  expect(config.server?.proxy?.['/health']).toEqual(configured);
 });
 
 test('a request through the configured proxy reaches the core with the Host of its page', async () => {

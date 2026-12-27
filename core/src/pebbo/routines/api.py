@@ -26,7 +26,11 @@ from pebbo.store import Person, Store
 from pebbo.tools.mcp import blocked_for
 
 GONE = "Diese Routine gibt es nicht mehr."
-OUTDATED = "Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann."
+# The routine changed, or the page is an old one. The core cannot tell which, so this claims neither.
+OUTDATED = (
+    "Diese Ansicht der Routine ist nicht mehr aktuell. Lade die Seite neu, lies die Routine noch einmal "
+    "und entscheide dann."
+)
 NOT_CONFIRMED = "Diese Routine hat die Person noch nicht bestätigt."
 OLD_PAGE = "Diese Seite ist älter als der Kern. Lade sie bitte neu."
 

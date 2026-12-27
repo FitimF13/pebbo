@@ -1,8 +1,9 @@
 import type { AppApproval } from '@pebbo/contracts';
-import { useState } from 'react';
-import { useI18n, type Messages } from '../i18n';
+import { useContext, useState } from 'react';
+import { useI18n, type Language, type Messages } from '../i18n';
 import { Icon } from '../icons';
 import { addressOf } from '../route';
+import { SpokenLanguage } from '../spoken';
 import { CoreError, type Person } from './api';
 import { isOpen } from './approvalsApi';
 import { useSettling } from './decisions';
@@ -30,17 +31,26 @@ function statusOf(routine: Routine, t: Messages): { text: string; tone: Tone } {
 }
 
 /**
+ * The language of what the core says about a routine now. A device step without English words is an
+ * older one or in the language model's words, so an English core can read it back in two languages.
+ */
+function writtenIn(spoken: Language | undefined, { actions }: Routine): Language | undefined {
+  return spoken === 'en' && actions.some((step) => step.type === 'tool' && !step.spoken_en) ? undefined : spoken;
+}
+
+/**
  * Routines taught by talking to Pebbo: change, pause, resume, approve, try, delete and the run log.
  * Without `approvals` nobody knows whether a held step still waits for a decision.
  */
 export function Routines({ people, approvals }: { people: Person[]; approvals?: AppApproval[] | undefined }) {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
+  const spoken = useContext(SpokenLanguage);
   const resource = useResource(readRoutines, REFRESH_MS);
   return (
     <Panel area={t.control.sections.routines.label} resource={resource}>
       {({ routines, runs }) => (
         <>
-          {t.routines.germanNote && routines.length > 0 && <p className="hint">{t.routines.germanNote}</p>}
+          {spoken && spoken !== language && routines.length > 0 && <p className="hint">{t.routines.otherLanguage}</p>}
           {routines.length === 0 ? (
             <FaceNote face="curious" title={t.routines.emptyTitle}>
               {t.routines.empty}
@@ -77,6 +87,7 @@ interface RoutineProps {
 
 function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
   const { t, format } = useI18n();
+  const written = writtenIn(useContext(SpokenLanguage), routine);
   const [open, setOpen] = useState(false);
   const [answer, setAnswer] = useState<string>();
   // The version the form was opened with, not what a refresh brings.
@@ -153,7 +164,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
       }
     >
       <p>
-        <CoreText>{routine.description}</CoreText>
+        <CoreText written={written}>{routine.description}</CoreText>
       </p>
       <p className="entry-meta">{details.join(' · ')}</p>
       {editing && (
@@ -180,7 +191,7 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
       {routine.needs_review && <DeviceReview key={routine.version} routine={routine} run={run} />}
       {answer && (
         <p className="answer">
-          <CoreText>{answer}</CoreText>
+          <CoreText written={written}>{answer}</CoreText>
         </p>
       )}
       {open && runs.some((entry) => entry.actions.some((step) => step.outcome === 'held')) && <HeldStep routine={routine} approvals={approvals} />}
@@ -279,6 +290,7 @@ function RoutineForm({ routine, outdated, onReload, onSave }: RoutineFormProps) 
 /** A new version unmounts the whole decision, including a preview still on its way. */
 function DeviceReview({ routine, run }: Pick<RoutineProps, 'routine' | 'run'>) {
   const { t } = useI18n();
+  const written = writtenIn(useContext(SpokenLanguage), routine);
   const [review, setReview] = useState<RoutinePreview>();
   const [busy, setBusy] = useState(false);
   const token = review?.preview;
@@ -316,7 +328,7 @@ function DeviceReview({ routine, run }: Pick<RoutineProps, 'routine' | 'run'>) {
             {review.steps.map(({ text, tool, targets, blocked, unchecked_selectors, asks_each_time }, index) => (
               <li key={index}>
                 {blocked && <strong>{t.routines.blockedStep} </strong>}
-                <CoreText>{text}</CoreText>
+                <CoreText written={written}>{text}</CoreText>
                 {asks_each_time && <p>{t.routines.asksEachTime}</p>}
                 {unchecked_selectors?.length ? <p>{t.routines.uncheckedSelectors(unchecked_selectors.join(', '))}</p> : null}
                 {tool && <p className="entry-meta">{tool}</p>}
@@ -368,15 +380,24 @@ function HeldStep({ routine, approvals }: { routine: Routine; approvals: AppAppr
   );
 }
 
+/**
+ * The log stays in the language it was written in, and the core does not store which one that was.
+ * German is the default. An English core may have spoken German before, so nothing is claimed there.
+ */
+function useLogLanguage(): Language | undefined {
+  return useContext(SpokenLanguage) === 'de' ? 'de' : undefined;
+}
+
 function RunLog({ runs }: { runs: RoutineRun[] }) {
   const { t, format } = useI18n();
+  const written = useLogLanguage();
   if (runs.length === 0) return <p className="entry-meta">{t.routines.neverRan}</p>;
   return (
     <ol className="run-log" aria-label={t.routines.log}>
       {runs.map((run) => (
         <li key={run.id}>
           <p>
-            <strong>{t.routines.results[run.result]}</strong> · {format.dateTime(run.started_at)} · <CoreText>{run.trigger}</CoreText>
+            <strong>{t.routines.results[run.result]}</strong> · {format.dateTime(run.started_at)} · <CoreText written={written}>{run.trigger}</CoreText>
           </p>
           <ul>
             {run.conditions.map((step, index) => (
@@ -394,6 +415,7 @@ function RunLog({ runs }: { runs: RoutineRun[] }) {
 
 function Step({ kind, step }: { kind: string; step: RoutineStep }) {
   const { t } = useI18n();
+  const written = useLogLanguage();
   // "would" is the outcome of a test run, which the result above already says.
   const outcome = step.outcome && step.outcome !== 'would' ? (t.routines.outcomes[step.outcome] ?? step.outcome) : undefined;
   // Nobody knows yet what becomes of words that are still being said.
@@ -403,7 +425,7 @@ function Step({ kind, step }: { kind: string; step: RoutineStep }) {
       <Icon name={open ? 'routines' : step.ok ? 'check' : 'close'} />
       <span>
         {!open && <span className="visually-hidden">{step.ok ? t.routines.ok : t.routines.notOk}, </span>}
-        {kind}: {step.ok || open ? <CoreText>{step.text}</CoreText> : <CoreMessage text={step.text} />}
+        {kind}: {step.ok || open ? <CoreText written={written}>{step.text}</CoreText> : <CoreMessage text={step.text} written={written} />}
         {outcome && ` (${outcome})`}
       </span>
     </li>

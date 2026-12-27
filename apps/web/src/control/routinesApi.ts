@@ -14,7 +14,7 @@ export interface Routine {
   person_id: number;
   name: string;
   text: string;
-  /** The routine read back in German, as Pebbo says it. */
+  /** The routine read back in the language of the core, as Pebbo says it. */
   description: string;
   status: RoutineStatus;
   waiting_for_owner: boolean;
@@ -28,7 +28,7 @@ export interface Routine {
   /** Only what is read here. Days count from Monday as 0, and none means every day. */
   trigger: { type: string; at?: string; weekdays?: number[]; offset_minutes?: number };
   conditions: { type: string; days?: number[] }[];
-  actions: { type: string; text?: string }[];
+  actions: { type: string; text?: string; spoken_en?: string }[];
   cooldown_minutes: number;
   daily_limit: number;
   created_at: number;

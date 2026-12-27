@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { Announcer } from './Announcer';
 import type { Mode } from './face/expressions';
 import { MESSAGES, setLanguage } from './i18n';
+import { SpokenLanguage } from './spoken';
 import { setReducedMotion } from './motion';
 import { Stage } from './Stage';
 import { pebboWith } from './test/voice';
@@ -119,9 +120,26 @@ test('when the conversation breaks off, the keyboard focus moves to the button t
   expect(document.activeElement).toBe(language);
 });
 
+test.each([
+  ['de', 'de', 'de'],
+  ['de', 'en', 'de'],
+  ['en', 'de', 'en'],
+  ['en', 'en', 'en'],
+  [undefined, 'de', ''],
+  [undefined, 'en', ''],
+] as const)('captions of a core that speaks %s are marked for screen readers on a page in %s', (spoken, page, mark) => {
+  setLanguage(page);
+  render(<SpokenLanguage value={spoken}>{view(pebboWith({ status: 'connected', heard: 'Hm?', says: 'Hallo!' }))}</SpokenLanguage>);
+  for (const words of ['Hm?', 'Hallo!']) expect(screen.getByText(words).getAttribute('lang')).toBe(mark);
+});
+
 test('captions are marked as German for screen readers', () => {
   setLanguage('en');
-  render(view(pebboWith({ status: 'connected', heard: 'Wie trinke ich meinen Kaffee?', says: 'Ohne Zucker!' })));
+  render(
+    <SpokenLanguage value="de">
+      {view(pebboWith({ status: 'connected', heard: 'Wie trinke ich meinen Kaffee?', says: 'Ohne Zucker!' }))}
+    </SpokenLanguage>,
+  );
   const captions = screen.getByRole('region', { name: 'Captions' });
   expect(captions.textContent).toBe('You: Wie trinke ich meinen Kaffee?Pebbo: Ohne Zucker!');
   expect(screen.getByText('Ohne Zucker!').lang).toBe('de');

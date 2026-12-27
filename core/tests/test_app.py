@@ -1,8 +1,12 @@
+from pathlib import Path
+
+import pytest
 from clients import local_client
 from pydantic import BaseModel
 
 from pebbo import __version__
 from pebbo.app import create_app
+from pebbo.store import Store
 
 
 def test_health_reports_status_and_version() -> None:
@@ -12,6 +16,21 @@ def test_health_reports_status_and_version() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "version": __version__}
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+def test_health_names_the_language_pebbo_speaks_and_nothing_else_of_the_instance(
+    tmp_path: Path, language: str
+) -> None:
+    store = Store(tmp_path / "pebbo.sqlite3")
+    store.add_person("Mia", "owner")
+    client = local_client(create_app(store=store))
+    # The voice services set it after the store was opened.
+    store.language = language
+
+    answer = client.get("/health")
+
+    assert answer.json() == {"status": "ok", "version": __version__, "language": language}
 
 
 def test_api_docs_that_load_cdn_assets_are_disabled() -> None:

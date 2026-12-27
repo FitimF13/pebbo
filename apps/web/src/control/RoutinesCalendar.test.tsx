@@ -11,6 +11,17 @@ const people: Person[] = [
   { id: 2, name: 'Mia', role: 'child', voice_enabled: true, voice_samples: 1, voice_status: 'on', voice_agreed_at: 0, voice_agreed_via: 'phone' },
 ];
 
+/** The core's own words, see routines/api.py. */
+const OUTDATED = 'Diese Ansicht der Routine ist nicht mehr aktuell. Lade die Seite neu, lies die Routine noch einmal und entscheide dann.';
+
+/** The innermost element with exactly this text, also when a part of it has a mark of its own. */
+const whole = (text: string) => (_: string, element: Element | null) =>
+  element?.textContent === text && ![...element.children].some((child) => child.textContent === text);
+
+/** The same for a text with others next to it. */
+const around = (text: string) => (_: string, element: Element | null) =>
+  !!element?.textContent.includes(text) && ![...element.children].some((child) => child.textContent.includes(text));
+
 const routine = {
   person_id: 1,
   text: '',
@@ -80,7 +91,7 @@ test.each(['de', 'en'] as const)('requires a new look at each device before appr
     '/routines': [old],
     '/routine-runs': [],
     [review]: { preview: null, steps: [{ ...step, text: 'Garage öffnen', blocked: true, unchecked_selectors: ['floor'] }] },
-    'POST /routines/3/status': refuse(409, 'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.'),
+    'POST /routines/3/status': refuse(409, OUTDATED),
   });
   renderPanel(<Routines people={people} />, language);
   await screen.findByText(t.reviewNeeded);
@@ -362,18 +373,18 @@ test('decides about the version that was shown and says when it is out of date',
   const [shown] = responses['/routines'] as object[];
   const replaced = { ...shown, version: 'evening-1', name: 'Guten Abend', created_at: 5, description: 'Jeden Tag um 20:00 sage ich «Guten Abend».' };
   let listed = shown;
-  const outdated = refuse(409, 'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.');
+  const outdated = refuse(409, OUTDATED);
   const core = mockCore({ ...responses, '/routines': () => [listed], 'DELETE /routines/1?version=morning-1': outdated });
   renderPanel(<Routines people={people} />, 'en');
-  await screen.findByText('Jeden Tag um 07:00 sage ich «Guten Morgen».');
+  await screen.findByText(whole('Jeden Tag um 07:00 sage ich «Guten Morgen».'));
 
   // Another routine gets the number while the question about the first one is open.
   press('Delete: Guten Morgen');
   listed = replaced;
   confirm('Delete');
 
-  expect(await screen.findByText('This view of the routine is out of date. Read it again and then decide.')).toBeDefined();
-  expect(await screen.findByText('Jeden Tag um 20:00 sage ich «Guten Abend».')).toBeDefined();
+  expect(await screen.findByText('This view of the routine is out of date. Reload the page, read the routine again and then decide.')).toBeDefined();
+  expect(await screen.findByText(whole('Jeden Tag um 20:00 sage ich «Guten Abend».'))).toBeDefined();
   expect(core.calls.filter((call) => call.method === 'DELETE').map((call) => call.url)).toEqual(['/routines/1?version=morning-1']);
   clickAndConfirm('Delete: Guten Abend');
   await core.received('DELETE', '/routines/1?version=evening-1');
@@ -485,7 +496,7 @@ test.each(['de', 'en'] as const)('never saves over a routine that was changed me
   const { common, routines: t } = MESSAGES[language];
   const [first] = responses['/routines'] as { version: string; name: string }[];
   let listed = { ...first!, trigger: routine.trigger };
-  const outdated = refuse(409, 'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.');
+  const outdated = refuse(409, OUTDATED);
   const core = mockCore({ '/routines': () => [listed], 'PATCH /routines/1': outdated });
   renderPanel(<Routines people={people} />, language);
   fireEvent.click(await screen.findByRole('button', { name: common.actionOn(t.edit, 'Guten Morgen') }));
@@ -527,12 +538,82 @@ test('explains in English why a calendar could not be read', async () => {
 test('marks what Pebbo wrote in German when the interface is English', async () => {
   mockCore(responses);
   renderPanel(<Routines people={people} />, 'en');
-  expect((await screen.findByText('Jeden Tag um 07:00 sage ich «Guten Morgen».')).closest('[lang]')?.getAttribute('lang')).toBe('de');
+  expect((await screen.findByText(whole('Jeden Tag um 07:00 sage ich «Guten Morgen».'))).getAttribute('lang')).toBe('de');
   expect(screen.getByText('Waiting for approval')).toBeDefined();
   fireEvent.click(button('History: Guten Morgen'));
   const runs = screen.getByRole('list', { name: 'History' });
   expect(runs.textContent).toContain('Action: sage ich «Guten Morgen» (spoken)');
-  expect(within(runs).getByText('sage ich «Guten Morgen»').lang).toBe('de');
+  expect(within(runs).getByText(whole('sage ich «Guten Morgen»')).lang).toBe('de');
+});
+
+/** The language a screen reader takes for this text: that of the nearest mark, otherwise that of the page. */
+const markOf = (element: Element, page: string) => element.closest('[lang]')?.getAttribute('lang') ?? page;
+
+const SAID = { de: 'Jeden Tag um 07:00 sage ich «Guten Morgen».', en: 'Every day at 07:00, I\'ll say «Guten Morgen».' };
+const DID = { de: 'sage ich «Guten Morgen»', en: 'I\'ll say «Guten Morgen»' };
+
+/** A core that speaks this language and wrote its log in it. */
+function coreSpeaking(spoken: 'de' | 'en', change: object = {}) {
+  const [run] = responses['/routine-runs'] as object[];
+  return mockCore({
+    '/routines': [{ ...routine, id: 1, version: 'v', name: 'Guten Morgen', status: 'active', description: SAID[spoken], ...change }],
+    '/routine-runs': [{ ...run, trigger: '07:00', conditions: [], actions: [{ text: DID[spoken], ok: true, outcome: 'spoken' }] }],
+    'POST /routines/1/test': { say: `(${DID[spoken]})`, run: {} },
+  });
+}
+
+describe.each([
+  ['de', 'de'],
+  ['de', 'en'],
+  ['en', 'de'],
+  ['en', 'en'],
+] as const)('a core that speaks %s with a page in %s', (spoken, page) => {
+  test('says when routines are in another language and marks them with it', async () => {
+    const { common, routines: t } = MESSAGES[page];
+    coreSpeaking(spoken);
+    renderPanel(<Routines people={people} />, page, spoken);
+    expect(markOf(await screen.findByText(whole(SAID[spoken])), page)).toBe(spoken);
+    expect(screen.queryByText(t.otherLanguage) !== null).toBe(spoken !== page);
+    press(common.actionOn(t.test, 'Guten Morgen'));
+    expect(markOf(await screen.findByText(whole(`(${DID[spoken]})`)), page)).toBe(spoken);
+
+    // The log can be older than the choice of English, so its language is not known there.
+    fireEvent.click(button(common.actionOn(t.log, 'Guten Morgen')));
+    expect(markOf(within(screen.getByRole('list', { name: t.log })).getByText(around(DID[spoken])), page)).toBe(spoken === 'de' ? 'de' : '');
+  });
+});
+
+test.each(['de', 'en'] as const)('names and marks no language of the core while it is not known, in %s', async (page) => {
+  coreSpeaking('en');
+  renderPanel(<Routines people={people} />, page, null);
+  expect(markOf(await screen.findByText(whole(SAID.en)), page)).toBe('');
+  expect(screen.queryByText(MESSAGES[page].routines.otherLanguage)).toBeNull();
+});
+
+test.each([
+  ['de', 'en'],
+  ['en', 'de'],
+] as const)('no mark covers what someone dictated, with a core in %s and a page in %s', async (spoken, page) => {
+  // Two dictated texts, one of them with such quotation marks of its own.
+  const description = SAID[spoken].replace('«Guten Morgen»', '«Lies «Momo» vor» + «Buonanotte»');
+  coreSpeaking(spoken, { description });
+  renderPanel(<Routines people={people} />, page, spoken);
+  const text = await screen.findByText(whole(description));
+  expect(text.getAttribute('lang')).toBe(spoken);
+  expect(text.querySelector('[lang=""]')?.textContent).toBe('Lies «Momo» vor» + «Buonanotte');
+});
+
+test.each([
+  ['a step taught in German', { type: 'tool', spoken: 'Licht im Flur einschalten' }, ''],
+  ['a step with English words', { type: 'tool', spoken: 'Licht im Flur einschalten', spoken_en: 'turn on Licht im Flur' }, 'en'],
+])('an English core reads back %s, and the mark claims no more than is known', async (_, step, mark) => {
+  const description = 'Every day at 07:00, I\'ll do that.';
+  const core = coreSpeaking('en', { description, actions: [step], needs_review: true });
+  core.answers['POST /routines/1/preview'] = { preview: null, steps: [{ text: 'I\'ll do that', tool: 'x', targets: [] }] };
+  renderPanel(<Routines people={people} />, 'de', 'en');
+  expect(markOf(await screen.findByText(description), 'de')).toBe(mark);
+  press(MESSAGES.de.common.actionOn(MESSAGES.de.routines.review, 'Guten Morgen'));
+  expect(markOf(await screen.findByText('I\'ll do that'), 'de')).toBe(mark);
 });
 
 test.each([

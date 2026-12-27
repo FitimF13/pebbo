@@ -116,6 +116,7 @@ def test_an_old_view_does_not_decide_about_a_routine_that_got_its_number(
     answer = decide(client, old, action)
 
     assert answer.status_code == 409 and "nicht mehr aktuell" in answer.json()["detail"]
+    assert "Lade die Seite neu" in answer.json()["detail"]
     assert stored(store) == [("Neu", status, None)]
     # What is listed now can be decided.
     assert decide(client, views(client)[0], action).is_success
