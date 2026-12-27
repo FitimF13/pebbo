@@ -72,10 +72,10 @@ Only if phones, a Pebbo body or a second instance should connect, and after aski
 
 Ask first. Two programs download:
 
-- **Ollama** fetches the language model. Ollama decides about these connections, Pebbo's network guard does not cover them.
-- **Pebbo** fetches the speech and speaker models. Its network guard allows only the hosts of this step.
+- **Ollama** fetches the language model from its own registry. Ollama decides about these connections, Pebbo's network guard does not cover them.
+- **Pebbo** fetches the speech and speaker models. Its network guard allows only `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `github.com` and `*.githubusercontent.com` during this step.
 
-The hosts of both are in the list [while you install](running.md#while-you-install).
+The list [while you install](running.md#while-you-install) names the hosts of both.
 
 ```sh
 ollama pull ministral-3:8b
