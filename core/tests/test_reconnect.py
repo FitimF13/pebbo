@@ -28,6 +28,7 @@ from test_mcp import LIVE, TOKEN, context
 from pebbo.app import create_app
 from pebbo.approvals.service import ASK_OWNER, Approvals
 from pebbo.approvals.storage import approval_book
+from pebbo.languages import within
 from pebbo.routines.engine import Firing, RoutineEngine
 from pebbo.routines.storage import routine_book
 from pebbo.store import McpServer, Store
@@ -351,7 +352,7 @@ def test_an_outage_is_named_and_nothing_is_caught_up(house: House, language: str
         held = await house.registry.call(TURN_ON, LAMP, adult)
         gone = GONE if language == "de" else "Home Assistant cannot be reached right now."
         # Without a readable list of the devices it still takes the owner (docs/approvals.md).
-        assert (held.say, held.outcome) == (f"{gone} {ASK_OWNER}", "held")
+        assert (held.say, held.outcome) == (f"{gone} {within(ASK_OWNER, language)}", "held")
         engine = RoutineEngine(house.store, house.registry)
         run = await engine.run(routine, Firing("18:00", by_clock=True))
         assert run is not None and run.result != "done"

@@ -32,6 +32,7 @@ from typing import Any, Literal
 
 from pebbo import clock
 from pebbo.approvals.service import Approvals, Review
+from pebbo.languages import Phrase, in_language, joined, listed, reason, within
 from pebbo.routines.engine import Firing, RoutineEngine, approved
 from pebbo.routines.model import (
     ACTION_TYPES,
@@ -75,29 +76,70 @@ from pebbo.tools.registry import (
     speaker,
     text_argument,
 )
+from pebbo.voice.refusals import asks_to_discard, confirms
 
-NEEDS_OWNER = "Weil sie andere betrifft, muss sie danach der Besitzer im Kontrollzentrum freigeben."
-NEEDS_YOU = "Damit sie gilt, musst du sie danach im Kontrollzentrum freigeben."
-NOT_FOUND = "Diese Routine habe ich nicht gefunden."
-NOT_UNDERSTOOD = (
+NEEDS_OWNER = Phrase(
+    "Weil sie andere betrifft, muss sie danach der Besitzer im Kontrollzentrum freigeben.",
+    "Because it affects others, the owner has to approve it in the control centre afterwards.",
+)
+NEEDS_YOU = Phrase(
+    "Damit sie gilt, musst du sie danach im Kontrollzentrum freigeben.",
+    "For it to work, you have to approve it in the control centre afterwards.",
+)
+NOT_FOUND = Phrase("Diese Routine habe ich nicht gefunden.", "I didn't find that routine.")
+NOT_UNDERSTOOD = Phrase(
     "Diese Routine habe ich nicht ganz verstanden, gespeichert ist nichts. Sag sie mir bitte noch einmal "
-    "anders."
+    "anders.",
+    "I didn't quite understand that routine, so nothing is saved. Please tell me again in other words.",
 )
-NOTHING_OPEN = "Ich habe gerade keine Routine, die auf ein Ja wartet. Sag sie mir bitte noch einmal."
-DISCARDED = "Okay, die Routine speichere ich nicht."
-NOT_CHANGED = "An deinen Routinen habe ich nichts geändert, weil ich nicht sicher war, ob du das möchtest."
-ROUTINE_CHANGED = (
+NOTHING_OPEN = Phrase(
+    "Ich habe gerade keine Routine, die auf ein Ja wartet. Sag sie mir bitte noch einmal.",
+    "I have no routine waiting for a yes right now. Please tell me the routine again.",
+)
+DISCARDED = Phrase("Okay, die Routine speichere ich nicht.", "Okay, I won't save the routine.")
+NOT_CHANGED = Phrase(
+    "An deinen Routinen habe ich nichts geändert, weil ich nicht sicher war, ob du das möchtest.",
+    "I changed nothing about your routines, because I wasn't sure whether you want that.",
+)
+ROUTINE_CHANGED = Phrase(
     "Diese Routine hat sich inzwischen geändert, getan habe ich nichts. Sag mir bitte noch einmal, was du "
-    "möchtest."
+    "möchtest.",
+    "That routine has changed in the meantime, so I did nothing. Please tell me again what you would like.",
 )
-SAVE_QUESTION = "Soll ich die Routine so speichern?"
-APPROVE_QUESTION = (
-    "Dein Ja ist zugleich deine Freigabe als Besitzer. Soll ich die Routine so speichern und freigeben?"
+SAVE_QUESTION = Phrase("Soll ich die Routine so speichern?", "Shall I save the routine like this?")
+APPROVE_QUESTION = Phrase(
+    "Dein Ja ist zugleich deine Freigabe als Besitzer. Soll ich die Routine so speichern und freigeben?",
+    "Your yes is also your approval as the owner. Shall I save and approve the routine like this?",
 )
-NO_STATES = (
+NO_STATES = Phrase(
     "Auf den Zustand von Geräten kann ich in Routinen noch nicht reagieren, weil ihn mir nichts meldet. "
-    "Zu einer Uhrzeit oder wenn jemand kommt oder geht, klappt es."
+    "Zu einer Uhrzeit oder wenn jemand kommt oder geht, klappt es.",
+    "I can't react to the state of devices in routines yet, because nothing reports it to me. "
+    "At a time of day, or when somebody comes or leaves, it works.",
 )
+_WHOLE_SENTENCE = {
+    "save": Phrase(
+        "Sag bitte im ganzen Satz: Ja, speichere die Routine.",
+        "Please say the whole sentence: Yes, save the routine.",
+    ),
+    "delete": Phrase(
+        "Sag bitte im ganzen Satz: Ja, lösch die Routine.",
+        "Please say the whole sentence: Yes, delete the routine.",
+    ),
+}
+_DELETE_WHICH = Phrase("Welche Routine soll ich löschen?", "Which routine shall I delete?")
+_NO_ROUTINES = Phrase("Du hast noch keine Routinen.", "You have no routines yet.")
+_STATES = {
+    "active": Phrase(" (aktiv)", " (active)"),
+    "paused": Phrase(" (pausiert)", " (paused)"),
+}
+_WAITING = Phrase(" (wartet auf Freigabe)", " (waiting for approval)")
+_NOT_CHECKABLE = Phrase(" (Geräte noch nicht prüfbar)", " (devices can't be checked yet)")
+_NOT_REVIEWED = Phrase(
+    " (läuft erst, wenn der Besitzer die Geräte im Kontrollzentrum prüft und freigibt)",
+    " (runs only once the owner has checked and approved the devices in the control centre)",
+)
+_REALLY_DELETE = Phrase("Soll ich {name} wirklich löschen?", "Shall I really delete {name}?")
 # Everything about one routine. A sentence that does one of these does nothing else.
 _STEPS = frozenset(ROUTINE_TOOLS) - {"list_routines"}
 _WORD = re.compile(r"\w+")
@@ -106,23 +148,26 @@ _FILLERS = {
     "die", "der", "das", "den", "dem", "des", "ein", "eine", "einen", "mein", "meine", "meinen", "und", "um",
     "im", "in", "am", "an", "auf", "bei", "beim", "zum", "zur", "mit", "von", "für", "wenn", "ich", "du",
     "sie", "es", "mir", "mich", "bitte", "routine", "routinen",
+    "the", "a", "my", "and", "at", "on", "for", "with", "when", "i", "you", "it", "me", "please",
+    "routines",
 }  # fmt: skip
 
 
 def routine_text(routine: Routine, store: Store, person: Person | None) -> str:
-    """A routine read back in German, addressed to ``person``."""
+    """A routine read back, addressed to ``person``."""
     lost = routine_book(store).lost_people(routine)
     text = describe(routine.trigger, routine.conditions, routine.actions, routine.report, store, person, lost)
-    return " ".join(filter(None, [text, describe_limits(_agreed_limits(routine))]))
+    return joined(" ", [part for part in (text, describe_limits(_agreed_limits(routine))) if part])
 
 
 def shown_version(routine: Routine, text: str) -> str:
     """Names a routine as it was shown with ``text``, for whoever decides about it later.
 
     The words count as well as the stored routine: they contain names of people, which can change
-    or belong to someone else while the routine stays the same.
+    or belong to someone else while the routine stays the same. A phrase counts with its German wording, so
+    a page stays good when the owner changes the language (decision 192).
     """
-    shown = json.dumps([routine.version, routine.name, text], ensure_ascii=False)
+    shown = json.dumps([routine.version, routine.name, str(text)], ensure_ascii=False)
     return hashlib.sha256(shown.encode()).hexdigest()
 
 
@@ -212,7 +257,9 @@ def question_about(
 def label(routine: Routine, store: Store, person: Person) -> str:
     """The routine's name in quotes, with whose it is when it is someone else's."""
     owner = store.person(routine.person_id) if routine.person_id != person.id else None
-    return f"«{routine.name}»" + (f" von {owner.name}" if owner is not None else "")
+    if owner is None:
+        return f"«{routine.name}»"
+    return Phrase("«{name}» von {owner}", "«{name}» of {owner}").fill(name=routine.name, owner=owner.name)
 
 
 def one_step(calls: Sequence[tuple[str, dict[str, Any]]]) -> tuple[list[tuple[str, dict[str, Any]]], bool]:
@@ -275,7 +322,9 @@ def _short(description: str) -> str:
 def _arguments(parameters: dict[str, Any]) -> str:
     """The argument names of a tool, so a routine action can fill them in."""
     names = [str(name) for name in (parameters.get("properties") or {}) if name != "explicit"]
-    return f" (Argumente: {', '.join(names)})" if names else ""
+    return (
+        Phrase(" (Argumente: {names})", " (arguments: {names})").fill(names=", ".join(names)) if names else ""
+    )
 
 
 def fit_arguments(arguments: dict[str, Any], parameters: dict[str, Any]) -> dict[str, Any]:
@@ -300,9 +349,9 @@ def fit_arguments(arguments: dict[str, Any], parameters: dict[str, Any]) -> dict
     return fitted
 
 
-def _parts(routine: Routine) -> dict[str, Any]:
+def _parts(routine: Routine, language: str) -> dict[str, Any]:
     """Give the structurer a draft it can copy without reinterpreting stored day indices."""
-    names = short_days()
+    names = [within(name, language) for name in short_days()]
     trigger = routine.trigger.copy()
     if "weekdays" in trigger:
         trigger["weekdays"] = [names[day] for day in trigger["weekdays"]]
@@ -341,10 +390,7 @@ def _unsure_yes(context: ToolContext) -> ToolResult:
     if question is None or question.kind == "forget":
         return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
     talk.ask(replace(question, asked_at=time.time()), context.sentence)
-    whole = "speichere" if question.kind == "save" else "lösch"
-    return ToolResult(
-        f"{UNSURE} Sag bitte im ganzen Satz: Ja, {whole} die Routine.", ok=False, outcome="unsure"
-    )
+    return ToolResult(UNSURE + " " + _WHOLE_SENTENCE[question.kind], ok=False, outcome="unsure")
 
 
 def _unsure_change(_context: ToolContext) -> ToolResult:
@@ -398,7 +444,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return APPROVE_QUESTION
         if not routine.needs_owner:
             return SAVE_QUESTION
-        return f"{NEEDS_YOU if person.role == 'owner' else NEEDS_OWNER} {SAVE_QUESTION}"
+        return (NEEDS_YOU if person.role == "owner" else NEEDS_OWNER) + " " + SAVE_QUESTION
 
     def ask_again(context: ToolContext, question: OpenQuestion, why: str) -> ToolResult:
         """Read the open question out once more, so the next yes has something to answer."""
@@ -411,10 +457,10 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 replace(question, name=routine.name, text=text, asked_at=time.time(), direct=True),
                 context.sentence,
             )
-            ask = f"{text} Soll ich «{routine.name}» wirklich löschen?"
+            ask: str = _REALLY_DELETE.fill(name=f"«{routine.name}»")
         else:
-            ask = f"{text} {ask_to_save(context, person, routine)}"
-        return ToolResult(f"{why} {ask}", ok=False, outcome="asked")
+            ask = ask_to_save(context, person, routine)
+        return ToolResult(joined(" ", [why, text, ask]), ok=False, outcome="asked")
 
     def gone(context: ToolContext, question: OpenQuestion) -> ToolResult:
         """The routine asked about is no longer what was read out, so there is nothing to answer."""
@@ -439,7 +485,9 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if not found:
             return ToolResult(NOT_FOUND, ok=False, outcome="missing")
         names = [label(r, context.store, person) for r in found[:5]]
-        return ToolResult(f"Welche Routine meinst du: {' oder '.join(names)}?", ok=False, outcome="ambiguous")
+        ask = Phrase("Welche Routine meinst du: {names}?", "Which routine do you mean: {names}?")
+        either = joined(Phrase(" oder ", " or "), names)
+        return ToolResult(ask.fill(names=either), ok=False, outcome="ambiguous")
 
     async def structured(
         context: ToolContext, arguments: dict[str, Any], draft: Routine | None, refused: str
@@ -451,9 +499,17 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         text = text_argument(arguments, "text") or said
         if not text:
             return None
-        fields = json.dumps({"name": draft.name, **_parts(draft)}, ensure_ascii=False) if draft else ""
+        fields = (
+            json.dumps({"name": draft.name, **_parts(draft, context.language)}, ensure_ascii=False)
+            if draft
+            else ""
+        )
+        language = context.language
         tools = [
-            (tool.name, _short(tool.description) + _arguments(tool.parameters))
+            (
+                tool.name,
+                _short(within(tool.description, language)) + within(_arguments(tool.parameters), language),
+            )
             for tool in registry.tools()
             if tool.name not in ROUTINE_TOOLS and registry.denial(tool, context) is None
         ]
@@ -466,8 +522,10 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if not allowed():
             return None
         filled = await structure(
-            RoutineRequest(text, person.name, said, fields, refused, tools, devices, allowed=allowed),
-            TEACH_SCHEMA,
+            RoutineRequest(
+                text, person.name, said, fields, refused, tools, devices, allowed=allowed, language=language
+            ),
+            in_language(TEACH_SCHEMA, language),
         )
         if filled is None:
             return None
@@ -493,7 +551,10 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             raise RoutineError(NO_STATES)
         for entity in entities:
             if await engine.device_state(entity) is None:
-                raise RoutineError(f"Den Zustand von «{entity}» kenne ich nicht.")
+                unknown = Phrase(
+                    "Den Zustand von «{entity}» kenne ich nicht.", "I don't know the state of «{entity}»."
+                )
+                raise RoutineError(unknown.fill(entity=entity))
 
     async def teach(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
@@ -519,8 +580,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             await check_devices(context, [trigger, *conditions])
         except RoutineError as error:
             if isinstance(error, UnclearField):
-                talk.refused = f"{error}"
-            return ToolResult(f"{error}", ok=False, outcome="incomplete")
+                talk.refused = within(reason(error), context.language)
+            return ToolResult(reason(error), ok=False, outcome="incomplete")
         if talk.ended or not context.stands():
             return ToolResult(ok=False, outcome="cut off")
         book = routine_book(store)
@@ -550,14 +611,20 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         same = draft is not None and routine_text(draft, store, person) == routine_text(
             routine, store, person
         )
-        head = "Daran hat sich nichts geändert:" if same else "Ich habe verstanden:"
-        parts = [f"{head} {routine_text(routine, store, person)}"]
+        head = Phrase("Ich habe verstanden:", "I understood:")
+        if same:
+            head = Phrase("Daran hat sich nichts geändert:", "Nothing has changed about it:")
+        parts = [head, routine_text(routine, store, person)]
         clashes = conflicts(book, trigger)
         if clashes:
             names = ", ".join(f"«{r.name}»" for r in clashes)
-            parts.append(f"Achtung, {names} startet auch dann. Sag mir, ob beide gelten sollen.")
+            clash = Phrase(
+                "Achtung, {names} startet auch dann. Sag mir, ob beide gelten sollen.",
+                "Careful, {names} also starts then. Tell me whether both should apply.",
+            )
+            parts.append(clash.fill(names=names))
         parts.append(ask_to_save(context, person, routine))
-        return ToolResult(" ".join(parts), outcome="draft", data={"routine_id": routine.id})
+        return ToolResult(joined(" ", parts), outcome="draft", data={"routine_id": routine.id})
 
     async def confirm(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
         """The person's yes to the question Pebbo asked last, whether to save or to delete."""
@@ -587,10 +654,18 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if not question.direct or not as_read_out(routine):
             return ask_again(context, question, READ_AGAIN)
         if question.kind == "save":
-            doing = "speichern und als Besitzer freigeben" if question.approves else "speichern"
-            consent = await agreed(context, f"die Routine genau so {doing}: {question.text}")
+            doing = Phrase(
+                "die Routine genau so speichern: {text}", "save the routine exactly like this: {text}"
+            )
+            if question.approves:
+                doing = Phrase(
+                    "die Routine genau so speichern und als Besitzer freigeben: {text}",
+                    "save the routine exactly like this and approve it as the owner: {text}",
+                )
+            consent = await agreed(context, doing.fill(text=question.text))
         else:
-            consent = await agreed(context, f"die Routine «{question.name}» für immer löschen")
+            forever = Phrase("die Routine «{name}» für immer löschen", "delete the routine «{name}» forever")
+            consent = await agreed(context, forever.fill(name=question.name))
         if consent == "cut off":
             return ToolResult(ok=False, outcome=CUT_OFF)
         if consent == "not heard":
@@ -603,24 +678,24 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if consent == "refused":
             talk.question = None
             if question.kind == "delete":
-                return ToolResult(f"Okay, «{question.name}» bleibt.", outcome="kept")
+                kept = Phrase("Okay, «{name}» bleibt.", "Okay, «{name}» stays.")
+                return ToolResult(kept.fill(name=question.name), outcome="kept")
             if not book.delete(routine):
                 return gone(context, question)
             return ToolResult(DISCARDED, outcome="discarded")
         if consent == "unsure":
             talk.ask(replace(question, asked_at=time.time()), context.sentence)
-            whole = "speichere" if question.kind == "save" else "lösch"
-            return ToolResult(
-                f"{UNSURE} Sag bitte im ganzen Satz: Ja, {whole} die Routine.", ok=False, outcome="unsure"
-            )
+            return ToolResult(UNSURE + " " + _WHOLE_SENTENCE[question.kind], ok=False, outcome="unsure")
         if consent == "change" and question.kind == "save":
             return await teach(context, {"text": context.utterance})
         if consent == "failed":
             return ask_again(context, question, ANSWER_NOT_CHECKED)
-        # An approval takes a yes without any doubt, so one that also asks something is none, whatever
-        # the second look made of it. This only ever withholds an approval.
-        doubtful = question.approves and "?" in context.utterance
-        if consent != "given" or doubtful:
+        # The person may repeat it in either wording, whichever they heard.
+        # Only the time it starts at counts as its time, not one in a condition or a message.
+        starts = routine.trigger["at"] if routine.trigger["type"] == "time" else ""
+        read_out = f"«{question.name}» {question.text} {within(question.text, 'en')}"
+        read_out = re.sub(r"\b\d{1,2}:\d{2}\b", lambda m: m[0] if m[0] == starts else " ", read_out)
+        if consent != "given" or not confirms(context.utterance, question.kind, read_out):
             return ask_again(context, question, NOT_CLEAR)
         # Look again: the routine or the person's role may have changed while the model thought.
         person, routine = speaker(context), routine_meant()
@@ -632,7 +707,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if question.kind == "delete":
             if not book.delete(routine):
                 return gone(context, question)
-            return ToolResult(f"Routine gelöscht: «{routine.name}».", outcome="deleted")
+            deleted = Phrase("Routine gelöscht: «{name}».", "Routine deleted: «{name}».")
+            return ToolResult(deleted.fill(name=routine.name), outcome="deleted")
         approving = routine.needs_owner and question.approves and _may_approve(context, person)
 
         def stands() -> Person | None:
@@ -659,12 +735,23 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             context.person = now
             return ask_again(context, question, READ_AGAIN)
         if saved.waiting_for_owner:
-            who = "du sie im Kontrollzentrum freigibst"
+            waits = Phrase(
+                "Danke! «{name}» gilt, sobald du sie im Kontrollzentrum freigibst.",
+                "Thanks! «{name}» works as soon as you approve it in the control centre.",
+            )
             if person.role != "owner":
-                who = "der Besitzer sie im Kontrollzentrum freigibt"
-            return ToolResult(f"Danke! «{routine.name}» gilt, sobald {who}.", outcome="waiting")
-        done = "Gespeichert und freigegeben" if approving else "Gespeichert"
-        return ToolResult(f"{done}: «{routine.name}» gilt ab jetzt.", outcome="active")
+                waits = Phrase(
+                    "Danke! «{name}» gilt, sobald der Besitzer sie im Kontrollzentrum freigibt.",
+                    "Thanks! «{name}» works as soon as the owner approves it in the control centre.",
+                )
+            return ToolResult(waits.fill(name=routine.name), outcome="waiting")
+        done = Phrase("Gespeichert: «{name}» gilt ab jetzt.", "Saved: «{name}» is active from now on.")
+        if approving:
+            done = Phrase(
+                "Gespeichert und freigegeben: «{name}» gilt ab jetzt.",
+                "Saved and approved: «{name}» is active from now on.",
+            )
+        return ToolResult(done.fill(name=routine.name), outcome="active")
 
     async def discard(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
@@ -678,6 +765,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return await confirm(context, {})
         draft = open_draft(context, person)
         if draft is not None:
+            if question is not None and not asks_to_discard(context.utterance):
+                return ask_again(context, question, NOT_CLEAR)
             others = matching(saved_routines(book, person), name) if name else []
             if not others or matching([draft], name):
                 talk.question = None
@@ -688,39 +777,39 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             # "Nein" to a draft that is no longer the one that was read out.
             return gone(context, question)
         elif not name and talk.last is None:
-            return ToolResult("Welche Routine soll ich löschen?", ok=False, outcome="ambiguous")
+            return ToolResult(_DELETE_WHICH, ok=False, outcome="ambiguous")
         routine = which(context, person, name)
         if isinstance(routine, ToolResult):
             return routine
-        dropped = ""
+        parts: list[str] = []
         if draft is not None:
             book.delete(draft)
-            dropped = f"Den Entwurf «{draft.name}» speichere ich nicht. "
+            dropped = Phrase("Den Entwurf «{name}» speichere ich nicht.", "I won't save the draft «{name}».")
+            parts.append(dropped.fill(name=draft.name))
         text = routine_text(routine, store, person)
         talk.ask(question_about("delete", routine, person, text), context.sentence)
-        return ToolResult(
-            f"{dropped}{text} Soll ich {label(routine, store, person)} wirklich löschen?", outcome="asked"
-        )
+        parts += [text, _REALLY_DELETE.fill(name=label(routine, store, person))]
+        return ToolResult(joined(" ", parts), outcome="asked")
 
     async def list_all(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
         routines = saved_routines(routine_book(context.store), person)
         if not routines:
-            return ToolResult("Du hast noch keine Routinen.", outcome="empty")
+            return ToolResult(_NO_ROUTINES, outcome="empty")
         lines = []
         for routine in routines[:8]:
-            state = {"active": " (aktiv)", "paused": " (pausiert)"}.get(
-                routine.status, " (wartet auf Freigabe)"
-            )
+            state = _STATES.get(routine.status, _WAITING)
             review = review_state(registry.guard, routine)
             if review == "unavailable":
-                state += " (Geräte noch nicht prüfbar)"
+                state += _NOT_CHECKABLE
             elif review == "required":
-                state += " (läuft erst, wenn der Besitzer die Geräte im Kontrollzentrum prüft und freigibt)"
-            lines.append(f"«{routine.name}»{state}: {routine_text(routine, context.store, person)}")
+                state += _NOT_REVIEWED
+            lines.append(f"«{routine.name}»" + state + ": " + routine_text(routine, context.store, person))
         count = len(routines)
-        head = "Du hast eine Routine." if count == 1 else f"Du hast {count} Routinen."
-        return ToolResult(f"{head} " + " ".join(lines), outcome="listed", data={"count": count})
+        head = Phrase("Du hast {count} Routinen.", "You have {count} routines.").fill(count=count)
+        if count == 1:
+            head = Phrase("Du hast eine Routine.", "You have one routine.")
+        return ToolResult(joined(" ", [head, *lines]), outcome="listed", data={"count": count})
 
     async def pause(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
@@ -730,11 +819,15 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if isinstance(routine, ToolResult):
             return routine
         if routine.status == "draft":
-            return ToolResult(f"«{routine.name}» wartet noch auf die Freigabe.", ok=False, outcome="waiting")
+            waits = Phrase(
+                "«{name}» wartet noch auf die Freigabe.", "«{name}» is still waiting for approval."
+            )
+            return ToolResult(waits.fill(name=routine.name), ok=False, outcome="waiting")
         resume, name = flag(arguments, "resume"), label(routine, store, person)
-        consent = await agreed(
-            context, f"die Routine {name} {'wieder laufen lassen' if resume else 'pausieren'}"
-        )
+        doing = Phrase("die Routine {name} pausieren", "pause the routine {name}")
+        if resume:
+            doing = Phrase("die Routine {name} wieder laufen lassen", "let the routine {name} run again")
+        consent = await agreed(context, doing.fill(name=name))
         if consent == "cut off":
             return ToolResult(ok=False, outcome=CUT_OFF)
         if consent != "given":
@@ -750,23 +843,29 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return ToolResult(ROUTINE_CHANGED, ok=False, outcome="changed")
         allowed = may_resume(store, registry.guard, current, speaker(context), by_phone=_by_phone(context))
         if resume and allowed == "approval":
-            return ToolResult(
-                f"{name} muss zuerst der Besitzer im Kontrollzentrum freigeben.", ok=False, outcome="waiting"
+            first = Phrase(
+                "{name} muss zuerst der Besitzer im Kontrollzentrum freigeben.",
+                "The owner has to approve {name} in the control centre first.",
             )
+            return ToolResult(first.fill(name=name), ok=False, outcome="waiting")
         if resume and allowed == "owner":
-            return ToolResult(
-                f"{name} darf nur der Besitzer wieder laufen lassen, im Chat auf dem eigenen Handy oder im "
+            only = Phrase(
+                "{name} darf nur der Besitzer wieder laufen lassen, im Chat auf dem eigenen Handy oder im "
                 "Kontrollzentrum.",
-                ok=False,
-                outcome="waiting",
+                "Only the owner may let {name} run again, in the chat on their own phone or in the "
+                "control centre.",
             )
+            return ToolResult(only.fill(name=name), ok=False, outcome="waiting")
         changed = book.set_status(routine, "active" if resume else "paused")
         if changed is None:
             return ToolResult(ROUTINE_CHANGED, ok=False, outcome="changed")
         talk_of(context).last = changed.uid
         if resume:
-            return ToolResult(f"{name} läuft wieder.", outcome="active")
-        return ToolResult(f"{name} ist pausiert.", outcome="paused")
+            runs = Phrase("{name} läuft wieder.", "{name} is running again.")
+            return ToolResult(runs.fill(name=name), outcome="active")
+        return ToolResult(
+            Phrase("{name} ist pausiert.", "{name} is paused.").fill(name=name), outcome="paused"
+        )
 
     async def test(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
@@ -781,11 +880,10 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 if tried is None:
                     return ToolResult(NOTHING_OPEN, ok=False, outcome="missing")
                 # The dry run leaves out when it starts, which belongs to what the owner approves.
-                whole = f" {routine_text(draft, store, person)}" if draft.needs_owner else ""
-                ask = ask_to_save(context, person, draft)
-                return ToolResult(
-                    f"{tried[0]} Noch ist sie nicht gespeichert.{whole} {ask}", outcome="tested"
-                )
+                whole = [routine_text(draft, store, person)] if draft.needs_owner else []
+                yet = Phrase("Noch ist sie nicht gespeichert.", "It isn't saved yet.")
+                parts = [tried[0], yet, *whole, ask_to_save(context, person, draft)]
+                return ToolResult(joined(" ", parts), outcome="tested")
         routine = which(context, person, name)
         if isinstance(routine, ToolResult):
             return routine
@@ -798,12 +896,17 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
     registry.register(
         Tool(
             name="teach_routine",
-            description=(
+            description=Phrase(
                 "Bringt Pebbo eine neue Routine bei: wenn die Person möchte, dass Pebbo künftig von selbst "
                 "etwas tut, sobald etwas eintritt, z. B. 'Wenn ich gehe und niemand mehr da ist, schalte "
                 "die Lichter aus' oder 'Jeden Werktag um sieben sag mir guten Morgen'. Auch wenn sie eine "
                 "Routine, die Pebbo gerade vorgelesen hat, noch ändern möchte. Nicht für eine einmalige "
-                "Erinnerung (dafür set_reminder). Pebbo liest die Routine vor und fragt, bevor sie gilt."
+                "Erinnerung (dafür set_reminder). Pebbo liest die Routine vor und fragt, bevor sie gilt.",
+                "Teaches Pebbo a new routine: when the person wants Pebbo to do something by itself in the "
+                "future as soon as something happens, e.g. 'When I leave and nobody is at home any more, "
+                "turn off the lights' or 'Every weekday at seven tell me good morning'. Also when they want "
+                "to change a routine that Pebbo has just read out. Not for a one-time reminder (use "
+                "set_reminder for that). Pebbo reads out the routine and asks before it counts.",
             ),
             parameters=TEACH_SHORT if structure is not None else TEACH_PARAMETERS,
             run=teach,
@@ -812,31 +915,41 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
     registry.register(
         Tool(
             name="confirm_routine",
-            description=(
+            description=Phrase(
                 "Speichert die Routine, die Pebbo gerade vorgelesen hat, wenn die Person auf die Frage "
                 "'Soll ich die Routine so speichern?' zustimmt (ja, passt, genau so). Auch wenn sie "
-                "zustimmt, dass Pebbo eine Routine löscht."
+                "zustimmt, dass Pebbo eine Routine löscht.",
+                "Saves the routine that Pebbo has just read out, when the person agrees to the question "
+                "'Shall I save the routine like this?' (yes, that's right, exactly). Also when they agree "
+                "that Pebbo deletes a routine.",
             ),
             parameters={"type": "object", "properties": {}},
             run=confirm,
+            takes_a_no=True,
             unsure=_unsure_yes,
         )
     )
     registry.register(
         Tool(
             name="discard_routine",
-            description=(
+            description=Phrase(
                 "Verwirft die gerade vorgelesene Routine, wenn die Person sie doch nicht möchte, oder löscht "
-                "eine gespeicherte Routine, wenn die Person das möchte. Vor dem Löschen fragt Pebbo nach."
+                "eine gespeicherte Routine, wenn die Person das möchte. Vor dem Löschen fragt Pebbo nach.",
+                "Drops the routine that was just read out when the person does not want it after all, or "
+                "deletes a saved routine when the person wants that. Pebbo asks before deleting.",
             ),
             parameters=_NAME_ONLY,
             run=discard,
+            takes_a_no=True,
         )
     )
     registry.register(
         Tool(
             name="list_routines",
-            description="Zählt die Routinen der Person auf, wenn sie wissen möchte, welche Routinen es gibt.",
+            description=Phrase(
+                "Zählt die Routinen der Person auf, wenn sie wissen möchte, welche Routinen es gibt.",
+                "Lists the person's routines when they want to know which routines there are.",
+            ),
             parameters={"type": "object", "properties": {}},
             run=list_all,
         )
@@ -844,28 +957,38 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
     registry.register(
         Tool(
             name="pause_routine",
-            description=(
+            description=Phrase(
                 "Pausiert eine Routine, wenn die Person sie vorübergehend nicht möchte, oder setzt sie mit "
-                "resume=true wieder fort."
+                "resume=true wieder fort.",
+                "Pauses a routine when the person does not want it for a while, or continues it with "
+                "resume=true.",
             ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "Name oder Inhalt der Routine"},
-                    "resume": {"type": "boolean", "description": "true zum Fortsetzen, sonst false"},
+                    "name": {"type": "string", "description": _WHICH_ROUTINE},
+                    "resume": {
+                        "type": "boolean",
+                        "description": Phrase(
+                            "true zum Fortsetzen, sonst false", "true to continue, otherwise false"
+                        ),
+                    },
                 },
                 "required": ["name"],
             },
             run=pause,
+            takes_a_no=True,
             unsure=_unsure_change,
         )
     )
     registry.register(
         Tool(
             name="test_routine",
-            description=(
+            description=Phrase(
                 "Probelauf einer Routine, wenn die Person 'probier es jetzt' oder 'teste die Routine' sagt: "
-                "Pebbo prüft die Bedingungen und sagt, was er tun würde, ohne es zu tun."
+                "Pebbo prüft die Bedingungen und sagt, was er tun würde, ohne es zu tun.",
+                "Dry run of a routine when the person says 'try it now' or 'test the routine': Pebbo checks "
+                "the conditions and says what it would do, without doing it.",
             ),
             parameters=_NAME_ONLY,
             run=test,
@@ -879,49 +1002,62 @@ async def dry_run(engine: RoutineEngine, routine: Routine) -> tuple[str, Routine
     ``None`` if the routine was deleted in the meantime.
     """
     now = clock.now()
-    run = await engine.run(routine, Firing("Probelauf"), now, dry_run=True)
+    run = await engine.run(routine, Firing(Phrase("Probelauf", "Dry run")), now, dry_run=True)
     if run is None:
         return None
     text = _what_it_would_do(routine, run)
     if routine.status == "active":
         moment = next_occurrence(routine, now, days_ahead=366, backup_at=engine.book.backup_at)
         if moment is not None:
-            text += f" Der nächste Termin ist {clock.spoken_datetime(moment, now)}{fold_label(moment)}."
+            following = Phrase(" Der nächste Termin ist {when}{side}.", " The next time is {when}{side}.")
+            text += following.fill(when=clock.spoken_datetime(moment, now), side=fold_label(moment))
     return text, run
 
 
-def _what_it_would_do(routine: Routine, run: RoutineRun) -> str:
+def _what_it_would_do(routine: Routine, run: RoutineRun) -> Phrase:
+    """The run speaks the language of the core, so only this wording of the sentence is a whole one."""
     failed = [c["text"] for c in run.conditions if not c["ok"]]
-    doing = [a["text"] for a in run.actions]
+    doing = Phrase(_would(run.actions), _would_en(run.actions))
     if failed:
-        return (
-            f"Gerade würde «{routine.name}» nichts tun, weil nicht erfüllt ist, dass {' und '.join(failed)}. "
-            f"Sonst {_would(doing)}."
+        nothing = Phrase(
+            "Gerade würde «{name}» nichts tun, weil nicht erfüllt ist, dass {failed}. Sonst {doing}.",
+            "Right now «{name}» would do nothing, because it isn't true that {failed}. Otherwise {doing}.",
         )
-    return f"Wenn «{routine.name}» jetzt liefe, {_would(doing)}."
+        both = Phrase(" und ", " and ")
+        return nothing.fill(name=routine.name, failed=joined(both, failed), doing=doing)
+    now = Phrase("Wenn «{name}» jetzt liefe, {doing}.", "If «{name}» ran now, {doing}.")
+    return now.fill(name=routine.name, doing=doing)
 
 
-def _would(doing: list[str]) -> str:
+def _would_en(actions: Sequence[dict[str, Any]]) -> str:
+    """ "I'll say «Hello»" and "I'll use «x»" as "I would say «Hello» and use «x»"."""
+    return "I would " + listed([a["text"].removeprefix("I'll ") for a in actions]).en
+
+
+def _would(actions: Sequence[dict[str, Any]]) -> str:
     """ "sage ich «Hallo»" and "nutze ich «x»" as "würde ich «Hallo» sagen und «x» nutzen"."""
     phrases = []
-    for text in doing:
-        verb, _, rest = text.partition(" ich ")
+    for action in actions:
+        verb, _, rest = action["text"].partition(" ich ")
         if verb == "werde":
             # "werde ich Lichter ausschalten" already ends with the infinitive.
             phrases.append(rest)
             continue
         infinitive = {"sage": "sagen", "erinnere": "erinnern", "nutze": "nutzen"}.get(verb, verb)
         phrases.append(f"{rest} {infinitive}")
-    joined = phrases[0] if len(phrases) == 1 else ", ".join(phrases[:-1]) + " und " + phrases[-1]
-    return f"würde ich {joined}"
+    return "würde ich " + str(listed(phrases))
 
 
+_WHICH_ROUTINE = Phrase("Name oder Inhalt der Routine", "Name or content of the routine")
 _NAME_ONLY: dict[str, Any] = {
     "type": "object",
     "properties": {
         "name": {
             "type": "string",
-            "description": "Name oder Inhalt der Routine, leer für die gerade besprochene",
+            "description": Phrase(
+                "Name oder Inhalt der Routine, leer für die gerade besprochene",
+                "Name or content of the routine, empty for the one just talked about",
+            ),
         }
     },
 }
@@ -929,109 +1065,182 @@ _NAME_ONLY: dict[str, Any] = {
 TEACH_PARAMETERS: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "name": {"type": "string", "description": "Kurzer Name, z. B. 'Lichter aus beim Gehen'"},
-        "text": {"type": "string", "description": "Was die Person gesagt hat"},
+        "name": {
+            "type": "string",
+            "description": Phrase(
+                "Kurzer Name, z. B. 'Lichter aus beim Gehen'", "Short name, e.g. 'Lights off when leaving'"
+            ),
+        },
+        "text": {
+            "type": "string",
+            "description": Phrase("Was die Person gesagt hat", "What the person said"),
+        },
         "trigger": {
             "type": "object",
-            "description": "Wann die Routine startet",
+            "description": Phrase("Wann die Routine startet", "When the routine starts"),
             "properties": {
                 "type": {
                     "type": "string",
                     "enum": list(TRIGGER_TYPES),
-                    "description": (
+                    "description": Phrase(
                         "time: zu einer Uhrzeit; sunrise oder sunset: bei Sonnenaufgang oder -untergang; "
                         "arrive oder leave: wenn jemand heimkommt oder geht; device: wenn ein Gerät seinen "
-                        "Zustand ändert"
+                        "Zustand ändert",
+                        "time: at a time of day; sunrise or sunset: at sunrise or sunset; arrive or leave: "
+                        "when somebody comes home or leaves; device: when a device changes its state",
                     ),
                 },
-                "at": {"type": "string", "description": "Bei time: Uhrzeit HH:MM"},
+                "at": {
+                    "type": "string",
+                    "description": Phrase("Bei time: Uhrzeit HH:MM", "For time: time of day HH:MM"),
+                },
                 "weekdays": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": (
+                    "description": Phrase(
                         "Nur bei time, sunrise oder sunset: Mo, Di, Mi, Do, Fr, Sa, So (1 bis 7) oder "
                         "werktags. Für täglich weglassen oder []. Bei arrive, leave oder device gehören "
-                        "Tage in eine Bedingung weekday."
+                        "Tage in eine Bedingung weekday.",
+                        "Only for time, sunrise or sunset: Mon, Tue, Wed, Thu, Fri, Sat, Sun (1 to 7) or "
+                        "weekdays. Leave out or [] for every day. For arrive, leave or device, days belong "
+                        "in a condition weekday.",
                     ),
                 },
                 "offset_minutes": {
                     "type": "integer",
-                    "description": (
+                    "description": Phrase(
                         "Bei sunrise oder sunset: Minuten danach (positiv) oder davor (negativ), "
-                        "-720 bis 720, sonst leer"
+                        "-720 bis 720, sonst leer",
+                        "For sunrise or sunset: minutes after it (positive) or before it (negative), "
+                        "-720 to 720, otherwise empty",
                     ),
                 },
                 "who": {
                     "type": "string",
-                    "description": (
+                    "description": Phrase(
                         "Bei arrive oder leave: ein Vorname, 'ich' für die sprechende Person, 'jemand', "
-                        "'erste' (die erste Person kommt) oder 'letzte' (die letzte Person geht)"
+                        "'erste' (die erste Person kommt) oder 'letzte' (die letzte Person geht)",
+                        "For arrive or leave: a first name, 'me' for the person speaking, 'anyone', "
+                        "'first' (the first person comes) or 'last' (the last person leaves)",
                     ),
                 },
-                "entity": {"type": "string", "description": "Bei device: das Gerät"},
-                "to": {"type": "string", "description": "Bei device: der neue Zustand, z. B. on oder off"},
+                "entity": {
+                    "type": "string",
+                    "description": Phrase("Bei device: das Gerät", "For device: the device"),
+                },
+                "to": {
+                    "type": "string",
+                    "description": Phrase(
+                        "Bei device: der neue Zustand, z. B. on oder off",
+                        "For device: the new state, e.g. on or off",
+                    ),
+                },
             },
             "required": ["type"],
         },
         "conditions": {
             "type": "array",
-            "description": "Nur wenn ... (leer, wenn es keine Bedingung gibt)",
+            "description": Phrase(
+                "Nur wenn ... (leer, wenn es keine Bedingung gibt)",
+                "Only if ... (empty if there is no condition)",
+            ),
             "items": {
                 "type": "object",
                 "properties": {
                     "type": {
                         "type": "string",
                         "enum": list(CONDITION_TYPES),
-                        "description": (
+                        "description": Phrase(
                             "weekday: an bestimmten Tagen; time_window: zwischen zwei Uhrzeiten; "
                             "quiet_hours oder outside_quiet_hours: während oder ausserhalb der Ruhezeit; "
                             "person_home oder "
                             "person_away: eine Person ist da oder weg; nobody_home: niemand ist da; "
-                            "someone_home: jemand ist da; device_state: ein Gerät hat einen Zustand"
+                            "someone_home: jemand ist da; device_state: ein Gerät hat einen Zustand",
+                            "weekday: on certain days; time_window: between two times of day; quiet_hours or "
+                            "outside_quiet_hours: during or outside quiet hours; person_home or person_away: "
+                            "a person is at home or away; nobody_home: nobody is at home; someone_home: "
+                            "somebody is at home; device_state: a device has a state",
                         ),
                     },
                     "days": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Nur bei weekday: die erlaubten Tage, z. B. Mo, Fr oder Wochenende.",
+                        "description": Phrase(
+                            "Nur bei weekday: die erlaubten Tage, z. B. Mo, Fr oder Wochenende.",
+                            "Only for weekday: the allowed days, e.g. Mon, Fri or weekend.",
+                        ),
                     },
-                    "from": {"type": "string", "description": "Bei time_window: HH:MM"},
-                    "to": {"type": "string", "description": "Bei time_window: HH:MM"},
+                    "from": {
+                        "type": "string",
+                        "description": Phrase("Bei time_window: HH:MM", "For time_window: HH:MM"),
+                    },
+                    "to": {
+                        "type": "string",
+                        "description": Phrase("Bei time_window: HH:MM", "For time_window: HH:MM"),
+                    },
                     "who": {
                         "type": "string",
-                        "description": "Bei person_home oder person_away: Vorname oder 'ich'",
+                        "description": Phrase(
+                            "Bei person_home oder person_away: Vorname oder 'ich'",
+                            "For person_home or person_away: first name or 'me'",
+                        ),
                     },
-                    "entity": {"type": "string", "description": "Bei device_state: das Gerät"},
-                    "state": {"type": "string", "description": "Bei device_state: der Zustand"},
+                    "entity": {
+                        "type": "string",
+                        "description": Phrase("Bei device_state: das Gerät", "For device_state: the device"),
+                    },
+                    "state": {
+                        "type": "string",
+                        "description": Phrase("Bei device_state: der Zustand", "For device_state: the state"),
+                    },
                 },
                 "required": ["type"],
             },
         },
         "actions": {
             "type": "array",
-            "description": "Was Pebbo dann tut, der Reihe nach",
+            "description": Phrase("Was Pebbo dann tut, der Reihe nach", "What Pebbo does then, in order"),
             "items": {
                 "type": "object",
                 "properties": {
                     "type": {
                         "type": "string",
                         "enum": list(ACTION_TYPES),
-                        "description": (
+                        "description": Phrase(
                             "say: etwas laut sagen; remind: die Person an etwas erinnern; tool: ein anderes "
-                            "Werkzeug von Pebbo benutzen, z. B. für Geräte"
+                            "Werkzeug von Pebbo benutzen, z. B. für Geräte",
+                            "say: say something aloud; remind: remind the person of something; tool: use "
+                            "another tool of Pebbo's, e.g. for devices",
                         ),
                     },
-                    "text": {"type": "string", "description": "Bei say und remind: der Text"},
+                    "text": {
+                        "type": "string",
+                        "description": Phrase("Bei say und remind: der Text", "For say and remind: the text"),
+                    },
                     "in_minutes": {
                         "type": "integer",
-                        "description": "Bei remind: wie viele Minuten später, 0 bis 1440, sonst leer",
+                        "description": Phrase(
+                            "Bei remind: wie viele Minuten später, 0 bis 1440, sonst leer",
+                            "For remind: how many minutes later, 0 to 1440, otherwise empty",
+                        ),
                     },
-                    "tool": {"type": "string", "description": "Bei tool: der Name des Werkzeugs"},
-                    "arguments": {"type": "object", "description": "Bei tool: die Argumente des Werkzeugs"},
+                    "tool": {
+                        "type": "string",
+                        "description": Phrase(
+                            "Bei tool: der Name des Werkzeugs", "For tool: the name of the tool"
+                        ),
+                    },
+                    "arguments": {
+                        "type": "object",
+                        "description": Phrase(
+                            "Bei tool: die Argumente des Werkzeugs", "For tool: the arguments of the tool"
+                        ),
+                    },
                     "spoken": {
                         "type": "string",
-                        "description": (
-                            "Nur bei tool: was dann passiert, kurz auf Deutsch, z. B. 'Lichter ausschalten'"
+                        "description": Phrase(
+                            "Nur bei tool: was dann passiert, kurz auf Deutsch, z. B. 'Lichter ausschalten'",
+                            "Only for tool: what happens then, briefly in English, e.g. 'turn off lights'",
                         ),
                     },
                 },
@@ -1040,29 +1249,39 @@ TEACH_PARAMETERS: dict[str, Any] = {
         },
         "report": {
             "type": "boolean",
-            "description": "true, wenn Pebbo danach sagen soll, was er getan hat",
+            "description": Phrase(
+                "true, wenn Pebbo danach sagen soll, was er getan hat",
+                "true if Pebbo should say afterwards what it did",
+            ),
         },
         "affects_others": {
             "type": "boolean",
-            "description": (
-                "true, wenn die Routine andere Personen betrifft oder Türen, Schlösser oder Alarme steuert"
+            "description": Phrase(
+                "true, wenn die Routine andere Personen betrifft oder Türen, Schlösser oder Alarme steuert",
+                "true if the routine affects other people or controls doors, locks or alarms",
             ),
         },
         "cooldown_minutes": {
             "type": "integer",
-            "description": (
-                "Mindestabstand zwischen zwei Läufen in Minuten, 0 bis 10080. Nicht genannt: leer, nicht 0"
+            "description": Phrase(
+                "Mindestabstand zwischen zwei Läufen in Minuten, 0 bis 10080. Nicht genannt: leer, nicht 0",
+                "Least gap between two runs in minutes, 0 to 10080. Not mentioned: empty, not 0",
             ),
         },
         "daily_limit": {
             "type": "integer",
-            "description": "Höchstens so oft pro Tag, 1 bis 100. Nicht genannt: leer, nicht 0",
+            "description": Phrase(
+                "Höchstens so oft pro Tag, 1 bis 100. Nicht genannt: leer, nicht 0",
+                "At most this often a day, 1 to 100. Not mentioned: empty, not 0",
+            ),
         },
         "not_possible": {
             "type": "string",
-            "description": (
+            "description": Phrase(
                 "Nur ein Abstand oder eine Ausnahme, die in kein Feld passt, wörtlich, z. B. 'jeden zweiten "
-                "Montag' oder 'nicht an Feiertagen'. Sonst leer"
+                "Montag' oder 'nicht an Feiertagen'. Sonst leer",
+                "Only an interval or an exception that fits into no field, word for word, e.g. 'every other "
+                "Monday' or 'not on public holidays'. Otherwise empty",
             ),
         },
     },
@@ -1075,8 +1294,9 @@ TEACH_SHORT: dict[str, Any] = {
     "properties": {
         "text": {
             "type": "string",
-            "description": (
-                "Die Routine in den Worten der Person, vollständig. Bei einer Änderung: die Änderung."
+            "description": Phrase(
+                "Die Routine in den Worten der Person, vollständig. Bei einer Änderung: die Änderung.",
+                "The routine in the person's words, complete. For a change: the change.",
             ),
         }
     },
@@ -1085,8 +1305,9 @@ TEACH_SHORT: dict[str, Any] = {
 
 TEACH_SCHEMA: dict[str, Any] = {
     "name": "teach_routine",
-    "description": (
-        "Legt eine Routine an: wann sie startet, unter welchen Bedingungen und was Pebbo dann tut."
+    "description": Phrase(
+        "Legt eine Routine an: wann sie startet, unter welchen Bedingungen und was Pebbo dann tut.",
+        "Creates a routine: when it starts, under which conditions and what Pebbo does then.",
     ),
     "parameters": TEACH_PARAMETERS,
 }

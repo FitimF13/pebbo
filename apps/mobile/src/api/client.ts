@@ -7,6 +7,7 @@
 import type {
   AcknowledgeRequest,
   AppApproval,
+  AppListEntry,
   AppMemory,
   AppNotification,
   AppReminder,
@@ -17,7 +18,9 @@ import type {
   ChatResponse,
   DeliverySettingsChange,
   DeliveryView,
+  ListEntryChange,
   MeResponse,
+  MemoryChange,
   PairResponse,
   RoutineStatusChange,
 } from '@pebbo/contracts';
@@ -141,8 +144,8 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
   const request = <T>(method: string, path: string, body?: unknown, timeoutMs?: number) =>
     call<T>(fetchImpl, `${address}/api/app${path}`, json(method, body, auth), timeoutMs);
   // An entry that is already gone is what the person wanted, so deleting it twice is no error.
-  const remove = (path: string) =>
-    request<void>('DELETE', path).catch((error: unknown) => {
+  const remove = (path: string, body?: unknown) =>
+    request<void>('DELETE', path, body).catch((error: unknown) => {
       if (!(error instanceof ApiError && error.status === 404)) throw error;
     });
 
@@ -164,6 +167,9 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
     cancelReminder: (id: number) => remove(`/reminders/${id}`),
     memories: () => request<AppMemory[]>('GET', '/memories'),
     deleteMemory: (id: number) => remove(`/memories/${id}`),
+    /** Counts only for the fact as it was shown. */
+    changeMemory: ({ id, version = '' }: AppMemory, text: string) =>
+      request<void>('PUT', `/memories/${id}`, { text, version } satisfies MemoryChange).catch(notDecided),
     /** Carried out at most once for each id, however often it is called with it (decision 200). */
     chat: async ({ id, text }: Pick<ChatMessage, 'id' | 'text'>) => {
       const unsure = unanswered.get(id)?.unsure ?? false;
@@ -222,6 +228,16 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
     },
     deleteRoutine: ({ id, version }: AppRoutine) =>
       remove(`/routines/${id}?version=${encodeURIComponent(version)}`).catch(notDecided),
+    lists: async () => {
+      const listed = await request<AppListEntry[]>('GET', '/lists').catch(outdated);
+      if (!Array.isArray(listed)) throw new ApiError('failed', 0);
+      return listed;
+    },
+    /** Counts only for the entry as it was shown, like the removal. */
+    changeListEntry: ({ id, version }: AppListEntry, change: Omit<ListEntryChange, 'version'>) =>
+      request<AppListEntry>('PUT', `/lists/${id}`, { ...change, version } satisfies ListEntryChange).catch(notDecided),
+    // In the body and not in the address, which has no place for it over the relay.
+    removeListEntry: ({ id, version }: AppListEntry) => remove(`/lists/${id}`, { version }).catch(notDecided),
     delivery: () => request<DeliveryView>('GET', '/delivery').catch(outdated),
     changeDelivery: (change: DeliverySettingsChange) =>
       request<DeliveryView>('PUT', '/delivery/settings', change).catch(outdated),

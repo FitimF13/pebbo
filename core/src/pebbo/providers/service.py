@@ -28,6 +28,7 @@ from typing import Protocol
 from loguru import logger
 
 from pebbo import clock
+from pebbo.languages import Phrase
 from pebbo.providers import wire
 from pebbo.providers.foreign import usable
 from pebbo.providers.privacy import Judgement, asked_outside, judge, wording
@@ -37,9 +38,12 @@ from pebbo.store import Person, Store
 # The model at home still has to answer after this, while the person waits.
 TIMEOUT_SECONDS = 12.0
 # Said after the answer from home when a provider was asked and did not do its part.
-NOT_ANSWERED = "Der Anbieter ausser Haus hat keine brauchbare Antwort gegeben, das ist meine eigene."
+NOT_ANSWERED = Phrase(
+    "Der Anbieter ausser Haus hat keine brauchbare Antwort gegeben, das ist meine eigene.",
+    "The provider outside the house gave no usable answer, this one is my own.",
+)
 # Said after the answer from home when the person asked for a provider and nothing was sent.
-STAYED = "Diese Frage habe ich zu Hause behalten."
+STAYED = Phrase("Diese Frage habe ich zu Hause behalten.", "I kept that question at home.")
 
 
 @dataclass(frozen=True)
@@ -171,6 +175,7 @@ class Providers:
     def _judge(self, text: str, devices: Sequence[str]) -> Judgement:
         from pebbo.calendars.storage import calendar_book
         from pebbo.instances.peers import known_by_handoffs
+        from pebbo.lists import entry_book
         from pebbo.models_router import computer_names
         from pebbo.routines.storage import routine_book
 
@@ -181,6 +186,7 @@ class Providers:
         entries += [reminder.text for reminder in store.reminders(pending_only=False)]
         entries += [event.title for event in calendar_book(store).events()]
         entries += [source.name for source in calendar_book(store).sources()]
+        entries += entry_book(store).all_texts()
         entries += [
             part for routine in routine_book(store).routines() for part in (routine.name, routine.text)
         ]

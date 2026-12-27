@@ -119,7 +119,7 @@ async def agree(room: Room, slow: Slow, fact: str, who: Person | None = None) ->
 
 def without_note(said: list[str]) -> list[str]:
     """What Pebbo says, without what it stored earlier while nobody heard it (decision 176)."""
-    return [text.rpartition(WHERE_TO_LOOK["de"])[2].strip() for text in said]
+    return [text.rpartition(WHERE_TO_LOOK)[2].strip() for text in said]
 
 
 async def agree_in_the_end(room: Room, slow: Slow, fact: str) -> None:

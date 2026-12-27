@@ -534,8 +534,11 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
     once. What the tools then still do about the sentence before is theirs to decide. A new call
     begins the next conversation in the same moment.
 
-    ``on_last_words`` is told a transcript that ends the conversation while that still goes on: it may
-    take back what was asked for there (decision 176).
+    ``second_goodbye`` tells whether a transcript is another goodbye that is surely not Pebbo's own voice.
+    The person has left then, so nothing that is still open is begun any more.
+
+    ``on_last_words`` is told a transcript that ends the conversation while that still goes on, and a
+    second goodbye: it may take back what was asked for there (decision 176).
 
     ``on_end`` ends a conversation, however it came to its end. It runs before the next transcript is
     looked at, so the words of a new call that is already there are not taken away with the old ones.
@@ -565,6 +568,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         on_dropped: Callable[[bool], None] | None = None,
         owes: Callable[[], bool] = lambda: False,
         changes_nothing: Callable[[str], bool] = lambda _text: False,
+        second_goodbye: Callable[[str], bool] = lambda _text: False,
         on_only_work_left: Callable[[], None] = lambda: None,
         on_last_words: Callable[[str], None] = lambda _text: None,
         on_end: Callable[[], None] = lambda: None,
@@ -574,6 +578,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         self._on_stop, self._on_stop_again = on_stop, on_stop_again
         self._on_dropped = on_dropped
         self._owes, self._changes_nothing = owes, changes_nothing
+        self._second_goodbye = second_goodbye
         self._on_only_work_left, self._on_end = on_only_work_left, on_end
         self._on_last_words = on_last_words
         self._fragment = ""
@@ -595,6 +600,17 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
                 await self.trigger_reset_aggregation()
                 self.go_to_sleep()
                 self._on_stop(said)
+                return None
+            if (
+                self._goodbye in (_Goodbye.HEARD, _Goodbye.ANSWERING)
+                and isinstance(frame, TranscriptionFrame)
+                and said
+                and self._second_goodbye(said)
+            ):
+                # Take back the request without starting a new turn for "Good night".
+                self._on_last_words(said)
+                await self.trigger_reset_aggregation()
+                self._dropped(frame)
                 return None
             if self._goodbye_ends_with(frame, said):
                 if said:
@@ -626,7 +642,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
             if self._calls(frame.text):
                 self._begin_anew()
                 return False
-            return not waits or not self._changes_nothing(frame.text)
+            return not waits or not self._changes_nothing(frame.text) or self._second_goodbye(frame.text)
         answering = self._goodbye is _Goodbye.ANSWERING
         if is_farewell(said) and not (answering and self._changes_nothing(said)):
             self._goodbye, self._goodbye_at = _Goodbye.HEARD, time.monotonic()

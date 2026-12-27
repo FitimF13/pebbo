@@ -97,7 +97,8 @@ def test_a_late_correction_leaves_the_next_memory(
     home.store.delete_memory(seen.id)
     between(home)
     new = home.store.add_memory(home.alex.id, "fact", TEXT)
-    change = home.client.patch(f"/api/control/memories/{seen.id}", json={"text": "Mag Tee"})
+    correction = {"text": "Mag Tee", "version": seen.version}
+    change = home.client.patch(f"/api/control/memories/{seen.id}", json=correction)
     assert change.status_code == 404
     assert [(memory.id, memory.text) for memory in home.store.facts(home.alex.id)] == [(new.id, TEXT)]
 

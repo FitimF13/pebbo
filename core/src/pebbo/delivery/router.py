@@ -40,6 +40,7 @@ from loguru import logger
 
 from pebbo.delivery.book import DeliveryBook, DeliverySettings, OpenDelivery
 from pebbo.delivery.whereabouts import Assessment
+from pebbo.languages import within
 from pebbo.reminders import reminder_text
 from pebbo.store import Reminder, Store
 
@@ -276,7 +277,8 @@ class DeliveryRouter:
         # Written first: a crash from here on leaves the reminder for the phone, never for a second say.
         if announce is None or not self._book.mark_spoken(delivery.reminder_id, now):
             return
-        text = reminder_text(_as_reminder(delivery), self._store.person(delivery.person_id), now)
+        due = reminder_text(_as_reminder(delivery), self._store.person(delivery.person_id), now)
+        text = within(due, self._store.language)
         saying = _Saying(delivery, source, now)
 
         allowed = self._book.permit(delivery, self._now, lambda: self._still_allowed(saying))

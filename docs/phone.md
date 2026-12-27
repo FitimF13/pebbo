@@ -1,6 +1,6 @@
 # Phone app
 
-The phone app is the daily companion to Pebbo (decision 42): chat with Pebbo, see and cancel your reminders, see, pause and delete your routines, approve or turn down what Pebbo may only do after a yes, see and delete what Pebbo knows about you, set how Pebbo reaches you, and get due reminders while the app is open. It is a native iOS and Android app built with Expo and React Native (decision 29) in [`apps/mobile`](../apps/mobile). Everything else stays in the web control centre.
+The phone app is the daily companion to Pebbo (decision 42): chat with Pebbo, see and cancel your reminders, see, pause and delete your routines, approve or turn down what Pebbo may only do after a yes, see, change and delete what Pebbo knows about you, tick off and change your lists, set how Pebbo reaches you, and get due reminders while the app is open. It is a native iOS and Android app built with Expo and React Native (decision 29) in [`apps/mobile`](../apps/mobile). Everything else stays in the web control centre.
 
 This is the first part of phase 4 of the [roadmap](roadmap.md). The app speaks German and English and uses the platforms' own tab bar, headers and buttons (decision 102). It works on the home network without any external account, and [away from home](#away-from-home) through a relay of your own. Push notifications and the App Store release are still open, see [what is still open](#what-is-still-open). One phone can be paired with [several Pebbos](#several-pebbos-on-one-phone), such as home and office. Without a Pebbo, the app can be tried in a [demo](#trying-the-app-without-a-pebbo).
 
@@ -97,7 +97,7 @@ The Pebbo in the other Wi-Fi receives the phone's access with each such question
 - **Chat:** write to Pebbo. Pebbo answers with the same personality and the same knowledge as when you talk to it, and its face at the top shows its feeling. It acts the same way: "Merk dir, ich trinke Kaffee ohne Zucker" stores a fact, "Erinnere mich morgen um acht ans Paket" plans a reminder, and before Pebbo forgets a fact, it names it and asks, unless your message names the whole fact ("Vergiss, dass ich Kaffee trinke"). After a plain "Vergiss das" it always asks ([forgetting](forgetting.md)). What Pebbo did appears as small confirmations under its answer. Routines are taught, confirmed, tried, paused and deleted here as well, see [routines](routines.md#teaching-a-routine). When the owner's yes also approves a routine, for example for a door lock, Pebbo says so in the question ([safety rules](routines.md#safety-rules)). The chat shows the saved status and a separate notice for [older routines that need review](approvals.md#reviewing-an-older-routine). Only the owner in the control centre can renew that approval. If Pebbo cannot check the devices yet, the usual rules for resuming still apply. Resuming never authorises a lock that turns up later.
 - **Erinnerungen:** your open reminders. Swipe down to refresh, tap the bin to cancel one. **Routinen** (**Routines**) at the top of the same tab shows [your routines](#routines-on-the-phone).
 - **Freigaben** (**Approvals**): what waits for a yes, see [approving on the phone](#approving-on-the-phone). The number on the tab counts the requests you can approve.
-- **Gedächtnis:** what Pebbo knows about you and where it comes from. Summaries Pebbo no longer uses are marked. Deleting a fact also stops the use of earlier summaries. Tap the bin to delete an entry.
+- **Gedächtnis:** what Pebbo knows about you and where it comes from. Summaries Pebbo no longer uses are marked. Deleting a fact also stops the use of earlier summaries. Tap the bin to delete an entry, or **Ändern** (**Change**) to correct a fact. If the fact was changed elsewhere meanwhile, nothing is overwritten: the app shows how it is now and keeps what you typed. **Listen** (**Lists**) at the top of the same tab shows [your lists](#lists-on-the-phone).
 - **Einstellungen:** who this phone belongs to, the Pebbo it talks to and whether it answers, [how Pebbo reaches you](#how-pebbo-reaches-you), the language, and **Entkoppeln**. If Pebbo does not confirm the unpairing, the phone still forgets its access, and the app says to remove the phone in the control centre too.
 - **Due reminders:** while the app is open, it asks Pebbo every 15 seconds for its person's outbox: the due reminders Pebbo could not say out loud, and those it said a few minutes ago (see [delivering reminders](delivery.md)). They appear at the top of the chat, the phone vibrates, and **Gesehen** acknowledges the reminders that are shown, for all phones of the person. They wait in the outbox until then, also while the app is closed, because push notifications are not built yet.
 - Light and dark mode follow the phone's setting.
@@ -109,6 +109,14 @@ The Pebbo in the other Wi-Fi receives the phone's access with each such question
 - **Pausieren**, **Fortsetzen** and the bin (**Pause**, **Resume**, **Delete**) act at once, the bin after a question. The rules are those of the chat: everyone may pause and delete their own, and a routine that needed the owner is resumed [only by the owner](routines.md#safety-rules) while its approval is valid. An [older routine that needs review](approvals.md#reviewing-an-older-routine) waits for the owner in the control centre here too. Where resuming is not possible, the app says why instead of offering it.
 - **Only what you see is changed.** If the routine was changed or deleted meanwhile, nothing happens, and the app says so and shows how it is now. After a lost answer it does not send the tap again. It asks for the list, which shows whether it counted.
 - Teaching, changing and trying a routine stay in the chat. The complete run log is in the control centre.
+
+### Lists on the phone
+
+**Gedächtnis > Listen** (**Memory > Lists**) shows your own [lists, tasks and plans](features.md#lists-tasks-and-plans), what is open first. Nobody else sees them, not even the owner.
+
+- **Abhaken** (**Tick off**) marks an entry as done, **Wieder öffnen** (**Open again**) takes that back. **Ändern** (**Change**) opens its text and its day, and the bin removes it after a question.
+- **Only what you see is changed.** If an entry was changed meanwhile, for example by voice, nothing is overwritten. The app shows how it is now and keeps what you typed, so you can save it again or leave it.
+- New entries are made in the chat or by voice, not in this view.
 
 ### Approving on the phone
 
@@ -153,8 +161,9 @@ Update Pebbo on the computer first, then the app. With several Pebbos, update ea
 
 | Combination | What happens |
 | --- | --- |
-| Newer app, Pebbo without these routes | **Freigaben**, **Routinen** and the section in the settings say that Pebbo has to be updated. Everything else works, and due reminders stay in the outbox until they are acknowledged. After the update, opening the tab is enough. |
+| Newer app, Pebbo without these routes | **Freigaben**, **Routinen**, **Listen** and the section in the settings say that Pebbo has to be updated. Everything else works, and due reminders stay in the outbox until they are acknowledged. After the update, opening the tab is enough. |
 | Newer app, Pebbo from before the [outbox](delivery.md#app-api) | **Gesehen** closes nothing, because that Pebbo expects a time instead of the entries. The app never sends it that, since it would also close reminders nobody saw. The reminders stay on the screen, and the app says that Pebbo has to be updated. |
+| Newer app, Pebbo from before facts could be changed | **Gedächtnis** shows the facts without **Ändern** |
 | Newer app, Pebbo that does not tell its name | With several Pebbos, the address stands in place of the name |
 | Newer app, Pebbo that does not know the ids of [messages](#sending-a-message-again) | The chat works. If nobody knows what became of a message, the app does not send it again but says where to look. If it certainly did not count, it can be sent again. |
 | Older app, newer Pebbo | The app works as before and shows no requests, so they expire after five minutes. Nothing runs without a yes. An app from before the [outbox](delivery.md#app-api) can no longer acknowledge reminders and keeps showing them. |
@@ -173,7 +182,7 @@ Update Pebbo on the computer first, then the app. With several Pebbos, update ea
 
 The app follows the phone's language: German for German (Swiss German and Low German included), English for English, and otherwise the next of the phone's languages it knows, or English. **Einstellungen > Sprache** (**Settings > Language**) sets it to German or English. The change applies at once, also to an error that is on the screen, and is kept on the phone. Dates and times follow the phone's region if it fits the language.
 
-Pebbo itself answers in German for now (decision 90 brings English). Its answers, its confirmations and the texts of reminders and memories are shown as they are. The app shows its own texts for errors, never the core's German messages.
+Pebbo itself answers in the language of its core, German unless the owner chose English (decision 192). Its answers, its confirmations and the texts of reminders and memories are shown as they are. The app shows its own texts for errors, never the core's German messages.
 
 ### Every state has a screen
 
@@ -205,7 +214,7 @@ If the answer to a chat message gets lost, Pebbo may have done what it asked for
 - **If Pebbo is still at it,** the phone gets that answer once it is there. If it is done, the same answer comes again.
 - **If Pebbo never got the message,** it carries it out now.
 - **If nobody can tell,** Pebbo does nothing. That is so if it was restarted in between, if something unexpected failed, if five or more messages were answered since, or if it dropped the message from its list. It is also so at once if Pebbo did something but its language model failed before the answer. The app says that it is unclear and where to look. **Neu schreiben** (**Write it again**) puts the words into the field below, above what you have begun to write there. Sent from there, they are a new message.
-- **If something changed meanwhile,** such as an entry the person deleted, their role or an integration, also while Pebbo was still writing the answer, Pebbo says only that it has dealt with the message, without the earlier answer.
+- **If something changed meanwhile,** such as a list entry the person edited, ticked off or deleted, their role or an integration, also while Pebbo was still writing the answer, Pebbo says only that it has dealt with the message, without the earlier answer.
 
 Writing the same words again is always a new message. An id counts only for the pairing it came from, and ends with it. For each phone the core stores at most 100 ids for seven days, as hashes that do not give away the words. An older one goes with the next message. The answers are only in memory, the last five per phone, and go with the pairing. Whether an id was dropped is told by numbers that only go up, not by the clocks of the phone or the computer, so setting a clock repeats nothing.
 
@@ -262,7 +271,7 @@ A question Pebbo asked, such as "Soll ich die Routine so speichern?", also belon
 
 ## App API
 
-All routes are under `/api/app/` and, except pairing, need `Authorization: Bearer <token>`. The types are in [`phone.ts`](../packages/contracts/src/phone.ts), [`approvals.ts`](../packages/contracts/src/approvals.ts), [`routines.ts`](../packages/contracts/src/routines.ts) and [`delivery.ts`](../packages/contracts/src/delivery.ts) of `packages/contracts/src`, the implementation in [`core/src/pebbo/phones.py`](../core/src/pebbo/phones.py).
+All routes are under `/api/app/` and, except pairing, need `Authorization: Bearer <token>`. The types are in [`phone.ts`](../packages/contracts/src/phone.ts), [`approvals.ts`](../packages/contracts/src/approvals.ts), [`routines.ts`](../packages/contracts/src/routines.ts), [`lists.ts`](../packages/contracts/src/lists.ts) and [`delivery.ts`](../packages/contracts/src/delivery.ts) of `packages/contracts/src`, the implementation in [`core/src/pebbo/phones.py`](../core/src/pebbo/phones.py).
 
 | Route | Purpose |
 | --- | --- |
@@ -271,7 +280,10 @@ All routes are under `/api/app/` and, except pairing, need `Authorization: Beare
 | `DELETE /me` | Unpair this phone |
 | `GET /relay` | What the phone needs to reach this Pebbo over the [relay](relay.md), only on the home network |
 | `GET /reminders`, `DELETE /reminders/{id}` | The person's open reminders, cancel one |
-| `GET /memories`, `DELETE /memories/{id}` | The person's memories, delete one |
+| `GET /memories`, `DELETE /memories/{id}` | The person's memories, each with its `version`, delete one |
+| `PUT /memories/{id}` `{text, version}` | Change a fact or a preference as it was shown. `409` if it has another version by now, `404` if it is gone or someone else's, `422` for a summary. |
+| `GET /lists` | The person's own lists, tasks and plans, each with its `version` |
+| `PUT /lists/{id}` `{version, text?, due?, done?}`, `DELETE /lists/{id}` `{version}` | Change or remove an entry. What is left out stays, and `due: null` takes the day away. `409` if it has another version by now, `404` if it is gone or someone else's. |
 | `POST /chat` `{text}` | Pebbo's answer `{answer, emotion, actions, chat_count}`. `actions` are the confirmations of what Pebbo did. `text` has 1 to 1000 characters after trimming. With `message_id` (16 to 64 letters, digits or hyphens, new for every message) the message is carried out at most once, see [sending a message again](#sending-a-message-again). A repeat has the same id and text, and in `repeated_after` the `chat_count` the phone knew before it first sent the message. `409` if nobody can tell whether it was carried out, or what an attempt that broke off had done; a repeat then did nothing. `503` if the language model is not there and nothing was done. `422` for an id that came with another text. Both fields are optional. |
 | `GET /notifications` | The person's outbox of due reminders |
 | `POST /notifications/ack` `{ids}` | Acknowledge the entries with these numbers, as far as this phone was given them |
@@ -387,7 +399,7 @@ The list for all of Pebbo is [every outside connection](running.md#every-outside
 | Tabs and headers | `src/navigation.tsx` | The platforms' own: `UITabBarController` and `UINavigationBar` on iOS, Material's bottom navigation and toolbar on Android, through React Navigation and react-native-screens. A new area is one more entry in `TABS`, but both platforms show five at most, and there are five now. React Navigation still exports its native tabs as `unstable`, so `@react-navigation/bottom-tabs` stays on 7.21.x until someone checks a newer version. |
 | Buttons, and choices such as the language | `src/components/NativeButton.*.tsx`, `src/components/Choice.tsx`, `@expo/ui` | SwiftUI on iOS, Jetpack Compose (Material 3) on Android. `NativeButton.tsx` is a stand-in that only the tests use. |
 | Icons | `src/components/platformIcons.ts` | SF Symbols on iOS. On Android, images in `assets/icons/` drawn from the paths in `Icons.tsx`. |
-| Lists from the core | `src/components/RefreshedList.tsx` | Reminders, routines, memories and approvals: asking when the tab is opened or pulled, the error with a new try, and the empty state |
+| Lists from the core | `src/components/RefreshedList.tsx` | Reminders, routines, memories, lists and approvals: asking when the tab is opened or pulled, the error with a new try, and the empty state |
 | Safe area of a tab | `src/components/Screen.tsx` | Every tab is built in it. It carries the bar at the bottom (`Bars.tsx`): which Pebbo is shown if there are several, or that this is the demo. |
 | Texts | `src/i18n/` | `de.ts` defines which texts exist and `en.ts` must have the same ones, or the type check fails. `locales/` holds the system's own question for access to the local network. |
 | Errors | `src/errors.ts` | Codes that are translated when they are shown |
@@ -458,5 +470,5 @@ The tests do not compile or run any native view. The native tab bar, headers, bu
 13. Approvals: approve, turn down and withdraw with one finger, with VoiceOver and with TalkBack. Each button is read with the action it belongs to. The dialog names every device, also with ten of them and at the largest text size. Turn off the Wi-Fi between the dialog and its answer: the app says that it does not know the outcome.
 14. How Pebbo reaches you: turn off the Wi-Fi and change each setting. Each shows the earlier value again and can be changed once the Wi-Fi is back. With VoiceOver, check where the focus is after such an error, because the choices are built anew. Also the switches, both choices and the fields for own quiet hours, above the open keyboard and at the largest text size.
 15. Two Pebbos: update an app of the version before that is paired, and it still is. Pair a second Pebbo from the camera app and change between them on every tab, also with VoiceOver and TalkBack, and with long names at the largest text size: the bar stands between the content and the tab bar and says which one is shown. Turn one Pebbo off: the other works as before. Unpair one, then close and open the app. Remove the phone in the control centre: the app says that this Pebbo does not know it, and the pairing goes only with **Kopplung entfernen**.
-16. Routines: the choice at the top of the reminders tab, and pausing, resuming and deleting one, also with VoiceOver and TalkBack.
+16. Routines: the choice at the top of the reminders tab, and pausing, resuming and deleting one, also with VoiceOver and TalkBack. Lists: the choice at the top of the memory tab, ticking off, and changing an entry with both fields above the open keyboard.
 17. Away from home, with a relay that has a real certificate: allow it, turn off the Wi-Fi and use every tab over mobile data, then come back into the Wi-Fi. The settings name the way each time. Measure how long the first answer takes, with one new and one old phone. Put the app into the background for ten minutes and come back. Remove the phone in the control centre while the app is open. The question with the address and the section with VoiceOver and TalkBack, and at the largest text size.

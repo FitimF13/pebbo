@@ -30,7 +30,14 @@ from pebbo import __version__, identity
 from pebbo.chat import ChatUnavailable, TextChat
 from pebbo.chat import NotPaired as ChatNotPaired
 from pebbo.config import ServerConfig
-from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
+from pebbo.control_api import (
+    MemoryOut,
+    MemoryPatch,
+    ReminderOut,
+    _memory,
+    _reminder,
+    change_shown_fact,
+)
 from pebbo.delivery import NotPaired, delivery_for
 from pebbo.delivery.api import OutboxItemOut, ReminderNumber, delivery_routes, outbox_item
 from pebbo.sent_messages import OtherWords, OutcomeUnknown, sent_messages_for
@@ -404,6 +411,17 @@ def app_router(
     def memories(current: Session) -> list[MemoryOut]:
         return [_memory(memory) for memory in store.memories(current.person.id, limit=1000)]
 
+    @router.put("/memories/{memory_id}", status_code=204)
+    def change_memory(memory_id: RowId, body: MemoryPatch, current: Session) -> None:
+        memory = store.memory_by_id(memory_id)
+        own = memory if memory is not None and memory.person_id == current.person.id else None
+        try:
+            change_shown_fact(
+                store, own, body, origin=f"phone:{current.phone.id}", pairing=current.token_hash
+            )
+        except LookupError as error:
+            raise not_paired() from error
+
     @router.delete("/memories/{memory_id}", status_code=204)
     def delete_memory(memory_id: RowId, current: Session) -> None:
         memory = store.memory_by_id(memory_id)
@@ -459,9 +477,11 @@ def app_router(
 
     router.include_router(voice_routes(reach, session, not_paired))
     router.include_router(delivery_routes(reach, session, not_paired))
+    from pebbo.lists_api import add_app_routes as add_list_routes
     from pebbo.routines.app_api import add_app_routes as add_routine_routes
 
     add_routine_routes(router, session, store, approvals, not_paired)
+    add_list_routes(router, session, store, not_paired)
     if approvals is not None:
         from pebbo.approvals.api import add_app_routes
 

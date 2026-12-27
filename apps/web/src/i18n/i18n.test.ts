@@ -90,7 +90,7 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
         errors: t.errors,
         claims,
         people: peopleTexts,
-        memories: { stored: memories.stored, deleted: memories.deleted, question: memories.deleteQuestion, also: memories.withdrawsSummaries },
+        memories: { stored: memories.stored, deleted: memories.deleted, changed: memories.changed, question: memories.deleteQuestion, also: memories.withdrawsSummaries },
         reminders: { question: reminders.deleteQuestion },
         routines: {
           approved: routines.approved,

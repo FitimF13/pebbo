@@ -178,7 +178,7 @@ def test_a_bare_request_decided_after_the_end_keeps_the_fact_and_only_she_hears_
         said = await room.acted()
         await say(room, speaks.id, "Wie wird das Wetter morgen?")
         said += await room.acted()
-        assert said == ([] if then == "alex" else [FORGOT_TOO_LATE["de"]])
+        assert said == ([] if then == "alex" else [FORGOT_TOO_LATE])
         assert set(room.facts(room.sara)) == {DENTIST, "Mag Tee"}
         assert SEASIDE not in room.quotes(room.sara)
         slow.scripts["Vergiss das mit dem Tee"] = (forget("Mag Tee"), None)

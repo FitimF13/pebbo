@@ -15,6 +15,7 @@ import re
 from collections.abc import Iterator, Sequence
 from typing import Any
 
+from pebbo.languages import DEFAULT, Phrase, within
 from pebbo.providers.privacy import fold, telling_words
 from pebbo.voice.brevity import shorten, split_sentences
 from pebbo.voice.emotion import split_emotion
@@ -25,8 +26,14 @@ from pebbo.voice.speech_text import clean_for_speech
 MAX_SENTENCES = 3
 MAX_ANSWER = 600
 
-MARK = "[Antwort von einem Anbieter ausser Haus, nicht von Pebbo]"
-LEFT_OUT = "[Hier antwortete ein Anbieter ausser Haus. Pebbo hat nichts angeboten und nichts getan.]"
+MARK = Phrase(
+    "[Antwort von einem Anbieter ausser Haus, nicht von Pebbo]",
+    "[Answer of a provider outside the house, not of Pebbo]",
+)
+LEFT_OUT = Phrase(
+    "[Hier antwortete ein Anbieter ausser Haus. Pebbo hat nichts angeboten und nichts getan.]",
+    "[A provider outside the house answered here. Pebbo offered nothing and did nothing.]",
+)
 # How many answers a conversation keeps marked. The chat remembers fewer turns than this.
 _KEPT = 50
 
@@ -123,7 +130,8 @@ def _normal(text: str) -> str:
 class Foreign:
     """Which answers of one conversation came from a provider."""
 
-    def __init__(self) -> None:
+    def __init__(self, language: str = DEFAULT) -> None:
+        self._mark, self._left_out = within(MARK, language), within(LEFT_OUT, language)
         # The person's message that was answered, the same object as in the conversation, and the answer.
         self._answers: list[tuple[Any, str]] = []
 
@@ -160,7 +168,9 @@ class Foreign:
     def marked(self, messages: Sequence[Any]) -> list[Any]:
         """The conversation for the model at home that talks: foreign answers with their mark."""
         return [
-            {**message, "content": f"{MARK} {message.get('content')}"} if answer is not None else message
+            {**message, "content": f"{self._mark} {message.get('content')}"}
+            if answer is not None
+            else message
             for message, answer in self._sorted(messages)
         ]
 
@@ -174,7 +184,7 @@ class Foreign:
             if answer is not None:
                 content = str(message.get("content"))
                 rest = content.replace(answer, "", 1).strip() if answer and answer in content else ""
-                message = {**message, "content": f"{LEFT_OUT} {rest}".strip()}
+                message = {**message, "content": f"{self._left_out} {rest}".strip()}
             result.append(message)
         return result
 

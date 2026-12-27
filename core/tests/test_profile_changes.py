@@ -354,10 +354,10 @@ def test_the_decision_model_gets_nothing_if_preparation_outlasts_the_voice(
         agent = room.personal._agent
         schemas = agent._registry.schemas
 
-        def tools() -> list[dict[str, Any]]:
+        def tools(*language: str) -> list[dict[str, Any]]:
             if when == "dispatch":
                 room.store.reset_voice(room.alex.id)
-            return schemas()
+            return schemas(*language)
 
         monkeypatch.setattr(agent._registry, "schemas", tools)
         agent._registry.add_context(ContextSource("home", devices))
@@ -817,8 +817,8 @@ async def overtaken(
     said = " ".join(await room.acted())
     # What Pebbo did for the first sentence was not heard. Whoever said it hears so now, without what it
     # was (decision 176), and nobody else does.
-    note, found, rest = said.partition(WHERE_TO_LOOK["de"])
-    assert note.startswith(FROM_BEFORE["de"]) if one == two else not found, said
+    note, found, rest = said.partition(WHERE_TO_LOOK)
+    assert note.startswith(FROM_BEFORE) if one == two else not found, said
     return [text for text in [(rest if found else said).strip()] if text]
 
 

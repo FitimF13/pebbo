@@ -4,26 +4,27 @@ from datetime import date, datetime, timedelta, tzinfo
 
 from pebbo import clock
 from pebbo.calendars.ics import day_window
+from pebbo.languages import Phrase
 
 
-def spoken_time(start: datetime) -> str:
+def spoken_time(start: datetime) -> Phrase:
     return start.strftime("%H:%M") + clock.spoken_side(start)
 
 
-def spoken_day(day: date, reference: datetime | None = None) -> str:
+def spoken_day(day: date, reference: datetime | None = None) -> Phrase:
     reference = reference or clock.now()
     days = (day - reference.date()).days
     if days in (0, 1, 2):
-        return ("heute", "morgen", "übermorgen")[days]
-    return f"am {clock.WEEKDAYS[day.weekday()]}, {day.day}. {clock.MONTHS[day.month - 1]}"
+        return clock.RELATIVE_DAYS[days]
+    return Phrase("am ", "on ") + clock.spoken_date(day)
 
 
-def spoken_when(start: datetime, reference: datetime, *, all_day: bool = False) -> str:
+def spoken_when(start: datetime, reference: datetime, *, all_day: bool = False) -> Phrase:
     """The day and time of an entry that was cancelled, with the year if it is another one."""
     when = spoken_day(start.date(), reference)
     if start.year != reference.year and (start.date() - reference.date()).days > 2:
         when += f" {start.year}"
-    return when if all_day else f"{when} um {spoken_time(start)}"
+    return when if all_day else when + Phrase(" um ", " at ") + spoken_time(start)
 
 
 def appointment_times(start: str, end: str | None, zone: tzinfo) -> tuple[datetime, datetime, bool]:
@@ -38,12 +39,22 @@ def appointment_times(start: str, end: str | None, zone: tzinfo) -> tuple[dateti
             try:
                 day = date.fromisoformat(start.strip())
             except ValueError as error:
-                raise ValueError("Das Datum stimmt nicht.") from error
+                raise ValueError(Phrase("Das Datum stimmt nicht.", "The date is not right.")) from error
             begins, finishes = day_window(day, zone)
             if end is not None and end.strip() != finishes.date().isoformat():
-                raise ValueError("Für einen ganzen Tag ist das Ende der Beginn des nächsten Tages.")
+                raise ValueError(
+                    Phrase(
+                        "Für einen ganzen Tag ist das Ende der Beginn des nächsten Tages.",
+                        "For a whole day, the end is the beginning of the next day.",
+                    )
+                )
             if finishes.timestamp() <= begins.timestamp():
-                raise ValueError("Diesen Tag gibt es in dieser Zeitzone nicht.")
+                raise ValueError(
+                    Phrase(
+                        "Diesen Tag gibt es in dieser Zeitzone nicht.",
+                        "That day does not exist in this time zone.",
+                    )
+                )
             return begins, finishes, True
 
         begins = clock.parse_instant(start, zone)
@@ -52,7 +63,14 @@ def appointment_times(start: str, end: str | None, zone: tzinfo) -> tuple[dateti
         else:
             finishes = clock.parse_instant(end, zone)
             if finishes.timestamp() <= begins.timestamp():
-                raise ValueError("Das Ende muss nach dem Beginn liegen.")
+                raise ValueError(
+                    Phrase("Das Ende muss nach dem Beginn liegen.", "The end has to be after the beginning.")
+                )
         return begins, finishes, False
     except (OverflowError, OSError) as error:
-        raise ValueError("Datum oder Uhrzeit liegen ausserhalb des gültigen Bereichs.") from error
+        raise ValueError(
+            Phrase(
+                "Datum oder Uhrzeit liegen ausserhalb des gültigen Bereichs.",
+                "The date or the time is out of range.",
+            )
+        ) from error

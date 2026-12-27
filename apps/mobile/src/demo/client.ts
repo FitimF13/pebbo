@@ -3,7 +3,7 @@
  * in a paired app, so every screen works with it unchanged. It keeps everything in memory, answers
  * at once and is given neither `fetch` nor a store, so it cannot reach a network, an address or a token.
  */
-import type { AppApproval, AppMemory, AppNotification, AppReminder, AppRoutine, ChatResponse, DeliverySettings, DeliveryView } from '@pebbo/contracts';
+import type { AppApproval, AppListEntry, AppMemory, AppNotification, AppReminder, AppRoutine, ChatResponse, DeliverySettings, DeliveryView } from '@pebbo/contracts';
 import type { DataClient } from '../api/client';
 import type { Strings } from '../i18n/de';
 import { demoVoice } from './voice';
@@ -21,6 +21,7 @@ interface Memory {
   text: keyof Demo['memories'];
   kind: AppMemory['kind'];
   source: string;
+  written?: string;
 }
 
 export const PERSON_ID = 0;
@@ -61,6 +62,24 @@ export function createDemoClient(strings: () => Strings): DataClient {
     { id: nextId(), text: 'morning', status: 'active', ranAt: tomorrowAt(7) - 24 * 60 * 60 * 1000 },
     { id: nextId(), text: 'plants', status: 'paused' },
   ];
+
+  type Note = Pick<AppListEntry, 'id' | 'kind' | 'due' | 'done'> & { text: Exclude<keyof Demo['lists'], 'name'>; written?: string };
+  let notes: Note[] = [
+    { id: nextId(), kind: 'list', text: 'bread', due: null, done: false },
+    { id: nextId(), kind: 'list', text: 'apples', due: null, done: true },
+    { id: nextId(), kind: 'task', text: 'books', due: null, done: false },
+  ];
+  const note = ({ id, kind, text, due, done, written }: Note): AppListEntry => ({
+    id,
+    version: '',
+    kind,
+    list: kind === 'list' ? strings().demo.lists.name : '',
+    text: written ?? strings().demo.lists[text],
+    due,
+    done,
+    source: 'app',
+    created_at: 0,
+  });
 
   const asked = Date.now() / 1000;
   let decided: { status: AppApproval['status']; at: number } | undefined;
@@ -161,17 +180,21 @@ export function createDemoClient(strings: () => Strings): DataClient {
     },
     memories: async () =>
       memories.map(
-        ({ id, text, kind, source }): AppMemory => ({
+        ({ id, text, kind, source, written }): AppMemory => ({
           id,
+          version: '',
           person_id: PERSON_ID,
           kind,
-          text: strings().demo.memories[text],
+          text: written ?? strings().demo.memories[text],
           source,
           created_at: 0,
         }),
       ),
     deleteMemory: async (id) => {
       memories = memories.filter((memory) => memory.id !== id);
+    },
+    changeMemory: async ({ id }, text) => {
+      memories = memories.map((memory) => (memory.id === id ? { ...memory, written: text } : memory));
     },
     notifications: async () =>
       reminders.filter(isDue).map((reminder): AppNotification => ({ ...shown(reminder), kind: 'reminder' })),
@@ -190,6 +213,15 @@ export function createDemoClient(strings: () => Strings): DataClient {
     },
     deleteRoutine: async ({ id }) => {
       routines = routines.filter((entry) => entry.id !== id);
+    },
+    lists: async () => notes.map(note),
+    changeListEntry: async ({ id }, { text, due, done }) => {
+      const changes = { ...(text !== undefined && { written: text }), ...(due !== undefined && { due }), ...(done !== undefined && { done }) };
+      notes = notes.map((entry) => (entry.id === id ? { ...entry, ...changes } : entry));
+      return note(notes.find((entry) => entry.id === id)!);
+    },
+    removeListEntry: async ({ id }) => {
+      notes = notes.filter((entry) => entry.id !== id);
     },
     delivery: async () => delivery(),
     changeDelivery: async ({ quiet, ...change }) => {

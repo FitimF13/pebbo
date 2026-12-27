@@ -48,7 +48,7 @@ def withdrawn(store: Store, person: Person) -> str:
 class Chat:
     """Sara's phone chat, with Alex as another person in the household."""
 
-    def __init__(self, ollama: FakeOllama) -> None:
+    def __init__(self, ollama: FakeOllama, language: str = "de") -> None:
         self.store = Store(":memory:")
         self.sara = self.store.add_person("Sara", "owner")
         self.alex = self.store.add_person("Alex", "adult")
@@ -60,7 +60,8 @@ class Chat:
         self.ollama = ollama
         ollama.brain = self._think
         model = ChatModel(f"{ollama.url}/v1", "test", "test")
-        self.client = local_client(create_app(store=self.store, chat=TextChat(self.store, lambda: model)))
+        text_chat = TextChat(self.store, lambda: model, language=language)
+        self.client = local_client(create_app(store=self.store, chat=text_chat))
         pairing = self.client.post("/api/control/phones/pairings", json={"person_id": self.sara.id}).json()
         paired = self.client.post("/api/app/pair", json={"code": pairing["code"], "name": "Test"}).json()
         self.headers = {"Authorization": f"Bearer {paired['token']}"}
@@ -534,10 +535,11 @@ def test_correcting_a_fact_through_the_control_api_also_replaces_old_quotes(chat
     fact = store.add_memory(sara.id, "fact", "Trinkt Kaffee mit Zucker")
     household = store.add_memory(None, "fact", "Der Kaffee steht im Schrank")
     quote(store, sara, COFFEE)
-    for memory_id, text in ((fact.id, fact.text), (household.id, "Der Kaffee mit Zucker ist im Regal")):
-        assert chat.client.patch(f"/api/control/memories/{memory_id}", json={"text": text}).status_code == 204
+    for memory, text in ((fact, fact.text), (household, "Der Kaffee mit Zucker ist im Regal")):
+        patch = {"text": text, "version": memory.version}
+        assert chat.client.patch(f"/api/control/memories/{memory.id}", json=patch).status_code == 204
     assert COFFEE in used(store, sara)
-    patch = {"text": "Trinkt Kaffee ohne Zucker"}
+    patch = {"text": "Trinkt Kaffee ohne Zucker", "version": fact.version}
     assert chat.client.patch(f"/api/control/memories/{fact.id}", json=patch).status_code == 204
     assert COFFEE in withdrawn(store, sara) and FOOTBALL in used(store, sara)
 

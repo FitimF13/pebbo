@@ -50,7 +50,7 @@ File names without a folder are in `core/tests/`. The tests run in continuous in
 | A guest gets no personal answers | Stand-ins | `test_private_speech.py`, `test_turns_on_stage.py`. Nor whether Pebbo knows a name: `test_same_answer.py` |
 | A voice is stored only with consent | Stand-ins | `test_voice_consent.py`, `test_voice_claims.py` |
 | "In two minutes" is said on time | Stand-ins | `test_reminder_time.py`, `test_delivery.py`, with a clock the test moves |
-| Lists, tasks and plans of one person | Open | [Issue 55](https://github.com/FitimF13/pebbo/issues/55) |
+| Lists, tasks and plans of one person | Stand-ins | `test_lists.py`, also in English and from the phone. How often a real model picks the right entry was not measured. The control centre does not show lists |
 | Backup and restore | Shown | `test_backup.py`, `test_restore.py`, with made-up instances. An update with one command does not exist |
 
 ## Phase 3: Act
@@ -101,7 +101,7 @@ Open. The fallback to another computer is shown with stand-ins (`test_model_rout
 | Licences of parts, models and voices | Partly | [Third-party software](third-party.md). Some firmware parts are open, so no image is given away |
 | Privacy and access review across the core | Stand-ins | [Security and privacy review](security-review.md): scope, evidence and the risks that remain |
 | All phases on a freshly installed PC | **In review** | [Issue 76](https://github.com/FitimF13/pebbo/issues/76) |
-| English | Open | The setting chooses English speech models, and the sentences about timers and a few about memory are English. Everything else is still German, see [speech language](running.md#speech-language) and [issue 43](https://github.com/FitimF13/pebbo/issues/43) |
+| English | Stand-ins | `test_both_languages.py`, `test_english_sentences.py`, `test_english_scenes.py`. Never run with real models, see [speech language](running.md#speech-language) |
 | Installable apps, store release | Open, real | [Release checklist](store.md) |
 
 ## Per part: outside hosts, licences and secrets

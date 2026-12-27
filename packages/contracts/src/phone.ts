@@ -55,11 +55,19 @@ export interface AppReminder {
 
 export interface AppMemory {
   id: number;
+  /** Names exactly what is shown here. A change sends it back. A core from before decision 182 does not say. */
+  version?: string;
   person_id: number | null;
   kind: 'fact' | 'preference' | 'summary';
   text: string;
   source: string;
   created_at: number;
+}
+
+/** `PUT /api/app/memories/{id}`: change a fact as it was shown. Any other version gets 409. */
+export interface MemoryChange {
+  text: string;
+  version: string;
 }
 
 /** `POST /api/app/chat` */

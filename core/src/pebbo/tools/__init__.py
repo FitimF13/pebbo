@@ -22,12 +22,14 @@ def builtin_tools(structure: Structurer | None = None) -> ToolRegistry:
     from pebbo.briefing import register_briefing_tools
     from pebbo.calendars.tools import register_calendar_tools
     from pebbo.routines.tools import register_routine_tools
+    from pebbo.tools.lists import register_list_tools
 
     registry = ToolRegistry()
     register_memory_tools(registry)
     register_reminder_tools(registry)
     register_timer_tools(registry)
     register_calendar_tools(registry)
+    register_list_tools(registry)
     register_briefing_tools(registry)
     register_routine_tools(registry, structure)
     return registry

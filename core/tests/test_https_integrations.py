@@ -30,7 +30,6 @@ from pebbo.setup import doctor
 from pebbo.store import McpServer, Store
 from pebbo.tools import mcp
 from pebbo.tools.mcp import (
-    LOST,
     NOT_LOCAL,
     REDIRECTED,
     TOKEN_REFUSED,
@@ -246,19 +245,26 @@ def test_no_redirect_is_followed(home: Home, status: int, target: str) -> None:
         assert len(home.stand_in.tokens) == 2 and other.tokens == []
 
 
+@pytest.mark.parametrize("language", ["de", "en"])
 @pytest.mark.parametrize("status", [401, 403])
 @pytest.mark.parametrize("error", [0, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS])
 def test_a_token_refused_during_a_call_shows_at_once_and_is_not_sent_again(
-    home: Home, status: int, error: int
+    home: Home, status: int, error: int, language: str
 ) -> None:
     """Whether or not the server explains it with an error like the one for a single request."""
+    home.asking.language = language
     with running(home) as url:
         server = home.connect(url)
         home.stand_in.tokens.clear()
         home.stand_in.status, home.stand_in.error = status, error
 
         asked = home.ask()
-        assert (asked.ok, asked.say) == (False, LOST["de"].format(name="Home Assistant"))
+        expected = (
+            "Home Assistant ist nicht mehr verbunden. Warum, steht im Kontrollzentrum."
+            if language == "de"
+            else "Home Assistant is no longer connected. The control centre says why."
+        )
+        assert (asked.ok, asked.say) == (False, expected)
         assert home.state(server) == ("error", TOKEN_REFUSED)
         sent = len(home.stand_in.tokens)
         assert not home.greet() and len(home.stand_in.tokens) == sent

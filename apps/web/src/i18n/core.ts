@@ -40,6 +40,12 @@ const KNOWN = new Map<string, Translation>([
   ['This Pebbo already has an owner.', { de: 'Es gibt schon einen Besitzer.', en: 'There is already an owner.' }],
   // Memory and reminders
   same('Diesen Eintrag gibt es nicht mehr.', 'This entry no longer exists.'),
+  same(
+    'Dieser Eintrag wurde inzwischen geändert. Es ist nichts passiert.',
+    'This entry has changed in the meantime. Nothing was done.',
+  ),
+  same('Eine Gesprächszusammenfassung lässt sich nicht ändern.', 'A conversation summary cannot be changed.'),
+  same('Der Eintrag ist leer.', 'The entry is empty.'),
   same('Diese Erinnerung ist nicht mehr offen.', 'This reminder is no longer open.'),
   ['A memory needs text.', { de: 'Der Eintrag ist leer.', en: 'The entry is empty.' }],
   // Bodies and phones

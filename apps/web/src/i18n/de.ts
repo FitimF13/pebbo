@@ -248,6 +248,9 @@ export const de = {
     deleteQuestion: (text: string) => `Diesen Eintrag wirklich löschen? «${text}»`,
     withdrawsSummaries: 'Bisherige Gesprächszusammenfassungen dieser Person werden danach nicht mehr benutzt.',
     deleted: 'Vergessen.',
+    change: 'Ändern',
+    changedText: 'Neuer Text',
+    changed: 'Geändert.',
   },
 
   reminders: {

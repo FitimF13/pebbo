@@ -36,7 +36,14 @@ from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnS
 from pebbo.voice.floor import Floor
 from pebbo.voice.speaker_tap import JOIN_SECONDS
 from pebbo.voice.speech_order import names_speech, speech_of
-from pebbo.voice.wake import SLEEP_WORDS, is_name, is_sleep_command, without_thanks
+from pebbo.voice.wake import (
+    SLEEP_WORDS,
+    is_farewell,
+    is_name,
+    is_sleep_command,
+    only_a_goodbye,
+    without_thanks,
+)
 
 BACKCHANNELS = frozenset(
     {
@@ -498,13 +505,24 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             return False
         return classify(text, self._spoken.recent_words()) in (Utterance.BACKCHANNEL, Utterance.ECHO)
 
+    def second_goodbye(self, text: str) -> bool:
+        """Whether someone says a goodbye that is not Pebbo's own: "Bye" after "Goodbye!".
+
+        The very word Pebbo has just said can be its echo and is none (decision 161)."""
+        spoken = self._spoken.recent_words()
+        if self.overheard(text) is not None or classify(text, spoken) is Utterance.ECHO:
+            return False
+        own = {word for word in words(text) if word not in BACKCHANNELS and word not in spoken}
+        return bool(own) and is_farewell(text) and only_a_goodbye(text)
+
     def last_words(self, text: str) -> None:
-        """This transcript ends the conversation, and is sorted only after that. What it takes back was
-        asked for before, so the floor learns of it now."""
+        """This transcript ends the conversation, or is a second goodbye. It is sorted only after that. What
+        it takes back was asked for before, so the floor learns of it now."""
         overheard = self.overheard(text)
-        if self.changes_nothing(text):
+        if self.changes_nothing(text) and not self.second_goodbye(text):
             return
-        if overheard is not None or is_sleep_command(text) or is_hold_command(text):
+        goodbye = is_farewell(text) and only_a_goodbye(text)
+        if overheard is not None or is_sleep_command(text) or is_hold_command(text) or goodbye:
             self._floor.cut(stop=overheard is not Overheard.UNCLEAR)
         else:
             stop = classify(text, self._spoken.recent_words()) is Utterance.STOP
@@ -550,9 +568,10 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             self._floor.cut(stop=kind is Utterance.STOP, text=text)
             await self._keep_words()
         elif not self._turn_has_words:
-            # "Thank you" and "Danke, Pebbo" are no beginning of a request, unlike a single "später".
+            # "Thank you", "Danke, Pebbo" and "Ciao" are no beginning of a request, unlike a single "später".
             harmless = BACKCHANNELS.union(spoken)
-            if kind is Utterance.BACKCHANNEL and not harmless.issuperset(_besides_thanks(words(text))):
+            unfinished = kind is Utterance.BACKCHANNEL and not self.second_goodbye(text)
+            if unfinished and not harmless.issuperset(_besides_thanks(words(text))):
                 self._word_dropped = True
             await self._drop()
 

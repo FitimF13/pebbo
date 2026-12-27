@@ -864,9 +864,10 @@ def test_a_first_name_that_fits_two_later_profiles_agrees_for_neither(store: Sto
 
 def test_pebbos_own_questions_agree_to_nothing() -> None:
     """Its echo may reach the microphone, as a voice nobody knows, in pieces."""
-    for language in _INTRODUCTIONS.values():
-        for text in language.values():
-            words = text.format(name="Sara").split()
+    for phrase in _INTRODUCTIONS.values():
+        answer = phrase.fill(name="Sara")
+        for text in (str(answer), answer.en):
+            words = text.split()
             for start in range(len(words)):
                 for end in range(start + 1, len(words) + 1):
                     assert agreed_name(" ".join(words[start:end])) is None

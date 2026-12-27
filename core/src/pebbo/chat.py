@@ -32,6 +32,8 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 
 from pebbo.calendars.storage import calendar_book
 from pebbo.config import VoiceConfig
+from pebbo.languages import DEFAULT, Phrase, within
+from pebbo.lists import entry_book
 from pebbo.local_http import MODEL_ANSWER, fetch
 from pebbo.providers.foreign import Foreign
 from pebbo.providers.service import providers_for
@@ -54,7 +56,7 @@ from pebbo.voice.forgetting import read_request
 from pebbo.voice.honesty import HonestSpeech, sentences
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speech_text import clean_for_speech
-from pebbo.voice.summary import withdraw_if_asked
+from pebbo.voice.summary import outdated_messages, withdraw_if_asked
 from pebbo.voice.untold import untold_for
 
 if TYPE_CHECKING:
@@ -65,22 +67,33 @@ HISTORY_MESSAGES = 10
 MAX_ANSWER_TOKENS = 200
 # Outcomes of tools that read out what the person asked for: appointments, the day, routines.
 ANSWERING_OUTCOMES = frozenset({"listed", "briefed", "tested", "empty"})
+# Tools that ask which entry or list is meant instead of guessing. The question replaces the model's answer.
+_SELECTING = ("delete_event", "cancel_reminder", "add_entry", "finish_entry", "change_entry", "remove_entry")
 # What the reply adds when something the model may have promised did not happen.
-NOTHING_DONE = "Ob ich dafür etwas tun soll, konnte ich gerade nicht prüfen. Getan habe ich nichts."
-NOT_POSSIBLE = "Das kann ich noch nicht, getan habe ich dafür nichts."
-ONLY_THE_ROUTINE = "Sonst habe ich jetzt nichts getan."
-TRY_AGAIN = "Das konnte ich gerade nicht verarbeiten. Schreib es mir bitte noch einmal."
-ROLE_CHANGED = (
+NOTHING_DONE = Phrase(
+    "Ob ich dafür etwas tun soll, konnte ich gerade nicht prüfen. Getan habe ich nichts.",
+    "I couldn't check just now whether I should do something for that. I did nothing.",
+)
+NOT_POSSIBLE = Phrase(
+    "Das kann ich noch nicht, getan habe ich dafür nichts.", "I can't do that yet, so I did nothing for it."
+)
+ONLY_THE_ROUTINE = Phrase("Sonst habe ich jetzt nichts getan.", "Apart from that I did nothing now.")
+TRY_AGAIN = Phrase(
+    "Das konnte ich gerade nicht verarbeiten. Schreib es mir bitte noch einmal.",
+    "I couldn't process that just now. Please write it to me again.",
+)
+ROLE_CHANGED = Phrase(
     "Deine Rolle hat sich geändert. Ich kann die Antwort nicht zeigen. Was ich schon getan habe, bleibt "
-    "bestehen."
+    "bestehen.",
+    "Your role has changed. I can't show the answer. What I have already done stays as it is.",
 )
 # To a message sent again whose answer may name what was deleted since, or is not for this person any more.
-ALREADY_ANSWERED = {
-    "de": "Darum habe ich mich schon gekümmert. Die Antwort von damals zeige ich nicht mehr, denn seither "
+ALREADY_ANSWERED = Phrase(
+    "Darum habe ich mich schon gekümmert. Die Antwort von damals zeige ich nicht mehr, denn seither "
     "hat sich etwas geändert.",
-    "en": "I have already dealt with that. I no longer show the answer from then, because something has "
+    "I have already dealt with that. I no longer show the answer from then, because something has "
     "changed since.",
-}
+)
 _NOTES = {"undecided": NOTHING_DONE, "unknown": NOT_POSSIBLE, "left_out": ONLY_THE_ROUTINE}
 
 
@@ -165,7 +178,7 @@ def _answers(name: str, result: ToolResult) -> bool:
     """Whether a tool's sentence is the answer itself, so the model's own answer is dropped."""
     if not result.say:
         return False
-    if name in ("delete_event", "cancel_reminder"):
+    if name in _SELECTING:
         return not result.ok
     if name == "forget":
         return result.outcome == "asked"
@@ -178,10 +191,16 @@ def _open_note(state: ConversationState, person: Person) -> str:
     if question is None:
         return ""
     if question.kind == "forget":
-        return f"Den Eintrag «{question.text}» habe ich nicht vergessen."
+        return Phrase(
+            "Den Eintrag «{text}» habe ich nicht vergessen.", "I have not forgotten the entry «{text}»."
+        ).fill(text=question.text)
     if question.kind == "delete":
-        return f"Die Routine «{question.name}» ist nicht gelöscht."
-    return f"Die Routine «{question.name}» ist noch nicht gespeichert."
+        note = Phrase("Die Routine «{name}» ist nicht gelöscht.", "The routine «{name}» is not deleted.")
+    else:
+        note = Phrase(
+            "Die Routine «{name}» ist noch nicht gespeichert.", "The routine «{name}» is not saved yet."
+        )
+    return note.fill(name=question.name)
 
 
 @dataclass
@@ -194,6 +213,22 @@ class _Session:
     # Which of the answers a provider gave. What decides never gets those.
     foreign: Foreign = field(default_factory=Foreign)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # The latest edit of a fact that the history was checked against.
+    edits_seen: int = 0
+
+    def let_go_of_edited(self, store: Store, person_id: int, *, again: bool = False) -> None:
+        """Remove what repeats a fact as it was before someone edited it on a screen (decision 182).
+
+        ``again`` marks a second look at the same message. The next message comes back to it.
+        """
+        latest, edits = store.edits_since(self.edits_seen, {person_id})
+        if not again:
+            self.edits_seen = latest
+        ended = outdated_messages(self.history, edits) if edits else set()
+        if ended:
+            kept = [message for message in self.history if id(message) not in ended]
+            self.history.clear()
+            self.history.extend(kept)
 
 
 class TextChat:
@@ -205,7 +240,7 @@ class TextChat:
         model: Callable[[], ChatModel],
         registry: ToolRegistry | None = None,
         *,
-        language: str = "de",
+        language: str = DEFAULT,
     ) -> None:
         """``language`` is the one the core speaks, for the sentences Pebbo has in both."""
         self._store = store
@@ -279,7 +314,7 @@ class TextChat:
                 return reply
             # What the answer names may be gone since it was written, so a repeat gets only what is kept.
         kept = self._sent.answer(pairing, message_id)
-        return kept or ChatReply(ALREADY_ANSWERED[self._language], "neutral", [])
+        return kept or ChatReply(within(ALREADY_ANSWERED, self._language), "neutral", [])
 
     async def _once(
         self, phone_id: int, person: Person, text: str, pairing: str, message_id: str
@@ -304,14 +339,14 @@ class TextChat:
         thinks: then no tool runs any more, nothing is kept and no answer goes out.
         """
         self.drop_unpaired()
-        person_id = person.id
+        person_id, language = person.id, self._language
         if self._paired_person(phone_id, person_id, pairing) is None:
             raise NotPaired
         session = self._sessions.get(phone_id)
         if session is None or session.pairing != pairing:
             self.forget(phone_id)
             state = ConversationState(self._store, recognizer=None, by_phone=True, language=self._language)
-            session = _Session(state, pairing)
+            session = _Session(state, pairing, foreign=Foreign(self._language))
             self._sessions[phone_id] = session
 
         def current_person() -> Person | None:
@@ -336,6 +371,7 @@ class TextChat:
         # A previous message or a context source may keep this request waiting.
         calendar = calendar_book(self._store).view(person)
         reminders = self._store.pending_reminders(person)
+        entries = entry_book(self._store).view(person)
         async with session.lock:
             state = session.state
             # An earlier message of this phone may have held the lock for a while.
@@ -347,7 +383,7 @@ class TextChat:
             if read_request(text).asks:
                 untold_for(self._store).asked_again(person)
             turn = {"role": "user", "content": text}
-            messages = [*session.history, turn]
+            session.let_go_of_edited(self._store, person.id)
             model = self._model()
             agent = ActionAgent(
                 state,
@@ -358,14 +394,16 @@ class TextChat:
                 origin=f"phone:{phone_id}",
                 pairing=pairing,
             )
-            initial: list[Any] = [dict(message) for message in session.foreign.marked(messages)]
-            context = LLMContext(messages=initial)
             extra = await agent.source_context(person)
             current = require_pairing()
             if current.role != person.role:
                 extra = []  # Sources may have included devices only the owner can see.
             person = state.person = current
-            refresh(context, context_message(state, extra=extra, channel="app"))
+            session.let_go_of_edited(self._store, person.id, again=True)
+            messages = [*session.history, turn]
+            initial: list[Any] = [dict(message) for message in session.foreign.marked(messages)]
+            context = LLMContext(messages=initial)
+            refresh(context, context_message(state, extra=extra, channel="app"), language)
             prompt = [dict(message) for message in context.get_messages() if isinstance(message, dict)]
 
             def write_answer() -> str:
@@ -389,12 +427,13 @@ class TextChat:
                 after_foreign=session.foreign.just_answered(messages),
                 calendar=calendar,
                 reminders=reminders,
+                entries=entries,
             )
 
             # Deciding and answering run at the same time, as in the voice conversation.
             answered, results = await asyncio.gather(answering(), decided_by, return_exceptions=True)
             if require_pairing().role != person.role:
-                return ChatReply(ROLE_CHANGED, "neutral", [])
+                return ChatReply(within(ROLE_CHANGED, language), "neutral", [])
             if isinstance(results, BaseException):
                 logger.warning("The action agent failed for the app: {}", type(results).__name__)
                 results = [("decision", UNDECIDED)]
@@ -405,33 +444,37 @@ class TextChat:
                 # The tools did run. An error would make the person ask for the same thing twice.
                 answered = "", ""
             answer, outside_note = answered
-            actions = confirmation_sentences(results)
+            actions = confirmation_sentences(results, language)
             emotion, rest = split_emotion(answer)
             # The same cleaning as before speech: no stage directions, emojis or markdown.
             answer_text = shorten(honest_answer(clean_for_speech(rest), actions))
             # The model answered before the tools ran. When a tool read what was asked, such as
             # the calendar of a day, its sentence is the answer and the model's guess is dropped.
-            answers = [result.say for name, result in results if _answers(name, result)]
+            # The same question can come from two calls. It is said once, as in a voice conversation.
+            answers = list(dict.fromkeys(result.say for name, result in results if _answers(name, result)))
             if answers:
                 answer_text = " ".join(answers)
                 actions = [sentence for sentence in actions if sentence not in answers]
-            notes = [_NOTES[r.outcome] for _name, r in results if not r.say and r.outcome in _NOTES]
+            quiet = [r.outcome for _name, r in results if not r.say]
+            notes: list[str] = [_NOTES[outcome] for outcome in quiet if outcome in _NOTES]
             if outside_note and answer_text and not answers:
                 notes.append(outside_note)
             waiting = "" if answers else _open_note(state, person)
             if waiting:
                 if NOTHING_DONE in notes:
                     # The model may have answered as if the yes had counted.
-                    answer_text, notes = TRY_AGAIN, []
+                    answer_text, notes = within(TRY_AGAIN, language), []
                 notes.append(waiting)
-            actions += [note for note in notes if note not in actions]
+            actions += [note for note in (within(n, language) for n in notes) if note not in actions]
             if not answer_text and not actions:
-                answer_text = EMPTY_ANSWER
-            said = " ".join([answer_text, *actions]).strip()
+                answer_text = within(EMPTY_ANSWER, language)
+            # What a tool read out is for the person, not for the next prompt.
+            kept = {result.say: result.kept_as for _name, result in results if result.kept_as}
+            said = [kept.get(part, part) for part in (*(answers or [answer_text]), *actions) if part]
             if require_pairing().role != person.role:
-                return ChatReply(ROLE_CHANGED, "neutral", [])
+                return ChatReply(within(ROLE_CHANGED, language), "neutral", [])
             if from_outside and answer_text and not answers:
                 session.foreign.note(turn, answer_text)
             session.history.append(turn)
-            session.history.append({"role": "assistant", "content": said})
+            session.history.append({"role": "assistant", "content": " ".join(dict.fromkeys(said))})
             return ChatReply(answer_text, emotion if emotion in EMOTIONS else "neutral", actions)

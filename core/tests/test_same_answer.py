@@ -35,7 +35,7 @@ from pebbo import clock
 from pebbo.app import create_app
 from pebbo.store import Person, Store, forget_voices_in
 from pebbo.tools import builtin_tools, memory
-from pebbo.tools.registry import ToolContext, ToolResult
+from pebbo.tools.registry import GUEST_UNKNOWN, ToolContext, ToolResult
 from pebbo.voice.session import ConversationState, SpokenTurn, Voice
 
 NOBODY = "nobody has the name"
@@ -734,10 +734,18 @@ def test_every_channel_carries_the_same_whoever_has_the_name(
     monkeypatch.setattr(clock, "now", lambda: now)
     if (language, body) not in usually:
         usual = played_out(monkeypatch, tmp_path / "nobody.db", NOBODY, language, body)
-        thanks = [
-            text for text in usual["voice"] if re.search("Kontrollzentrum steht, wie es mit|shows what", text)
-        ]
+        thanks = [text for text in usual["voice"] if re.match("Danke, Mia|Thank you, Mia", text)]
         assert len(thanks) == 2, usual["voice"]
+        notice = (
+            "Danke, Mia. Im Kontrollzentrum steht, wie es mit deiner Stimme weitergeht, auch wenn "
+            "dort keine Anfrage erscheint."
+            if language == "de"
+            else "Thank you, Mia. The control centre shows what happens next with your voice, also if "
+            "no request appears there."
+        )
+        assert " ".join(usual["voice"]).count(notice) == 2, usual["voice"]
+        refusal = {"de": GUEST_UNKNOWN, "en": GUEST_UNKNOWN.en}[language]
+        assert refusal in " ".join(usual["voice"]), usual["voice"]
         assert usual["face of a body"] if body else usual["captions"] and usual["face"]
         usually[language, body] = usual
     usual = usually[language, body]

@@ -36,6 +36,7 @@ from typing import Literal
 from loguru import logger
 
 from pebbo.delivery import Announcer, Said
+from pebbo.languages import Phrase, within
 
 # The shortest and the longest timer, in seconds.
 MIN_SECONDS = 5
@@ -118,10 +119,7 @@ _UNITS: dict[Language, tuple[tuple[str, str], ...]] = {
     "en": (("1 hour", "hours"), ("1 minute", "minutes"), ("1 second", "seconds")),
 }
 _AND: dict[Language, str] = {"de": "und", "en": "and"}
-_ENDED: dict[Language, str] = {
-    "de": "Der Timer über {length} ist abgelaufen.",
-    "en": "The timer for {length} is done.",
-}
+_ENDED = Phrase("Der Timer über {length} ist abgelaufen.", "The timer for {length} is done.")
 
 
 def language_of(code: str) -> Language:
@@ -159,7 +157,7 @@ def spoken_rest(left: float, language: str) -> str:
 def ended_text(seconds: int, language: str) -> str:
     """The one sentence Pebbo says when a timer is over. It names its length and nothing else."""
     chosen = language_of(language)
-    return _ENDED[chosen].format(length=spoken_length(seconds, chosen))
+    return within(_ENDED.fill(length=spoken_length(seconds, chosen)), chosen)
 
 
 @dataclass(eq=False)
@@ -217,6 +215,11 @@ class LocalTimers:
         self._timers: list[Timer] = []
         self._started = 0
         self._closed = False
+        # The lengths Pebbo named when it last asked which timer to cancel, in that order.
+        self.asked_about: list[int] = []
+        # The lengths that ran when the sentence came that is carried out now. The model may call once for
+        # each timer, and "the second" stays the same one after the first is gone.
+        self.at_sentence: tuple[object, list[int]] = (None, [])
         self._round = asyncio.Lock()
         # What is on its way to the loudspeaker: the end of a timer, or a sentence about them all.
         self._saying: tuple[Timer | None, asyncio.Future[Said]] | None = None

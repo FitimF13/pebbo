@@ -500,7 +500,7 @@ def test_asked_again_while_pebbo_says_it_was_too_late(
         text = "Vergiss das mit dem Kaffee" if again else "Wie geht es dir?"
         await asyncio.to_thread(phone.says, text)
         await say(room, room.sara.id, "Und wie wird das Wetter?")
-        assert (FORGOT_TOO_LATE["de"] in " ".join(await room.acted())) is not again
+        assert (FORGOT_TOO_LATE in " ".join(await room.acted())) is not again
 
     in_room(talking, slow)
 

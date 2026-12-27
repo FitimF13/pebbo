@@ -422,3 +422,73 @@ def test_time_passes_the_same_whatever_zone_a_moment_is_in() -> None:
         later = clock.after(start, timedelta(minutes=5))
         assert later.timestamp() - start.timestamp() == 300
         assert later.tzinfo is start.tzinfo
+
+
+@pytest.mark.parametrize(
+    "due",
+    ["not at 19:30", "2027-11-02T19:30", "2027-11-02T12:20", "2027-11-03T12:25", "morgen", "15 minutes"],
+)
+def test_two_times_that_contradict_each_other_plan_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, due: str
+) -> None:
+    house = Household(tmp_path, monkeypatch, "2027-11-02T12:10+01:00")
+    refused = house.remind(in_minutes=15, due=due)
+    assert refused.outcome == "invalid" and "zwei verschiedene Zeiten" in refused.say
+    assert house.due() == []
+    # The same moment in both ways is no contradiction.
+    assert house.remind(in_minutes=15, due="2027-11-02T12:25").outcome == "planned"
+    assert house.due() == [house.time() + 15 * 60]
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+@pytest.mark.parametrize(
+    ("minutes", "due", "matches"),
+    [
+        (15, "12:24", False),
+        (1, "12:13", False),
+        (15, "12:26", False),
+        (15, "12:25", True),
+        (15, "11:25Z", True),
+        (15, "12:25:00", False),
+        (15, "12:25:42", True),
+        (15, "12:25:42.5", True),
+        (15, "12:25:42.6", False),
+    ],
+)
+def test_the_two_times_have_to_agree_to_the_precision_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str, minutes: int, due: str, matches: bool
+) -> None:
+    house = Household(tmp_path, monkeypatch, "2027-11-02T12:10:42.543+01:00")
+    house.runner.state.language = language
+    result = house.remind(in_minutes=minutes, due=f"2027-11-02T{due}")
+    if matches:
+        assert result.outcome == "planned" and house.due() == [house.time() + minutes * 60]
+    else:
+        assert result.outcome == "invalid" and house.due() == []
+        assert ("zwei verschiedene Zeiten" if language == "de" else "two different times") in result.say
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+@pytest.mark.parametrize("second", ["00", "20"])
+def test_a_short_delay_can_end_in_the_current_minute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str, second: str
+) -> None:
+    house = Household(tmp_path, monkeypatch, f"2027-11-02T12:10:{second}+01:00")
+    house.runner.state.language = language
+    due = "2027-11-02T12:10"
+    assert house.remind(due=due).outcome == "invalid"
+    assert house.remind(in_minutes=0.5, due=due + ":00").outcome == "invalid"
+    assert house.due() == []
+    assert house.remind(in_minutes=0.5, due=due).outcome == "planned"
+    assert house.due() == [house.time() + 30]
+
+
+def test_both_times_use_the_same_reading_of_the_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    house = Household(tmp_path, monkeypatch, "2027-11-02T12:10:59.900+01:00")
+    start = clock.now()
+    readings = iter([start])
+    monkeypatch.setattr(clock, "now", lambda: next(readings, start + timedelta(seconds=1)))
+    assert house.remind(in_minutes=1, due="2027-11-02T12:11").outcome == "planned"
+    assert house.due() == [house.time() + 60]

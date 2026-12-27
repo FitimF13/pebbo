@@ -271,7 +271,7 @@ def test_switching_the_language_of_an_installation(
     def check(language: SpeechLanguage) -> dict[str, str]:
         assert pebbo("setup", "--set", f"language={language.code}")[0] == 0
         items = {item["id"]: item for item in pebbo("doctor")[1]["items"]}
-        # The language is a choice, so it is no error. That Pebbo answers in German is said.
+        # The language is a choice, so it is no error. That English was not tested yet is said.
         assert items["language"]["status"] == ("ok" if language is GERMAN else "warning")
         found: dict[str, str] = items["speech_models"]
         return found
@@ -535,7 +535,8 @@ def test_the_start_loads_and_warms_up_the_chosen_language(
     assert main(["serve", "--data-dir", str(data_dir)]) == 0
 
     assert loaded == [("load", CPU, language, "vera"), ("warm up", CPU, language, "vera"), "served"]
-    assert ("still answers in German" in capsys.readouterr().err) == (language is ENGLISH)
+    untested = "Pebbo speaks English, which was not tested with real models yet"
+    assert (untested in capsys.readouterr().err) == (language is ENGLISH)
 
 
 class _Whisper:

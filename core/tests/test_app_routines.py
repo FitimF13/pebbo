@@ -232,3 +232,16 @@ def test_an_app_from_before_the_outbox_acknowledges_nothing(home: Home, mia: Per
         "/api/app/notifications/ack", json={"until": 4_000_000_000.0}, headers=phone.headers
     )
     assert answer.status_code == 422
+
+
+@pytest.mark.parametrize("action", ["pause", "delete"])
+def test_an_open_page_stays_good_when_the_owner_changes_the_language(
+    home: Home, mia: Person, action: str
+) -> None:
+    put(home.store, mia, "active", "Hausaufgaben")
+    phone = home.phone(mia)
+    [german] = phone.routines()
+    home.store.language = "en"
+    [english] = phone.routines()
+    assert english["description"] != german["description"] and english["version"] == german["version"]
+    assert phone.decide(german, action).is_success

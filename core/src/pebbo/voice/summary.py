@@ -15,7 +15,8 @@ from typing import Any
 
 from loguru import logger
 
-from pebbo.store import QUOTED_SUMMARY, Memory, Person, Store
+from pebbo.languages import DEFAULT, Phrase, within
+from pebbo.store import QUOTED_SUMMARY, Edit, Memory, Person, Store
 from pebbo.voice.brevity import split_sentences
 from pebbo.voice.forgetting import gives_up_quotes, is_everyday_request, is_outdated
 from pebbo.voice.wake import GREETINGS, KNOWN_SPELLINGS
@@ -43,6 +44,7 @@ _CORRECTION = re.compile(
 )
 _QUOTE = re.compile(r"«([^»]*)»")
 _WORD = re.compile(r"\w+")
+_SAID = Phrase("{name} sagte: {quotes}", "{name} said: {quotes}")
 _MIN_STATEMENT_WORDS = 3
 _MIN_QUESTION_WORDS = 4
 _MAX_STATEMENTS = 2
@@ -111,6 +113,35 @@ def withdraw_outdated(
         store.withdraw_summaries(person_id, outdated, epoch=epoch)
 
 
+def edit_fact(store: Store, fact: Memory, text: str, *, origin: str = "", pairing: str = "") -> None:
+    """Change a fact as it was shown on a screen, for the control centre and the phone alike.
+
+    An old quote must not bring back what was just corrected. Raises like ``Store.update_memory``.
+    """
+
+    def outdated(summary: str) -> bool:
+        return is_outdated(_quoted(summary), fact.text, text)
+
+    store.update_memory(fact.id, text, seen=fact, outdated=outdated, origin=origin, pairing=pairing)
+
+
+def outdated_messages(messages: Sequence[Any], edits: Sequence[Edit]) -> set[int]:
+    """The ``id()`` of the messages that repeat a fact as it was before an edit.
+
+    A question goes with its answer. Without one of them the other would say something else.
+    """
+    found: set[int] = set()
+    exchange: list[dict[str, Any]] = []
+    for message in [*(m for m in messages if isinstance(m, dict)), {"role": "user"}]:
+        if message.get("role") == "user":
+            said = [str(m.get("content") or "") for m in exchange if m.get("role") in ("user", "assistant")]
+            if any(is_outdated(text, edit.old, edit.new) for text in said for edit in edits):
+                found |= {id(m) for m in exchange}
+            exchange = []
+        exchange.append(message)
+    return found
+
+
 def _quoted(summary: str) -> str:
     """Only the person's words in a summary, without "Sara sagte"."""
     return " ".join(_QUOTE.findall(summary)) or summary
@@ -176,7 +207,7 @@ def _fit(turns: list[str]) -> list[str]:
     return [f"… {turns[0]}", *turns[1:]] if cut and turns else turns
 
 
-def summarize(messages: Sequence[dict[str, Any]], name: str) -> str | None:
+def summarize(messages: Sequence[dict[str, Any]], name: str, language: str = DEFAULT) -> str | None:
     """What the person said, quoted, or ``None`` if nothing worth keeping was said.
 
     ``messages`` come from ``ConversationState.with_speakers``: only turns marked as
@@ -188,12 +219,15 @@ def summarize(messages: Sequence[dict[str, Any]], name: str) -> str | None:
     asked = [s for s in statements if s.minor][-(_MAX_STATEMENTS - len(told)) :] if len(told) < 2 else []
     chosen = [s for s in statements if any(s is kept for kept in (*told, *asked))]
     turns = _fit([turn for statement in chosen for turn in statement.turns])
-    return f"{name} sagte: {' '.join(f'«{turn}»' for turn in turns)}" if turns else None
+    if not turns:
+        return None
+    said = _SAID.fill(name=name, quotes=" ".join(f"«{turn}»" for turn in turns))
+    return within(said, language)
 
 
 def keep_summary(store: Store, person: Person, messages: Sequence[dict[str, Any]]) -> None:
     """Keep a short summary of a conversation for the person it belongs to."""
-    text = summarize(messages, person.name)
+    text = summarize(messages, person.name, store.language)
     try:
         # A request in the very last turn may not have been handled before the end.
         for message in messages:

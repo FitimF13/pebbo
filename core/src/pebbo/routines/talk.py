@@ -18,6 +18,9 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
+from pebbo.languages import DEFAULT, Phrase, within
+from pebbo.voice.refusals import declines, declines_outright
+
 if TYPE_CHECKING:
     from pebbo.store import Memory
     from pebbo.tools.registry import Consent, ToolContext
@@ -26,10 +29,61 @@ if TYPE_CHECKING:
 # How long a question waits for its answer.
 OPEN_SECONDS = 10 * 60
 # What Pebbo says when an answer was no yes.
-UNSURE = "Ich bin nicht sicher, wer das gesagt hat, deshalb habe ich nichts geändert."
-NOT_CLEAR = "Das war für mich kein klares Ja."
-ANSWER_NOT_CHECKED = "Deine Antwort konnte ich gerade nicht prüfen, geändert ist nichts."
-READ_AGAIN = "Zur Sicherheit noch einmal:"
+UNSURE = Phrase(
+    "Ich bin nicht sicher, wer das gesagt hat, deshalb habe ich nichts geändert.",
+    "I'm not sure who said that, so I changed nothing.",
+)
+NOT_CLEAR = Phrase("Das war für mich kein klares Ja.", "That wasn't a clear yes to me.")
+ANSWER_NOT_CHECKED = Phrase(
+    "Deine Antwort konnte ich gerade nicht prüfen, geändert ist nichts.",
+    "I couldn't check your answer just now, so nothing has changed.",
+)
+READ_AGAIN = Phrase("Zur Sicherheit noch einmal:", "Once more to be safe:")
+# What the action agent learns while a question is open.
+_UNSURE_FORGET = Phrase(
+    "Pebbo hat gerade gefragt, ob es einen gemerkten Eintrag vergessen soll. Stimmt der Gast zu, "
+    "rufe forget mit 'zuletzt' auf, sonst nichts davon.",
+    "Pebbo has just asked whether it should forget a remembered entry. If the guest agrees, "
+    "call forget with 'last', otherwise nothing of the kind.",
+)
+_UNSURE_ROUTINE = Phrase(
+    "Pebbo hat gerade gefragt, ob es eine Routine {doing} soll. Stimmt der Gast zu, rufe "
+    "confirm_routine auf, sonst nichts davon.",
+    "Pebbo has just asked whether it should {doing} a routine. If the guest agrees, call "
+    "confirm_routine, otherwise nothing of the kind.",
+)
+_ASKED_FORGET = Phrase(
+    "Pebbo hat gefragt, ob es den Eintrag «{text}» vergessen soll. Stimmt {name} zu, "
+    "rufe forget mit genau diesem Text auf. Meint {name} einen anderen Eintrag, rufe forget mit "
+    "dessen Text auf, sonst nichts davon.",
+    "Pebbo has asked whether it should forget the entry «{text}». If {name} agrees, "
+    "call forget with exactly this text. If {name} means another entry, call forget with "
+    "the text of that one, otherwise nothing of the kind.",
+)
+_ASKED_DELETE = Phrase(
+    "Pebbo hat gefragt, ob es die Routine «{routine}» löschen soll. Stimmt {name} zu, "
+    "rufe confirm_routine auf, sonst nichts davon.",
+    "Pebbo has asked whether it should delete the routine «{routine}». If {name} agrees, "
+    "call confirm_routine, otherwise nothing of the kind.",
+)
+_ASKED_SAVE = Phrase(
+    "Pebbo hat den Entwurf einer Routine vorgelesen und gefragt, ob es sie speichern soll. "
+    "Sie ist noch nicht gespeichert: {text}\n"
+    "- Stimmt {name} ohne Änderung zu: confirm_routine.\n"
+    "- Will {name} etwas daran ändern: teach_routine mit der Änderung.\n"
+    "- Will {name} sie nicht: discard_routine.\n"
+    "- Will {name} sie ausprobieren: test_routine.\n"
+    "- Fragt {name} nur etwas dazu oder spricht von etwas anderem: nichts davon. Geräte aus "
+    "dem Entwurf schaltest du jetzt nicht.",
+    "Pebbo has read out the draft of a routine and asked whether to save it. "
+    "It is not saved yet: {text}\n"
+    "- If {name} agrees without a change: confirm_routine.\n"
+    "- If {name} wants to change something in it: teach_routine with the change.\n"
+    "- If {name} does not want it: discard_routine.\n"
+    "- If {name} wants to try it out: test_routine.\n"
+    "- If {name} only asks something about it or talks about something else: none of these. You do not "
+    "switch devices from the draft now.",
+)
 
 
 @dataclass
@@ -245,51 +299,27 @@ class RoutineTalk:
         self.question, self.ended = None, True
         self._placed.set()
 
-    def unsure_block(self) -> str:
+    def unsure_block(self, language: str = DEFAULT) -> str:
         """What the action agent learns in a turn that is nobody's for sure: that a question
         waits for a yes. Neither whose it is nor what the routine or the fact says."""
         question = self.waits()
         if question is None:
             return ""
         if question.kind == "forget":
-            return (
-                "Pebbo hat gerade gefragt, ob es einen gemerkten Eintrag vergessen soll. Stimmt der Gast zu, "
-                "rufe forget mit 'zuletzt' auf, sonst nichts davon."
-            )
-        doing = "löschen" if question.kind == "delete" else "speichern"
-        return (
-            f"Pebbo hat gerade gefragt, ob es eine Routine {doing} soll. Stimmt der Gast zu, rufe "
-            "confirm_routine auf, sonst nichts davon."
-        )
+            return within(_UNSURE_FORGET, language)
+        doing = Phrase("löschen", "delete") if question.kind == "delete" else Phrase("speichern", "save")
+        return within(_UNSURE_ROUTINE.fill(doing=doing), language)
 
-    def decision_block(self, name: str, person_id: int | None) -> str:
+    def decision_block(self, name: str, person_id: int | None, language: str = DEFAULT) -> str:
         """What the action agent needs to know while Pebbo waits for an answer."""
         question = self.open(person_id)
         if question is None:
             return ""
         if question.kind == "forget":
-            return (
-                f"Pebbo hat gefragt, ob es den Eintrag «{question.text}» vergessen soll. Stimmt {name} zu, "
-                f"rufe forget mit genau diesem Text auf. Meint {name} einen anderen Eintrag, rufe forget mit "
-                "dessen Text auf, sonst nichts davon."
-            )
-        if question.kind == "delete":
-            return (
-                f"Pebbo hat gefragt, ob es die Routine «{question.name}» löschen soll. Stimmt {name} zu, "
-                "rufe confirm_routine auf, sonst nichts davon."
-            )
-        return "\n".join(
-            [
-                "Pebbo hat den Entwurf einer Routine vorgelesen und gefragt, ob es sie speichern soll. "
-                f"Sie ist noch nicht gespeichert: {question.text}",
-                f"- Stimmt {name} ohne Änderung zu: confirm_routine.",
-                f"- Will {name} etwas daran ändern: teach_routine mit der Änderung.",
-                f"- Will {name} sie nicht: discard_routine.",
-                f"- Will {name} sie ausprobieren: test_routine.",
-                f"- Fragt {name} nur etwas dazu oder spricht von etwas anderem: nichts davon. Geräte aus "
-                "dem Entwurf schaltest du jetzt nicht.",
-            ]
-        )
+            asked = _ASKED_FORGET
+        else:
+            asked = _ASKED_DELETE if question.kind == "delete" else _ASKED_SAVE
+        return within(asked.fill(name=name, text=question.text, routine=question.name), language)
 
 
 def talk_of(context: ToolContext) -> RoutineTalk:
@@ -298,9 +328,12 @@ def talk_of(context: ToolContext) -> RoutineTalk:
 
 
 async def agreed(
-    context: ToolContext, action: str, *, others_may_speak: bool = False
+    context: ToolContext, action: str, *, others_may_speak: bool = False, to_forget: bool = False
 ) -> Consent | Literal["unsure", "cut off", "not heard"]:
     """The second look at the person's sentence. Without one, nothing counts as agreed.
+
+    A sentence that only says no is never a yes, whatever the second look made of it (decision 192). With
+    ``to_forget`` the action is to forget something, so "Don't remember that" is no such no.
 
     Even a clear yes does not count if nobody knows for sure who said it, or if someone spoke
     again while Pebbo was still thinking. Someone who is speaking right now is heard out first.
@@ -314,7 +347,9 @@ async def agreed(
         return "unclear"
     talk, person_id = talk_of(context), context.person.id
     cuts = talk.cuts
-    consent = await context.consent(action)
+    consent = await context.consent(within(action, context.language))
+    if consent == "given" and declines(context.utterance, to_forget=to_forget):
+        consent = "refused" if declines_outright(context.utterance) else "unclear"
     if not context.stands() or (talk.cuts != cuts and not others_may_speak):
         return "cut off"
     if consent != "given" and not others_may_speak:

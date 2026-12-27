@@ -84,7 +84,7 @@ def _serve() -> int:
     logger.info("Data is stored in {}", data_dir)
     language = voice_config.speech_language
     if language.code != DEFAULT:
-        logger.warning("Speech is set to {}, but Pebbo still answers in German.", language.name)
+        logger.warning("Pebbo speaks {}, which was not tested with real models yet.", language.name)
     logger.info("Loading speech models and the language model")
     try:
         preload(services.speech, language, voice_config.tts_voice)
@@ -104,8 +104,8 @@ def _serve() -> int:
         models.warm_up(services.speech, language, voice_config.tts_voice)
         # The same model decides and answers on another compute device (see run_conversation).
         decider = (voice_config.decision_model if device.id == 0 else "") or device.model
-        actions.warm_up(device.base_url, decider, services.registry.schemas())
-        assistant.warm_up(device.base_url, device.model)
+        actions.warm_up(device.base_url, decider, services.registry.schemas(language.code), language.code)
+        assistant.warm_up(device.base_url, device.model, language.code)
     except Exception as error:  # Pebbo still works, only its first answers are slow.
         logger.warning("Could not warm up: {}", type(error).__name__)
     logger.info("Pebbo is ready on http://{}:{}", server_config.host, server_config.port)

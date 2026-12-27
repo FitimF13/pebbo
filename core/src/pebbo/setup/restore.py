@@ -147,7 +147,16 @@ def _problem(error: BaseException) -> Item | None:
 
 def _bring_up_to_date(db: sqlite3.Connection) -> None:
     """Give a database every table and column this Pebbo uses, as starting the core does."""
-    from pebbo import briefing, mcp_names, models_router, row_ids, sent_messages, store, voice_consent
+    from pebbo import (
+        briefing,
+        lists,
+        mcp_names,
+        models_router,
+        row_ids,
+        sent_messages,
+        store,
+        voice_consent,
+    )
     from pebbo.approvals import storage as approvals
     from pebbo.calendars import storage as calendars
     from pebbo.delivery import book as delivery
@@ -171,6 +180,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
         providers.SCHEMA,
         remote.SCHEMA,
         briefing.SCHEMA,
+        lists.SCHEMA,
         sent_messages.SCHEMA,
         restored.SCHEMA,
     ):

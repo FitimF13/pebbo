@@ -69,7 +69,7 @@ Ctrl+C in its window stops Pebbo. From then on no reminder, no routine and no ne
 
 Open <http://127.0.0.1:8100>, click **Pebbo aufwecken** (Wake Pebbo up) and allow the microphone. Then say "Hey Pebbo" and talk. **Abbrechen** stops waking up.
 
-The page and the control centre speak German and English. They start in the language of your browser, and the switch **Deutsch / English** at the top changes it. This guide names the German buttons. The switch changes only what this browser shows, never the [language Pebbo listens and speaks in](#speech-language). Pebbo itself answers in German for now, so captions and what it writes itself, such as the description of a routine, stay German.
+The page and the control centre speak German and English. They start in the language of your browser, and the switch **Deutsch / English** at the top changes it. This guide names the German buttons. The switch changes only what this browser shows, never the [language Pebbo listens and speaks in](#speech-language). Captions and what Pebbo writes itself, such as the description of a routine, are in the language Pebbo speaks.
 
 ## First use: people and voices
 
@@ -195,7 +195,7 @@ Both commands accept `--json` and `--data-dir`, contact nothing and never print 
 ## What to expect
 
 - Pebbo sleeps until it hears "Hey Pebbo". After that, the conversation stays open for 20 seconds after the last activity, so follow-up questions need no wake phrase.
-- "Stopp", "Halt" or "Ruhe" end the conversation at once. "Tschüss", "Gute Nacht", "Goodbye" or "Good night" end it after a short goodbye. A goodbye you only speak of does not ("Sag Anna gute Nacht", "Create a good night routine"), and neither does a time ("Verschiebe den Termin bis morgen"). If Pebbo goes on listening after your goodbye, say "Tschüss" once more on its own. What the same sentence asked for ("Mach das Licht aus, gute Nacht") is still done and confirmed first, for at most 10 seconds after Pebbo's goodbye. After that Pebbo is silent, even if the command had already been sent, so look at the device if you hear no confirmation. "Danke" changes nothing in that time, a stop or a whole sentence ends it, and "Hey Pebbo" begins a new conversation. Saying "Tschüss Pebbo" or "Danke, Pebbo" once more does not wake it. A new routine needs your yes, so teach it without a goodbye in the same sentence. **Schlafen legen** in the app disconnects Pebbo and turns the microphone off, **Stummschalten** mutes it, on Pebbo's page and in the control centre. A muted Pebbo glows red and shows a crossed-out microphone. It stays muted if the connection breaks off and you wake it again.
+- "Stopp", "Halt" or "Ruhe" end the conversation at once. "Tschüss", "Gute Nacht", "Goodbye" or "Good night" end it after a short goodbye. A goodbye you only speak of does not ("Sag Anna gute Nacht", "Create a good night routine"), and neither does a time ("Verschiebe den Termin bis morgen"). If Pebbo goes on listening after your goodbye, say "Tschüss" once more on its own. What the same sentence asked for ("Mach das Licht aus, gute Nacht") is still done and confirmed first, for at most 10 seconds after Pebbo's goodbye. After that Pebbo is silent, even if the command had already been sent, so look at the device if you hear no confirmation. "Danke" and the same word Pebbo has just said goodbye with change nothing in that time. A stop, a goodbye in another word ("Ciao") or a whole sentence ends it and drops what has not started yet, and "Hey Pebbo" begins a new conversation. Saying "Tschüss Pebbo" or "Danke, Pebbo" once more does not wake it. A new routine needs your yes, so teach it without a goodbye in the same sentence. **Schlafen legen** in the app disconnects Pebbo and turns the microphone off, **Stummschalten** mutes it, on Pebbo's page and in the control centre. A muted Pebbo glows red and shows a crossed-out microphone. It stays muted if the connection breaks off and you wake it again.
 - When people talk to each other near Pebbo, it stays silent if the sentence is clearly not meant for it.
 - A timer ("Stell einen Timer auf zehn Minuten") belongs to the page or body you set it at and is gone when that disconnects, for example with **Schlafen legen** or when the core restarts. Muting the microphone does not stop it. "Stopp den Timer" cancels it while Pebbo is awake, a moment after Pebbo has stopped. See [timers](features.md#timers).
 - "Mhm", "ja" or "genau" while Pebbo talks, thinks or still has something to do for you do not interrupt it. A real sentence does, and Pebbo answers it; if you cut Pebbo off, it remembers what it had begun to say. "Warte mal", "Moment", "wait" or "hold on" on its own stops Pebbo without an answer, so you can go on.
@@ -287,7 +287,7 @@ Pebbo deletes nothing here. `settings.json.bak` is always the file as it was bef
 | `PEBBO_LLM_MODEL` | `pebbo-ministral` | Ollama model for answers |
 | `PEBBO_LLM_BASE_MODEL` | `ministral-3:8b` | Model that `download-models` derives `pebbo-ministral` from |
 | `PEBBO_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | Local Ollama endpoint, without a user name or password |
-| `PEBBO_LANGUAGE` | `de` | Language of speech recognition and speech synthesis, `de` or `en`. Conversations in English are not finished, see [speech language](#speech-language). |
+| `PEBBO_LANGUAGE` | `de` | Language of speech recognition and speech synthesis, `de` or `en`. Conversations in English were not tested with real models yet, see [speech language](#speech-language). |
 | `PEBBO_WHISPER_MODEL` | `large-v3-turbo` | Whisper model: a name of faster-whisper, a folder on this computer, or a repository as `https://huggingface.co/<owner>/<name>`, see [speech language](#speech-language) |
 | `PEBBO_WHISPER_CPU_MODEL` | `small` | Whisper model used on computers without an NVIDIA GPU, written like `PEBBO_WHISPER_MODEL`, see [compute devices](compute.md) |
 | `PEBBO_WHISPER_DEVICE` | `auto` | `cuda` or `cpu` to choose where speech recognition runs |
@@ -312,11 +312,19 @@ Pebbo deletes nothing here. `settings.json.bak` is always the file as it was bef
 
 ### Speech language
 
-Each core listens and speaks in one language, German unless you choose English. What a browser or a phone displays is a separate choice and does not change it.
+Each core listens, thinks and speaks in one language, German unless you choose English. What a browser or a phone displays is a separate choice and does not change it.
 
-**English is not ready for conversations yet.** The setting chooses the speech models that are downloaded, checked, loaded and used, and the language of a few sentences. Pebbo's prompts, answers, wake-up and closing phrases, tools and most confirmations are still German, so with `en` an English voice reads German answers. Only the sentences about timers and a few about memory are English then, of which the app chat has one ([features](features.md)). These parts and measurements with real English speech follow in issues [43](https://github.com/FitimF13/pebbo/issues/43) and [44](https://github.com/FitimF13/pebbo/issues/44). `pebbo doctor` and the log of `pebbo serve` say so as well. English was tested with stand-ins only, not with the real models.
+**English was not tested with real models yet.** With `en` Pebbo's personality, instructions, questions, confirmations, routines, reminders, briefing, approvals, handoffs and text answers are English, and the same rules protect you in both languages: a no is never a yes, a stop comes before the action, and a guest hears nothing personal. The tests check this with stand-ins for the models. How well the language model, the speech recognition and the voice do in real English conversations is not measured yet; `pebbo doctor` and the log of `pebbo serve` say so as well. That follows in issues [43](https://github.com/FitimF13/pebbo/issues/43) and [44](https://github.com/FitimF13/pebbo/issues/44).
 
-To prepare English, and to go back:
+Some things do not change with the setting:
+
+- Names and everything someone stored stay as they were said or written: memories, reminders, appointments and the texts of routines. A routine that was taught in German is read back in English, but names its device steps in German until you teach it again.
+- Times are spoken and shown with 24 hours in both languages.
+- "Tomorrow morning" without a time means 07:30 for everyone, as "morgen früh" does.
+- The control centre marks texts that Pebbo wrote as German, also when they are English.
+- An outside provider, if you connected one, still gets its instruction in German. It asks for an answer in the language of the question.
+
+To switch to English, and to go back:
 
 ```sh
 uv run pebbo setup --set language=en

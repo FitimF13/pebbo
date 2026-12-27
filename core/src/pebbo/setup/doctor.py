@@ -266,8 +266,8 @@ def _language(voice: VoiceConfig, data_dir: Path) -> list[Item]:
     language = voice.speech_language
     if language.code == DEFAULT:
         return [Item("language", "ok", f"Pebbo listens and speaks in {language.name}.")]
-    message = f"Speech is set to {language.name}, but Pebbo still thinks and answers in German."
-    fix = f"For conversations, go back with {command(f'setup --set language={DEFAULT}', data_dir)}"
+    message = f"Pebbo listens and speaks in {language.name}, which was not tested with real models yet."
+    fix = f"If conversations go wrong, go back with {command(f'setup --set language={DEFAULT}', data_dir)}"
     return [Item("language", "warning", message, fix)]
 
 

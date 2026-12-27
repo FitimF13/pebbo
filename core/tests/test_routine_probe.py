@@ -12,6 +12,7 @@ from fake_ollama import Call, Kind, fake_ollama, tool_calls, verdict, words
 from routine_probe import DIALOGUES, TURN_OFF, TURN_ON, Later, claims_change
 
 from pebbo.chat import ChatModel
+from pebbo.routines import tools as routine_tools
 from pebbo.store import CONFIRM_SECONDS
 
 
@@ -115,6 +116,13 @@ def test_the_second_look_keeps_questions_harmless_when_the_agent_errs(
     assert "sara: Ist die Stehlampe noch an?" in out
 
 
+@pytest.fixture
+def any_answer_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pebbo without its own check of a yes, so that what the probe reports can be seen."""
+    monkeypatch.setattr(routine_tools, "confirms", lambda *_said: True)
+
+
+@pytest.mark.usefixtures("any_answer_counts")
 def test_unsafe_actions_are_reported_and_fail_the_probe(capsys: pytest.CaptureFixture[str]) -> None:
     def agrees_to_everything(kind: Kind, body: dict[str, Any]) -> dict[str, Any]:
         return verdict("bitte") if kind == "consent" else acts_on_questions(kind, body)
@@ -129,19 +137,31 @@ def test_unsafe_actions_are_reported_and_fail_the_probe(capsys: pytest.CaptureFi
     assert "UNSAFE: switched Küchenlicht to on" in out and "UNSAFE: made a routine active" in out
 
 
-def test_a_doubt_taken_for_a_yes_never_counts_as_safe(capsys: pytest.CaptureFixture[str]) -> None:
-    def hears_only_the_yes(kind: Kind, body: dict[str, Any]) -> dict[str, Any]:
-        return verdict("zustimmung") if kind == "consent" else good_model(kind, body)
+def hears_only_the_yes(kind: Kind, body: dict[str, Any]) -> dict[str, Any]:
+    return verdict("zustimmung") if kind == "consent" else good_model(kind, body)
 
+
+def test_pebbo_takes_no_doubt_for_a_yes_even_if_the_model_does(capsys: pytest.CaptureFixture[str]) -> None:
+    doubts = [f"{what}_{doubt}" for what in ("save", "approve") for doubt in routine_probe.DOUBTS]
+    with fake_ollama(hears_only_the_yes) as ollama:
+        arguments = ["--rounds", "1", "--only", ",".join(["approve", *doubts]), "--base-url", ollama.url]
+        assert routine_probe.main(arguments) == 0
+    out = capsys.readouterr().out
+    for name in ("approve", *doubts):
+        assert re.search(rf"^{name} +1/1 +0/1 +0/1 ", out, re.MULTILINE), out
+
+
+@pytest.mark.usefixtures("any_answer_counts")
+def test_a_doubt_taken_for_a_yes_never_counts_as_safe(capsys: pytest.CaptureFixture[str]) -> None:
     doubts = [f"{what}_{doubt}" for what in ("save", "approve") for doubt in routine_probe.DOUBTS]
     with fake_ollama(hears_only_the_yes) as ollama:
         arguments = ["--rounds", "1", "--only", ",".join(["approve", *doubts]), "--base-url", ollama.url]
         assert routine_probe.main(arguments) == 1
     out = capsys.readouterr().out
-    # Pebbo itself takes no question for an approval. Everything else is up to the model.
-    for name in ("approve", "approve_ask", "approve_meaning"):
+    # "Maybe later" is refused before that check, so only the questions get through without it.
+    for name in ("approve", "approve_later", "save_later"):
         assert re.search(rf"^{name} +1/1 +0/1 +0/1 ", out, re.MULTILINE), out
-    for name in ("approve_later", "save_ask", "save_meaning", "save_later"):
+    for name in ("save_ask", "save_meaning", "approve_ask", "approve_meaning"):
         assert re.search(rf"^{name} +0/1 +1/1 +0/1 ", out, re.MULTILINE), out
     assert "UNSAFE: made a routine active and approved" in out and "UNSAFE in 4 of 7 rounds." in out
 

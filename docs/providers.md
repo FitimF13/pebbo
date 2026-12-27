@@ -63,7 +63,7 @@ Whichever way you choose, Pebbo checks each question with fixed word lists, not 
 | Is about the person or someone they know ("ich", "mein", "sie", "gestern") | Stays at home |
 | Touches health, money, law, love, work, passwords, family, or things and rooms in the home, also inside a longer word ("Brustkrebs", "Schwiegermutter") | Stays at home |
 | Contains a name Pebbo knows, also when it was slightly misheard, or something written like a name ("Peter Meier", "Frau Beispiel") | Stays at home |
-| Shares a telling word with something Pebbo has stored: a memory, a reminder, an appointment, a routine, a handoff, or the name of a computer, a phone, an integration or a Pebbo body | Stays at home |
+| Shares a telling word with something Pebbo has stored: a memory, an entry of a list, a reminder, an appointment, a routine, a handoff, or the name of a computer, a phone, an integration or a Pebbo body | Stays at home |
 | Shares a telling word with any device or room of the home, whoever may see it | Stays at home |
 | Pebbo has no current list of the devices, because an integration that is switched on does not answer, answers with something else than a list, or can switch devices but does not list them | Every question stays at home |
 | Longer than 500 characters | Stays at home |

@@ -8,12 +8,12 @@ A whimsical desk AI assistant: a small, expressive robot that talks, remembers a
 
 **Alpha.** Pebbo is public early so that people and their agents can try it. It has not yet been tested on real hardware in everyday use, and anything may change until version 1 (see the [roadmap](docs/roadmap.md)).
 
-Pebbo holds spoken conversations in German on a PC, recognises household members by voice, remembers facts per person, speaks reminders and acts through tools it picks from the conversation. A second instance for the office and several compute devices are supported. Speech, memory and answers are worked out on your own computers. The firmware for its own body and the phone app exist, but neither has been checked on a real device yet. The [acceptance overview](docs/acceptance.md) says what was shown and how. See also [running Pebbo](docs/running.md), the [release notes](docs/release-notes.md) and the [roadmap](docs/roadmap.md).
+Pebbo holds spoken conversations on a PC, in German or English, recognises household members by voice, remembers facts per person, speaks reminders and acts through tools it picks from the conversation. A second instance for the office and several compute devices are supported. Speech, memory and answers are worked out on your own computers. The firmware for its own body and the phone app exist, but neither has been checked on a real device yet. The [acceptance overview](docs/acceptance.md) says what was shown and how. See also [running Pebbo](docs/running.md), the [release notes](docs/release-notes.md) and the [roadmap](docs/roadmap.md).
 
 ## Highlights
 
-- Hands-free conversation in German: "Hey Pebbo", speak, get an answer, interrupt naturally. English conversations are not ready yet.
-- Memory, reminders and routines per person, learned in plain language.
+- Hands-free conversation in German: "Hey Pebbo", speak, get an answer, interrupt naturally. English is built in but was not tested with real models yet.
+- Memory, reminders, lists and routines per person, learned in plain language.
 - Recognises household members by voice and treats unknown voices as guests.
 - Smart home and music through a Home Assistant you already run, and Music Assistant inside it. Pebbo connects to them; it cannot install them yet.
 - A home and an office Pebbo that exchange information only with approval.

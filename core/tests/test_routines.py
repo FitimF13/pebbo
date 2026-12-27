@@ -109,7 +109,7 @@ def call(
     registry: ToolRegistry, store: Store, person: Person | None, tool: str, **arguments: Any
 ) -> ToolResult:
     """Call a tool as the action agent does, for a person who clearly wants it."""
-    context = ToolContext(store, person, conversation(store, person), agrees)
+    context = ToolContext(store, person, conversation(store, person), agrees, utterance="Ja, bitte.")
     return asyncio.run(registry.call(tool, arguments, context))
 
 

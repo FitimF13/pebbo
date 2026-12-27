@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from pebbo.approvals.storage import Policy, Rule
+from pebbo.languages import Phrase, within
 from pebbo.tools.registry import Tool
 
 ORDER: dict[Policy, int] = {"allow": 0, "confirm": 1, "owner": 2, "refuse": 3}
@@ -88,14 +89,22 @@ PLAY_INTENTS = frozenset({"hassmediasearchandplay"})
 _UNAVAILABLE = frozenset({"", "unavailable", "unknown"})
 # What Pebbo says when a request to play something reaches no single available player.
 PLAYER_PROBLEMS = {
-    "no player overview": (
-        "Welche Lautsprecher bereit sind, sehe ich gerade nicht. Versuch es bitte später noch einmal."
+    "no player overview": Phrase(
+        "Welche Lautsprecher bereit sind, sehe ich gerade nicht. Versuch es bitte später noch einmal.",
+        "I can't see right now which speakers are ready. Please try again later.",
     ),
-    "no player chosen": "Auf welchem Lautsprecher soll ich das abspielen?",
+    "no player chosen": Phrase(
+        "Auf welchem Lautsprecher soll ich das abspielen?", "On which speaker should I play that?"
+    ),
     # The same sentence as for any other device that is not in the overview.
-    "unknown target": "Dieses Gerät finde ich nicht.",
-    "unavailable player": "Dieser Lautsprecher ist gerade nicht erreichbar.",
-    "several players": "Das passt auf mehrere Lautsprecher. Welchen meinst du?",
+    "unknown target": Phrase("Dieses Gerät finde ich nicht.", "I can't find that device."),
+    "unavailable player": Phrase(
+        "Dieser Lautsprecher ist gerade nicht erreichbar.", "That speaker isn't available right now."
+    ),
+    "several players": Phrase(
+        "Das passt auf mehrere Lautsprecher. Welchen meinst du?",
+        "That fits several speakers. Which one do you mean?",
+    ),
 }
 # Home Assistant's own actions carry this prefix, scripts carry the name the household gave them.
 _INTENT_PREFIX = "hass"
@@ -129,16 +138,14 @@ QUIET_TOOLS = frozenset(
 )
 
 
-_AWAY = {
-    "de": ("{name} ist gerade nicht erreichbar.", " Getan habe ich nichts."),
-    "en": ("{name} cannot be reached right now.", " I have done nothing."),
-}
+_AWAY = Phrase("{name} ist gerade nicht erreichbar.", "{name} cannot be reached right now.")
+_NOTHING_DONE = Phrase(" Getan habe ich nichts.", " I have done nothing.")
 
 
 def away(name: str, language: str = "de", *, nothing_done: bool = False) -> str:
     """What Pebbo says when a source of tools, such as Home Assistant, does not answer."""
-    says, nothing = _AWAY.get(language, _AWAY["de"])
-    return says.format(name=name) + (nothing if nothing_done else "")
+    says = _AWAY.fill(name=name)
+    return within(says + _NOTHING_DONE if nothing_done else says, language)
 
 
 @dataclass(frozen=True)

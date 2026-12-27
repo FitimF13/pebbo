@@ -83,7 +83,8 @@ from pebbo.approvals.storage import (
     approval_book,
     voices_stand,
 )
-from pebbo.routines.model import CLOCK_CONDITIONS, CLOCK_TRIGGERS, describe_action
+from pebbo.languages import Phrase, joined, within
+from pebbo.routines.model import CLOCK_CONDITIONS, CLOCK_TRIGGERS, describe_action, keep_spoken
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import Person, Store
 from pebbo.tools.registry import (
@@ -104,17 +105,39 @@ MAX_OPEN = 5
 # Roles that may confirm their own request on their own phone when a rule asks for "confirm".
 CONFIRMING_ROLES = ("owner", "adult")
 
-ASK_YOURSELF = "Das mache ich erst, wenn du es in der App freigibst."
-ASK_OWNER_YOURSELF = "Das mache ich erst, wenn du es in der App oder im Kontrollzentrum freigibst."
-ASK_OWNER = "Das mache ich erst, wenn der Besitzer es freigibt."
-STILL_WAITING = "Die Freigabe dafür ist noch offen."
-REFUSED = "Das darf ich nicht."
-OTHER_TOOL = "Dahinter steht nicht mehr das Werkzeug von damals. Leg die Routine neu an."
-GUEST = "Das geht nur mit einer Freigabe, und dafür muss ich dich kennen."
-NO_APPROVER = "Das braucht eine Freigabe, und gerade kann sie niemand geben."
+ASK_YOURSELF = Phrase(
+    "Das mache ich erst, wenn du es in der App freigibst.",
+    "I'll only do that once you approve it in the app.",
+)
+ASK_OWNER_YOURSELF = Phrase(
+    "Das mache ich erst, wenn du es in der App oder im Kontrollzentrum freigibst.",
+    "I'll only do that once you approve it in the app or in the control centre.",
+)
+ASK_OWNER = Phrase(
+    "Das mache ich erst, wenn der Besitzer es freigibt.", "I'll only do that once the owner approves it."
+)
+STILL_WAITING = Phrase("Die Freigabe dafür ist noch offen.", "The approval for that is still open.")
+REFUSED = Phrase("Das darf ich nicht.", "I'm not allowed to do that.")
+OTHER_TOOL = Phrase(
+    "Dahinter steht nicht mehr das Werkzeug von damals. Leg die Routine neu an.",
+    "This no longer means the tool it did back then. Create the routine again.",
+)
+GUEST = Phrase(
+    "Das geht nur mit einer Freigabe, und dafür muss ich dich kennen.",
+    "That only works with an approval, and for that I have to know you.",
+)
+NO_APPROVER = Phrase(
+    "Das braucht eine Freigabe, und gerade kann sie niemand geben.",
+    "That needs an approval, and nobody can give one right now.",
+)
+NO_OVERVIEW = Phrase("Ich kann die Geräte gerade nicht lesen.", "I can't read the devices right now.")
+NOT_ASKED = Phrase("Ich konnte keine Freigabe anfragen.", "I couldn't ask for an approval.")
 # The reason in the log for a tool whose selection an approval cannot store (``Tool.prepare``).
 NOT_APPROVABLE = "not approvable"
-TOO_MANY = "Es warten schon zu viele Freigaben von dir. Entscheide zuerst die offenen."
+TOO_MANY = Phrase(
+    "Es warten schon zu viele Freigaben von dir. Entscheide zuerst die offenen.",
+    "Too many of your approvals are already waiting. Decide the open ones first.",
+)
 
 
 class ApprovalError(Exception):
@@ -318,9 +341,7 @@ class Approvals:
                     context.check_devices = None
                     context.devices = devices
                     if devices is None:
-                        return ToolResult(
-                            "Ich kann die Geräte gerade nicht lesen.", ok=False, outcome="no overview"
-                        )
+                        return ToolResult(NO_OVERVIEW, ok=False, outcome="no overview")
                     return None
 
                 context.check_devices = refresh
@@ -343,8 +364,7 @@ class Approvals:
             # Nobody could approve what was selected, so nothing is asked for that cannot happen.
             person_id = requester.id if requester else None
             self._refused(tool, verdict, person_id, context.origin, NOT_APPROVABLE)
-            english = context.language == "en" and tool.not_approvable_en
-            return ToolResult(english or tool.not_approvable, ok=False, outcome="refused")
+            return ToolResult(tool.not_approvable, ok=False, outcome="refused")
         if actor is None or requester is None:
             self._refused(tool, verdict, None, context.origin, "guest")
             return ToolResult(GUEST, ok=False, outcome="refused")
@@ -386,7 +406,7 @@ class Approvals:
                 max_open=MAX_OPEN,
             )
         except NumberUnavailable:
-            return ToolResult("Ich konnte keine Freigabe anfragen.", ok=False, outcome="failed")
+            return ToolResult(NOT_ASKED, ok=False, outcome="failed")
         except LookupError:
             return ToolResult(ok=False, outcome=REVOKED)
         if approval is None:
@@ -395,7 +415,7 @@ class Approvals:
         # Without a list of devices each device action needs the owner. Say why there is none.
         gone = self._away(tool, verdict, context.language)
         if not new:
-            say = f"{gone} {STILL_WAITING}".strip()
+            say = joined(" ", [gone, STILL_WAITING]) if gone else STILL_WAITING
             return ToolResult(say, ok=False, outcome="held", data={"approval_id": approval.id})
         self._deadlines[approval.id] = (approval.expires_at, end)
         if self._loop is not None:
@@ -410,7 +430,10 @@ class Approvals:
         else:
             say = ASK_OWNER_YOURSELF if requester.role == "owner" else ASK_YOURSELF
         return ToolResult(
-            f"{gone} {say}".strip(), ok=False, outcome="held", data={"approval_id": approval.id}
+            joined(" ", [gone, say]) if gone else say,
+            ok=False,
+            outcome="held",
+            data={"approval_id": approval.id},
         )
 
     def _away(self, tool: Tool, verdict: Verdict, language: str, *, nothing_done: bool = False) -> str:
@@ -653,20 +676,22 @@ class Approvals:
             for action in shown.actions
         ]
         routine = replace(shown, status="active", approved_by=owner.id, actions=actions)
-        rules = self.book.rules()
+        rules, language = self.book.rules(), self.store.language
         details: list[dict[str, Any]] = []
         steps: set[str] = set()
         for action in routine.actions:
             if action["type"] != "tool":
                 if reviewing:
-                    details.append({"text": describe_action(action, True), "tool": "", "targets": []})
+                    details.append(
+                        {"text": within(describe_action(action, True), language), "tool": "", "targets": []}
+                    )
                 continue
             tool = self.registry.get(action["tool"])
             if tool is None or tools.get(tool.name) is not tool:
                 if reviewing:
                     details.append(
                         {
-                            "text": describe_action(action, True),
+                            "text": within(describe_action(action, True), language),
                             "tool": action["tool"],
                             "targets": [],
                             "blocked": True,
@@ -689,12 +714,12 @@ class Approvals:
                     {"type": "tool", "tool": tool.name, "arguments": arguments}, True
                 )
                 if plan.problem:
-                    text = f"{text}. {plan.problem}"
+                    text = text + ". " + plan.problem
                 # The owner sees the tool and its devices now, so their yes also settles which
                 # server an older step means. A step already bound to another operation stays blocked.
                 other = action.setdefault("binding", tool.binding) != tool.binding
                 if other:
-                    text = f"{text}. {OTHER_TOOL}"
+                    text = text + ". " + OTHER_TOOL
                 blocked = other or verdict.policy == "refuse" or (not device and verdict.policy != "allow")
                 unchecked: list[str] = []
                 if device:
@@ -711,7 +736,7 @@ class Approvals:
                     )
                 details.append(
                     {
-                        "text": text,
+                        "text": within(text, language),
                         "tool": tool.name,
                         "targets": targets,
                         "blocked": blocked,
@@ -721,7 +746,9 @@ class Approvals:
                 )
                 if blocked:
                     continue
-                action.update(spoken=plan.text or action.get("spoken", ""), guarded=plan.needs_owner)
+                if plan.text:
+                    keep_spoken(action, plan.text)
+                action.update(spoken=action.get("spoken", ""), guarded=plan.needs_owner)
                 # A step the owner saw reach a lock stays bound to it, also one that asks each time.
                 # Any other step follows the usual checks when it runs: a new lamp in the room or a
                 # changed description must not stop it. If it reaches a lock by then, the run stops.

@@ -78,6 +78,7 @@ from mcp.types import Tool as McpTool
 from pebbo import __version__, netguard
 from pebbo.approvals.policy import OPENING, ToolInfo, away, definition, secured
 from pebbo.approvals.storage import approval_book
+from pebbo.languages import DEFAULT, Phrase, joined, within
 from pebbo.mcp_names import slug as slug
 from pebbo.mcp_names import tool_name as tool_name
 from pebbo.store import McpServer, Store
@@ -91,8 +92,8 @@ from pebbo.tools.registry import (
     ToolResult,
 )
 
-DONE = "Erledigt."
-FAILED = "Das hat nicht geklappt."
+DONE = Phrase("Erledigt.", "Done.")
+FAILED = Phrase("Das hat nicht geklappt.", "That didn't work.")
 AMBIGUOUS_NAMES = (
     "Werkzeuge mit mehrdeutigen Namen wurden übersprungen. "
     "Gib Servern oder Werkzeugen am Anfang unterschiedliche Namen und verbinde sie erneut."
@@ -135,10 +136,10 @@ REDIRECTED = (
 TOKEN_LOCKED = "Der gespeicherte Zugangstoken ist nicht lesbar. «pebbo doctor» sagt, was fehlt."  # noqa: S105
 DISABLED = "Ausgeschaltet."
 # Said for a command that ended the connection, for example because the token was refused.
-LOST = {
-    "de": "{name} ist nicht mehr verbunden. Warum, steht im Kontrollzentrum.",
-    "en": "{name} is no longer connected. The control centre says why.",
-}
+LOST = Phrase(
+    "{name} ist nicht mehr verbunden. Warum, steht im Kontrollzentrum.",
+    "{name} is no longer connected. The control centre says why.",
+)
 # Home Assistant's MCP server offers the devices exposed to Assist at ``ASSIST_PATH``. One level
 # up it offers a set for administrators that reaches every entity.
 ASSIST_PATH = "/api/mcp/assist"
@@ -173,9 +174,11 @@ LIVE_MAX_CHARS = 1200
 LIVE_WAIT_SECONDS = 1.0
 
 # For the model, after the sentence that a server is away.
-AWAY_RULE = (
+AWAY_RULE = Phrase(
     "Geräte und Musik darüber kannst du jetzt nicht steuern, und wie sie stehen, weisst du nicht. Sag das "
-    "ehrlich, wenn jemand danach fragt, und versprich nicht, es später zu tun."
+    "ehrlich, wenn jemand danach fragt, und versprich nicht, es später zu tun.",
+    "You can't control devices and music through it right now, and you don't know what state they are in. "
+    "Say so honestly when someone asks about them, and don't promise to do it later.",
 )
 
 State = Literal["connected", "error", "disabled"]
@@ -651,23 +654,28 @@ def spoken_result(result: CallToolResult) -> ToolResult:
 
 
 _STATES = {
-    "on": "an",
-    "off": "aus",
-    "playing": "spielt",
-    "paused": "pausiert",
-    "idle": "bereit",
-    "standby": "Standby",
-    "open": "offen",
-    "closed": "geschlossen",
-    "opening": "öffnet",
-    "closing": "schliesst",
-    "locked": "abgeschlossen",
-    "unlocked": "aufgeschlossen",
-    "home": "zu Hause",
-    "not_home": "weg",
-    "unavailable": "nicht erreichbar",
-    "unknown": "unbekannt",
+    "on": Phrase("an", "on"),
+    "off": Phrase("aus", "off"),
+    "playing": Phrase("spielt", "playing"),
+    "paused": Phrase("pausiert", "paused"),
+    "idle": Phrase("bereit", "ready"),
+    "standby": Phrase("Standby", "standby"),
+    "open": Phrase("offen", "open"),
+    "closed": Phrase("geschlossen", "closed"),
+    "opening": Phrase("öffnet", "opening"),
+    "closing": Phrase("schliesst", "closing"),
+    "locked": Phrase("abgeschlossen", "locked"),
+    "unlocked": Phrase("aufgeschlossen", "unlocked"),
+    "home": Phrase("zu Hause", "at home"),
+    "not_home": Phrase("weg", "away"),
+    "unavailable": Phrase("nicht erreichbar", "unavailable"),
+    "unknown": Phrase("unbekannt", "unknown"),
 }
+_AREA = Phrase("- Bereich {room}:", "- Area {room}:")
+_LIVE = Phrase(
+    "Geräte im Haus gerade jetzt, laut {server}. Fragen nach Geräten beantwortest du nur damit:",
+    "Devices in the house right now, according to {server}. Answer questions about devices only with this:",
+)
 _ATTRIBUTES = ("current_temperature", "temperature", "media_title", "media_artist", "volume_level")
 
 
@@ -737,26 +745,40 @@ def readable_devices(raw: str) -> list[dict[str, str]] | None:
     return _devices(text) or ([] if empty else None)
 
 
-NO_DEVICES = (
+NO_DEVICES = Phrase(
     "Welche Geräte es im Haus gibt, sehe ich gerade nicht. Darum kann ich nicht sagen, was die Routine "
-    "schalten würde. Versuch es bitte später noch einmal."
+    "schalten würde. Versuch es bitte später noch einmal.",
+    "I can't see right now which devices there are in the house. So I can't say what the routine "
+    "would switch. Please try again later.",
 )
 # Home Assistant's intents that can reach any device, with what they do to a usual device, to a
 # lock and to something that opens. Turning a lock "off" unlocks it.
+_ADJUST = Phrase("einstellen", "adjust")
 _DEVICE_INTENTS = {
-    "hassturnon": ("einschalten", "abschliessen", "öffnen"),
-    "hassturnoff": ("ausschalten", "aufschliessen", "schliessen"),
-    "hasssetposition": ("einstellen", "einstellen", "verstellen"),
-    "hasslightset": ("einstellen", "einstellen", "einstellen"),
+    "hassturnon": (
+        Phrase("einschalten", "turn on"),
+        Phrase("abschliessen", "lock"),
+        Phrase("öffnen", "open"),
+    ),
+    "hassturnoff": (
+        Phrase("ausschalten", "turn off"),
+        Phrase("aufschliessen", "unlock"),
+        Phrase("schliessen", "close"),
+    ),
+    "hasssetposition": (_ADJUST, _ADJUST, Phrase("verstellen", "move")),
+    "hasslightset": (_ADJUST, _ADJUST, _ADJUST),
 }
 _GROUPS = {
-    "light": "alle Lichter",
-    "switch": "alle Schalter",
-    "fan": "alle Ventilatoren",
-    "media_player": "alle Lautsprecher",
-    "cover": "alle Storen und Tore",
-    "lock": "alle Schlösser",
+    "light": Phrase("alle Lichter", "all lights"),
+    "switch": Phrase("alle Schalter", "all switches"),
+    "fan": Phrase("alle Ventilatoren", "all fans"),
+    "media_player": Phrase("alle Lautsprecher", "all speakers"),
+    "cover": Phrase("alle Storen und Tore", "all blinds and gates"),
+    "lock": Phrase("alle Schlösser", "all locks"),
 }
+_EVERY_OF_TYPE = Phrase("alle Geräte vom Typ {domain}", "all devices of the type {domain}")
+_DOING = Phrase("{what} {verb}", "{verb} {what}")
+_AND = Phrase(" und ", " and ")
 _OPENING = OPENING
 # Intents that leave every other kind of device in a room alone.
 _ONLY = {"hasssetposition": _OPENING, "hasslightset": frozenset({"light"})}
@@ -768,7 +790,7 @@ def _parts(value: Any) -> list[str]:
     return [str(item).strip() for item in items if str(item).strip()]
 
 
-def _verb(verbs: tuple[str, str, str], domains: set[str]) -> str:
+def _verb(verbs: tuple[Phrase, Phrase, Phrase], domains: set[str]) -> Phrase:
     """What an intent does to devices of these domains."""
     if domains == {"lock"}:
         return verbs[1]
@@ -806,29 +828,43 @@ def device_preview(intent: str, arguments: dict[str, Any], devices: list[dict[st
         and (intent not in _ONLY or device.get("domain") in _ONLY[intent])
     ]
     if devices and not targets:
-        what = f"Das Gerät «{name}»" if name else "Ein passendes Gerät"
-        return Preview(problem=f"{what} finde ich {f'im Bereich «{area}»' if area else 'im Haus'} nicht.")
+        missing = Phrase("Das Gerät «{name}»", "the device «{name}»").fill(name=name)
+        where = Phrase("im Bereich «{area}»", "in the area «{area}»").fill(area=area)
+        nowhere = Phrase("{what} finde ich {where} nicht.", "I can't find {what} {where}.")
+        return Preview(
+            problem=nowhere.fill(
+                what=missing if name else Phrase("Ein passendes Gerät", "a matching device"),
+                where=where if area else Phrase("im Haus", "in the house"),
+            )
+        )
     guarded = [device for device in targets if _guards_the_home(device)]
     verb = _verb(verbs, {device.get("domain", "") for device in targets})
     if name:
         what = f"{name} ({area})" if area else name
     else:
-        what = " und ".join(_GROUPS.get(domain, f"alle Geräte vom Typ {domain}") for domain in domains)
-        what = (what or "alles") + (f" im Bereich {area}" if area else "")
+        kinds = [_GROUPS.get(domain) or _EVERY_OF_TYPE.fill(domain=domain) for domain in domains]
+        what = joined(_AND, kinds or [Phrase("alles", "everything")])
+        if area:
+            what += Phrase(" im Bereich {area}", " in the area {area}").fill(area=area)
     rest = {key: value for key, value in arguments.items() if key not in ("name", "area", "domain")}
-    details = [f"{key}: {', '.join(_parts(value))}" for key, value in rest.items()]
+    details: list[str] = [f"{key}: {', '.join(_parts(value))}" for key, value in rest.items()]
     if guarded and not (name and len(targets) == 1):
         effects = [
-            f"{(_parts(device.get('names')) or ['ein Gerät'])[0]} {_verb(verbs, {device.get('domain', '')})}"
+            _DOING.fill(
+                what=(_parts(device.get("names")) or [Phrase("ein Gerät", "a device")])[0],
+                verb=_verb(verbs, {device.get("domain", "")}),
+            )
             for device in guarded
         ]
-        also = "auch " if len(guarded) < len(targets) else ""
-        details.append(also + " und ".join(effects))
-    text = f"{what} {verb}" + (f" ({'; '.join(details)})" if details else "")
+        also = Phrase("auch ", "also ") if len(guarded) < len(targets) else ""
+        details.append(also + joined(_AND, effects))
+    text = _DOING.fill(what=what, verb=verb)
+    if details:
+        text += " (" + joined("; ", details) + ")"
     return Preview(text, "" if devices else NO_DEVICES, needs_owner=bool(guarded) or not devices)
 
 
-def live_summary(server_name: str, raw: str) -> str:
+def live_summary(server_name: str, raw: str, language: str = DEFAULT) -> str:
     """A compact summary of a live context result for Pebbo's context, at most ``LIVE_MAX_CHARS``."""
     text = _live_text(raw)
     # Devices are grouped by room. With "Stehlampe (Wohnzimmer)" the action agent copied the
@@ -836,7 +872,7 @@ def live_summary(server_name: str, raw: str) -> str:
     rooms: dict[str, list[str]] = {}
     for device in _devices(text):
         state = device.get("state", "")
-        state = _STATES.get(state, state)
+        state = within(_STATES.get(state, state), language)
         if unit := device.get("unit_of_measurement"):
             state = f"{state} {unit}"
         extras = [f"{key} {device[key]}" for key in _ATTRIBUTES if device.get(key)]
@@ -846,13 +882,10 @@ def live_summary(server_name: str, raw: str) -> str:
         )
     lines = [f"- {line}" for line in rooms.pop("", [])]
     for room, devices in rooms.items():
-        lines += [f"- Bereich {room}:", *(f"  - {line}" for line in devices)]
+        lines += [within(_AREA, language).format(room=room), *(f"  - {line}" for line in devices)]
     if not lines:
         lines = [line for line in (part.strip() for part in text.splitlines()) if line][1:]
-    header = (
-        f"Geräte im Haus gerade jetzt, laut {server_name}. Fragen nach Geräten beantwortest du nur damit:"
-    )
-    summary = header
+    summary = within(_LIVE.fill(server=server_name), language)
     for line in lines:
         if len(summary) + len(line) + 1 > LIVE_MAX_CHARS - 4:
             return f"{summary}\n- …"
@@ -1740,9 +1773,8 @@ class McpTools:
                     return ToolResult(FAILED, ok=False, outcome="unknown" if dispatched else "not_sent")
                 if not not_reached(error):
                     server = self._store.mcp_server(server_id)
-                    lost = LOST.get(context.language, LOST["de"])
-                    say = lost.format(name=server.name) if server is not None else FAILED
-                    return ToolResult(say, ok=False, outcome="failed")
+                    lost = LOST.fill(name=server.name) if server is not None else FAILED
+                    return ToolResult(lost, ok=False, outcome="failed")
                 if context.check_devices is not None and not dispatched:
                     # Even the connection failed. Apply the same policy as for a missing list.
                     stopped = context.check_devices(None)
@@ -1801,7 +1833,8 @@ class McpTools:
         server = self._store.mcp_server(server_id)
         if server is None or not self.status(server_id).away:
             return ""
-        return f"{away(server.name)} {AWAY_RULE}"
+        language = self._store.language
+        return f"{away(server.name, language)} {within(AWAY_RULE, language)}"
 
     def cached_overview(self, tool: str) -> list[dict[str, str]] | None:
         """For routine notices only. Share a background refresh with the live context."""
@@ -1828,7 +1861,7 @@ class McpTools:
             if server is not None:
                 result = await self.call(server_id, live.tool, {})
                 raw = "" if isinstance(result, ToolResult) or result.is_error else _text(result)
-                text = live_summary(server.name, raw) if raw else ""
+                text = live_summary(server.name, raw, self._store.language) if raw else ""
                 devices = live_devices(raw) or devices
                 # Only a reading that worked counts as an overview, also when it lists no device.
                 overview = readable_devices(raw)

@@ -6,6 +6,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
+from pebbo.clock import FOLD_LABELS
+from pebbo.languages import Phrase
 from pebbo.routines.model import CLOCK_TRIGGERS
 from pebbo.routines.storage import Routine
 from pebbo.routines.sun import location, sun_times
@@ -17,11 +19,11 @@ CATCH_UP = timedelta(minutes=10)
 BACKUP_KNOWS = 2 * CATCH_UP
 
 
-def fold_label(moment: datetime) -> str:
+def fold_label(moment: datetime) -> Phrase:
     """Distinguish a repeated minute when saying its local time."""
     if moment.replace(fold=0).utcoffset() == moment.replace(fold=1).utcoffset():
-        return ""
-    return " nach der Zeitumstellung" if moment.fold else " vor der Zeitumstellung"
+        return Phrase("", "")
+    return FOLD_LABELS[moment.fold]
 
 
 @dataclass(frozen=True)

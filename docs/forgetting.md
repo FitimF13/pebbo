@@ -30,7 +30,7 @@ In full means the same words in the same order, with nothing left over on either
 
 The question is kept like the one before saving or deleting a [routine](routines.md): one at a time, for this person, in this conversation, about this entry as it read when Pebbo named it, for ten minutes, and in memory only.
 
-- A yes is read a second time, with exactly this entry. Only if that finds a clear yes, and the entry still reads the same, is it deleted.
+- A yes is read a second time, with exactly this entry. Only if that finds a clear yes, and the entry still reads the same, is it deleted. A request to keep it, a hesitation or a question leaves it in place even if the model takes the answer for a yes.
 - After a no, Pebbo says "Okay, das bleibt." If the answer is unclear or could not be checked, nothing is deleted and Pebbo asks again. "Vergiss es" or "Vergiss das" on its own is no yes, because it may mean "never mind".
 - "Nein, das mit der Katze" is a new request, and Pebbo asks about that fact. The one it had asked about then stays, whatever the action agent and the second reading make of the answer. If the answer shares as many words with both facts, it counts like any other answer, and only a clear yes in the second reading deletes the one Pebbo named.
 - With a goodbye in the same sentence ("Vergiss, dass ich Kaffee trinke, tschüss") the request says more than the fact, and nobody is left to say yes. Pebbo does not ask then. It says that it has forgotten nothing and still needed a yes.
@@ -52,6 +52,8 @@ All quotes of a person up to then are withdrawn when
 - a fact is deleted, by voice or in the control centre.
 
 The sentence decides this in the same way whether the action agent picks the `forget` tool, another one or none. An ordinary request keeps them, also if the agent picks `forget` for it. "Streich die Adresse" counts as one, because it sounds like "Streich die Milch". So do "Strike that", "Scrap that" and "Streich das Letzte", which often only take back a request. "Streich meine Adresse", "Lösch die Adresse" and "Streich das Gespräch" ask to forget. When a fact is corrected, only the quotes that repeat the old version are withdrawn. Withdrawn quotes stay visible and marked. Requests to forget count for the person Pebbo assumes is speaking, also when the voice is short or unclear, because they only reduce what Pebbo uses. Words left over from the conversation before are the exception: they withdraw nothing, whoever speaks now ([whose words count](voices.md)). A guest withdraws nothing, and an unclear or mixed turn is never quoted. A decision that is only in after the conversation ended leaves the quotes of later conversations alone.
+
+If you change a fact in the phone app or the control centre, the quotes that repeat the old version go out of use as well, together with the change. A conversation that is still going on, by voice or in the app chat, drops the questions and answers that repeat it before its next answer, and they do not get into its summary (decision 182). What you say after the change stays.
 
 ## What "das" means
 
