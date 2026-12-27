@@ -138,6 +138,15 @@ def test_the_check_itself(source: str, found: bool) -> None:
     assert bool(list(alone(ast.parse(source), {"Phrase"}))) is found
 
 
+@pytest.mark.parametrize("module", [name for name in modules() if name.startswith("tools/")])
+def test_tools_keep_both_wordings_in_a_phrase(module: str) -> None:
+    tree = ast.parse((SOURCE / module).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            keys = {key.value for key in node.keys if isinstance(key, ast.Constant)}
+            assert not {"de", "en"} <= keys, (module, node.lineno)
+
+
 @pytest.mark.parametrize("module", modules())
 def test_no_sentence_is_german_only(module: str) -> None:
     tree = ast.parse((SOURCE / module).read_text("utf-8"))

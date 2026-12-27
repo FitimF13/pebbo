@@ -15,7 +15,7 @@ import math
 from collections.abc import Sequence
 from typing import Any
 
-from pebbo.languages import Phrase
+from pebbo.languages import Phrase, within
 from pebbo.timers import (
     MAX_SECONDS,
     MAX_TIMERS,
@@ -49,41 +49,67 @@ _ENDED = ToolResult(ok=False, outcome="ended")
 _LEFT_ALONE = ToolResult(ok=False, outcome=CUT_OFF)
 _PARTS = (("hours", 3600), ("minutes", 60), ("seconds", 1))
 
-_SENTENCES: dict[str, dict[str, str]] = {
-    "de": {
-        "started": "Timer gestellt: {length}.",
-        "changed": "Timer geändert: {length}.",
-        "known": "Ein Timer über {length} läuft hier schon, noch {rest}.",
-        "too short": "Ein Timer geht hier ab {shortest}.",
-        "too long": "Ein Timer geht hier höchstens {longest}.",
-        "full": "Hier laufen schon {most} Timer, mehr gehen nicht. Brich zuerst einen ab.",
-        "invalid": "Sag mir bitte, wie lange der Timer laufen soll.",
-        "unclear": "Sag mir bitte noch einmal, welchen Timer du meinst.",
-        "none": "Hier läuft gerade kein Timer.",
-        "running": "Der Timer über {length} läuft noch {rest}.",
-        "cancelled": "Timer abgebrochen: {length}.",
-        "all cancelled": "Alle Timer abgebrochen.",
-        "missing": "Einen Timer über {length} gibt es hier nicht.",
-        "which": "Hier laufen {count} Timer: {lengths}. Sag mir, welchen ich abbrechen soll, oder alle.",
-        "kept": "Hier laufen {count} Timer: {lengths}. Ich habe keinen abgebrochen.",
-    },
-    "en": {
-        "started": "Timer set: {length}.",
-        "changed": "Timer changed: {length}.",
-        "known": "A timer for {length} is already running here, {rest} left.",
-        "too short": "A timer here needs at least {shortest}.",
-        "too long": "A timer here runs for {longest} at most.",
-        "full": "{most} timers are already running here, which is the most. Cancel one first.",
-        "invalid": "Please tell me how long the timer should run.",
-        "unclear": "Please tell me again which timer you mean.",
-        "none": "No timer is running here right now.",
-        "running": "The timer for {length} has {rest} left.",
-        "cancelled": "Timer cancelled: {length}.",
-        "all cancelled": "All timers cancelled.",
-        "missing": "There is no timer for {length} here.",
-        "which": "{count} timers are running here: {lengths}. Tell me which one to cancel, or all of them.",
-        "kept": "{count} timers are running here: {lengths}. I cancelled none of them.",
-    },
+_SENTENCES = {
+    "started": Phrase(
+        "Timer gestellt: {length}.",
+        "Timer set: {length}.",
+    ),
+    "changed": Phrase(
+        "Timer geändert: {length}.",
+        "Timer changed: {length}.",
+    ),
+    "known": Phrase(
+        "Ein Timer über {length} läuft hier schon, noch {rest}.",
+        "A timer for {length} is already running here, {rest} left.",
+    ),
+    "too short": Phrase(
+        "Ein Timer geht hier ab {shortest}.",
+        "A timer here needs at least {shortest}.",
+    ),
+    "too long": Phrase(
+        "Ein Timer geht hier höchstens {longest}.",
+        "A timer here runs for {longest} at most.",
+    ),
+    "full": Phrase(
+        "Hier laufen schon {most} Timer, mehr gehen nicht. Brich zuerst einen ab.",
+        "{most} timers are already running here, which is the most. Cancel one first.",
+    ),
+    "invalid": Phrase(
+        "Sag mir bitte, wie lange der Timer laufen soll.",
+        "Please tell me how long the timer should run.",
+    ),
+    "unclear": Phrase(
+        "Sag mir bitte noch einmal, welchen Timer du meinst.",
+        "Please tell me again which timer you mean.",
+    ),
+    "none": Phrase(
+        "Hier läuft gerade kein Timer.",
+        "No timer is running here right now.",
+    ),
+    "running": Phrase(
+        "Der Timer über {length} läuft noch {rest}.",
+        "The timer for {length} has {rest} left.",
+    ),
+    "cancelled": Phrase(
+        "Timer abgebrochen: {length}.",
+        "Timer cancelled: {length}.",
+    ),
+    "all cancelled": Phrase(
+        "Alle Timer abgebrochen.",
+        "All timers cancelled.",
+    ),
+    "missing": Phrase(
+        "Einen Timer über {length} gibt es hier nicht.",
+        "There is no timer for {length} here.",
+    ),
+    "which": Phrase(
+        "Hier laufen {count} Timer: {lengths}. Sag mir, welchen ich abbrechen soll, oder alle.",
+        "{count} timers are running here: {lengths}. Tell me which one to cancel, or all of them.",
+    ),
+    "kept": Phrase(
+        "Hier laufen {count} Timer: {lengths}. Ich habe keinen abgebrochen.",
+        "{count} timers are running here: {lengths}. I cancelled none of them.",
+    ),
 }
 
 
@@ -111,7 +137,7 @@ def kept_sentence(timers: LocalTimers, seconds: Sequence[int]) -> str:
 
 
 def _say(timers: LocalTimers, sentence: str, **values: object) -> str:
-    return _SENTENCES[timers.language][sentence].format(**values)
+    return within(_SENTENCES[sentence].fill(**values), timers.language)
 
 
 def length_of(arguments: dict[str, Any]) -> int | None:

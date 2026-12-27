@@ -136,10 +136,10 @@ REDIRECTED = (
 TOKEN_LOCKED = "Der gespeicherte Zugangstoken ist nicht lesbar. «pebbo doctor» sagt, was fehlt."  # noqa: S105
 DISABLED = "Ausgeschaltet."
 # Said for a command that ended the connection, for example because the token was refused.
-LOST = {
-    "de": "{name} ist nicht mehr verbunden. Warum, steht im Kontrollzentrum.",
-    "en": "{name} is no longer connected. The control centre says why.",
-}
+LOST = Phrase(
+    "{name} ist nicht mehr verbunden. Warum, steht im Kontrollzentrum.",
+    "{name} is no longer connected. The control centre says why.",
+)
 # Home Assistant's MCP server offers the devices exposed to Assist at ``ASSIST_PATH``. One level
 # up it offers a set for administrators that reaches every entity.
 ASSIST_PATH = "/api/mcp/assist"
@@ -1773,9 +1773,8 @@ class McpTools:
                     return ToolResult(FAILED, ok=False, outcome="unknown" if dispatched else "not_sent")
                 if not not_reached(error):
                     server = self._store.mcp_server(server_id)
-                    lost = LOST.get(context.language, LOST["de"])
-                    say = lost.format(name=server.name) if server is not None else FAILED
-                    return ToolResult(say, ok=False, outcome="failed")
+                    lost = LOST.fill(name=server.name) if server is not None else FAILED
+                    return ToolResult(lost, ok=False, outcome="failed")
                 if context.check_devices is not None and not dispatched:
                     # Even the connection failed. Apply the same policy as for a missing list.
                     stopped = context.check_devices(None)

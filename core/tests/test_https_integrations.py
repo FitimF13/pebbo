@@ -30,7 +30,6 @@ from pebbo.setup import doctor
 from pebbo.store import McpServer, Store
 from pebbo.tools import mcp
 from pebbo.tools.mcp import (
-    LOST,
     NOT_LOCAL,
     REDIRECTED,
     TOKEN_REFUSED,
@@ -260,7 +259,12 @@ def test_a_token_refused_during_a_call_shows_at_once_and_is_not_sent_again(
         home.stand_in.status, home.stand_in.error = status, error
 
         asked = home.ask()
-        assert (asked.ok, asked.say) == (False, LOST[language].format(name="Home Assistant"))
+        expected = (
+            "Home Assistant ist nicht mehr verbunden. Warum, steht im Kontrollzentrum."
+            if language == "de"
+            else "Home Assistant is no longer connected. The control centre says why."
+        )
+        assert (asked.ok, asked.say) == (False, expected)
         assert home.state(server) == ("error", TOKEN_REFUSED)
         sent = len(home.stand_in.tokens)
         assert not home.greet() and len(home.stand_in.tokens) == sent

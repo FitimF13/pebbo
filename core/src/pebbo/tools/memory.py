@@ -653,28 +653,32 @@ def _unsure_yes(context: ToolContext) -> ToolResult:
 # sentence itself, so its own echo can never agree for anyone. An unknown voice can be anybody's, so
 # which of these it hears depends only on what it said and how well that was heard (decision 183).
 _INTRODUCTIONS = {
-    "de": {
-        "ask": "Sag mir bitte in einem Satz, dass du {name} bist und dass ich mir deine Stimme merken darf. "
+    "ask": Phrase(
+        "Sag mir bitte in einem Satz, dass du {name} bist und dass ich mir deine Stimme merken darf. "
         "Ich speichere davon nur einen Stimmabdruck auf diesem Pebbo, keine Aufnahme, und du kannst es "
         "jederzeit zurücknehmen.",
-        "ask again": "Sag mir bitte noch einmal in einem ganzen Satz, dass du {name} bist und dass ich mir "
+        "Please tell me in one sentence that you are {name} and that I may remember your voice. "
+        "I only keep a voice fingerprint on this Pebbo, no recording, and you can take it back at any time.",
+    ),
+    "ask again": Phrase(
+        "Sag mir bitte noch einmal in einem ganzen Satz, dass du {name} bist und dass ich mir "
         "deine Stimme merken darf.",
-        "own name": "Sag mir bitte in einem Satz deinen eigenen Namen und dass ich mir deine Stimme merken "
+        "Please tell me once more in a whole sentence that you are {name} and that I may "
+        "remember your voice.",
+    ),
+    "own name": Phrase(
+        "Sag mir bitte in einem Satz deinen eigenen Namen und dass ich mir deine Stimme merken "
         "darf. Ich speichere davon nur einen Stimmabdruck auf diesem Pebbo, keine Aufnahme, und du kannst "
         "es jederzeit zurücknehmen.",
-        "thanks": "Danke, {name}. Im Kontrollzentrum steht, wie es mit deiner Stimme weitergeht, auch wenn "
+        "Please tell me your own name in one sentence, and that I may remember your voice. "
+        "I only keep a voice fingerprint on this Pebbo, no recording, and you can take it back at any time.",
+    ),
+    "thanks": Phrase(
+        "Danke, {name}. Im Kontrollzentrum steht, wie es mit deiner Stimme weitergeht, auch wenn "
         "dort keine Anfrage erscheint.",
-    },
-    "en": {
-        "ask": "Please tell me in one sentence that you are {name} and that I may remember your voice. "
-        "I only keep a voice fingerprint on this Pebbo, no recording, and you can take it back at any time.",
-        "ask again": "Please tell me once more in a whole sentence that you are {name} and that I may "
-        "remember your voice.",
-        "own name": "Please tell me your own name in one sentence, and that I may remember your voice. "
-        "I only keep a voice fingerprint on this Pebbo, no recording, and you can take it back at any time.",
-        "thanks": "Thank you, {name}. The control centre shows what happens next with your voice, also if "
+        "Thank you, {name}. The control centre shows what happens next with your voice, also if "
         "no request appears there.",
-    },
+    ),
 }
 
 
@@ -683,9 +687,8 @@ _INTRODUCTIONS = {
 ANSWER_AFTER = 0.2
 
 
-def _introduction(context: ToolContext, sentence: str, name: str, outcome: str) -> ToolResult:
-    sentences = _INTRODUCTIONS.get(context.language, _INTRODUCTIONS["de"])
-    return ToolResult(sentences[sentence].format(name=name), outcome=outcome)
+def _introduction(sentence: str, name: str, outcome: str) -> ToolResult:
+    return ToolResult(_INTRODUCTIONS[sentence].fill(name=name), outcome=outcome)
 
 
 async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -711,11 +714,11 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         # Sara" as the whole sentence.
         own = voice_consent.own_name(context.utterance or "") or ""
         asks = "ask" if voice_consent.same_name(heard, own) else "own name"
-        return _introduction(context, asks, heard, "waiting")
+        return _introduction(asks, heard, "waiting")
     if context.voice is None or context.people_revision != store.voice_snapshot()[0]:
         # The name does not wait for the next sentence, which may be someone else's.
         logger.info("Introduction heard, but the voice was too short, mixed or not sure")
-        return _introduction(context, "ask again", heard, "waiting")
+        return _introduction("ask again", heard, "waiting")
     # From here on every answer is the same. The difference is for the control centre and the log.
     kept = state.voice_requests.keep(
         heard,
@@ -724,7 +727,7 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         stands=context.stands,
     )
     await asyncio.sleep(ANSWER_AFTER)
-    return _introduction(context, "thanks", heard, kept.result() if kept.done() else "waiting")
+    return _introduction("thanks", heard, kept.result() if kept.done() else "waiting")
 
 
 def _introduced_as(sentence: str, name: str) -> str | None:
@@ -763,7 +766,7 @@ def register_memory_tools(registry: ToolRegistry) -> None:
                         "type": "string",
                         "description": Phrase(
                             "Kurz und ohne Subjekt, z. B. 'Mag Kaffee ohne Zucker'",
-                            "Short, in English and without a subject, e.g. 'Likes coffee without sugar'",
+                            "Short and without a subject, e.g. 'Likes coffee without sugar'",
                         ),
                     },
                     "explicit": {

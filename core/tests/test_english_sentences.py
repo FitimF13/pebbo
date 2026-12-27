@@ -218,6 +218,14 @@ def test_every_description_a_model_reads(store: Store) -> None:
     english = " ".join(texts(registry.schemas("en")))
     # Examples of what a person may say in German stand in quotation marks.
     assert GERMAN.findall(english) == []
+    for language, expected in (
+        ("de", "Kurz und ohne Subjekt, z. B. 'Mag Kaffee ohne Zucker'"),
+        ("en", "Short and without a subject, e.g. 'Likes coffee without sugar'"),
+    ):
+        tools = {item["function"]["name"]: item["function"] for item in registry.schemas(language)}
+        remember = tools["remember"]
+        assert "in English" not in " ".join(texts(remember))
+        assert remember["parameters"]["properties"]["text"]["description"] == expected
     assert "Merkt sich" in " ".join(texts(registry.schemas("de"))) or registry.schemas() == registry.schemas(
         "de"
     )

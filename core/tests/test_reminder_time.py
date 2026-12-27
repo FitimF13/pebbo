@@ -468,7 +468,9 @@ def test_the_two_times_have_to_agree_to_the_precision_given(
         assert ("zwei verschiedene Zeiten" if language == "de" else "two different times") in result.say
 
 
-def test_both_times_use_the_same_reading_of_the_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_both_times_use_the_same_reading_of_the_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     house = Household(tmp_path, monkeypatch, "2027-11-02T12:10:59.900+01:00")
     start = clock.now()
     readings = iter([start])

@@ -76,7 +76,9 @@ def test_a_missing_entry_never_puts_the_stored_list_name_in_a_prompt(
         name = "Garden-Liste"
         book = entry_book(chat.store)
         book.add(chat.sara, "list", name, ["Tulips"], source="app", origin="", pairing="")
-        asked = "Lösch Basil von der Liste Garden" if language == "de" else "Remove Basil from the Garden list"
+        asked = (
+            "Lösch Basil von der Liste Garden" if language == "de" else "Remove Basil from the Garden list"
+        )
         chat.write(asked, ("remove_entry", {"what": "Basil", "list": "Garden"}))
         assert name in chat.said
         chat.write("Danke" if language == "de" else "Thanks")
