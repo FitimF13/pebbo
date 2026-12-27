@@ -64,6 +64,8 @@ CONSTANTS = {
         "REDIRECTED", "PART_BLOCKED", "BY_HAND",
     },
     "tools/memory.py": {"sub"},
+    # How people name a timer, in both languages.
+    "tools/timers.py": {"_picked", "_named_timers"},
     "voice/summary.py": {"_SMALL_TALK", "_DECLINE"},
 }  # fmt: skip
 
