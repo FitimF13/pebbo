@@ -539,7 +539,8 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
             # Nothing runs any more after the first of several calls.
             if running and not (everything and len(running) == 2):
                 return unclear
-        if seconds in not_these:
+        # "Stop the timer, not the ten-minute one" while only that one runs
+        if seconds in not_these or (running and not named and {*running} <= {*not_these}):
             return unclear
         if named or not clear:
             # A model may call once for each of them, or once for all.

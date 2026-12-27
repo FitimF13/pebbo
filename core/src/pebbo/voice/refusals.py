@@ -763,12 +763,20 @@ _LIMITS = re.compile(
 _A_PLACE = r"(?:first|second|third|last|middle|(?:erst|zweit|dritt|letzt|mittler)e[nrsm]?)"
 _ONE_TIMER = re.compile(
     rf"timer\b|\bones?\b|\b{_A_PLACE}\b|\b(?:minutes?|minuten?|seconds?|sekunden?|hours?|stunden?)\b"
+    r"|\b(?:the|my|den|der|dem|die|das|meinen?) "
+    r"(?:short|long|small|bigg?|kurz|kürz|lang|läng|klein|gross|grösse|groß|größe)(?:e?(?:r|st))?(?:e[nrsm]?)?\b"
+)
+# "The ten stays", "den mit zehn behalte ich"
+_A_NUMBER = re.compile(r"(?:^\s*|\b(?:the|my|den|der|dem|die|das|meinen?|mit|with|über|for) )(?=(\w+)\b)")
+_STAYS = re.compile(
+    r"\b(?:keep(?:s|ing)?|leave|stays?|remains?|continues?"
+    r"|behalte?n?|bleib(?:t|en)?|lass(?:e|en|t)?|weiter\w*)\b"
 )
 # "Turn on the second light", "remind me in five minutes" and "set a new timer" say nothing about the others.
 _ANOTHER_ORDER = re.compile(
     r"\s*(?:(?:then|dann|also|auch|please|bitte) )*(?:"
     r"(?:set|start|make|stelle?|starte?|mache?) (?:me |mir )?(?:a|an|another|one|noch|einen?|neuen?)\b"
-    r".*timers?\b.*"
+    r"(?!.*\b(?:off|aus|ab|not|nicht)\b).*"
     r"|(?:remind|erinnere?|wake|wecke?|tell|sage?|show|zeige?)\b(?!.*timer).*"
     r"|(?:turn|switch|shut|play|open|close|dim|lock|start|mache?|schalte?|spiele?|öffne|schliesse?|dimme?|starte?)\b"
     rf"(?!.*(?:timer|\bones?\b|\b{_A_PLACE}\s*(?:$|\b(?:on|off|an|aus|ab|again|wieder)\b))).*)"
@@ -791,8 +799,12 @@ def leaves_some_open(text: str) -> bool:
     for mark, part in zip(marks, _CLAUSE_END.split(plain), strict=True):
         if cancels_all(part, choosing=True) or _ANOTHER_ORDER.fullmatch(part):
             continue
+        # "Die Timer nerven" is about all of them.
+        part = re.sub(r"\b((?:die|meine|unsere|diese) \w*timer)\b", r"\1s", part)
         several = re.search(r"timers\b", part) and (mark in ("but", "aber") or _LIMITS.search(part))
-        if _ONE_TIMER.search(part) or (several and not _NOT_NEEDED.search(part)):
+        if _ONE_TIMER.search(part) or _STAYS.search(part) or (several and not _NOT_NEEDED.search(part)):
+            return True
+        if any(spoken_number(number[1]) is not None for number in _A_NUMBER.finditer(part)):
             return True
     return False
 
@@ -1085,6 +1097,14 @@ def _without_another_request(text: str) -> str:
     return _ANOTHER_REQUEST.sub(kept, text)
 
 
+# "Wait, stop the timer" is an order for now, "Wait ten minutes, then stop the timer" is not.
+_WAIT_A_MOMENT = re.compile(
+    r"^(?:warte?(?: mal| kurz| einen moment)?|wait(?: a (?:minute|second|sec|moment))?"
+    r"|moment(?: mal)?|hold on)"
+    rf"(?:\s+(?={_STOP.pattern})"
+    r"|\s*[,.!]+\s*(?!(?:bis|until|till|for|noch|erst|dann|then|and then|und dann)\b)"
+    r"(?!(?:\w+[ -]){1,3}(?:minutes?|minuten?|seconds?|sekunden?|hours?|stunden?)\b)(?=\w))"
+)
 _NEEDED_NO_MORE = re.compile(
     r"[,.;]?\s*\b(?:(?:denn|weil|because|and|und) )?"
     r"(?:ich brauche? (?:ihn|sie|den|die|das) nicht(?: mehr)?|(?:den|die|das) brauche? ich nicht(?: mehr)?"
@@ -1119,7 +1139,7 @@ def asks_to_cancel_timer(
         return False
     if _STOP.search(plain):
         # "Wait, stop the timer" and "Stop the timer, I don't need it any more"
-        plain = re.sub(r"^(?:warte?(?: mal)?|wait|moment(?: mal)?|hold on)\b[, .!]+(?=\w)", "", plain)
+        plain = _WAIT_A_MOMENT.sub("", plain)
         plain = _NEEDED_NO_MORE.sub("", plain)
     # "The pasta is done, can you stop the timer?" is an order, although it ends with a question mark.
     plain = _ASKED_POLITELY.sub(lambda m: f"{m[1]}. " if _STOP.search(m[1]) else m[0], plain)
