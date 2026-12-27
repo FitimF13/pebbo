@@ -463,10 +463,13 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
         assert not entry["approval_missing"]
         assert [shown(one.id)["status"] for one in apart] == ["active", "active"]
         assert not any(shown(one.id)["approval_missing"] for one in apart)
-        # A page from before the move still says "resume". Its click is no approval.
+        # A page from before the move still says "resume". Its click is no approval, also when an
+        # older program in the browser has loaded the list again since.
         path_of_paused = f"/api/control/routines/{paused.id}/status"
-        late = client.post(path_of_paused, json={"status": "active", "version": resting["version"]})
-        assert late.status_code == 409 and shown(paused.id) == at_rest
+        for version, asked in ((resting, {"approve": True}), (resting, {}), (at_rest, {})):
+            resume = {"status": "active", "version": version["version"], **asked}
+            late = client.post(path_of_paused, json=resume)
+            assert late.status_code == 409 and shown(paused.id) == at_rest
 
         if named:
             body = {"status": "active", "version": entry["version"]}
@@ -477,7 +480,7 @@ def test_an_earlier_routine_waits_for_the_owner_at_the_new_address(
             assert stored is not None
             asyncio.run(RoutineEngine(store, approvals.registry).run(stored, by_clock))
             assert arrived.sent == ["HassTurnOn"]
-            body = {"status": "active", "version": at_rest["version"]}
+            body = {"status": "active", "version": at_rest["version"], "approve": True}
             allowed = client.post(path_of_paused, json=body).json()
             assert (allowed["status"], allowed["approval_missing"]) == ("active", False)
             assert arrived.sent == ["HassTurnOn"]  # The yes itself does nothing.

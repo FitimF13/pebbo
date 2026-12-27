@@ -84,6 +84,11 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
   const status = statusOf(routine, t);
   const active = routine.status === 'active';
   const again = !active && !!routine.approval_missing;
+  // A press that began on another button must not end as an approval, so this one is a new element
+  // whenever it starts to approve, and does nothing for a moment.
+  const [approval, setApproval] = useState({ again, round: 0 });
+  if (approval.again !== again) setApproval({ again, round: approval.round + (again ? 1 : 0) });
+  const settling = useSettling([approval.round]);
   const days = daysOf(routine);
   const details = [
     owner,
@@ -106,14 +111,16 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
               onClick={() => void run(() => routinesApi.setStatus(routine, 'active'), t.routines.approved(routine.name))}
             />
           )}
-          {/* One button for both, so the keyboard focus survives the change. */}
+          {/* One button for pausing and resuming, so the keyboard focus survives the change. */}
           {(active || (routine.status === 'paused' && !routine.needs_review)) && (
             <ActionButton
+              key={approval.round}
+              disabled={again && settling}
               label={active ? t.routines.pause : again ? t.routines.approveAgain : t.routines.resume}
               item={routine.name}
               onClick={() =>
                 void run(
-                  () => routinesApi.setStatus(routine, active ? 'paused' : 'active'),
+                  () => (again ? routinesApi.approveAgain(routine) : routinesApi.setStatus(routine, active ? 'paused' : 'active')),
                   (active ? t.routines.paused : again ? t.routines.approved : t.routines.resumed)(routine.name),
                 )
               }

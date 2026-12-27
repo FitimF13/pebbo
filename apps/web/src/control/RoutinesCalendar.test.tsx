@@ -148,8 +148,34 @@ test.each(['de', 'en'] as const)('letting a routine without a valid approval run
   expect(screen.queryByRole('button', { name: common.actionOn(t.resume, 'Abends') })).toBeNull();
   expect(button(common.actionOn(t.resume, 'Morgens'))).toBeDefined();
   press(common.actionOn(t.approveAgain, 'Abends'));
-  await core.received('POST', '/routines/3/status', { version: 'moved', status: 'active' });
+  await core.received('POST', '/routines/3/status', { version: 'moved', status: 'active', approve: true });
   await screen.findByText(t.approved('Abends'));
+});
+
+test('a press that began on "resume" does not end as an approval', async () => {
+  const { common, routines: t } = MESSAGES.de;
+  let listed = { ...routine, id: 3, version: 'old', name: 'Abends', status: 'paused', needs_owner: true, approval_missing: false };
+  const core = mockCore({
+    '/routines': () => [listed],
+    '/routine-runs': [],
+    'POST /routines/3/test': { say: 'Nichts.', run: { id: 1, routine_id: 3, started_at: 1, trigger: '', conditions: [], actions: [], result: 'done', dry_run: true } },
+  });
+  renderPanel(<Routines people={people} />);
+  await screen.findByText('Abends');
+  const resume = button(common.actionOn(t.resume, 'Abends'));
+
+  // The address of the server changes elsewhere, and the list is read again while the button is held.
+  fireEvent.mouseDown(resume);
+  listed = { ...listed, version: 'moved', approval_missing: true };
+  press(common.actionOn(t.test, 'Abends'));
+  await screen.findByText(t.approvalMissing);
+
+  const approve = button(common.actionOn(t.approveAgain, 'Abends'));
+  expect(approve).not.toBe(resume);
+  expect(resume.isConnected).toBe(false);
+  expect(approve.disabled).toBe(true);
+  await waitFor(() => expect(approve.disabled).toBe(false));
+  expect(core.calls.filter(({ url }) => url.endsWith('/status'))).toHaveLength(0);
 });
 
 test('keeps the pause action and the active status next to a review notice', async () => {

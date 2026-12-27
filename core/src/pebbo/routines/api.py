@@ -75,6 +75,8 @@ class RoutineView(BaseModel):
 class RoutineStatusIn(RoutineView):
     status: Literal["active", "paused"]
     preview: str = ""
+    # The page asked for the approval. An older page says "resume" and does not send this.
+    approve: bool = False
 
 
 class StepText(BaseModel):
@@ -135,7 +137,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
             status=routine.status,
             waiting_for_owner=routine.waiting_for_owner,
             needs_owner=routine.needs_owner,
-            approval_missing=routine.status == "paused" and not approved(store, routine),
+            approval_missing=needs_approval(routine),
             needs_review=review == "required",
             review_unavailable=review == "unavailable",
             blocked=blocked_for(store, routine.actions),
@@ -163,6 +165,10 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
         if version != shown_version(routine, read_out(routine)):
             raise HTTPException(409, OUTDATED)
         return routine
+
+    def needs_approval(routine: Routine) -> bool:
+        """Whether a paused one runs again only with a new approval."""
+        return routine.status == "paused" and not approved(store, routine)
 
     def current_owner() -> Person | None:
         return next((person for person in store.people() if person.role == "owner"), None)
@@ -200,6 +206,8 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
         if body.status == "active":
             if routine.status == "draft" and not routine.waiting_for_owner:
                 raise HTTPException(400, NOT_CONFIRMED)
+            if needs_approval(routine) and not (body.approve or body.preview):
+                raise HTTPException(409, OUTDATED)
             if routine.needs_owner or body.preview:
                 changed = await approvals.approve_routine(
                     routine,

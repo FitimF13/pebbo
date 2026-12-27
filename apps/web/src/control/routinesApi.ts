@@ -94,6 +94,9 @@ export const routinesApi = {
     request<Routine>(`/routines/${id}`, send('PATCH', { version, ...change })),
   setStatus: ({ id, version }: Routine, status: 'active' | 'paused', preview?: string) =>
     request<Routine>(`/routines/${id}/status`, send('POST', { status, version, preview })),
+  /** Lets a paused routine run again whose approval is missing. The core refuses that without `approve`. */
+  approveAgain: ({ id, version }: Routine) =>
+    request<Routine>(`/routines/${id}/status`, send('POST', { status: 'active', version, approve: true })),
   test: (id: number) => request<{ say: string; run: RoutineRun }>(`/routines/${id}/test`, send('POST')),
   remove: ({ id, version }: Routine) =>
     request<void>(`/routines/${id}?version=${encodeURIComponent(version)}`, send('DELETE')),
