@@ -60,9 +60,9 @@ from pebbo.voice.refusals import (
     asks_to_cancel_timer,
     bare_choice,
     cancels_all,
+    choice_and_excluded,
     corrected_choice,
     what_stops,
-    without_excluded,
 )
 from pebbo.voice.session import ConversationState
 from pebbo.voice.timer_stop import TimerStop
@@ -460,6 +460,8 @@ def test_a_correction_without_a_running_timer_just_starts_one(home: Home) -> Non
         ("I don't need the timer anymore", True),
         ("Cancel the pasta timer", True),
         ("Stop the timer now", True),
+        ("Today, cancel the timer", True),
+        ("Heute, stopp den Timer", True),
         ("Stop the timer, that's all", True),
         ("Cancel the timer and tell me the time", True),
         ("Stopp den Timer. Wie spät ist es?", True),
@@ -1071,6 +1073,19 @@ def test_both_timers_named_one_by_one_stop(home: Home, text: str, calls: list[di
         ((5, 10, 15), "Can you cancel the second timer?", [{}], (5, 15)),
         ((5, 10, 15), "Maybe cancel the second timer", [{}], (5, 10, 15)),
         ((5, 10, 15), "Vielleicht den zweiten", [{}], (5, 15)),
+        # However it is said that one of them stays, no call stops them all.
+        *(((5, 10, 15), text, [{"all": True}, {}, {"minutes": 5}, {"minutes": 15}], (5, 10, 15)) for text in (
+            "Brich alle Timer ab, der Zehn-Minuten-Timer bleibt", "Alle, der erste läuft weiter",
+            "Brich alle Timer ab und lass den ersten weiter laufen", "Alle, den ersten behalte ich",
+            "Cancel all timers, the ten-minute one stays", "All of them, the first one keeps running",
+            "Cancel all timers, but I want to keep the last", "Alle und ausser den ersten meine ich",
+        )),
+        *(((5, 10, 15), text, [{"all": True}], ()) for text in (
+            "Cancel all timers and turn on the second light", "The timers are annoying, cancel them all",
+            "Cancel all timers and remind me in five minutes to call", "Wait, cancel all timers",
+            "Lösch alle Timer, ich brauche sie nicht mehr",
+            "Brich alle Timer ab und stell einen neuen Timer auf fünf Minuten",
+        )),
         ((5, 10, 15), "Tonight, cancel the first one", [{}], (5, 10, 15)),
         ((5, 10, 15), "As soon as the pasta is done, cancel the first one", [{}], (5, 10, 15)),
         ((5, 10, 15), "Cancel all timers and keep the first until eight", [{}], (5, 10, 15)),
@@ -1185,7 +1200,7 @@ def test_another_request_changes_no_choice(other: str, order: str) -> None:
 def test_an_answer_may_have_words_around_it(form: str, stops: bool) -> None:
     for german, english in (("den ersten", "the first one"), ("den mit zehn Minuten", "the ten-minute one")):
         said = _in_whole_units(form.format(german, english))
-        said = without_excluded(corrected_choice(bare_choice(said)))
+        said = choice_and_excluded(corrected_choice(bare_choice(said)))[0]
         assert asks_to_cancel_timer(said, choosing=True, everything=False) is stops, said
         if stops:
             chosen = 300 if "first" in said or "erst" in said else 600
@@ -1199,6 +1214,9 @@ def test_an_answer_may_have_words_around_it(form: str, stops: bool) -> None:
         ("Cancel all timers except the second", (5, 10, 15), (10,)),
         ("Cancel the first timer", (5, 10, 15), (10, 15)),
         ("Brich den letzten Timer ab", (15, 10, 5), (5, 10)),
+        ("Cancel the first two timers", (5, 10), (15,)),
+        ("Stopp die ersten beiden Timer", (10, 5), (15,)),
+        ("Cancel the first two timers", (15, 5, 10), (15,)),
     ],
 )
 def test_a_place_stays_the_same_for_every_call_of_a_sentence(

@@ -676,11 +676,6 @@ _LEFT_ALONE = re.compile(
 )
 
 
-def without_excluded(text: str) -> str:
-    """ "The first one, not the second one" without the timer it leaves alone."""
-    return choice_and_excluded(text)[0]
-
-
 def choice_and_excluded(text: str) -> tuple[str, str]:
     """ "The first one" and "the second one" for "The first one, not the second one"."""
     plain = _plain(text)
@@ -765,23 +760,41 @@ _LIMITS = re.compile(
     r"|(?:except|auss?er|außer|keep|leave|let|lasse?|behalte?"
     r"|weder|neither|nor|only|nur|need|brauche?|soll|sollen|should|without|ohne|don't)\b)"
 )
-_A_PLACE = re.compile(
-    r"timers?\b|\bones?\b|\b(?:first|second|third|last|(?:erst|zweit|dritt|letzt)e[nrsm]?)\s*"
-    r"(?:$|\b(?:noch|nor|or|oder|running|laufen|too|auch|at|in|on|until|bis|um|nach|after|for|für|as|when|wenn"
-    rf"|if|{_TIME_WORDS})\b)"
+_A_PLACE = r"(?:first|second|third|last|middle|(?:erst|zweit|dritt|letzt|mittler)e[nrsm]?)"
+_ONE_TIMER = re.compile(
+    rf"timer\b|\bones?\b|\b{_A_PLACE}\b|\b(?:minutes?|minuten?|seconds?|sekunden?|hours?|stunden?)\b"
 )
+# "Turn on the second light", "remind me in five minutes" and "set a new timer" say nothing about the others.
+_ANOTHER_ORDER = re.compile(
+    r"\s*(?:(?:then|dann|also|auch|please|bitte) )*(?:"
+    r"(?:set|start|make|stelle?|starte?|mache?) (?:me |mir )?(?:a|an|another|one|noch|einen?|neuen?)\b"
+    r".*timers?\b.*"
+    r"|(?:remind|erinnere?|wake|wecke?|tell|sage?|show|zeige?)\b(?!.*timer).*"
+    r"|(?:turn|switch|shut|play|open|close|dim|lock|start|mache?|schalte?|spiele?|öffne|schliesse?|dimme?|starte?)\b"
+    rf"(?!.*(?:timer|\bones?\b|\b{_A_PLACE}\s*(?:$|\b(?:on|off|an|aus|ab|again|wieder)\b))).*)"
+)
+_NOT_NEEDED = re.compile(r"\b(?:nicht mehr|(?:don't|do not) need|no longer need|any ?more)\b")
+
+
+def says_all(text: str) -> bool:
+    """Whether a part of an answer is nothing but "all of them"."""
+    return any(picks_all(part) for part in _CLAUSE_END.split(_plain(text)))
 
 
 def leaves_some_open(text: str) -> bool:
-    """Whether "all timers" stands beside words that leave some of them running, however they are said."""
+    """Whether another part beside "all timers" is about one of them, so that it may be left running.
+
+    It does not matter how that is said: "the first one stays", "den ersten behalte ich".
+    """
     plain = _plain(text)
     marks = ["", *(mark[0].strip() for mark in _CLAUSE_END.finditer(plain))]
-    return any(
-        (mark in ("but", "aber") or _LIMITS.search(part))
-        and _A_PLACE.search(part.strip())
-        and not cancels_all(part, choosing=True)
-        for mark, part in zip(marks, _CLAUSE_END.split(plain), strict=True)
-    )
+    for mark, part in zip(marks, _CLAUSE_END.split(plain), strict=True):
+        if cancels_all(part, choosing=True) or _ANOTHER_ORDER.fullmatch(part):
+            continue
+        several = re.search(r"timers\b", part) and (mark in ("but", "aber") or _LIMITS.search(part))
+        if _ONE_TIMER.search(part) or (several and not _NOT_NEEDED.search(part)):
+            return True
+    return False
 
 
 def all_but(text: str) -> tuple[str, str]:
@@ -796,6 +809,8 @@ def all_but(text: str) -> tuple[str, str]:
     changed, first = False, ""
     for match in reversed([*_ALL_EXCEPT.finditer(rest)]):
         of_timers = _OF_ALL_TIMERS.fullmatch(match["of"]) is not None
+        if not of_timers and re.search(r"timers?\b|\b(?:and|und)\b", match["of"]):
+            continue  # Not read, so it is left for :func:`leaves_some_open`.
         # The timers or things left out, up to the next request.
         end, spared = 0, ""
         for mark in [*_CLAUSE_END.finditer(match["spared"]), None]:
@@ -862,6 +877,8 @@ def bare_choice(text: str) -> str:
     if unsure and not _ASKED_POLITELY.search(_plain(text)):
         return text
     plain = re.sub(r"\bi (?:don't|do not) need (.+?) any ?more\b", r" \1 ", _plain(text))
+    # "The first one, that's all" ends the request and names no more timers.
+    plain = re.sub(r"(?<=\w)[,.;]? that(?:'s| is) all\W*$", "", plain)
     bare = " ".join(_AROUND_A_CHOICE.sub(" ", plain).split())
     # A comma can part two timers, so only one at the edge goes.
     bare = bare.strip(" ,.;!?")
@@ -919,8 +936,10 @@ def what_stops(text: str) -> str:
             others.append(i)
             of_timers = False
             continue
-        of_timers = _only_a_choice(part) or _names_a_timer(part)
-        if of_timers:
+        chosen = is_a_timer(part)
+        # "The timers are annoying, cancel them all"
+        of_timers = chosen or re.search(r"\btimers?\b", part) is not None
+        if chosen:
             named.append(i)
     if not stops:
         return _joined(text, parts, named) or text
@@ -1011,8 +1030,9 @@ def _is_for_later(text: str) -> bool:
     for mark in [*_CLAUSE_END.finditer(text), None]:
         part = text[end : mark.start() if mark else len(text)]
         words = _NOT_A_WORD.sub(" ", part).split()
-        # "Tonight" alone says when.
-        if any(word not in _FILLERS for word in words) or (words and _ONLY_A_TIME.fullmatch(part)):
+        # "Tonight" alone says when, and "today" is also now.
+        when = words not in ([], ["today"], ["heute"]) and _ONLY_A_TIME.fullmatch(part)
+        if when or any(word not in _FILLERS for word in words):
             parts.append((part, before.strip()))
             before = ""
         if mark:
@@ -1065,6 +1085,15 @@ def _without_another_request(text: str) -> str:
     return _ANOTHER_REQUEST.sub(kept, text)
 
 
+_NEEDED_NO_MORE = re.compile(
+    r"[,.;]?\s*\b(?:(?:denn|weil|because|and|und) )?"
+    r"(?:ich brauche? (?:ihn|sie|den|die|das) nicht(?: mehr)?|(?:den|die|das) brauche? ich nicht(?: mehr)?"
+    r"|i (?:(?:don't|do not) need (?:it|them|that|those)(?: any ?more)?"
+    r"|no longer need (?:it|them|that|those)))"
+    r"\s*$"
+)
+
+
 def asks_to_cancel_timer(
     text: str, *, choosing: bool, everything: bool, talking_of_timers: bool = False
 ) -> bool:
@@ -1088,6 +1117,10 @@ def asks_to_cancel_timer(
         return False
     if _is_for_later(plain) or _ONLY_QUOTED.search(plain):
         return False
+    if _STOP.search(plain):
+        # "Wait, stop the timer" and "Stop the timer, I don't need it any more"
+        plain = re.sub(r"^(?:warte?(?: mal)?|wait|moment(?: mal)?|hold on)\b[, .!]+(?=\w)", "", plain)
+        plain = _NEEDED_NO_MORE.sub("", plain)
     # "The pasta is done, can you stop the timer?" is an order, although it ends with a question mark.
     plain = _ASKED_POLITELY.sub(lambda m: f"{m[1]}. " if _STOP.search(m[1]) else m[0], plain)
     if everything and not cancels_all(what_stops(plain), choosing=choosing):

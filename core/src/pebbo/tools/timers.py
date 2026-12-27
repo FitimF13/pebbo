@@ -38,6 +38,7 @@ from pebbo.voice.refusals import (
     corrected_choice,
     is_a_timer,
     leaves_some_open,
+    says_all,
     spoken_number,
     what_stops,
 )
@@ -490,7 +491,7 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         running = [length for length, _ in timers.status()]
         if timers.at_sentence[0] is not context.sentence:
             timers.at_sentence = context.sentence, running
-        order = listed or timers.at_sentence[1]
+        order = listed or timers.at_sentence[1] or running
         kept: list[int] = []
         not_these: list[int] = []
         rest, spared = all_but(said)
@@ -516,7 +517,9 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         else:
             named, clear = ([], True) if all_of_them else _named_timers(stops, listed)
             # "The first one, but not the first one" and "all, neither the first nor the last"
-            if {*named} & {*not_these} or (all_of_them and leaves_some_open(said)):
+            if {*named} & {*not_these} or (
+                (all_of_them or (asked and says_all(said))) and leaves_some_open(said)
+            ):
                 clear, named, all_of_them = False, [], False
         # "All of them" means all, even if the call names only one.
         everything = (everything and len(named) < 2) or all_of_them
@@ -533,8 +536,11 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
             if all_of_them and len(listed) == 2:
                 # One of the two may have ended since Pebbo named them.
                 return _cancel_each(timers, list(dict.fromkeys(listed)), listed, context.timers_until)
-            if not (everything and len(running) == 2):
+            # Nothing runs any more after the first of several calls.
+            if running and not (everything and len(running) == 2):
                 return unclear
+        if seconds in not_these:
+            return unclear
         if named or not clear:
             # A model may call once for each of them, or once for all.
             wrong = seconds not in named if seconds is not None else not clear
@@ -545,6 +551,9 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         if running and not everything and _picked(stops, [1, 1, 1]):
             # "The first" without that question. Pebbo may have named others before, so the call must fit.
             place = _picked(stops, order)
+            if seconds in _named_timers(stops, order)[0]:
+                # "The first two" in two calls: the first of them no longer runs.
+                place = seconds
             named_before = len(re.findall(r"\btimers?\b", reply, re.IGNORECASE))
             if (
                 place not in running
