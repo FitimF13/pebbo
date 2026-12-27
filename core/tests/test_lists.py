@@ -3,13 +3,14 @@
 import asyncio
 from collections.abc import Iterator
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from pebbo import clock, lists
+from pebbo.languages import Phrase
 from pebbo.lists import entry_book, list_key
 from pebbo.providers.service import providers_for
 from pebbo.store import Person, Store
@@ -635,14 +636,13 @@ def test_a_removal_is_confirmed_for_one_turn_only(store: Store, sara: Person, la
     assert not speech.speak(said)
 
 
-def test_english_days_do_not_depend_on_the_computer(store: Store, sara: Person) -> None:
+def test_english_days_do_not_depend_on_the_computer() -> None:
     class Foreign(date):
         def __format__(self, _format: str) -> str:
             return "vendredi"
 
-    context = ToolContext(store, sara, ConversationState(store, recognizer=None, language="en"))
-    assert _day(context, Foreign(2027, 1, 15)) == "on Friday, January 15"
-    assert _day(context, Foreign(2028, 3, 1)) == "on Wednesday, March 1, 2028"
+    assert _day(Foreign(2027, 1, 15)).en == "on Friday, January 15"
+    assert _day(Foreign(2028, 3, 1)).en == "on Wednesday, March 1, 2028"
 
 
 @pytest.mark.parametrize(
@@ -759,3 +759,40 @@ def test_limits(store: Store, sara: Person, monkeypatch: pytest.MonkeyPatch) -> 
     assert add(store, sara, "A", "B", "C", kind="task").outcome == "full"
     assert texts(store, sara) == []
     assert add(store, sara, "A", "B", kind="task").ok
+
+
+@pytest.mark.parametrize(
+    "due",
+    ["Monday, not Tuesday", "Montag oder Dienstag", "2027-01-15 oder später", "montagmorgen", "mondays"],
+)
+def test_only_a_whole_day_is_written_down(store: Store, sara: Person, due: str) -> None:
+    add(store, sara, "Milch", name="Einkauf")
+    before = entry_book(store).entries(sara.id)
+    added = ask(store, sara, "add_entry", "Brot", entries=["Brot"], kind="task", due=due)
+    changed = ask(store, sara, "change_entry", "Milch", what="Milch", due=due)
+    assert added.outcome == changed.outcome == "invalid"
+    assert added.say == "Den Tag habe ich nicht verstanden."
+    assert entry_book(store).entries(sara.id) == before
+    assert ask(store, sara, "change_entry", "Milch", what="Milch", due="Monday").ok
+
+
+def test_the_day_reads_the_same_in_both_languages(store: Store, sara: Person) -> None:
+    today = clock.now().date()
+    due = (today + timedelta(days=2)).isoformat()
+    say = ask(store, sara, "add_entry", "Brot", entries=["Brot"], kind="task", due=due).say
+    assert say == "Notiert bei deinen Aufgaben: Brot, fällig übermorgen."
+    context = ToolContext(store, sara, origin="voice", utterance="What are my tasks?")
+    context.language = "en"
+    say = asyncio.run(builtin_tools().call("show_entries", {"kind": "task"}, context)).say
+    assert say == "Your tasks: Brot, due the day after tomorrow."
+
+
+def test_a_change_without_details_reads_whole_in_both_languages() -> None:
+    plan = builtin_tools().preview("change_entry", {"what": "Milch", "list": "Einkauf"}).text
+    assert isinstance(plan, Phrase)
+    assert plan == "den Eintrag «Milch» (Liste «Einkauf») ändern"
+    assert plan.en == "change the entry «Milch» (list «Einkauf»)"
+    more = builtin_tools().preview("change_entry", {"what": "Milch", "due": "2027-01-15"}).text
+    assert isinstance(more, Phrase)
+    assert more == "den Eintrag «Milch» auf den Tag 2027-01-15 setzen"
+    assert more.en == "change the entry «Milch» to the day 2027-01-15"

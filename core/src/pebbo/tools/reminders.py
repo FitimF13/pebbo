@@ -39,6 +39,12 @@ _MAX_DELAY_MESSAGE = clock.TOO_FAR_AHEAD
 _INVALID_MINUTES_MESSAGE = Phrase(
     "Die Anzahl Minuten ist keine Zahl.", "The number of minutes is not a number."
 )
+_TWO_TIMES_MESSAGE = Phrase(
+    "Ich habe zwei verschiedene Zeiten verstanden. Sag mir bitte noch einmal, wann.",
+    "I understood two different times. Please tell me again when.",
+)
+# A model may give the same moment in both ways, the time of day only to the minute.
+_SAME_MOMENT = timedelta(minutes=2)
 _CLARIFY = Phrase(
     "Welche Erinnerung meinst du? Nenne bitte die Aufgabe, den Tag und die Uhrzeit.",
     "Which reminder do you mean? Please say the task, the day and the time.",
@@ -98,8 +104,9 @@ def due_moment(arguments: dict[str, Any]) -> datetime:
 
     Relative times are short for the model to write and leave no room for arithmetic errors.
     They are real elapsed time, also when the clocks change in between.
+    If both are given, they have to mean the same moment.
     """
-    minutes = arguments.get("in_minutes")
+    minutes, due = arguments.get("in_minutes"), text_argument(arguments, "due")
     if minutes not in (None, ""):
         try:
             value = float(minutes)
@@ -116,9 +123,19 @@ def due_moment(arguments: dict[str, Any]) -> datetime:
         if 0 < value <= limit:
             elapsed = timedelta(minutes=value)
             if elapsed:
-                return clock.after(clock.now(), elapsed)
+                moment = clock.after(clock.now(), elapsed)
+                if due and not _means(due, moment):
+                    raise ValueError(_TWO_TIMES_MESSAGE)
+                return moment
         raise ValueError(_MAX_DELAY_MESSAGE)
-    return clock.parse_due(text_argument(arguments, "due"))
+    return clock.parse_due(due)
+
+
+def _means(due: str, moment: datetime) -> bool:
+    try:
+        return abs(clock.parse_due(due).timestamp() - moment.timestamp()) <= _SAME_MOMENT.total_seconds()
+    except ValueError:
+        return False
 
 
 async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -273,7 +290,8 @@ def register_reminder_tools(registry: ToolRegistry) -> None:
                 "Zeiten: 'morgen früh' ist 07:30, 'mittags' 12:00, 'heute Abend' 19:00.",
                 "Sets a reminder that Pebbo says out loud at its time. Only when the person wants to be "
                 "reminded or accepts an offer of Pebbo's to do so, never for questions. Vague times: "
-                "'tomorrow morning' is 07:30, 'at noon' 12:00, 'this evening' or 'tonight' 19:00.",
+                "'tomorrow morning' is 07:30, 'at noon' 12:00, 'this evening' or 'tonight' 19:00. "
+                "'Half seven' is half past seven, 'quarter to seven' is 06:45 or 18:45.",
             ),
             parameters={
                 "type": "object",

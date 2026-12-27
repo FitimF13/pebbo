@@ -324,6 +324,7 @@ def register_timer_tools(registry: ToolRegistry) -> None:
                 },
             },
             run=cancel_timer,
+            takes_a_no=True,
             permission="everyone",
             preview=_not_in_a_routine,
         )

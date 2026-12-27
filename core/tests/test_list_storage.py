@@ -81,8 +81,8 @@ def test_entries_go_with_their_person_and_no_number_comes_back(
     note(store, sara, "Milch")
     store.remove_person(tom.id)
     lena = store.add_person("Lena", "adult")
-    assert lena.id == tom.id  # The database gives the number of a person away again.
-    assert entry_book(store).entries(lena.id) == []
+    assert lena.id != tom.id  # The number of a person is never given out again (decision 203).
+    assert entry_book(store).entries(lena.id) == entry_book(store).entries(tom.id) == []
     assert note(store, lena, "Neu").id > old.id
     assert [entry.text for entry in entry_book(store).entries(sara.id)] == ["Milch"]
 

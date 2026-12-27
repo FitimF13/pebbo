@@ -78,7 +78,7 @@ def add_app_routes(
     book = routine_book(store)
 
     def read_out(routine: Routine, viewer: Person) -> str:
-        return within(routine_text(routine, store, viewer), store.language)
+        return routine_text(routine, store, viewer)
 
     def out(routine: Routine, viewer: Person) -> AppRoutineOut:
         text = read_out(routine, viewer)
@@ -87,7 +87,7 @@ def add_app_routes(
             id=routine.id,
             version=shown_version(routine, text),
             name=routine.name,
-            description=text,
+            description=within(text, store.language),
             person=RoutinePersonOut(id=routine.person_id, name=person.name if person is not None else ""),
             status="waiting" if routine.status == "draft" else routine.status,
             blocked=bool(blocked_for(store, routine.actions)),

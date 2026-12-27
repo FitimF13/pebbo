@@ -422,3 +422,19 @@ def test_time_passes_the_same_whatever_zone_a_moment_is_in() -> None:
         later = clock.after(start, timedelta(minutes=5))
         assert later.timestamp() - start.timestamp() == 300
         assert later.tzinfo is start.tzinfo
+
+
+@pytest.mark.parametrize(
+    "due",
+    ["not at 19:30", "2027-11-02T19:30", "2027-11-02T12:20", "2027-11-03T12:25", "morgen", "15 minutes"],
+)
+def test_two_times_that_contradict_each_other_plan_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, due: str
+) -> None:
+    house = Household(tmp_path, monkeypatch, "2027-11-02T12:10+01:00")
+    refused = house.remind(in_minutes=15, due=due)
+    assert refused.outcome == "invalid" and "zwei verschiedene Zeiten" in refused.say
+    assert house.due() == []
+    # The same moment in both ways is no contradiction.
+    assert house.remind(in_minutes=15, due="2027-11-02T12:25").outcome == "planned"
+    assert house.due() == [house.time() + 15 * 60]

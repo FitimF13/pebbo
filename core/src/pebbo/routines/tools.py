@@ -76,6 +76,7 @@ from pebbo.tools.registry import (
     speaker,
     text_argument,
 )
+from pebbo.voice.refusals import holds_back
 
 NEEDS_OWNER = Phrase(
     "Weil sie andere betrifft, muss sie danach der Besitzer im Kontrollzentrum freigeben.",
@@ -163,9 +164,10 @@ def shown_version(routine: Routine, text: str) -> str:
     """Names a routine as it was shown with ``text``, for whoever decides about it later.
 
     The words count as well as the stored routine: they contain names of people, which can change
-    or belong to someone else while the routine stays the same.
+    or belong to someone else while the routine stays the same. A phrase counts with its German wording, so
+    a page stays good when the owner changes the language (decision 192).
     """
-    shown = json.dumps([routine.version, routine.name, text], ensure_ascii=False)
+    shown = json.dumps([routine.version, routine.name, str(text)], ensure_ascii=False)
     return hashlib.sha256(shown.encode()).hexdigest()
 
 
@@ -688,9 +690,10 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return await teach(context, {"text": context.utterance})
         if consent == "failed":
             return ask_again(context, question, ANSWER_NOT_CHECKED)
-        # An approval takes a yes without any doubt, so one that also asks something is none, whatever
-        # the second look made of it. This only ever withholds an approval.
-        doubtful = question.approves and "?" in context.utterance
+        # A yes with a no, a doubt or a condition is none, whatever the second look made of it. An approval
+        # also takes no yes that asks something. This only ever withholds what was asked for.
+        asks = question.approves and "?" in context.utterance
+        doubtful = asks or holds_back(context.utterance)
         if consent != "given" or doubtful:
             return ask_again(context, question, NOT_CLEAR)
         # Look again: the routine or the person's role may have changed while the model thought.
@@ -919,6 +922,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             ),
             parameters={"type": "object", "properties": {}},
             run=confirm,
+            takes_a_no=True,
             unsure=_unsure_yes,
         )
     )
@@ -933,6 +937,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             ),
             parameters=_NAME_ONLY,
             run=discard,
+            takes_a_no=True,
         )
     )
     registry.register(
@@ -969,6 +974,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 "required": ["name"],
             },
             run=pause,
+            takes_a_no=True,
             unsure=_unsure_change,
         )
     )

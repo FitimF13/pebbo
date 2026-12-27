@@ -16,6 +16,8 @@ Such a tool is also not started once the person has spoken again or the conversa
 since their sentence. If someone is speaking when it is about to start, Pebbo first waits for what
 they say and then checks everything again. What was already sent to a device stays done.
 
+Whatever the models make of it, a sentence that only says no starts nothing (``pebbo.voice.refusals``).
+
 Setting a reminder, remembering and forgetting are ``revocable`` instead: what was said since the
 sentence is read, and only words that take the request back stop them (decision 176).
 
@@ -36,6 +38,7 @@ from loguru import logger
 
 from pebbo.languages import DEFAULT, Phrase, in_language, within
 from pebbo.store import Person, Store
+from pebbo.voice.refusals import declines
 from pebbo.voice.sentences import Sentence
 
 if TYPE_CHECKING:
@@ -553,10 +556,14 @@ class ToolResult:
     # A short machine-readable outcome, for example "stored", "deleted" or "denied".
     outcome: str = ""
     data: dict[str, Any] = field(default_factory=dict)
+    # What later prompts hold in place of ``say``, if that names something only this tool may read out.
+    kept_as: str = ""
 
     def within(self, language: str) -> ToolResult:
         """The same result with its sentence in ``language``. It stays itself if it has only one."""
-        return replace(self, say=within(self.say, language)) if isinstance(self.say, Phrase) else self
+        if not isinstance(self.say, Phrase) and not isinstance(self.kept_as, Phrase):
+            return self
+        return replace(self, say=within(self.say, language), kept_as=within(self.kept_as, language))
 
 
 # Not done yet: someone began to speak in the last moment. Never leaves the registry.
@@ -607,6 +614,9 @@ class Tool:
     prepare: Callable[[ToolContext], None] | None = None
     # What Pebbo says instead of asking for an approval, if a rule wants one for such a tool.
     not_approvable: str = ONLY_IN_CONTROL_CENTRE
+    # Whether a "No, thanks" can be what the tool is for, such as dropping the draft of a routine. No
+    # other tool runs for a sentence that only says no, even if the action agent chose it.
+    takes_a_no: bool = False
     # The original sentence is part of the authority to act and cannot be replayed later.
     requires_turn: bool = False
 
@@ -865,6 +875,9 @@ class ToolRegistry:
         if denied is not None:
             # Something the agent chose on its own is not worth a refusal.
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
+        if context.consent is not None and not tool.takes_a_no and declines(context.utterance):
+            # Only what would have been asked about is worth a sentence.
+            return ToolResult(NOT_WANTED if tool.consent else "", ok=False, outcome="unwanted")
         try:
             if tool.prepare is not None:
                 tool.prepare(context)

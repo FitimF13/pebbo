@@ -596,7 +596,8 @@ async def _answered(
     if not question.direct and not (context.answers is question and context.only_others_spoke()):
         return _ask_to_forget(context, fact, READ_AGAIN)
     plan = Phrase("den Eintrag «{text}» für immer vergessen", "forget the entry «{text}» forever")
-    consent = await agreed(context, plan.fill(text=fact.text), others_may_speak=True)
+    words = plan.fill(text=fact.text)
+    consent = await agreed(context, words, others_may_speak=True, to_forget=True)
     if consent == "cut off":
         return ToolResult(ok=False, outcome=CUT_OFF, data={"ended": talk.ended})
     if consent == "not heard":
@@ -820,6 +821,7 @@ def register_memory_tools(registry: ToolRegistry) -> None:
                 "required": ["what"],
             },
             run=forget,
+            takes_a_no=True,
             revocable="careful",
             unsure=_unsure_yes,
             requires_turn=True,

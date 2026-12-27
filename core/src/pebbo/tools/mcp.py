@@ -165,9 +165,11 @@ LIVE_MAX_CHARS = 1200
 LIVE_WAIT_SECONDS = 1.0
 
 # For the model, after the sentence that a server is away.
-AWAY_RULE = (
+AWAY_RULE = Phrase(
     "Geräte und Musik darüber kannst du jetzt nicht steuern, und wie sie stehen, weisst du nicht. Sag das "
-    "ehrlich, wenn jemand danach fragt, und versprich nicht, es später zu tun."
+    "ehrlich, wenn jemand danach fragt, und versprich nicht, es später zu tun.",
+    "You can't control devices and music through it right now, and you don't know what state they are in. "
+    "Say so honestly when someone asks about them, and don't promise to do it later.",
 )
 
 State = Literal["connected", "error", "disabled"]
@@ -1614,7 +1616,8 @@ class McpTools:
         server = self._store.mcp_server(server_id)
         if server is None or not self.status(server_id).away:
             return ""
-        return f"{away(server.name)} {AWAY_RULE}"
+        language = self._store.language
+        return f"{away(server.name, language)} {within(AWAY_RULE, language)}"
 
     def cached_overview(self, tool: str) -> list[dict[str, str]] | None:
         """For routine notices only. Share a background refresh with the live context."""

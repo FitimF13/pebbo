@@ -83,7 +83,7 @@ from pebbo.approvals.storage import (
     approval_book,
     voices_stand,
 )
-from pebbo.languages import Phrase, within
+from pebbo.languages import Phrase, joined, within
 from pebbo.routines.model import CLOCK_CONDITIONS, CLOCK_TRIGGERS, describe_action, keep_spoken
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import Person, Store
@@ -415,7 +415,7 @@ class Approvals:
         # Without a list of devices each device action needs the owner. Say why there is none.
         gone = self._away(tool, verdict, context.language)
         if not new:
-            say = f"{gone} {STILL_WAITING}".strip()
+            say = joined(" ", [gone, STILL_WAITING]) if gone else STILL_WAITING
             return ToolResult(say, ok=False, outcome="held", data={"approval_id": approval.id})
         self._deadlines[approval.id] = (approval.expires_at, end)
         if self._loop is not None:
@@ -430,7 +430,10 @@ class Approvals:
         else:
             say = ASK_OWNER_YOURSELF if requester.role == "owner" else ASK_YOURSELF
         return ToolResult(
-            f"{gone} {say}".strip(), ok=False, outcome="held", data={"approval_id": approval.id}
+            joined(" ", [gone, say]) if gone else say,
+            ok=False,
+            outcome="held",
+            data={"approval_id": approval.id},
         )
 
     def _away(self, tool: Tool, verdict: Verdict, language: str, *, nothing_done: bool = False) -> str:

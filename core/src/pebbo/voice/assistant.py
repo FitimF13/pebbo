@@ -518,9 +518,19 @@ class SpokenAnswer:
 
     def __init__(self) -> None:
         self._sentences: list[str] = []
+        self._notes: list[str] = []
 
     def add(self, text: str) -> None:
         self._sentences.append(text.strip())
+
+    def note(self, text: str) -> None:
+        """Pebbo says something that the context must not hold. This stands there in its place."""
+        if text not in self._notes:
+            self._notes.append(text)
+
+    def take_notes(self) -> str:
+        text, self._notes = " ".join(self._notes), []
+        return text
 
     def take(self) -> str:
         """What was said since the last call, and start over."""
@@ -592,6 +602,10 @@ class ActionGate(FrameProcessor):
         self.on_heard: Callable[[bool], None] = lambda _clearly: None
         # Called when it was played to its end, whatever was said into it.
         self.on_played: Callable[[], None] = lambda: None
+        # Called with what the conversation keeps of a confirmation that no prompt may hold.
+        self.on_kept: Callable[[str], None] = lambda _text: None
+        # Whether a part of the confirmation is only for the person, and what is kept in its place.
+        self._kept_as = ""
         # Whether nothing of an answer may be said (``HonestSpeech.drops_all``).
         self.drops_all: Callable[[str], bool] = lambda _answer: False
         self._turn = 0
@@ -628,7 +642,7 @@ class ActionGate(FrameProcessor):
     def drop(self) -> None:
         """Nothing more is said about this turn. What was not heard yet never is."""
         self._open, self._after, self._unheard_until = False, "", 0.0
-        self._if_promised = self._if_dropped = ""
+        self._if_promised = self._if_dropped = self._kept_as = ""
         self.played = False
 
     @property
@@ -668,12 +682,14 @@ class ActionGate(FrameProcessor):
         *,
         if_promised: str = "",
         if_dropped: str = "",
+        kept_as: str = "",
         stands: Callable[[], bool] = lambda: True,
     ) -> bool:
         """Say ``say`` after the answer of ``turn``, now if that answer has already ended.
 
         ``if_promised`` is said if there is nothing else to say but the answer promised to do
-        something, and ``if_dropped`` if that answer was dropped whole. ``stands`` is asked again
+        something, and ``if_dropped`` if that answer was dropped whole. With ``kept_as`` no later prompt
+        gets to see the confirmation, but that text. ``stands`` is asked again
         right before it is spoken, because it may wait for a pause. False if nobody will hear it:
         the person spoke into that answer, or a new turn began.
         """
@@ -683,6 +699,7 @@ class ActionGate(FrameProcessor):
         self._after = " ".join(part for part in (self._after, say) if part)
         self._if_promised = if_promised or self._if_promised
         self._if_dropped = if_dropped or self._if_dropped
+        self._kept_as = kept_as or self._kept_as
         if self._answer_ended:
             await self._say_after()
         return True
@@ -706,7 +723,10 @@ class ActionGate(FrameProcessor):
         self._said, self._unheard_until = say, time.monotonic() + _SPOKEN_AT_MOST_SECONDS
         self._lost, self.played = self._floor.lost, False
         turn = self._turn
-        for frame in (ConfirmationFrame(turn), TTSSpeakFrame(say), ConfirmationFrame(turn, ends=True)):
+        if self._kept_as:
+            self.on_kept(self._kept_as)
+        speech = TTSSpeakFrame(say, append_to_context=not self._kept_as)
+        for frame in (ConfirmationFrame(turn), speech, ConfirmationFrame(turn, ends=True)):
             await self.push_frame(frame)
 
     def _announcement_stopped(self) -> None:
@@ -1202,6 +1222,8 @@ class PersonalContext(FrameProcessor):
         if gate is not None:
             gate.on_heard = self._confirmation_heard
             gate.on_played = self._confirmation_played
+            if answer is not None:
+                gate.on_kept = answer.note
             if speech is not None:
                 gate.drops_all = speech.drops_all
         self._answer = answer
@@ -1654,12 +1676,16 @@ class PersonalContext(FrameProcessor):
     def _restore_interrupted_answer(self, context: LLMContext) -> None:
         """Put an answer the person interrupted back before their new turn."""
         spoken = self._answer.take() if self._answer is not None else ""
+        note = self._answer.take_notes() if self._answer is not None else ""
         messages = context.get_messages()
         index = next((i for i, m in enumerate(messages) if m is self._turn), -1)
         earlier = [m for m in messages[:index] if isinstance(m, dict) and not _is_context(m)]
-        if not spoken or not earlier or earlier[-1].get("role") != "user":
+        if note and earlier and earlier[-1].get("role") == "assistant":
+            earlier[-1]["content"] = f"{earlier[-1].get('content') or ''} {note}".strip()
+        if not (spoken or note) or not earlier or earlier[-1].get("role") != "user":
             return
-        restored: LLMContextMessage = {"role": "assistant", "content": f"{spoken} …"}
+        said = " ".join(part for part in (spoken and f"{spoken} …", note) if part)
+        restored: LLMContextMessage = {"role": "assistant", "content": said}
         messages.insert(index, restored)
         context.set_messages(messages)
         # It answers the turn before it, whoever that was from.
@@ -1749,6 +1775,7 @@ class PersonalContext(FrameProcessor):
                 say,
                 if_promised=within(NOT_DONE, language) if undecided else "",
                 if_dropped=if_dropped,
+                kept_as=" ".join(dict.fromkeys(r.kept_as for _name, r in results if r.say and r.kept_as)),
             ):
                 # Nobody hears what was just asked. Whoever spoke into it was counted as a cut
                 # when they did, so the turn they began is not cut off by this.
@@ -1793,7 +1820,14 @@ class PersonalContext(FrameProcessor):
         return speaker is None or self._state.still(speaker) is not None
 
     async def _say(
-        self, turn: int, speaker: Person | None, say: str, *, if_promised: str = "", if_dropped: str = ""
+        self,
+        turn: int,
+        speaker: Person | None,
+        say: str,
+        *,
+        if_promised: str = "",
+        if_dropped: str = "",
+        kept_as: str = "",
     ) -> bool:
         """Hand Pebbo's own sentences to the gate. False if nobody will hear them."""
         for text in (say, if_promised):
@@ -1804,6 +1838,7 @@ class PersonalContext(FrameProcessor):
             say,
             if_promised=if_promised,
             if_dropped=if_dropped,
+            kept_as=kept_as,
             stands=lambda: self._stands(speaker),
         )
 

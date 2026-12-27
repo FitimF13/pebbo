@@ -25,8 +25,10 @@ from pebbo.routines.tools import routine_text
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext, ToolResult
+from pebbo.voice.actions import CONSENT_PROMPT, DECISION_PROMPT
 from pebbo.voice.brevity import shorten
 from pebbo.voice.honesty import claims_action, claims_to_eat, promises
+from pebbo.voice.persona import SYSTEM_PROMPT
 from pebbo.voice.pipeline import VoiceServices
 from pebbo.voice.session import ConversationState
 from pebbo.voice.summary import summarize
@@ -311,3 +313,12 @@ def test_a_day_is_named_as_people_do(morning: datetime, days: int, hour: int, sa
     moment = morning.replace(hour=hour) + timedelta(days=days)
     spoken = clock.spoken_datetime(moment, morning)
     assert says in within(spoken, "en") and german(within(spoken, "en")) == []
+
+
+def test_no_instruction_asks_to_translate_what_someone_dictates() -> None:
+    """ "Remind me tomorrow to 'Milch für Zoë kaufen'" keeps the words as they were said."""
+    assert "in English" not in DECISION_PROMPT.en
+    for prompt in (DECISION_PROMPT, CONSENT_PROMPT, SYSTEM_PROMPT):
+        # Paragraph by paragraph the same rules, so none is in one language alone.
+        paragraphs = [[bool(line) for line in text.split("\n")] for text in (str(prompt), prompt.en)]
+        assert paragraphs[0] == paragraphs[1]

@@ -381,6 +381,10 @@ def test_thanks_and_echo_after_the_goodbye_change_nothing(play: Play, more: str)
         "Nein",
         "Stopp",
         "Lass das Licht bitte aus",
+        # A goodbye in another word than Pebbo's is no echo.
+        "Ciao",
+        "Danke, ciao",
+        "Bye",
         # Pebbo's name at the end is no call.
         "Tschüss Pebbo",
         "Gute Nacht, Pebbo",
@@ -649,6 +653,28 @@ def test_a_second_goodbye_into_pebbos_own_changes_nothing(
         await stage.say(stage.sara.id, "Wie wird morgen eigentlich das Wetter?")
         await stage.until(lambda: stage.state.conversation == conversation + 1)
         consent.set()
+        await stage.silence()
+        assert stage.lit() == 0 and stage.played == ["Tschüss!"] and len(stage.turns()) == turns
+
+    play(scene)
+
+
+def test_another_goodbye_into_pebbos_own_drops_what_is_still_open(
+    play: Play, strategies: list[wake.PebboWakeStrategy]
+) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(LIGHT)
+        stage.answer = "Tschüss!"
+        goodbye = stage.slow["Tschüss!"] = asyncio.Event()
+        consent = stage.hold("consent")
+        await stage.say(stage.sara.id, f"{SWITCH_ON}, tschüss")
+        await stage.while_thinking("consent")
+        await stage.until(lambda: strategies[0]._goodbye is wake._Goodbye.ANSWERING)
+        conversation, turns = stage.state.conversation, len(stage.turns())
+        await stage.say(stage.sara.id, "Ciao")
+        goodbye.set()
+        consent.set()
+        await stage.until(lambda: stage.state.conversation == conversation + 1)
         await stage.silence()
         assert stage.lit() == 0 and stage.played == ["Tschüss!"] and len(stage.turns()) == turns
 

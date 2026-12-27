@@ -19,6 +19,7 @@ ONLY_IN_CONTROL_CENTRE = Phrase(
     "Diesen Termin kannst du nur im Kontrollzentrum löschen.",
     "You can delete that appointment only in the control centre.",
 )
+NO_SUCH_DAY = Phrase("Den Tag habe ich nicht verstanden.", "I did not understand which day.")
 _RELATIVE_DAYS = {
     "heute": 0, "today": 0, "morgen": 1, "tomorrow": 1, "übermorgen": 2, "uebermorgen": 2,
     "day after tomorrow": 2, "the day after tomorrow": 2,
@@ -38,9 +39,20 @@ def parse_day(value: str, reference: datetime | None = None) -> date:
     try:
         return date.fromisoformat(word[:10])
     except ValueError as error:
-        raise ValueError(
-            Phrase("Den Tag habe ich nicht verstanden.", "I did not understand which day.")
-        ) from error
+        raise ValueError(NO_SUCH_DAY) from error
+
+
+def whole_day(value: str, reference: datetime | None = None) -> date:
+    """Like :func:`parse_day`, for whatever changes something: the value is a day name or date as a whole.
+
+    "Monday, not Tuesday" is none. Listing also accepts prefixes and defaults to today.
+    """
+    word = value.strip().lower()
+    day = parse_day(word, reference)
+    names = (clock.WEEKDAYS[day.weekday()].lower(), clock.WEEKDAYS_EN[day.weekday()].lower())
+    if word not in (*_RELATIVE_DAYS, day.isoformat(), *names):
+        raise ValueError(NO_SUCH_DAY)
+    return day
 
 
 def day_occurrences(store: Store, person: Person, day: date) -> list[Occurrence]:
@@ -140,12 +152,7 @@ async def list_events(context: ToolContext, arguments: dict[str, Any]) -> ToolRe
 
 
 def _cancel_day(value: str, reference: datetime) -> date:
-    """Require a whole day name or date. Listing also accepts prefixes and defaults to today."""
-    word = value.strip().lower()
-    day = parse_day(word, reference)
-    names = (clock.WEEKDAYS[day.weekday()].lower(), clock.WEEKDAYS_EN[day.weekday()].lower())
-    if word not in (*_RELATIVE_DAYS, day.isoformat(), *names):
-        raise ValueError
+    day = whole_day(value, reference)
     if day < reference.date():
         raise ValueError
     return day

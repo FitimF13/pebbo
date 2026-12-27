@@ -25,6 +25,7 @@ from voice_stage import LIGHT, Stage
 
 from pebbo.approvals.service import ASK_OWNER, ASK_OWNER_YOURSELF
 from pebbo.languages import Phrase
+from pebbo.lists import entry_book
 from pebbo.routines.storage import routine_book
 from pebbo.routines.tools import DISCARDED, SAVE_QUESTION
 from pebbo.tools.mcp import DONE
@@ -191,6 +192,22 @@ def test_a_request_with_a_goodbye_is_done_and_ends_the_conversation(play: Play, 
     play(scene)
 
 
+def test_a_second_goodbye_drops_what_is_still_open(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(LIGHT)
+        release = await stage.say_with_goodbye(stage.sara.id, f"{SWITCH_ON}, goodbye", "consent")
+        conversation = stage.state.conversation
+        await stage.say(stage.sara.id, "Goodbye")
+        assert stage.state.conversation == conversation, "it may be Pebbo's own voice"
+        await stage.say(stage.sara.id, "Bye")
+        await stage.until(lambda: stage.state.conversation == conversation + 1)
+        release()
+        await stage.silence()
+        assert stage.lit() == 0 and stage.played == ["Goodbye!"]
+
+    play(scene)
+
+
 def test_a_routine_waits_for_a_yes_that_a_goodbye_does_not_give(play: Play) -> None:
     async def scene(stage: Stage) -> None:
         stage.does(TEACH, routine=ROUTINE)
@@ -277,6 +294,18 @@ def test_a_no_is_never_a_yes(play: Play, no: str, meaning: str) -> None:
     play(scene)
 
 
+@pytest.mark.parametrize(
+    "no", ["Yeah no", "Sure, but not now", "Yes, but not on Sundays", "Yes, unless it rains", "Yes. Wait, no"]
+)
+def test_a_no_in_a_yes_saves_nothing_even_if_the_model_agrees_twice(play: Play, no: str) -> None:
+    async def scene(stage: Stage) -> None:
+        await taught(stage)
+        await ask(stage, no, YES, consent="zustimmung")
+        assert "active" not in stage.routines() and "Saved" not in " ".join(stage.played)
+
+    play(scene)
+
+
 def test_a_clear_no_discards_the_routine(play: Play) -> None:
     async def scene(stage: Stage) -> None:
         await taught(stage)
@@ -310,6 +339,47 @@ def test_an_offered_reminder_that_is_declined_is_not_planned(play: Play) -> None
         stage.answer = "All right, I won't."
         await ask(stage, "No, thanks")
         assert stage.store.reminders() == [] and stage.played == ["All right, I won't."]
+
+    play(scene)
+
+
+@pytest.mark.parametrize(
+    "no", ["No, thanks", "Yeah no", "Sure, but not now", "I'm good, thanks, maybe later"]
+)
+@pytest.mark.parametrize(
+    "wrong", [REMIND, REMEMBER, ("start_timer", {"minutes": 5}), LIGHT], ids=lambda call: call[0]
+)
+def test_a_no_starts_nothing_even_if_the_wrong_tool_is_chosen(play: Play, no: str, wrong: Call) -> None:
+    """Both looks of the model take it for a yes."""
+
+    async def scene(stage: Stage) -> None:
+        stage.answer = "Shall I take care of that?"
+        await ask(stage, "I always forget the plants")
+        stage.answer = "All right, I won't."
+        await ask(stage, no, wrong)
+        assert stage.store.reminders() == [] and stage.lit() == 0
+        assert [memory.text for memory in stage.store.memories(stage.sara.id)] == [FACT]
+        assert stage.played[0] == "All right, I won't." and "timer" not in " ".join(stage.played).lower()
+
+    play(scene)
+
+
+@pytest.mark.parametrize("answer", ["Let me see.", "I've noted that."], ids=["said", "dropped"])
+def test_what_a_list_holds_is_in_no_later_prompt(play: Play, answer: str) -> None:
+    """The entry was written in the app, so only the spoken answer of the tool could tell it."""
+
+    async def scene(stage: Stage) -> None:
+        book = entry_book(stage.store)
+        book.add(stage.sara, "list", "Shopping", ["Quince cheese"], source="app", origin="", pairing="")
+        stage.answer = answer
+        await ask(stage, "What is on my shopping list?", ("show_entries", {"list": "Shopping"}))
+        assert "Quince cheese" in " ".join(stage.played)
+        stage.answer = "Fine, thanks."
+        await ask(stage, "How are you today?")
+        await ask(stage, "And what do you think about hedgehogs?")
+        prompts = [*stage.seen, *(json.dumps(body) for body in stage.requests())]
+        assert not [prompt for prompt in prompts if "Quince cheese" in prompt]
+        assert "said something from the person's lists" in stage.seen[-1]
 
     play(scene)
 

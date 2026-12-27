@@ -1105,3 +1105,17 @@ def test_a_routine_that_fails_does_not_stop_the_others_or_tell_the_log_its_words
 
     assert home.spoken == ["Danach"]
     assert any("RuntimeError" in line for line in lines) and "Geheim" not in "".join(lines)
+
+
+@pytest.mark.parametrize(("action", "status"), ACTIONS)
+def test_a_page_stays_good_when_the_owner_changes_the_language(
+    store: Store, sara: Person, mia: Person, action: str, status: RoutineStatus
+) -> None:
+    client = local_client(create_app(store=store))
+    put(store, mia, status, needs_owner=True)
+    [german] = views(client)
+    store.language = "en"
+    [english] = views(client)
+    assert english["description"] != german["description"] and english["version"] == german["version"]
+
+    assert decide(client, german, action).is_success

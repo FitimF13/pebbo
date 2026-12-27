@@ -118,7 +118,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
 
     def read_out(routine: Routine) -> str:
         # Described for the person who taught it, as they would hear it.
-        return within(routine_text(routine, store, store.person(routine.person_id)), store.language)
+        return routine_text(routine, store, store.person(routine.person_id))
 
     def out(routine: Routine) -> RoutineOut:
         saved = routine.status != "draft" or routine.waiting_for_owner
@@ -130,7 +130,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler, approvals: Approv
             person_id=routine.person_id,
             name=routine.name,
             text=routine.text,
-            description=description,
+            description=within(description, store.language),
             status=routine.status,
             waiting_for_owner=routine.waiting_for_owner,
             needs_owner=routine.needs_owner,

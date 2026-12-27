@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from pebbo.languages import DEFAULT, Phrase, within
+from pebbo.voice.refusals import declines, declines_outright
 
 if TYPE_CHECKING:
     from pebbo.store import Memory
@@ -327,9 +328,12 @@ def talk_of(context: ToolContext) -> RoutineTalk:
 
 
 async def agreed(
-    context: ToolContext, action: str, *, others_may_speak: bool = False
+    context: ToolContext, action: str, *, others_may_speak: bool = False, to_forget: bool = False
 ) -> Consent | Literal["unsure", "cut off", "not heard"]:
     """The second look at the person's sentence. Without one, nothing counts as agreed.
+
+    A sentence that only says no is never a yes, whatever the second look made of it (decision 192). With
+    ``to_forget`` the action is to forget something, so "Don't remember that" is no such no.
 
     Even a clear yes does not count if nobody knows for sure who said it, or if someone spoke
     again while Pebbo was still thinking. Someone who is speaking right now is heard out first.
@@ -344,6 +348,8 @@ async def agreed(
     talk, person_id = talk_of(context), context.person.id
     cuts = talk.cuts
     consent = await context.consent(within(action, context.language))
+    if consent == "given" and declines(context.utterance, to_forget=to_forget):
+        consent = "refused" if declines_outright(context.utterance) else "unclear"
     if not context.stands() or (talk.cuts != cuts and not others_may_speak):
         return "cut off"
     if consent != "given" and not others_may_speak:

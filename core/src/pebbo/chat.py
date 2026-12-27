@@ -88,12 +88,12 @@ ROLE_CHANGED = Phrase(
     "Your role has changed. I can't show the answer. What I have already done stays as it is.",
 )
 # To a message sent again whose answer may name what was deleted since, or is not for this person any more.
-ALREADY_ANSWERED = {
-    "de": "Darum habe ich mich schon gekümmert. Die Antwort von damals zeige ich nicht mehr, denn seither "
+ALREADY_ANSWERED = Phrase(
+    "Darum habe ich mich schon gekümmert. Die Antwort von damals zeige ich nicht mehr, denn seither "
     "hat sich etwas geändert.",
-    "en": "I have already dealt with that. I no longer show the answer from then, because something has "
+    "I have already dealt with that. I no longer show the answer from then, because something has "
     "changed since.",
-}
+)
 _NOTES = {"undecided": NOTHING_DONE, "unknown": NOT_POSSIBLE, "left_out": ONLY_THE_ROUTINE}
 
 
@@ -313,7 +313,7 @@ class TextChat:
                 return reply
             # What the answer names may be gone since it was written, so a repeat gets only what is kept.
         kept = self._sent.answer(pairing, message_id)
-        return kept or ChatReply(ALREADY_ANSWERED[self._language], "neutral", [])
+        return kept or ChatReply(within(ALREADY_ANSWERED, self._language), "neutral", [])
 
     async def _once(
         self, phone_id: int, person: Person, text: str, pairing: str, message_id: str
@@ -467,11 +467,13 @@ class TextChat:
             actions += [note for note in (within(n, language) for n in notes) if note not in actions]
             if not answer_text and not actions:
                 answer_text = within(EMPTY_ANSWER, language)
-            said = " ".join([answer_text, *actions]).strip()
+            # What a tool read out is for the person, not for the next prompt.
+            kept = {result.say: result.kept_as for _name, result in results if result.kept_as}
+            said = [kept.get(part, part) for part in (*(answers or [answer_text]), *actions) if part]
             if require_pairing().role != person.role:
                 return ChatReply(within(ROLE_CHANGED, language), "neutral", [])
             if from_outside and answer_text and not answers:
                 session.foreign.note(turn, answer_text)
             session.history.append(turn)
-            session.history.append({"role": "assistant", "content": said})
+            session.history.append({"role": "assistant", "content": " ".join(dict.fromkeys(said))})
             return ChatReply(answer_text, emotion if emotion in EMOTIONS else "neutral", actions)

@@ -34,6 +34,7 @@ ELSEWHERE = {
     "setup/report.py", "mcp_names.py",
     # What a person may say, in both languages. Nobody is told any of it.
     "voice/forgetting.py", "voice/wake.py", "voice/named_fact.py", "voice/backchannel.py",
+    "voice/refusals.py",
     "voice_consent.py", "routines/wording.py", "providers/privacy.py", "timers.py",
 }  # fmt: skip
 
@@ -46,6 +47,10 @@ CONSTANTS = {
     "homestack/stack.py": {"NOT_RELEASED", "_STOP_FIRST", "_NO_REPAIR"},
     # Outside models get their instruction in German, which asks for the language of the question.
     "providers/wire.py": {"INSTRUCTION"},
+    # What people call their own tasks and plans, in both languages.
+    "lists.py": {"_NAMELESS"},
+    # The phone shows its own text for each.
+    "lists_api.py": {"GONE", "OUTDATED"},
     "remote/gate.py": {"NOT_FROM_OUTSIDE"},
     "restored.py": {"OLD_PAGE"},
     "routines/api.py": {"GONE", "OUTDATED", "NOT_CONFIRMED", "OLD_PAGE"},
@@ -56,7 +61,7 @@ CONSTANTS = {
     "tools/mcp.py": {
         "AMBIGUOUS_NAMES", "NOT_LOCAL", "BAD_URL", "UNCLEAR", "NOT_FOUND", "UNREACHABLE", "TOKEN_REFUSED",
         "TOKEN_LOCKED", "EVERY_ENTITY", "ServerStatus", "CLEARTEXT", "PUBLIC_CLEARTEXT", "UNTRUSTED",
-        "REDIRECTED",
+        "REDIRECTED", "PART_BLOCKED", "BY_HAND",
     },
     "tools/memory.py": {"sub"},
     "voice/summary.py": {"_SMALL_TALK", "_DECLINE"},

@@ -137,6 +137,7 @@ UNCLEAR: list[object] = [
     *("zwischen 14 und 16 Uhr", "at 2 pm and 4 pm", "14:00/18:00"),
     # Names two times of the day.
     *("um zwei", "zwei Uhr", "halb drei", "viertel nach zwei", "half past two", "7 o'clock"),
+    *("half seven", "quarter to seven", "quarter past six"),
     # Pebbo does not read the part of the day, so it would be lost.
     *("7 Uhr abends", "um 7 Uhr morgens", "2:30 in the afternoon", "12 Uhr nachts"),
     # A date, a repetition or another time zone would be lost.

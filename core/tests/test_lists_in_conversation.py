@@ -57,8 +57,44 @@ def test_the_chat_reads_a_list_only_when_asked(
         chat.answer = "Gut!"
         knew.append(chat.write(then))
         assert chat.said == "Gut!"
+        # What the tool read out is in no later prompt, neither the conversation's nor the agent's.
+        chat.write(then)
+        for kind in ("answer", "decide"):
+            told = [m["content"] for m in ollama.asked(kind)[-1]["messages"]]
+            assert not any(reads in text or noted in text for text in told), told
     assert not any("Lampenöl" in context for context in knew)
     assert entry_book(chat.store).entries(chat.alex.id) == []
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+def test_no_answer_of_a_list_tool_reaches_a_later_prompt(
+    monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    """The entry was written on another screen, so only the tools' answers could tell it."""
+    monkeypatch.setattr("pebbo.phones.local_addresses", lambda: ["192.0.2.20"])
+    with fake_ollama(lambda _kind, _body: words("")) as ollama:
+        chat = Chat(ollama, language)
+        for name in ("Einkauf", "Werkstatt"):
+            entries = ["Öl Quarzlibelle"]
+            entry_book(chat.store).add(chat.sara, "list", name, entries, source="app", origin="", pairing="")
+        for said, call in (
+            ("Was steht auf der Liste?", ("show_entries", {})),
+            ("Das Öl ist erledigt", ("finish_entry", {"what": "Öl"})),
+            (
+                "Das Öl von der Liste Einkauf ist erledigt",
+                ("finish_entry", {"what": "Öl", "list": "Einkauf"}),
+            ),
+            ("Nimm Öl von der Liste Werkstatt", ("remove_entry", {"what": "Öl", "list": "Werkstatt"})),
+        ):
+            chat.write(said, call)
+            assert "Quarzlibelle" in chat.said, (said, chat.said)
+        chat.write("Danke")
+        prompts = [str(body["messages"]) for kind in ("answer", "decide") for body in ollama.asked(kind)]
+        assert not [prompt for prompt in prompts if "Quarzlibelle" in prompt]
+        placeholder = (
+            "Pebbo said something from" if language == "en" else "Pebbo hat hier etwas aus den Listen"
+        )
+        assert placeholder in prompts[-1]
 
 
 @pytest.mark.parametrize(

@@ -8,20 +8,21 @@ The registry checks right before the effect whether the person still wants it, a
 facts (decision 176): adding and ticking off can be undone and happen in doubt, changing and removing
 an entry are read a second time first.
 
-The sentences are German or English, as the Pebbo they are said at speaks.
+What they say about an entry is not kept for later prompts either (``ToolResult.kept_as``).
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
 from pebbo import clock
 from pebbo.calendars.times import spoken_day
-from pebbo.calendars.tools import parse_day
-from pebbo.languages import Phrase, joined
+from pebbo.calendars.tools import whole_day
+from pebbo.languages import Phrase, capitalised, joined, listed
 from pebbo.lists import (
     KINDS,
     MAX_NAME,
@@ -89,118 +90,102 @@ _SAYS_DONE = re.compile(
     r"|\b(?:the|my|that) (?:already )?(?:done|finished|completed|ticked[ -]off|crossed[ -]out)\b"
 )
 
-_SENTENCES: dict[str, dict[str, str]] = {
-    "de": {
-        "added": "Notiert {where}: {entries}.",
-        "known": "Das steht schon {where}: {entries}.",
-        "which list": "Auf welche Liste soll das?",
-        "which entry": "Welchen Eintrag meinst du? Nenn ihn bitte so, wie er da steht.",
-        "several": "Da passen mehrere: {entries}. Welchen meinst du?",
-        "is done": "{entry}, schon erledigt",
-        "is open": "{entry}, noch offen",
-        "not there": "{where} finde ich diesen Eintrag nicht. Welchen meinst du?",
-        "list meant": "Welche Liste meinst du?",
-        "missing": "Dazu finde ich bei dir keinen Eintrag.",
-        "new text": "Wie soll der Eintrag neu heissen?",
-        "past": "Dieser Tag liegt in der Vergangenheit.",
-        "no day": "Den Tag habe ich nicht verstanden.",
-        "too long": "Das ist zu lang für einen Eintrag.",
-        "too many": "Bei dir stehen schon zu viele Einträge. Entferne zuerst einige in der App.",
-        "done": "Erledigt: {entry}.",
-        "open": "Wieder offen: {entry}.",
-        "changed": "Eintrag geändert: {old} heisst jetzt {new}.",
-        "changed day": "Eintrag geändert: {new}.",
-        "removed": f"{ENTRY_REMOVED} {{entry}}.",
-        "nothing open": "Da steht bei dir nichts Offenes.",
-        "no list": "Eine Liste {name} finde ich bei dir nicht.",
-        "more": "Und {count} weitere. Alle stehen in der App.",
-        "by": "{text}, fällig {day}",
-        "on list": "auf der Liste {name}",
-        "on plan": "im Plan {name}",
-        "on plans": "bei deinen Plänen",
-        "on tasks": "bei deinen Aufgaben",
-        "list": "Liste {name}",
-        "plan": "Plan {name}",
-        "plans": "Deine Pläne",
-        "tasks": "Deine Aufgaben",
-        "and": "und",
-    },
-    "en": {
-        "added": "Noted {where}: {entries}.",
-        "known": "That is already {where}: {entries}.",
-        "which list": "Which list should that go on?",
-        "which entry": "Which entry do you mean? Please name it the way it is written there.",
-        "several": "Several fit: {entries}. Which one do you mean?",
-        "is done": "{entry}, already done",
-        "is open": "{entry}, still open",
-        "not there": "{where} I can't find that entry. Which one do you mean?",
-        "list meant": "Which list do you mean?",
-        "missing": "I can't find an entry of yours like that.",
-        "new text": "What should the entry say now?",
-        "past": "That day is in the past.",
-        "no day": "I did not understand the day.",
-        "too long": "That is too long for one entry.",
-        "too many": "You already have too many entries. Please remove some in the app first.",
-        "done": "Done: {entry}.",
-        "open": "Open again: {entry}.",
-        "changed": "Entry changed: {old} is now {new}.",
-        "changed day": "Entry changed: {new}.",
-        "removed": f"{ENTRY_REMOVED.en} {{entry}}.",
-        "nothing open": "You have nothing open there.",
-        "no list": "I can't find a list of yours called {name}.",
-        "more": "And {count} more. They are all in the app.",
-        "by": "{text}, due {day}",
-        "on list": "on the list {name}",
-        "on plan": "in the plan {name}",
-        "on plans": "with your plans",
-        "on tasks": "with your tasks",
-        "list": "List {name}",
-        "plan": "Plan {name}",
-        "plans": "Your plans",
-        "tasks": "Your tasks",
-        "and": "and",
-    },
+# What later prompts hold in place of a sentence with entries in it. Only the tool reads those, when asked.
+SAID_ENTRIES = Phrase(
+    "[Pebbo hat hier etwas aus den Listen der Person gesagt. Was darin steht, liest nur das Werkzeug.]",
+    "[Pebbo said something from the person's lists here. Only the tool reads what is in them.]",
+)
+ASKED_WHICH_ENTRY = Phrase(
+    "[Pebbo hat gefragt, welcher von mehreren Einträgen gemeint ist.]",
+    "[Pebbo asked which one of several entries is meant.]",
+)
+_SENTENCES = {
+    "added": Phrase("Notiert {where}: {entries}.", "Noted {where}: {entries}."),
+    "known": Phrase("Das steht schon {where}: {entries}.", "That is already {where}: {entries}."),
+    "which list": Phrase("Auf welche Liste soll das?", "Which list should that go on?"),
+    "which entry": Phrase(
+        "Welchen Eintrag meinst du? Nenn ihn bitte so, wie er da steht.",
+        "Which entry do you mean? Please name it the way it is written there.",
+    ),
+    "several": Phrase(
+        "Da passen mehrere: {entries}. Welchen meinst du?", "Several fit: {entries}. Which one do you mean?"
+    ),
+    "is done": Phrase("{entry}, schon erledigt", "{entry}, already done"),
+    "is open": Phrase("{entry}, noch offen", "{entry}, still open"),
+    "not there": Phrase(
+        "{where} finde ich diesen Eintrag nicht. Welchen meinst du?",
+        "{where} I can't find that entry. Which one do you mean?",
+    ),
+    "list meant": Phrase("Welche Liste meinst du?", "Which list do you mean?"),
+    "missing": Phrase("Dazu finde ich bei dir keinen Eintrag.", "I can't find an entry of yours like that."),
+    "new text": Phrase("Wie soll der Eintrag neu heissen?", "What should the entry say now?"),
+    "past": Phrase("Dieser Tag liegt in der Vergangenheit.", "That day is in the past."),
+    "no day": Phrase("Den Tag habe ich nicht verstanden.", "I did not understand the day."),
+    "too long": Phrase("Das ist zu lang für einen Eintrag.", "That is too long for one entry."),
+    "too many": Phrase(
+        "Bei dir stehen schon zu viele Einträge. Entferne zuerst einige in der App.",
+        "You already have too many entries. Please remove some in the app first.",
+    ),
+    "done": Phrase("Erledigt: {entry}.", "Done: {entry}."),
+    "open": Phrase("Wieder offen: {entry}.", "Open again: {entry}."),
+    "changed": Phrase("Eintrag geändert: {old} heisst jetzt {new}.", "Entry changed: {old} is now {new}."),
+    "changed day": Phrase("Eintrag geändert: {new}.", "Entry changed: {new}."),
+    "removed": ENTRY_REMOVED + " {entry}.",
+    "nothing open": Phrase("Da steht bei dir nichts Offenes.", "You have nothing open there."),
+    "no list": Phrase(
+        "Eine Liste {name} finde ich bei dir nicht.", "I can't find a list of yours called {name}."
+    ),
+    "more": Phrase(
+        "Und {count} weitere. Alle stehen in der App.", "And {count} more. They are all in the app."
+    ),
+    "by": Phrase("{text}, fällig {day}", "{text}, due {day}"),
+    "on list": Phrase("auf der Liste {name}", "on the list {name}"),
+    "on plan": Phrase("im Plan {name}", "in the plan {name}"),
+    "on plans": Phrase("bei deinen Plänen", "with your plans"),
+    "on tasks": Phrase("bei deinen Aufgaben", "with your tasks"),
+    "list": Phrase("Liste {name}", "List {name}"),
+    "plan": Phrase("Plan {name}", "Plan {name}"),
+    "plans": Phrase("Deine Pläne", "Your plans"),
+    "tasks": Phrase("Deine Aufgaben", "Your tasks"),
 }
 
 
-def _text(context: ToolContext, key: str, **values: Any) -> str:
-    return _SENTENCES.get(context.language, _SENTENCES["de"])[key].format(**values)
+def _text(key: str, **values: Any) -> Phrase:
+    return _SENTENCES[key].fill(**values)
 
 
-def _no(context: ToolContext, key: str, outcome: str, **values: Any) -> ToolResult:
-    return ToolResult(_text(context, key, **values), ok=False, outcome=outcome)
+def _no(key: str, outcome: str, **values: Any) -> ToolResult:
+    return ToolResult(_text(key, **values), ok=False, outcome=outcome)
 
 
-def _day(context: ToolContext, day: date) -> str:
-    today = clock.now().date()
-    if context.language != "en":
-        year = f" {day.year}" if day.year != today.year and (day - today).days > 2 else ""
-        return spoken_day(day) + year
-    near = {0: "today", 1: "tomorrow"}.get((day - today).days)
-    year = f", {day.year}" if day.year != today.year else ""
+def _day(day: date) -> Phrase:
+    today, said = clock.now().date(), spoken_day(day)
+    if (day - today).days in (0, 1, 2):
+        return said
     # Not strftime, which speaks the language of the computer.
-    return near or f"on {clock.WEEKDAYS_EN[day.weekday()]}, {clock.MONTHS_EN[day.month - 1]} {day.day}{year}"
+    english = f"on {clock.WEEKDAYS_EN[day.weekday()]}, {clock.MONTHS_EN[day.month - 1]} {day.day}"
+    if day.year == today.year:
+        return Phrase(str(said), english)
+    german = f"{said} {day.year}" if day > today else str(said)
+    return Phrase(german, f"{english}, {day.year}")
 
 
-def _spoken(context: ToolContext, entry: ListEntry) -> str:
-    return (
-        _text(context, "by", text=entry.text, day=_day(context, entry.due_on)) if entry.due_on else entry.text
-    )
+def _spoken(entry: ListEntry) -> str:
+    return _text("by", text=entry.text, day=_day(entry.due_on)) if entry.due_on else entry.text
 
 
-def _listed(context: ToolContext, texts: Sequence[str]) -> str:
+def _listed(texts: Sequence[str]) -> Phrase:
     """Told apart by a semicolon where an entry has a comma of its own."""
-    comma = "; " if any("," in text for text in texts) else ", "
-    if len(texts) < 2:
-        return "".join(texts)
-    return f"{comma.join(texts[:-1])}{';' if comma == '; ' else ''} {_text(context, 'and')} {texts[-1]}"
+    if len(texts) < 2 or not any("," in text for text in texts):
+        return listed(texts)
+    return joined("; ", texts[:-1]) + "; " + Phrase("und", "and") + " " + texts[-1]
 
 
-def _where(context: ToolContext, kind: EntryKind, name: str) -> str:
+def _where(kind: EntryKind, name: str) -> Phrase:
     key = {"list": "on list", "task": "on tasks", "plan": "on plans"}[kind]
     if name and kind != "list":
         key = "on plan" if kind == "plan" else "on list"
-    return _text(context, key, name=f"«{name}»")
+    return _text(key, name=f"«{name}»")
 
 
 def _placed(context: ToolContext, entry: ListEntry, text: str, *, always: bool = False) -> str:
@@ -213,8 +198,8 @@ def _placed(context: ToolContext, entry: ListEntry, text: str, *, always: bool =
     )
     if len(places) < 2 and not elsewhere and not always:
         return text
-    comma = "," if entry.due_on is not None and text == _spoken(context, entry) else ""
-    return f"{text}{comma} {_where(context, entry.kind, entry.list_name)}"
+    comma = "," if entry.due_on is not None and text == _spoken(entry) else ""
+    return text + comma + " " + _where(entry.kind, entry.list_name)
 
 
 def _bound(context: ToolContext) -> tuple[ListEntry, ...]:
@@ -222,10 +207,10 @@ def _bound(context: ToolContext) -> tuple[ListEntry, ...]:
     return seen.entries if seen is not None else ()
 
 
-def _heading(context: ToolContext, kind: EntryKind, name: str) -> str:
+def _heading(kind: EntryKind, name: str) -> Phrase:
     if name:
-        return _text(context, "plan" if kind == "plan" else "list", name=f"«{name}»")
-    return _text(context, {"list": "tasks", "task": "tasks", "plan": "plans"}[kind])
+        return _text("plan" if kind == "plan" else "list", name=f"«{name}»")
+    return _text({"list": "tasks", "task": "tasks", "plan": "plans"}[kind])
 
 
 def _kind(arguments: dict[str, Any]) -> EntryKind | None:
@@ -246,15 +231,15 @@ def _refused(context: ToolContext) -> ToolResult | None:
     return None
 
 
-def _due(context: ToolContext, arguments: dict[str, Any]) -> date | ToolResult | None:
+def _due(arguments: dict[str, Any]) -> date | ToolResult | None:
     value = text_argument(arguments, "due")
     if not value:
         return None
     try:
-        day = parse_day(value)
+        day = whole_day(value)
     except ValueError:
-        return _no(context, "no day", "invalid")
-    return day if day >= clock.now().date() else _no(context, "past", "invalid")
+        return _no("no day", "invalid")
+    return day if day >= clock.now().date() else _no("past", "invalid")
 
 
 async def add_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -276,8 +261,8 @@ async def add_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     if kind != "list" and list_key(name) in _JUST_A_LIST:
         name = ""
     if any(len(text) > MAX_TEXT for text in texts) or len(name) > MAX_NAME:
-        return _no(context, "too long", "invalid")
-    due = _due(context, arguments)
+        return _no("too long", "invalid")
+    due = _due(arguments)
     if isinstance(due, ToolResult):
         return due
     book = entry_book(context.store)
@@ -285,7 +270,7 @@ async def add_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         # "Auf die Liste" is clear only if there is a single one.
         names = {list_key(e.list_name): e.list_name for e in book.entries(person.id) if e.kind == "list"}
         if len(names) != 1:
-            return _no(context, "which list", "ambiguous")
+            return _no("which list", "ambiguous")
         name = next(iter(names.values()))
     try:
         added, known = book.add(
@@ -299,16 +284,16 @@ async def add_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
             pairing=context.pairing,
         )
     except TooMany:
-        return _no(context, "too many", "full")
+        return _no("too many", "full")
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
-    where = _where(context, (added or known)[0].kind, (added or known)[0].list_name)
+    where = _where((added or known)[0].kind, (added or known)[0].list_name)
     says = [
-        _text(context, key, where=where, entries=_listed(context, [_spoken(context, e) for e in some]))
+        _text(key, where=where, entries=_listed([_spoken(e) for e in some]))
         for key, some in (("added", added), ("known", known))
         if some
     ]
-    return ToolResult(" ".join(says), outcome="added" if added else "known")
+    return ToolResult(joined(" ", says), outcome="added" if added else "known", kept_as=SAID_ENTRIES)
 
 
 async def show_entries(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -322,12 +307,12 @@ async def show_entries(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         nameless = nameless_kind(name)
         entries = [e for e in entries if stands_on(e, name) or e.kind == nameless]
         if not entries and nameless is None:
-            return ToolResult(_text(context, "no list", name=f"«{name}»"), outcome="listed")
+            return ToolResult(_text("no list", name=f"«{name}»"), outcome="listed")
     elif kind is not None:
         entries = [e for e in entries if e.kind == kind or nameless_kind(e.list_name) == kind]
     entries = [e for e in entries if not e.done]
     if not entries:
-        return ToolResult(_text(context, "nothing open"), outcome="listed")
+        return ToolResult(_text("nothing open"), outcome="listed")
     # By list, in the order in which the lists began.
     groups: dict[tuple[EntryKind, str], list[ListEntry]] = {}
     for entry in entries:
@@ -335,12 +320,12 @@ async def show_entries(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     says, left = [], _MOST_READ
     for (kind_, name_), some in groups.items():
         if left:
-            read = [_spoken(context, entry) for entry in some[:left]]
-            says.append(f"{_heading(context, kind_, name_)}: {_listed(context, read)}.")
+            read = [_spoken(entry) for entry in some[:left]]
+            says.append(_heading(kind_, name_) + ": " + _listed(read) + ".")
             left -= len(read)
     if len(entries) > _MOST_READ:
-        says.append(_text(context, "more", count=len(entries) - _MOST_READ))
-    return ToolResult(" ".join(says), outcome="listed")
+        says.append(_text("more", count=len(entries) - _MOST_READ))
+    return ToolResult(joined(" ", says), outcome="listed", kept_as=SAID_ENTRIES)
 
 
 def _prepare(context: ToolContext) -> None:
@@ -419,12 +404,12 @@ def _on_the_list(
         # Without a sentence there is only the call. Else the model alone chose this list, which is fine
         # only if it changes nothing: all that fits stands there anyway.
         if context.utterance and not (matching and all(stands_on(e, name) for e in matching)):
-            return _no(context, "list meant", "ambiguous")
+            return _no("list meant", "ambiguous")
         named = {asked: name}
     if not named:
         return matching
     if len(named) > 1 or (asked and asked not in named):
-        return _no(context, "list meant", "ambiguous")
+        return _no("list meant", "ambiguous")
     [shown] = named.values()
     there = [e for e in _bound(context) if stands_on(e, shown)]
     if there:
@@ -432,12 +417,12 @@ def _on_the_list(
     elif (nameless := nameless_kind(shown)) is not None:
         kind, own = nameless, ""
     else:
-        says = [_text(context, "no list", name=f"«{shown}»"), _text(context, "list meant")]
-        return ToolResult(" ".join(says), ok=False, outcome="missing")
+        says = [_text("no list", name=f"«{shown}»"), _text("list meant")]
+        return ToolResult(joined(" ", says), ok=False, outcome="missing")
     found = [e for e in matching if e in there]
     if not found:
-        where = _where(context, kind, own)
-        return _no(context, "not there", "missing", where=where[:1].upper() + where[1:])
+        where = _where(kind, own)
+        return _no("not there", "missing", where=capitalised(where))
     return found
 
 
@@ -458,7 +443,7 @@ def _selected(
     what = text_argument(arguments, "what")
     said = context.utterance
     if not content_words(what) or (said and not content_words(what) <= content_words(said)):
-        return _no(context, "which entry", "ambiguous")
+        return _no("which entry", "ambiguous")
     pattern = _phrase(what)
     matching = [e for e in seen.entries if pattern.search(" ".join(e.text.casefold().split()))]
     on_the_list = _on_the_list(context, arguments, matching)
@@ -474,7 +459,7 @@ def _selected(
         if all(e.done for e in found) and not all(e.done for e in fitting):
             found = fitting  # What is finished is rarely meant while something open fits too.
     if not found:
-        return _no(context, "missing", "missing")
+        return _no("missing", "missing")
     if len(found) > 1:
         named = [_placed(context, e, e.text, always=True) for e in found[:3]]
         if len({e.done for e in found}) > 1:
@@ -482,13 +467,12 @@ def _selected(
             ordered = sorted(found, key=lambda e: [o for o in found if o.done == e.done].index(e))
             named = [
                 _text(
-                    context,
                     "is done" if e.done else "is open",
                     entry=_placed(context, e, e.text, always=True),
                 )
                 for e in ordered[:3]
             ]
-        return _no(context, "several", "ambiguous", entries=_listed(context, named))
+        return replace(_no("several", "ambiguous", entries=_listed(named)), kept_as=ASKED_WHICH_ENTRY)
     return found[0]
 
 
@@ -526,7 +510,8 @@ async def finish_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
     key = "done" if done else "open"
-    return ToolResult(_text(context, key, entry=_placed(context, entry, entry.text)), outcome=key)
+    say = _text(key, entry=_placed(context, entry, entry.text))
+    return ToolResult(say, outcome=key, kept_as=SAID_ENTRIES)
 
 
 async def change_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -535,12 +520,12 @@ async def change_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         return refused
     text = text_argument(arguments, "text").rstrip(".")
     if len(text) > MAX_TEXT:
-        return _no(context, "too long", "invalid")
-    due = _due(context, arguments)
+        return _no("too long", "invalid")
+    due = _due(arguments)
     if isinstance(due, ToolResult):
         return due
     if not text and due is None:
-        return _no(context, "new text", "empty")
+        return _no("new text", "empty")
     entry = _selected(context, person, arguments)
     if isinstance(entry, ToolResult):
         return entry
@@ -560,8 +545,8 @@ async def change_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
     key = "changed day" if changed.text == entry.text else "changed"
-    new = _placed(context, changed, _spoken(context, changed))
-    return ToolResult(_text(context, key, old=entry.text, new=new), outcome="changed")
+    new = _placed(context, changed, _spoken(changed))
+    return ToolResult(_text(key, old=entry.text, new=new), outcome="changed", kept_as=SAID_ENTRIES)
 
 
 async def remove_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -579,11 +564,13 @@ async def remove_entry(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
-    return ToolResult(_text(context, "removed", entry=_placed(context, entry, entry.text)), outcome="removed")
+    say = _text("removed", entry=_placed(context, entry, entry.text))
+    return ToolResult(say, outcome="removed", kept_as=SAID_ENTRIES)
 
 
-def _plan(template: Phrase) -> Any:
-    """What a call would do, for the second look. A routine cannot use these tools."""
+def _plan(template: Phrase, unchanged: Phrase | None = None) -> Any:
+    """What a call would do, for the second look. A routine cannot use these tools. ``unchanged`` is for a
+    call that does not say what to change."""
 
     def preview(arguments: dict[str, Any]) -> Preview:
         values = {key: text_argument(arguments, key) for key in ("what", "text", "due", "entries", "list")}
@@ -592,11 +579,13 @@ def _plan(template: Phrase) -> Any:
             changes.append(Phrase("in «{text}» ändern", "to «{text}»").fill(**values))
         if values["due"]:
             changes.append(Phrase("auf den Tag {due} setzen", "to the day {due}").fill(**values))
-        change = joined(Phrase(" und ", " and "), changes) if changes else Phrase("ändern", "")
+        change = joined(Phrase(" und ", " and "), changes)
         again = flag(arguments, "open_again")
         step = Phrase("wieder öffnen", "open again") if again else Phrase("abhaken", "tick off")
         where = Phrase(" (Liste «{list}»)", " (list «{list}»)").fill(**values) if values["list"] else ""
-        text = template.fill(**values, change=change, step=step, where=where)
+        text = (template if changes or not unchanged else unchanged).fill(
+            **values, change=change, step=step, where=where
+        )
         return Preview(text.strip(), problem=NOT_IN_A_ROUTINE)
 
     return preview
@@ -606,16 +595,32 @@ def register_list_tools(registry: ToolRegistry) -> None:
     kind = {
         "type": "string",
         "enum": list(KINDS),
-        "description": "list für eine Liste, task für eine Aufgabe, plan für ein Vorhaben",
+        "description": Phrase(
+            "list für eine Liste, task für eine Aufgabe, plan für ein Vorhaben",
+            "list for a list, task for a task, plan for something the person intends to do",
+        ),
     }
-    which_list = {"type": "string", "description": "Genannte Liste, z. B. 'Einkaufsliste', sonst weglassen"}
-    what = {"type": "string", "description": "Der genannte Eintrag, sonst leer"}
+    which_list = {
+        "type": "string",
+        "description": Phrase(
+            "Genannte Liste, z. B. 'Einkaufsliste', sonst weglassen",
+            "The list that was named, e.g. 'shopping list', otherwise leave it out",
+        ),
+    }
+    what = {
+        "type": "string",
+        "description": Phrase(
+            "Der genannte Eintrag, sonst leer", "The entry that was named, otherwise empty"
+        ),
+    }
     registry.register(
         Tool(
             name="add_entry",
-            description=(
+            description=Phrase(
                 "Schreibt etwas auf eine Liste, zu den Aufgaben oder zu den Plänen der Person, wenn sie "
-                "darum bittet, z. B. 'Setz Milch auf die Einkaufsliste'. Für Uhrzeiten gibt es set_reminder."
+                "darum bittet, z. B. 'Setz Milch auf die Einkaufsliste'. Für Uhrzeiten gibt es set_reminder.",
+                "Writes something on a list, to the person's tasks or to their plans when they ask for "
+                "it, e.g. 'Put milk on the shopping list'. For times there is set_reminder.",
             ),
             parameters={
                 "type": "object",
@@ -623,11 +628,20 @@ def register_list_tools(registry: ToolRegistry) -> None:
                     "entries": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Jede Sache einzeln, z. B. ['Milch', 'Brot']",
+                        "description": Phrase(
+                            "Jede Sache einzeln, z. B. ['Milch', 'Brot']",
+                            "Each thing on its own, e.g. ['milk', 'bread'], in the person's words",
+                        ),
                     },
                     "kind": kind,
                     "list": which_list,
-                    "due": {"type": "string", "description": "Genannter Tag als JJJJ-MM-TT, sonst weglassen"},
+                    "due": {
+                        "type": "string",
+                        "description": Phrase(
+                            "Genannter Tag als JJJJ-MM-TT, sonst weglassen",
+                            "The day that was named as YYYY-MM-DD, otherwise leave it out",
+                        ),
+                    },
                 },
                 "required": ["entries", "kind"],
             },
@@ -639,9 +653,11 @@ def register_list_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="show_entries",
-            description=(
+            description=Phrase(
                 "Liest der Person ihre offenen Listen, Aufgaben oder Pläne vor, wenn sie danach fragt, z. B. "
-                "'Was steht auf der Einkaufsliste?'."
+                "'Was steht auf der Einkaufsliste?'.",
+                "Reads out the person's open lists, tasks or plans when they ask about them, e.g. 'What "
+                "is on the shopping list?'.",
             ),
             parameters={"type": "object", "properties": {"kind": kind, "list": which_list}},
             run=show_entries,
@@ -651,16 +667,23 @@ def register_list_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="finish_entry",
-            description=(
+            description=Phrase(
                 "Hakt einen Eintrag einer Liste, eine Aufgabe oder einen Plan ab, wenn die Person sagt, dass "
-                "er erledigt ist. Nur den genannten, nie selbst einen auswählen."
+                "er erledigt ist. Nur den genannten, nie selbst einen auswählen.",
+                "Ticks off an entry of a list, a task or a plan when the person says that it is done. "
+                "Only the one that was named, never choose one yourself.",
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "what": what,
                     "list": which_list,
-                    "open_again": {"type": "boolean", "description": "true, wenn er doch noch offen ist"},
+                    "open_again": {
+                        "type": "boolean",
+                        "description": Phrase(
+                            "true, wenn er doch noch offen ist", "true if it is still open after all"
+                        ),
+                    },
                 },
                 "required": ["what"],
             },
@@ -674,17 +697,30 @@ def register_list_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="change_entry",
-            description=(
+            description=Phrase(
                 "Ändert den Text oder den Tag eines Eintrags auf einer Liste, einer Aufgabe oder eines "
-                "Plans. Nur den genannten, nie selbst einen auswählen."
+                "Plans. Nur den genannten, nie selbst einen auswählen.",
+                "Changes the text or the day of an entry on a list, of a task or of a plan. Only the one "
+                "that was named, never choose one yourself.",
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "what": what,
                     "list": which_list,
-                    "text": {"type": "string", "description": "Der neue Text, sonst weglassen"},
-                    "due": {"type": "string", "description": "Neuer Tag als JJJJ-MM-TT, sonst weglassen"},
+                    "text": {
+                        "type": "string",
+                        "description": Phrase(
+                            "Der neue Text, sonst weglassen", "The new text, otherwise leave it out"
+                        ),
+                    },
+                    "due": {
+                        "type": "string",
+                        "description": Phrase(
+                            "Neuer Tag als JJJJ-MM-TT, sonst weglassen",
+                            "The new day as YYYY-MM-DD, otherwise leave it out",
+                        ),
+                    },
                 },
                 "required": ["what"],
             },
@@ -693,16 +729,21 @@ def register_list_tools(registry: ToolRegistry) -> None:
             prepare=_prepare,
             not_approvable=ONLY_IN_THE_APP,
             preview=_plan(
-                Phrase("den Eintrag «{what}»{where} {change}", "change the entry «{what}»{where} {change}")
+                Phrase("den Eintrag «{what}»{where} {change}", "change the entry «{what}»{where} {change}"),
+                Phrase("den Eintrag «{what}»{where} ändern", "change the entry «{what}»{where}"),
             ),
         )
     )
     registry.register(
         Tool(
             name="remove_entry",
-            description=(
+            description=Phrase(
                 "Entfernt einen Eintrag von einer Liste, eine Aufgabe oder einen Plan, wenn die Person ihn "
-                "nicht mehr will. Nur den genannten, nie selbst einen auswählen. Für Gemerktes ist forget da."
+                "nicht mehr will. Nur den genannten, nie selbst einen auswählen. Für Gemerktes ist "
+                "forget da.",
+                "Removes an entry from a list, a task or a plan when the person no longer wants it. Only "
+                "the one that was named, never choose one yourself. For what Pebbo remembers there is "
+                "forget.",
             ),
             parameters={
                 "type": "object",

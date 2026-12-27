@@ -34,6 +34,7 @@ from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import McpServer, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.mcp import (
+    AWAY_RULE,
     BY_HAND,
     DONE,
     FAILED,
@@ -1115,6 +1116,22 @@ def test_a_dead_or_refusing_server_never_raises(store: Store, server_url: str) -
     change_entry(store, good.id, url=f"https://127.0.0.1:{silent_port()}/mcp")
     result = asyncio.run(registry.call("home_assistant_Greeting", {}, context(store, "owner")))
     assert (result.say, result.ok) == (away("Home Assistant", nothing_done=True), False)
+
+
+def test_the_model_hears_in_its_language_that_a_server_is_away(store: Store) -> None:
+    registry = ToolRegistry()
+    server = store.add_mcp_server("Home Assistant", f"http://127.0.0.1:{silent_port()}/mcp", "")
+    asyncio.run(McpTools(store, registry).refresh_server(server.id))
+
+    owner = context(store, "owner")
+
+    store.language = "en"
+    (english,) = asyncio.run(registry.context(owner))
+    assert english == f"{away('Home Assistant', 'en')} {AWAY_RULE.en}"
+
+    store.language = "de"
+    (german,) = asyncio.run(registry.context(owner))
+    assert german == f"{away('Home Assistant')} {AWAY_RULE}"
 
 
 def test_approvals_judge_calls_by_a_current_device_overview(store: Store, server_url: str) -> None:

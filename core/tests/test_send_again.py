@@ -245,7 +245,7 @@ def test_a_repeat_that_waited_does_not_get_what_was_deleted_meanwhile(
 
     first, second = asyncio.run(test())
     assert (first.status_code, second.status_code) == (200, 200)
-    assert first.json()["answer"] != ALREADY_ANSWERED["de"] == second.json()["answer"]
+    assert first.json()["answer"] != str(ALREADY_ANSWERED) == second.json()["answer"]
 
 
 def test_it_is_noted_before_anything_has_an_effect(home: Stage) -> None:
@@ -600,7 +600,7 @@ def test_an_answer_goes_with_what_it_may_be_about(home: Stage, change: str) -> N
         assert kept(home) == [], "gone at once, not only when someone asks"
     again = home.send(token, "Was weisst du?", LAMP, again=0)
     assert again.status_code == 200
-    assert without_count(again) == {"answer": ALREADY_ANSWERED["de"], "emotion": "neutral", "actions": []}
+    assert without_count(again) == {"answer": str(ALREADY_ANSWERED), "emotion": "neutral", "actions": []}
     assert len(home.effects.home.calls) == 1
 
 
@@ -637,7 +637,7 @@ def test_what_changes_while_the_answer_is_written_is_not_repeated(
         return
     assert kept(home) == []
     again = home.send(token, "Was weisst du?", LAMP, again=0)
-    assert again.status_code == 200 and again.json()["answer"] == ALREADY_ANSWERED["de"]
+    assert again.status_code == 200 and again.json()["answer"] == str(ALREADY_ANSWERED)
     assert len(home.effects.home.calls) == 1
 
 
@@ -649,7 +649,7 @@ def test_a_repeat_whose_answer_is_gone_hears_that_in_english(home: Stage) -> Non
     home.store.delete_memory(memory.id)
     again = home.send(token, "What do you know?", LAMP, again=0)
     assert again.status_code == 200
-    assert without_count(again) == {"answer": ALREADY_ANSWERED["en"], "emotion": "neutral", "actions": []}
+    assert without_count(again) == {"answer": ALREADY_ANSWERED.en, "emotion": "neutral", "actions": []}
     assert len(home.effects.home.calls) == 1
 
 

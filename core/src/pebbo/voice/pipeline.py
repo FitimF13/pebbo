@@ -96,7 +96,7 @@ class SpokenTextRecorder(FrameProcessor):
         await super().process_frame(frame, direction)
         if isinstance(frame, TTSTextFrame):
             self._memory.add(frame.text)
-            if self._answer is not None:
+            if self._answer is not None and frame.append_to_context:
                 self._answer.add(frame.text)
             logger.log(TRANSCRIPT_LEVEL, "Pebbo said: {}", frame.text)
         await self.push_frame(frame, direction)
@@ -380,6 +380,7 @@ async def run_conversation(
             on_dropped=state.words_dropped,
             owes=lambda: floor.owes(),
             changes_nothing=interruptions.changes_nothing,
+            second_goodbye=interruptions.second_goodbye,
             on_only_work_left=state.part_early,
             on_last_words=interruptions.last_words,
             on_end=fall_asleep,

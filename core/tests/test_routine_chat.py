@@ -504,6 +504,16 @@ def test_switching_a_room_off_says_that_it_unlocks_the_door(home: Home, sara: Pe
     assert len(home.switched) == 2
 
 
+@pytest.mark.parametrize("no", ["Nein, danke", "Ja, aber jetzt nicht", "Lieber nicht, Pebbo", "No, thanks"])
+def test_a_no_starts_nothing_even_if_the_wrong_tool_is_chosen(home: Home, sara: Person, no: str) -> None:
+    """Both looks of the model take it for a yes."""
+    phone = home.phone(sara)
+    phone.says(no, ("set_reminder", {"text": "Blumen giessen", "in_minutes": 75}))
+    phone.says(no, ("remember", {"text": "Mag Blumen", "explicit": True}))
+    phone.says(no, (TURN_ON, {"name": "Küchenlicht"}))
+    assert home.store.reminders() == [] and home.store.memories(sara.id) == [] and home.switched == []
+
+
 @pytest.mark.parametrize(
     ("answer", "consent"),
     [
@@ -511,6 +521,12 @@ def test_switching_a_room_off_says_that_it_unlocks_the_door(home: Home, sara: Pe
         ("Ja?", "zustimmung"),
         ("Ja, und was heisst das?", "zustimmung"),
         ("Ja, vielleicht später", "anderes"),
+        # Nor does a yes with a no or a condition in it.
+        ("Ja, vielleicht später", "zustimmung"),
+        ("Ja, aber nicht am Sonntag", "zustimmung"),
+        ("Ja, ausser es regnet", "zustimmung"),
+        ("Yeah no", "zustimmung"),
+        ("Sure, but not now", "zustimmung"),
         ("Ja, gern", RuntimeError("synthetic failure")),
     ],
 )
