@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from math import isnan
 from typing import Any
@@ -43,8 +43,6 @@ _TWO_TIMES_MESSAGE = Phrase(
     "Ich habe zwei verschiedene Zeiten verstanden. Sag mir bitte noch einmal, wann.",
     "I understood two different times. Please tell me again when.",
 )
-# A model may give the same moment in both ways, the time of day only to the minute.
-_SAME_MOMENT = timedelta(minutes=2)
 _CLARIFY = Phrase(
     "Welche Erinnerung meinst du? Nenne bitte die Aufgabe, den Tag und die Uhrzeit.",
     "Which reminder do you mean? Please say the task, the day and the time.",
@@ -123,19 +121,30 @@ def due_moment(arguments: dict[str, Any]) -> datetime:
         if 0 < value <= limit:
             elapsed = timedelta(minutes=value)
             if elapsed:
-                moment = clock.after(clock.now(), elapsed)
-                if due and not _means(due, moment):
+                reference = clock.now()
+                moment = clock.after(reference, elapsed)
+                if due and not _means(due, moment, reference):
                     raise ValueError(_TWO_TIMES_MESSAGE)
                 return moment
         raise ValueError(_MAX_DELAY_MESSAGE)
     return clock.parse_due(due)
 
 
-def _means(due: str, moment: datetime) -> bool:
+def _means(due: str, moment: datetime, reference: datetime) -> bool:
+    """Compare just the digits given, on the same side of any clock change."""
     try:
-        return abs(clock.parse_due(due).timestamp() - moment.timestamp()) <= _SAME_MOMENT.total_seconds()
+        stated = clock.parse_due(due, reference)
     except ValueError:
         return False
+    # Leave the offset out when counting digits. An explicit :00 counts as seconds too.
+    time = re.search(r"[Tt ]\d\d:?\d\d(?::?(\d\d)(?:[.,](\d+))?)?", due)
+    if time is None:
+        return False
+    precision = timedelta(minutes=1)
+    if time[1]:
+        digits = min(6, len(time[2] or ""))
+        precision = timedelta(microseconds=10 ** (6 - digits))
+    return timedelta(0) <= moment.astimezone(UTC) - stated.astimezone(UTC) < precision
 
 
 async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:

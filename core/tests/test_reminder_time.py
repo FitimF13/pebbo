@@ -438,3 +438,40 @@ def test_two_times_that_contradict_each_other_plan_nothing(
     # The same moment in both ways is no contradiction.
     assert house.remind(in_minutes=15, due="2027-11-02T12:25").outcome == "planned"
     assert house.due() == [house.time() + 15 * 60]
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+@pytest.mark.parametrize(
+    ("minutes", "due", "matches"),
+    [
+        (15, "12:24", False),
+        (1, "12:13", False),
+        (15, "12:26", False),
+        (15, "12:25", True),
+        (15, "11:25Z", True),
+        (15, "12:25:00", False),
+        (15, "12:25:42", True),
+        (15, "12:25:42.5", True),
+        (15, "12:25:42.6", False),
+    ],
+)
+def test_the_two_times_have_to_agree_to_the_precision_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: str, minutes: int, due: str, matches: bool
+) -> None:
+    house = Household(tmp_path, monkeypatch, "2027-11-02T12:10:42.543+01:00")
+    house.runner.state.language = language
+    result = house.remind(in_minutes=minutes, due=f"2027-11-02T{due}")
+    if matches:
+        assert result.outcome == "planned" and house.due() == [house.time() + minutes * 60]
+    else:
+        assert result.outcome == "invalid" and house.due() == []
+        assert ("zwei verschiedene Zeiten" if language == "de" else "two different times") in result.say
+
+
+def test_both_times_use_the_same_reading_of_the_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    house = Household(tmp_path, monkeypatch, "2027-11-02T12:10:59.900+01:00")
+    start = clock.now()
+    readings = iter([start])
+    monkeypatch.setattr(clock, "now", lambda: next(readings, start + timedelta(seconds=1)))
+    assert house.remind(in_minutes=1, due="2027-11-02T12:11").outcome == "planned"
+    assert house.due() == [house.time() + 60]
