@@ -570,7 +570,8 @@ _ASKS_ABOUT = re.compile(
     r"\b(?:wie|how|erklär\w*|explain|sag mir|mir sagen|tell me|myself|selbst|selber"
     r"|ich (?:kann|könnte)|i (?:can|could)|why|warum|wieso|should i|soll ich|whether|ob|check|prüf\w*"
     r"|schau\w*|went|gegangen|timer (?:is|was|ist|war) (?:already |schon )?(?:off|aus|weg|over|vorbei))\b"
-    r"|^(?:did|does|do you|has|have|is|was|are|when|which|where|hast|hat|ist|sind|läuft|geht|wurde|war|wann|wo"
+    r"|^(?:did|does|do you|has|have|is|was|are|when|which|where|hast|hat|ist|sind|läuft|geht|wurde|war|wann"
+    r"|wo"
     # A timer that starts, runs or ends by itself is not to be stopped.
     r"|(?:set|start|add|make) (?:me )?(?:a|an|another|one)\b"
     r"|(?:stelle?|mache?|starte?) (?:mir )?(?:noch )?(?:ein|einen)\b"
