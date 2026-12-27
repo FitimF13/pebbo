@@ -9,6 +9,7 @@ registry, the answer gate and the output order are the real ones, the audio is s
 from __future__ import annotations
 
 import asyncio
+import itertools
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from typing import Any, Literal
@@ -43,8 +44,10 @@ from pebbo.tools.timers import (
     _SENTENCES,
     NOT_HERE,
     NOT_IN_A_ROUTINE,
+    _each_with_its_unit,
     _in_whole_units,
     _named_length,
+    _named_timers,
     _spoke_of_a_timer,
     kept_sentence,
 )
@@ -53,7 +56,7 @@ from pebbo.voice import floor as floor_rules
 from pebbo.voice.assistant import LEFT_UNDONE
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech, claims_action
-from pebbo.voice.refusals import what_stops
+from pebbo.voice.refusals import asks_to_cancel_timer, what_stops
 from pebbo.voice.session import ConversationState
 from pebbo.voice.timer_stop import TimerStop
 from pebbo.voice.wake import is_sleep_command
@@ -822,10 +825,15 @@ def test_a_place_belongs_to_the_timers_that_were_named(
         context.consent = given
         call = {} if minutes is None else {"minutes": minutes}
         result = await home.registry.call("cancel_timer", call, context)
-        assert pebbo.running() == [600]
-        assert result.outcome == (
-            "unwanted" if (said, asking) == ("Den zweiten", "timer_status") else "unclear"
-        )
+        if asking == "timer_status":
+            expected = "unwanted" if said == "Den zweiten" else "unclear"
+        elif minutes == (10 if "first" in said else 5):
+            expected = "unclear"
+        else:
+            # Pebbo asked which one, so the place is the one in that question.
+            expected = "missing" if "first" in said else "cancelled"
+        assert result.outcome == expected
+        assert pebbo.running() == ([] if expected == "cancelled" else [600])
 
     asyncio.run(scene())
 
@@ -981,6 +989,92 @@ def test_both_timers_named_one_by_one_stop(home: Home, text: str, calls: list[di
         assert pebbo.running() == []
 
     asyncio.run(scene())
+
+
+@pytest.mark.parametrize(
+    ("lengths", "text", "calls", "left"),
+    [
+        ((2, 120), "The two", [{}], (2, 120)), ((2, 120), "The two", [{"minutes": 2}], (120,)),
+        ((2, 10, 120), "Den mit zwei", [{}], (2, 10, 120)),
+        ((5, 10, 15), "Die letzten zwei", [{}], (5, 10, 15)),
+        ((5, 10), "Cancel the five-minute timer and the ten-minute timer too", [{"minutes": 5}], (10,)),
+        ((5, 10), "Cancel the five-minute timer and the ten-minute timer too",
+         [{"minutes": 5}, {"minutes": 10}], ()),
+        ((5, 10), "Den ersten und auch den zweiten", [{}], ()),
+        ((5, 10), "Cancel the first timer and switch off the second light", [{"minutes": 5}], (10,)),
+        ((5, 10), "Cancel the first one and switch off the second light", [{}], (10,)),
+        ((5, 10, 15), "Den mit fünf Minuten und den letzten", [{"minutes": 5}, {"minutes": 15}], (10,)),
+        ((5, 10, 15), "Den ersten und den zweiten", [{"minutes": 5}, {"minutes": 10}], (15,)),
+        ((5, 10, 15), "Den zweiten", [{"minutes": 10}], (5, 15)),
+        ((5, 10, 15), "Den ersten, nein, den zweiten", [{}], (5, 15)),
+        ((5, 10, 15), "Not the first one, but the second", [{"minutes": 10}], (5, 15)),
+        ((5, 10, 15), "Den ersten, nicht den zweiten", [{"minutes": 10}], (5, 10, 15)),
+        ((5, 10), "Stop the five minute timer and the seven minute timer", [{}], (5, 10)),
+    ],
+)  # fmt: skip
+def test_the_words_say_which_timers(
+    home: Home, lengths: tuple[int, ...], text: str, calls: list[dict[str, Any]], left: tuple[int, ...]
+) -> None:
+    async def given(action: str) -> Literal["given"]:
+        return "given"
+
+    async def scene() -> None:
+        pebbo = home.pebbo()
+        for minutes in lengths:
+            await pebbo.ask("start_timer", minutes=minutes)
+        question = await pebbo.ask("cancel_timer")
+        for call in calls:
+            context = ToolContext(
+                home.store,
+                home.sara,
+                pebbo.state,
+                origin="voice",
+                utterance=text,
+                previous_reply=question.say,
+            )
+            context.consent = given
+            result = await home.registry.call("cancel_timer", call, context)
+            assert result.ok is (len(left) < len(lengths))
+        assert pebbo.running() == [minutes * 60 for minutes in left]
+
+    asyncio.run(scene())
+
+
+@pytest.mark.parametrize(
+    ("form", "joined", "names"),
+    [
+        (
+            form,
+            joined,
+            [("den ersten", 5), ("den mit zehn", 10), ("den 15-Minuten-Timer", 15), ("den letzten", 15)],
+        )
+        for form in (
+            "{}",
+            "Ähm, {}, danke",
+            "Brich {} bitte ab",
+            "Mach {} aus",
+            "Stopp {} und mach das Licht aus",
+        )
+        for joined in (" und ", " und auch ", ", ")
+    ]
+    + [
+        (
+            form,
+            joined,
+            [("the first one", 5), ("the ten", 10), ("number two", 10), ("the 15 minute timer", 15)],
+        )
+        for form in ("{}", "Um, {} please", "Turn {} off too", "Stop {} and switch off the second light")
+        for joined in (" and ", " and also ", ", ")
+    ],
+)
+def test_one_or_two_timers_in_usual_words(form: str, joined: str, names: list[tuple[str, int]]) -> None:
+    listed = [300, 600, 900]
+    for (one, first), (other, second) in itertools.product(names, names):
+        text = form.format(one if first == second else f"{one}{joined}{other}")
+        said = _each_with_its_unit(_in_whole_units(text))
+        named, clear = _named_timers(what_stops(said), listed)
+        assert (set(named), clear) == ({first * 60, second * 60}, True), text
+        assert asks_to_cancel_timer(said, choosing=True, everything=False), text
 
 
 @pytest.mark.parametrize("text", ["Both", "Alle beide"])

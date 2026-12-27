@@ -215,6 +215,8 @@ class LocalTimers:
         self._timers: list[Timer] = []
         self._started = 0
         self._closed = False
+        # The lengths Pebbo named when it last asked which timer to cancel, in that order.
+        self.asked_about: list[int] = []
         self._round = asyncio.Lock()
         # What is on its way to the loudspeaker: the end of a timer, or a sentence about them all.
         self._saying: tuple[Timer | None, asyncio.Future[Said]] | None = None

@@ -330,6 +330,8 @@ NO_ORDERS_EN = [
         ("Cancel the timer. On Monday, remind me to call Mom", True),
         ("Stopp den Timer. Am Montag, erinnere mich an Oma", True),
         ("Stop the timer and at six, remind me to call", True),
+        ("Cancel the timer, then tomorrow, remind me to call Mom", True),
+        ("Cancel the timer, on Monday, remind me to call Mom", True),
         ("In five minutes, the pasta is done, stop the timer", True),
         ("Stop the timer, okay?", True),
         ("Heute um sechs, stopp den Timer", False),
