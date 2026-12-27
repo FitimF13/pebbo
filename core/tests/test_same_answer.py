@@ -555,6 +555,7 @@ def test_a_no_counts_after_an_agreement_that_was_heard_badly(store: Store) -> No
     talk = conversation(store)
     keeps(talk, "Mia", turn=1)
     settled(talk)
+    talk.turn_count = 1
     assert "noch einmal" in hears(talk, UNCLEAR + AGREES)[0][1]
     hears(talk, "Nein, doch nicht")
     assert store.voice_claims() == []
