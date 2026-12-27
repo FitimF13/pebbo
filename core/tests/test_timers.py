@@ -34,11 +34,20 @@ from pebbo.timers import (
     LocalTimers,
     ended_text,
     spoken_length,
+    spoken_rest,
     stop_asked,
 )
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext, ToolRegistry, ToolResult
-from pebbo.tools.timers import NOT_HERE, NOT_IN_A_ROUTINE, _in_whole_units, _named_length, kept_sentence
+from pebbo.tools.timers import (
+    _SENTENCES,
+    NOT_HERE,
+    NOT_IN_A_ROUTINE,
+    _in_whole_units,
+    _named_length,
+    _spoke_of_a_timer,
+    kept_sentence,
+)
 from pebbo.voice import backchannel, pipeline, timer_stop
 from pebbo.voice import floor as floor_rules
 from pebbo.voice.assistant import LEFT_UNDONE
@@ -553,6 +562,17 @@ def test_it_is_only_a_timer_if_pebbo_spoke_of_one(
 
 
 @pytest.mark.parametrize("language", ["de", "en"])
+@pytest.mark.parametrize("rest", [1, 45, 90, 240, 3600, 3661, 5400])
+def test_whatever_pebbo_says_of_a_running_timer_is_about_it(home: Home, language: str, rest: int) -> None:
+    timers = home.pebbo().timers
+    for sentence in ("started", "changed", "known", "running"):
+        for seconds in (5, 90, 300, 3900, 7200):
+            length = spoken_length(seconds, language)
+            said = _SENTENCES[sentence].fill(length=length, rest=spoken_rest(rest, language))
+            assert _spoke_of_a_timer(timers, within(said, language)), said
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
 @pytest.mark.parametrize("asking", ["start_timer", "timer_status", "kept"])
 def test_it_means_the_timer_pebbo_just_told_about(home: Home, language: str, asking: str) -> None:
     async def given(action: str) -> Literal["given"]:
@@ -847,6 +867,49 @@ def test_them_are_the_timers_pebbo_just_told_about(home: Home, text: str) -> Non
         context.consent = given
         await home.registry.call("cancel_timer", {"all": True}, context)
         assert pebbo.running() == []
+
+    asyncio.run(scene())
+
+
+@pytest.mark.parametrize(
+    "form", ["{}", "Ähm, {}, bitte", "Ich meine {}", "Brich {} ab", "Cancel {}", "Can you turn {} off?"]
+)
+@pytest.mark.parametrize(
+    ("name", "minutes"),
+    [
+        ("den ersten", 5), ("den zweiten", 10), ("den letzten", 10), ("den kürzeren", 5),
+        ("den längeren", 10),
+        ("den mit fünf Minuten", 5), ("den Zehn-Minuten-Timer", 10), ("the first one", 5),
+        ("the second one", 10), ("the shorter one", 5), ("the ten-minute one", 10), ("the last timer", 10),
+    ],
+)  # fmt: skip
+def test_a_choice_in_usual_words_stops_that_timer(home: Home, form: str, name: str, minutes: int) -> None:
+    async def given(action: str) -> Literal["given"]:
+        return "given"
+
+    async def scene() -> None:
+        other = 15 - minutes
+        for call, left in (
+            ({}, [other * 60]),
+            ({"minutes": minutes}, [other * 60]),
+            # The model picked the wrong one, so Pebbo asks again.
+            ({"minutes": other}, [300, 600]),
+        ):
+            pebbo = home.pebbo()
+            for length in (5, 10):
+                await pebbo.ask("start_timer", minutes=length)
+            question = await pebbo.ask("cancel_timer")
+            context = ToolContext(
+                home.store,
+                home.sara,
+                pebbo.state,
+                origin="voice",
+                utterance=form.format(name),
+                previous_reply=question.say,
+            )
+            context.consent = given
+            await home.registry.call("cancel_timer", call, context)
+            assert pebbo.running() == left, call
 
     asyncio.run(scene())
 

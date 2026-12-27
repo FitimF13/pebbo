@@ -225,7 +225,7 @@ _ASKS_BACK = re.compile(
     r"|(?:darfst|kannst|sollst|musst|machst) du (?:es|das|sie|ihn|die|den|mir|mich|wirklich|eigentlich)"
     r"|(?:hast|bist|wirst|willst|könntest|würdest|meinst|möchtest) du"
     r"|(?:does|did|will|has|can|could|wird|hat|geht|kann|darf|soll|muss|könnte)"
-    r" (?:it|that|this|das|es|sie|die)"
+    r" (?:it|that|this|the|my|das|es|sie|die|der|den|er|ihn|dieser?|meine?|deine?)"
     # "So passt das" agrees, "Passt das so" asks.
     r"|(?<!\bso )(?:stimmt|passt|klingt|gefällt|klappt|reicht|gilt|bleibt) (?:das|es|sie|er|die|dir)"
     r"|(?:lösche?|speichere?|vergesse?|gebe?) ich|mache? ich (?:das|es|damit|sie)|what|was|wie|how)\b"
@@ -602,7 +602,8 @@ _PICKS = re.compile(
 )
 _BESIDE_A_CHOICE = _YES | _words(
     "den die das der dem the one ones timer timers mit über von for with of them and und nur only just dann "
-    "then doch mal also well danke thanks half halbe halben quarter a an ein eine einen einer"
+    "then doch mal also well danke thanks half halbe halben quarter a an ein eine einen einer "
+    "ich i mean meine nehme nimm take ähm äh hm uh number nummer"
 )
 # What belongs to a word such as "off" or "ab": "Turn the first one off", "Kannst du den zweiten abbrechen".
 _BESIDE_A_STOP = _BESIDE_A_CHOICE | _words(
@@ -690,12 +691,18 @@ _WHICH_TIMERS = (
     r"(?:the|my|our|that|this|those|these|den|der|die|das|meinen|meine|unseren|unsere|diesen|diese|all|alle"
     r"|both|beide|every|jeden|sämtliche|of|other|anderen|andere|only|just|nur)"
 )
+_TIME_WORDS = (
+    r"evening|morning|afternoon|night|noon|end|while|bit|moment|future|minutes?|seconds?|hours?|weekend"
+    r"|abend|morgen|nachmittag|vormittag|mittag|nacht|früh|ende|weile|zukunft|minuten?|sekunden?|stunden?"
+    r"|wochenende|tomorrow|tonight|today|later|soon|später|bald|heute|(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+    r"|(?:mon|diens|donners|frei|sams|sonn)tag|mittwoch"
+)
 _STOPS_A_TIMER = re.compile(
     rf"{_BEFORE_IT}(?:(?:{_WHICH_TIMERS} )+(?:\w+ ){{0,4}}|(?:(?!{_WHICH_TIMERS} )\w+ ){{0,2}})\w*timers?"
     r"(?: (?:(?:for|für|mit|über|von|with|of|named|called|namens)(?: \w+){1,4}?"
-    # "In the kitchen" is a place, "in a bit" and "in the evening" are not.
-    r"|(?:in|on) (?:the|my|our) (?!evening|morning|afternoon|night|end)\w+"
-    r"|(?:in|auf) (?:der|dem|meiner|meinem|unserer) (?!nacht|früh)\w+|im (?!moment)\w+))?"
+    # "In the living room" is a place, "in a bit" and "in the evening" are not.
+    rf"|(?:(?:in|on) (?:the|my|our)|(?:in|auf) (?:der|dem|meiner|meinem|unserer|unserem)|im)"
+    rf"(?! (?:\w+ )?(?:{_TIME_WORDS})\b) \w+(?: \w+)?))?"
     rf"{_AFTER_IT}"
 )
 _STOPS_THEM = re.compile(
@@ -713,7 +720,10 @@ _ONLY_A_TIME = re.compile(
     r"\s*(?:(?:okay|ok|and|und|then|dann) )*(?:in (?:\w+[ -]){1,3}(?:minutes?|minuten?|seconds?|sekunden?"
     r"|hours?|stunden?)|(?:\w+[ -]){1,3}(?:minutes?|minuten?|seconds?|sekunden?|hours?|stunden?)"
     r" (?:from now|later|ab jetzt|von jetzt an)"
-    r"|(?:at|um|after|nach) \w+(?: \w+){0,2}|(?:tomorrow|morgen|tonight)(?: \w+)?)\s*"
+    r"|(?:at|um|after|nach) \w+(?: \w+){0,2}"
+    r"|(?:(?:in|on|this|next|am|im|in der|in the|a|einer?|the"
+    r"|heute|today|tomorrow|morgen|diesen|diese|nächste\w*) )*"
+    rf"(?:tonight|tomorrow|heute|{_TIME_WORDS}))\s*"
 )
 
 
@@ -776,7 +786,7 @@ def asks_to_cancel_timer(
     for part in _CLAUSE_END.split(plain):
         words = " ".join(_STOP.sub(" ", part).split())
         if not _STOP.search(part):
-            if any(word not in _FILLERS for word in _NOT_A_WORD.sub(" ", part).split()):
+            if any(word not in _FILLERS | {"nein", "no"} for word in _NOT_A_WORD.sub(" ", part).split()):
                 pointing = re.search(r"\b\w*timers?\b", part) is not None
             continue
         words = " ".join(_NOT_A_WORD.sub(" ", words).split())

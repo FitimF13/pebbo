@@ -239,6 +239,13 @@ def test_only_words_about_the_draft_discard_it(text: str, expected: bool) -> Non
         ("Add milk to my list, then stop the timer", True), ("Five minutes from now, stop the timer", False),
         ("Add milk to my list, and stop the timer", True), ("Add to my list: and stop the timer", False),
         ("Erinnere mich morgen an den Müll, und stopp den Timer", True), ("Stop the timer soon", False),
+        ("Cancel the timer in the living room", True), ("Stopp den Timer im grossen Schlafzimmer", True),
+        ("Stop the timer in the next ten minutes", False), ("Stop the timer on Monday", False),
+        ("Heute Abend, stopp den Timer", False), ("On Monday, stop the timer", False),
+        ("This evening, stop the timer", False), ("Später, stopp den Timer", False),
+        ("This is enough, stop the timer", True), ("Guten Morgen, stopp den Timer", True),
+        ("Good morning, stop the timer", True),
+        ("In a bit, cancel the timer", False), ("In einer Weile, stopp den Timer", False),
         ("Geht der Timer aus", False), ("Wie kann ich den Timer ausschalten", False),
         ("The timer is off", False), ("Der Timer ist schon aus", False),
         ("Okay, stop the timer", True), ("The timer is too loud, turn it off", True),
@@ -287,6 +294,22 @@ def test_usual_orders_stop_a_timer(
             said = opening + order.format(name)
             for text in (said, *(said.replace("?", "") + ending for ending in endings)):
                 assert asks_to_cancel_timer(text, choosing=False, everything=False), text
+
+
+@pytest.mark.parametrize("opening", ["", "Okay, ", "Nein, ", "Danke, "])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "stopp ihn", "brich ihn bitte wieder ab", "mach ihn aus", "kannst du ihn abbrechen?", "beende ihn",
+        "stop it", "turn it off", "could you cancel that?", "I want to stop it",
+    ],
+)  # fmt: skip
+def test_it_stops_a_timer_only_if_one_was_meant(opening: str, text: str) -> None:
+    for timers in (True, False):
+        assert (
+            asks_to_cancel_timer(opening + text, choosing=False, everything=False, talking_of_timers=timers)
+            is timers
+        )
 
 
 NO_ORDERS_DE = [
@@ -366,6 +389,8 @@ def test_a_repeated_time_is_the_whole_time(asked: str, text: str, expected: bool
         "Okay, kannst du es löschen",
         "Lösche ich das",
         "Okay, kann das weg",
+        "Okay, kann der Wecker weg",
+        "Okay, can the alarm go",
         "Okay, kann die Routine weg",
         "Lösch ich damit die Routine",
         "You can delete it, right",
@@ -377,7 +402,7 @@ def test_a_repeated_time_is_the_whole_time(asked: str, text: str, expected: bool
     ],
 )
 def test_a_question_without_a_mark_deletes_nothing(text: str) -> None:
-    assert not confirms(text, "delete", KITCHEN) and not confirms(text, "forget", "Kaffee")
+    assert not confirms(text, "delete", f"Wecker Alarm {KITCHEN}") and not confirms(text, "forget", "Kaffee")
     assert confirms("Ja, kannst du löschen", "delete", KITCHEN)
 
 
