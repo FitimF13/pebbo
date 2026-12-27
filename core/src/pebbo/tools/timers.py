@@ -34,10 +34,12 @@ from pebbo.voice.refusals import (
     asks_to_cancel_timer,
     bare_choice,
     cancels_all,
+    choice_and_excluded,
     corrected_choice,
+    is_a_timer,
+    leaves_some_open,
     spoken_number,
     what_stops,
-    without_excluded,
 )
 
 # Said where there is no Pebbo to say the end at.
@@ -486,24 +488,36 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         listed = timers.asked_about if asked and reply.endswith(_which(timers, named_then)) else []
         said = _each_with_its_unit(_in_whole_units(context.utterance))
         running = [length for length, _ in timers.status()]
+        if timers.at_sentence[0] is not context.sentence:
+            timers.at_sentence = context.sentence, running
+        order = listed or timers.at_sentence[1]
         kept: list[int] = []
+        not_these: list[int] = []
         rest, spared = all_but(said)
         if spared and cancels_all(what_stops(rest), choosing=asked):
             said = rest
-            kept, clear = _named_timers(spared, listed or running)
-            # "Except the timer I just set" says no length, so Pebbo asks.
-            clear = clear and bool(kept) and {*kept} <= {*(listed or running)}
+            kept, clear = _named_timers(spared, order)
+            # "Except the first one and the timer I just set" does not say all of them, so Pebbo asks.
+            clear = clear and {*kept} <= {*order}
+            clear = clear and not leaves_some_open(rest)
+            clear = clear and all(
+                is_a_timer(one) and _named_timers(one, order)[0] for one in spared.split(" and ")
+            )
         else:
             said, spared = (said if spared else rest), ""
-            said = without_excluded(corrected_choice(bare_choice(said)) if asked else said)
+            said, excluded = choice_and_excluded(corrected_choice(bare_choice(said)) if asked else said)
+            not_these = _named_timers(excluded, order)[0]
         stops = what_stops(said)
         names_a_length = _length_in(stops)[0]
         all_of_them = cancels_all(stops, choosing=asked) and not names_a_length and not spared
         if spared:
-            named = [length for length in listed or running if length not in kept]
+            named = [length for length in order if length not in kept]
             clear, everything = clear and bool(named), False
         else:
             named, clear = ([], True) if all_of_them else _named_timers(stops, listed)
+            # "The first one, but not the first one" and "all, neither the first nor the last"
+            if {*named} & {*not_these} or (all_of_them and leaves_some_open(said)):
+                clear, named, all_of_them = False, [], False
         # "All of them" means all, even if the call names only one.
         everything = (everything and len(named) < 2) or all_of_them
         of_timers = asked or _spoke_of_a_timer(timers, reply)
@@ -527,16 +541,16 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
             if everything or wrong or (spared and not clear):
                 return unclear
             targets = named if seconds is None else [seconds]
-            return _cancel_each(timers, targets, listed, context.timers_until)
+            return _cancel_each(timers, targets, order, context.timers_until)
         if running and not everything and _picked(stops, [1, 1, 1]):
             # "The first" without that question. Pebbo may have named others before, so the call must fit.
-            place = _picked(stops, running)
+            place = _picked(stops, order)
             named_before = len(re.findall(r"\btimers?\b", reply, re.IGNORECASE))
             if (
-                place is None
+                place not in running
                 or asked
                 or named_before > len(running)
-                or (len(running) > 1 and seconds not in (None, place))
+                or (len(order) > 1 and seconds not in (None, place))
             ):
                 return unclear
         seconds = None if all_of_them else seconds

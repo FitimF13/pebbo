@@ -669,7 +669,8 @@ def _names_a_timer(text: str) -> bool:
 
 
 _LEFT_ALONE = re.compile(
-    r"\s*(?:(?:then|dann|just|only|nur|doch) )*(?:not|nicht)\b(?P<a>.+)|(?P<b>.+)\b(?:nicht|not)\s*"
+    r"\s*(?:(?:then|dann|just|only|nur|doch) )*(?:not|nicht)\b(?! (?:just|only|nur|bloss)\b)(?P<a>.+)"
+    r"|(?P<b>.+)\b(?:nicht|not)\s*"
     # "Stopp nicht den ersten, sondern den zweiten"
     rf"|\s*(?:(?:then|dann) )?(?P<stop>{_STOP.pattern}) (?:not|nicht)\b(?P<c>.+)"
 )
@@ -677,29 +678,36 @@ _LEFT_ALONE = re.compile(
 
 def without_excluded(text: str) -> str:
     """ "The first one, not the second one" without the timer it leaves alone."""
+    return choice_and_excluded(text)[0]
+
+
+def choice_and_excluded(text: str) -> tuple[str, str]:
+    """ "The first one" and "the second one" for "The first one, not the second one"."""
     plain = _plain(text)
     marks = [mark[0].strip() for mark in _CLAUSE_END.finditer(plain)]
     parts = _CLAUSE_END.split(plain)
-    kept, stop, after = [], "", 0
+    kept, excluded, stop, after = [], [], "", 0
     for i, part in enumerate(parts):
         said = _LEFT_ALONE.fullmatch(re.sub(r"\b(?:please|bitte)\b", " ", part).strip())
         rest = (said["a"] or said["b"] or said["c"]) if said else ""
         if not said or not (_only_a_choice(rest) or _names_a_timer(rest)):
             kept.append(i)
-        elif said["stop"]:
+            continue
+        excluded.append(rest.strip())
+        if said["stop"]:
             if not any(mark in ("sondern", "but") for mark in marks[i : i + 2]):
-                return text
+                return text, ""
             stop, after = said["stop"] + " ", i
     if len(kept) == len(parts) or not any(_STOP.search(parts[i]) or _only_a_choice(parts[i]) for i in kept):
-        return text
+        return text, ""
     if stop:
         chosen = next(
             (i for i in kept if i > after and (_only_a_choice(parts[i]) or _names_a_timer(parts[i]))), None
         )
         if chosen is None:
-            return text
+            return text, ""
         parts[chosen] = f" {stop}{parts[chosen].strip()} "
-    return _joined(text, parts, kept)
+    return _joined(text, parts, kept), " and ".join(excluded)
 
 
 # What people say around an answer: "I think the first one", "Den ersten brauche ich nicht mehr".
@@ -737,8 +745,43 @@ _KEPT = re.compile(
 )
 
 
-def _is_a_timer(text: str) -> bool:
+def is_a_timer(text: str) -> bool:
     return _only_a_choice(text) or _names_a_timer(text)
+
+
+def _or_as_and(match: re.Match[str]) -> str:
+    return re.sub(r"\b(?:or|oder)\b", "and", match[0])
+
+
+_TIME_WORDS = (
+    r"evening|morning|afternoon|night|noon|end|while|bit|moment|future|minutes?|seconds?|hours?|weekend"
+    r"|abend|morgen|nachmittag|vormittag|mittag|nacht|früh|ende|weile|zukunft|minuten?|sekunden?|stunden?"
+    r"|wochenende|tomorrow|tonight|today|later|soon|später|bald|heute|(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+    r"|(?:mon|diens|donners|frei|sams|sonn)tag|mittwoch"
+)
+# "Alle, weder den ersten noch den letzten": something about a timer that nothing above has read.
+_LIMITS = re.compile(
+    r"\b(?:(?:not|nicht)\b(?! (?:just|only|nur|bloss)\b)"
+    r"|(?:except|auss?er|außer|keep|leave|let|lasse?|behalte?"
+    r"|weder|neither|nor|only|nur|need|brauche?|soll|sollen|should|without|ohne|don't)\b)"
+)
+_A_PLACE = re.compile(
+    r"timers?\b|\bones?\b|\b(?:first|second|third|last|(?:erst|zweit|dritt|letzt)e[nrsm]?)\s*"
+    r"(?:$|\b(?:noch|nor|or|oder|running|laufen|too|auch|at|in|on|until|bis|um|nach|after|for|für|as|when|wenn"
+    rf"|if|{_TIME_WORDS})\b)"
+)
+
+
+def leaves_some_open(text: str) -> bool:
+    """Whether "all timers" stands beside words that leave some of them running, however they are said."""
+    plain = _plain(text)
+    marks = ["", *(mark[0].strip() for mark in _CLAUSE_END.finditer(plain))]
+    return any(
+        (mark in ("but", "aber") or _LIMITS.search(part))
+        and _A_PLACE.search(part.strip())
+        and not cancels_all(part, choosing=True)
+        for mark, part in zip(marks, _CLAUSE_END.split(plain), strict=True)
+    )
 
 
 def all_but(text: str) -> tuple[str, str]:
@@ -748,14 +791,16 @@ def all_but(text: str) -> tuple[str, str]:
     exception the second text is empty.
     """
     rest = " ".join(re.sub(r"\b(?:please|bitte|pebbo)\b", " ", _plain(text)).split())
-    changed = False
+    # "Except the first or the second"
+    rest = re.sub(r"(\b(?:except|auss?er|außer|bis auf|but|apart from)\b.*)", _or_as_and, rest)
+    changed, first = False, ""
     for match in reversed([*_ALL_EXCEPT.finditer(rest)]):
         of_timers = _OF_ALL_TIMERS.fullmatch(match["of"]) is not None
         # The timers or things left out, up to the next request.
         end, spared = 0, ""
         for mark in [*_CLAUSE_END.finditer(match["spared"]), None]:
             part = match["spared"][end : mark.start() if mark else None].strip()
-            timer = _is_a_timer(part)
+            timer = is_a_timer(part)
             if end and part and (not timer or _STOP.match(part) or (not of_timers and "timer" in part)):
                 break
             sure = of_timers and "timer" in match["of"] and match["mark"] not in ("but", "without", "ohne")
@@ -770,9 +815,10 @@ def all_but(text: str) -> tuple[str, str]:
         said = rest[: match.start("mark")].rstrip(" ,") + (f" {stop[0]}" if stop else "")
         more = match["spared"][end:].strip()
         said += f". {more}" if more else ""
-        if of_timers:
-            return said, spared
         rest, changed = said, True
+        if of_timers:
+            first = spared
+            break
     parts = _CLAUSE_END.split(rest)
     marks = [mark[0].strip() for mark in _CLAUSE_END.finditer(rest)]
     left = [""] * len(parts)
@@ -789,7 +835,7 @@ def all_but(text: str) -> tuple[str, str]:
                 (
                     name
                     for name in names
-                    if all(_is_a_timer(one) and not _STOP.search(one) for one in name.split(" and "))
+                    if all(is_a_timer(one) and not _STOP.search(one) for one in name.split(" and "))
                 ),
                 "",
             )
@@ -801,15 +847,19 @@ def all_but(text: str) -> tuple[str, str]:
                 left[i:end] = [chosen, *["-"] * (end - i - 1)]
                 break
     if not any(left):
-        return (rest if changed else text), ""
+        return (rest if changed else text), first
     kept = [i for i, name in enumerate(left) if not name]
-    return _joined(rest, parts, kept), " and ".join(name for name in left if name.strip("-"))
+    return _joined(rest, parts, kept), " and ".join(name for name in [first, *left] if name.strip("-"))
+
+
+_UNSURE = re.compile(r"\b(?:maybe|perhaps|probably|vielleicht|wahrscheinlich|eventuell|might)\b")
 
 
 def bare_choice(text: str) -> str:
     """An answer without the words around it, or as it is if it says anything else."""
-    # "Maybe cancel the second timer?" thinks aloud.
-    if "?" in text and not _ASKED_POLITELY.search(_plain(text)):
+    # "Maybe cancel the second timer" and "The second one?" think aloud.
+    unsure = "?" in text or (_STOP.search(_plain(text)) and _UNSURE.search(_plain(text)))
+    if unsure and not _ASKED_POLITELY.search(_plain(text)):
         return text
     plain = re.sub(r"\bi (?:don't|do not) need (.+?) any ?more\b", r" \1 ", _plain(text))
     bare = " ".join(_AROUND_A_CHOICE.sub(" ", plain).split())
@@ -919,12 +969,6 @@ _WHICH_TIMERS = (
     r"(?:the|my|our|that|this|those|these|den|der|die|das|meinen|meine|unseren|unsere|diesen|diese|all|alle"
     r"|both|beide|every|jeden|sämtliche|of|other|anderen|andere|only|just|nur)"
 )
-_TIME_WORDS = (
-    r"evening|morning|afternoon|night|noon|end|while|bit|moment|future|minutes?|seconds?|hours?|weekend"
-    r"|abend|morgen|nachmittag|vormittag|mittag|nacht|früh|ende|weile|zukunft|minuten?|sekunden?|stunden?"
-    r"|wochenende|tomorrow|tonight|today|later|soon|später|bald|heute|(?:mon|tues|wednes|thurs|fri|satur|sun)day"
-    r"|(?:mon|diens|donners|frei|sams|sonn)tag|mittwoch"
-)
 _STOPS_A_TIMER = re.compile(
     rf"{_BEFORE_IT}(?:(?:{_WHICH_TIMERS} )+(?:\w+ ){{0,4}}|(?:(?!{_WHICH_TIMERS} )\w+ ){{0,2}})\w*timers?"
     r"(?: (?:(?:for|für|mit|über|von|with|of|named|called|namens)(?: \w+){1,4}?"
@@ -960,11 +1004,15 @@ _ONLY_A_TIME = re.compile(
 
 def _is_for_later(text: str) -> bool:
     """Whether a time such as "On Monday" belongs to what stops a timer, and not to another request."""
+    if re.search(r"\bas soon as\b", text):
+        return True
     # Each part with what stands before it: a comma, "and", or the end of a sentence.
     parts, before, end = [], "", 0
     for mark in [*_CLAUSE_END.finditer(text), None]:
         part = text[end : mark.start() if mark else len(text)]
-        if any(word not in _FILLERS for word in _NOT_A_WORD.sub(" ", part).split()):
+        words = _NOT_A_WORD.sub(" ", part).split()
+        # "Tonight" alone says when.
+        if any(word not in _FILLERS for word in words) or (words and _ONLY_A_TIME.fullmatch(part)):
             parts.append((part, before.strip()))
             before = ""
         if mark:

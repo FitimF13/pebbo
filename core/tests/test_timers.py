@@ -982,16 +982,12 @@ def test_both_timers_named_one_by_one_stop(home: Home, text: str, calls: list[di
         for minutes in (5, 10):
             await pebbo.ask("start_timer", minutes=minutes)
         question = await pebbo.ask("cancel_timer")
+        # One sentence with all its calls, as the action agent carries them out.
+        context = ToolContext(
+            home.store, home.sara, pebbo.state, origin="voice", utterance=text, previous_reply=question.say
+        )
+        context.consent = given
         for call in calls:
-            context = ToolContext(
-                home.store,
-                home.sara,
-                pebbo.state,
-                origin="voice",
-                utterance=text,
-                previous_reply=question.say,
-            )
-            context.consent = given
             await home.registry.call("cancel_timer", call, context)
         assert pebbo.running() == []
 
@@ -1064,7 +1060,21 @@ def test_both_timers_named_one_by_one_stop(home: Home, text: str, calls: list[di
         ((5, 10, 15), "Cancel the five-minute timer and my second alarm", [{}], (10, 15)),
         ((5, 10, 15), "Cancel my five and ten minute timers", [{"minutes": 5}, {"minutes": 10}], (15,)),
         ((5, 10, 15), "Maybe cancel the second timer?", [{}], (5, 10, 15)),
+        ((5, 10, 15), "Cancel all timers except the first one and keep the second one running",
+         [{}], (5, 10)),
+        ((5, 10, 15), "Cancel all timers except the five-minute one and the timer I just set",
+         [{}], (5, 10, 15)),
+        ((5, 10, 15), "Cancel all timers except the first or the last", [{}], (5, 15)),
+        ((5, 10, 15), "Alle, weder den ersten noch den letzten", [{"minutes": 10}], (5, 10, 15)),
+        ((5, 10, 15), "Den ersten, doch nicht den ersten", [{}], (5, 10, 15)),
+        ((5, 10, 15), "The first and the second, not the first", [{"minutes": 5}], (5, 10, 15)),
         ((5, 10, 15), "Can you cancel the second timer?", [{}], (5, 15)),
+        ((5, 10, 15), "Maybe cancel the second timer", [{}], (5, 10, 15)),
+        ((5, 10, 15), "Vielleicht den zweiten", [{}], (5, 15)),
+        ((5, 10, 15), "Tonight, cancel the first one", [{}], (5, 10, 15)),
+        ((5, 10, 15), "As soon as the pasta is done, cancel the first one", [{}], (5, 10, 15)),
+        ((5, 10, 15), "Cancel all timers and keep the first until eight", [{}], (5, 10, 15)),
+        ((5, 10, 15), "Cancel all timers except the first one when I get home", [{}], (5, 10, 15)),
     ],
 )  # fmt: skip
 def test_the_words_say_which_timers(
@@ -1078,16 +1088,12 @@ def test_the_words_say_which_timers(
         for minutes in lengths:
             await pebbo.ask("start_timer", minutes=minutes)
         question = await pebbo.ask("cancel_timer")
+        # One sentence with all its calls, as the action agent carries them out.
+        context = ToolContext(
+            home.store, home.sara, pebbo.state, origin="voice", utterance=text, previous_reply=question.say
+        )
+        context.consent = given
         for call in calls:
-            context = ToolContext(
-                home.store,
-                home.sara,
-                pebbo.state,
-                origin="voice",
-                utterance=text,
-                previous_reply=question.say,
-            )
-            context.consent = given
             result = await home.registry.call("cancel_timer", call, context)
             assert result.ok is (len(left) < len(lengths))
         assert pebbo.running() == [minutes * 60 for minutes in left]
@@ -1184,6 +1190,34 @@ def test_an_answer_may_have_words_around_it(form: str, stops: bool) -> None:
         if stops:
             chosen = 300 if "first" in said or "erst" in said else 600
             assert _named_timers(what_stops(said), [300, 600, 900]) == ([chosen], True), said
+
+
+@pytest.mark.parametrize(
+    ("text", "calls", "left"),
+    [
+        ("Cancel all timers except the second", (5, 15), (10,)),
+        ("Cancel all timers except the second", (5, 10, 15), (10,)),
+        ("Cancel the first timer", (5, 10, 15), (10, 15)),
+        ("Brich den letzten Timer ab", (15, 10, 5), (5, 10)),
+    ],
+)
+def test_a_place_stays_the_same_for_every_call_of_a_sentence(
+    home: Home, text: str, calls: tuple[int, ...], left: tuple[int, ...]
+) -> None:
+    async def given(action: str) -> Literal["given"]:
+        return "given"
+
+    async def scene() -> None:
+        pebbo = home.pebbo()
+        for minutes in (5, 10, 15):
+            await pebbo.ask("start_timer", minutes=minutes)
+        context = ToolContext(home.store, home.sara, pebbo.state, origin="voice", utterance=text)
+        context.consent = given
+        for minutes in calls:
+            await home.registry.call("cancel_timer", {"minutes": minutes}, context)
+        assert pebbo.running() == [minutes * 60 for minutes in left]
+
+    asyncio.run(scene())
 
 
 @pytest.mark.parametrize("text", ["Both", "Beide, bitte", "Den ersten und den zweiten", "All of them"])
