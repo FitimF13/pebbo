@@ -147,6 +147,7 @@ ROUTINE = "Morgenlicht Jeden Tag um 07:00 schalte ich das Licht in der Küche ei
         "Ja, genau so um sieben Uhr", "Ja, um 7", "Ja, schalte das Licht ein", "Ja, das klingt gut",
         "Ja, das will ich", "Yes, I'm sure", "Ja, so machen wir das", "Ja, gib sie frei", "Ja, danke",
         "Klar, aber gern", "Yes, thank you", "Ja, warum nicht", "Auf jeden Fall", "Yes, that's what I want",
+        "Of course", "Na klar", "Selbstverständlich", "Yes, that sounds good to me", "Ja, gefällt mir",
     ],
 )  # fmt: skip
 def test_a_yes_may_repeat_what_was_asked(text: str) -> None:
@@ -162,7 +163,10 @@ def test_a_yes_may_repeat_what_was_asked(text: str) -> None:
         "Yes, as long as I'm home", "Ja, um acht", "Okay, mach das Licht aus", "Yes, play music",
         "Okay, wie spät ist es", "Sure, forget the idea", "Okay, I decline", "Now", "I want",
         "Okay, what is it", "Okay, was ist das", "Okay, ist das richtig", "Okay, is that right",
-        "Okay, wie ist das", "Yes, can I", "Keine Sorge", "Not bad", "Mach das Licht jetzt ein",
+        "Okay, wie ist das", "Yes, can I", "Ja, und", "Okay, and then", "Okay, und das Licht",
+        "Okay, will that delete it", "Okay, does that work",
+        "Ja, um ein Uhr", "Yes, one pm",
+        "Keine Sorge", "Not bad", "Mach das Licht jetzt ein",
         "Okay, mach das Licht jetzt ein",
     ],
 )  # fmt: skip
@@ -237,12 +241,21 @@ KITCHEN = "Licht Jeden Tag um 07:30 schalte ich das Licht ein. Every day at 07:3
         (KITCHEN, "Ja, um sieben Uhr dreissig", True), (KITCHEN, "Ja, um 7:30", True),
         (KITCHEN, "Yes, turn on the light", True), (KITCHEN, "Yes, every day at seven thirty", True),
         (KITCHEN, "Yes, at one", False), (KITCHEN, "Ja, um eins", False), (KITCHEN, "Yes, that one", True),
+        (KITCHEN, "Okay, do you turn on the light", False), (KITCHEN, "Ja, mach es wie besprochen", True),
         (KITCHEN, "Routine", False), (KITCHEN, "Yes, I agree", True), (KITCHEN, "Ja, ich stimme zu", True),
         (KITCHEN, "No changes, please", True),
     ],
 )  # fmt: skip
 def test_a_repeated_time_is_the_whole_time(asked: str, text: str, expected: bool) -> None:
     assert confirms(text, "save", asked) is expected
+
+
+def test_a_number_in_the_name_is_no_time() -> None:
+    asked = "Licht 2 Jeden Tag um 07:30 schalte ich Licht 2 ein."
+    assert confirms("Ja, schalte Licht 2 ein", "save", asked)
+    assert not confirms("Ja, um zwei", "save", asked) and not confirms("Ja, um 2", "save", asked)
+    assert not confirms("Yes, at 4 am", "save", "Tür 4 Every day at 16:00 I'll unlock Tür 4.")
+    assert confirms("Yes, at 4 p.m.", "save", "Tür 4 Every day at 16:00 I'll unlock Tür 4.")
 
 
 @pytest.mark.parametrize(
@@ -257,6 +270,10 @@ def test_a_wish_to_keep_something_deletes_nothing(text: str) -> None:
     ("asked", "answer", "expected"),
     [
         ("Shall I remind you?", "Good night", False),
+        ("Shall I remind you at 7 a.m. tomorrow?", "Tell me a joke", False),
+        ("Shall I remind you at 7 a.m. tomorrow?", "Yes, please", True),
+        ("Shall I remind you?", "Can you remind me again how to use the oven?", False),
+        ("Soll ich dich erinnern?", "Kannst du mich daran erinnern, wann der Zug fährt?", False),
         ("Möchtest du eine Erinnerung für den 12. Mai?", "Erzähl mir einen Witz", False),
         ("Möchtest du eine Erinnerung für den 12. Mai?", "Ja, gern", True),
         ("Shall I remind you?", "Okay, I work tomorrow", False),
@@ -281,7 +298,8 @@ def test_an_offer_is_told_from_a_question_and_a_time_from_small_talk(
     ("text", "expected"),
     [
         ("Set a new timer for five minutes", False), ("Tell me a joke", False), ("Den ersten", True),
-        ("The five-minute one", True), ("The forty-minute one", True),
+        ("The five-minute one", True), ("The forty-minute one", True), ("The one for half an hour", True),
+        ("The fourteen-minute one", True),
         ("Den mit fünfundzwanzig Minuten", True), ("Den mit fünf Minuten", True),
         ("The shorter one, please", True),
     ],

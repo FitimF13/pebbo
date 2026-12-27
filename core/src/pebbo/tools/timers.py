@@ -28,7 +28,7 @@ from pebbo.timers import (
     spoken_rest,
 )
 from pebbo.tools.registry import CUT_OFF, Preview, Tool, ToolContext, ToolRegistry, ToolResult, flag
-from pebbo.voice.refusals import asks_to_cancel_timer, spoken_number
+from pebbo.voice.refusals import asks_to_cancel_timer, picks_all, spoken_number
 
 # Said where there is no Pebbo to say the end at.
 NOT_HERE = Phrase(
@@ -232,13 +232,43 @@ _LENGTHS = re.compile(
 )
 
 
+_WITH_A_HALF = re.compile(
+    r"\b(?:(?P<a>\w+) and a half (?P<b>hour|minute)s?|(?P<c>\w+) (?P<d>hour|minute)s? and a half"
+    r"|(?P<e>\w+?)(?:und)?einhalb (?P<f>stunde|minute)n?"
+    r"|(?P<g>andert|ein)(?:ein)?halb (?P<h>stunde|minute)n?)\b"
+)
+
+
+def _with_a_half(match: re.Match[str]) -> str:
+    """ "One and a half hours", "a minute and a half" and "zweieinhalb Stunden" in seconds."""
+    word = match["a"] or match["c"] or match["e"] or "one"
+    unit = match["b"] or match["d"] or match["f"] or match["h"]
+    number = 1 if word in ("a", "an") else spoken_number(word)
+    if number is None:
+        return match[0]
+    return f"{number * _UNITS[unit] + _UNITS[unit] // 2} seconds"
+
+
+def _half(match: re.Match[str]) -> str:
+    return f"{_UNITS[match[1]] // 2} seconds"
+
+
+_UNITS = {"hour": 3600, "stunde": 3600, "minute": 60}
+
+
 def _named_length(text: str) -> tuple[bool, int | None]:
     """Whether a sentence names a length, and which if it is clear.
 
     Parts that follow each other are one: "one hour and five minutes".
     """
-    text = re.sub(r"\bhalf an hour\b|\b(?:eine[rn]? )?halben?[ -]stunden?\b", "30 minutes", text.lower())
-    text = re.sub(r"\bone and a half hours?\b|\b(?:andert|einein)halb stunden?\b", "90 minutes", text)
+    text = _WITH_A_HALF.sub(_with_a_half, text.lower())
+    text = re.sub(r"\b(?:half an?|(?:eine[rn]? )?halben?)[ -](hour|minute|stunde)n?\b", _half, text)
+    text = re.sub(r"\b(?:eine[rn]? )?dreiviertel[ -]?stunden?\b", "45 minutes", text)
+    text = re.sub(
+        r"\ba quarter (?:of an )?hour\b|\b(?:eine[rn]? )?viertel[ -]?stunden?\b", "15 minutes", text
+    )
+    # "The second one" is a place and no length.
+    text = re.sub(r"\bthe second\b", "the other", text)
     total, end, smallest = 0, None, 0
     for part in _LENGTHS.finditer(text):
         tens, word, unit = part.groups()
@@ -252,7 +282,11 @@ def _named_length(text: str) -> tuple[bool, int | None]:
             return True, None
         total += (number + (spoken_number(tens) or 0 if tens else 0)) * factor
         end, smallest = part.end(), factor
-    return end is not None, total if end is not None else None
+    if end is None:
+        return False, None
+    # "A quarter of an hour" is no hour.
+    part_of_one = re.search(r"\b(?:half|quarters?|\w*halb\w*|\w*viertel\w*)\b", text)
+    return True, None if part_of_one else total
 
 
 def _picked(text: str, lengths: list[int]) -> int | None:
@@ -281,6 +315,9 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     if context.consent is not None:
         running = [spoken_length(length, language) for length, _ in timers.status()]
         choosing = len(running) > 1 and context.previous_reply.rstrip().endswith(_which(timers, running))
+        all_of_them = choosing and picks_all(context.utterance) and not _named_length(context.utterance)[0]
+        # "All of them" means all, even if the call names only one.
+        everything = everything or all_of_them
         if not asks_to_cancel_timer(context.utterance, choosing=choosing, everything=everything):
             return ToolResult(ok=False, outcome="unwanted")
     try:
@@ -300,7 +337,7 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         ):
             return ToolResult(_say(timers, "unclear"), ok=False, outcome="unclear")
         # The person named the length, even if the call left it out.
-        seconds = named if seconds is None else seconds
+        seconds = None if all_of_them else named if seconds is None else seconds
     # Which timers a stop word is about is the conversation's to say, so it is no argument.
     outcome, about = timers.cancel(seconds, everything=everything, until=context.timers_until)
     if outcome == "ended":

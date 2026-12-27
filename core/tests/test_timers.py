@@ -37,7 +37,7 @@ from pebbo.timers import (
 )
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext, ToolRegistry, ToolResult
-from pebbo.tools.timers import NOT_HERE, NOT_IN_A_ROUTINE
+from pebbo.tools.timers import NOT_HERE, NOT_IN_A_ROUTINE, _named_length
 from pebbo.voice import backchannel, pipeline, timer_stop
 from pebbo.voice import floor as floor_rules
 from pebbo.voice.assistant import LEFT_UNDONE
@@ -559,6 +559,7 @@ def test_a_timer_choice_cannot_cancel_a_different_length(home: Home, text: str) 
         ("Cancel the timer for half an hour", [1500]),
         ("Brich den Timer für eine halbe Stunde ab", [1500]),
         ("Cancel the timer for several minutes", [1500]),
+        ("Cancel the timer for two and a half hours", [1500]),
         ("Cancel the timers for five minutes and twenty minutes", [1500]),
         ("Cancel the timer", []),
     ],
@@ -584,8 +585,9 @@ def test_a_spoken_length_counts_even_if_the_call_leaves_it_out(
     ("text", "minutes", "left"),
     [
         ("The first one", 10, [300, 600]), ("Den kürzeren", 10, [300, 600]), ("Den letzten", 5, [300, 600]),
-        ("The first one", None, [600]), ("Den zweiten", None, [300]), ("The longer one", 10, [300]),
-        ("The shorter one", 10, [300, 600]), ("Both", 5, [300, 600]),
+        ("The first one", None, [600]), ("The second one", None, [300]), ("Den zweiten", None, [300]),
+        ("The longer one", 10, [300]),
+        ("The shorter one", 10, [300, 600]), ("Both", 5, []), ("All of them", 5, []), ("Alle", 10, []),
     ],
 )  # fmt: skip
 def test_the_place_in_the_question_says_which_timer(
@@ -634,6 +636,24 @@ def test_both_means_two_timers(home: Home, text: str) -> None:
             await pebbo.ask("cancel_timer", minutes=15)
 
     asyncio.run(scene())
+
+
+@pytest.mark.parametrize(
+    ("text", "length"),
+    [
+        ("half a minute", (True, 30)), ("eine halbe Minute", (True, 30)), ("half an hour", (True, 1800)),
+        ("a quarter of an hour", (True, 900)), ("one and a half hours", (True, 5400)),
+        ("a minute and a half", (True, 90)), ("two and a half hours", (True, 9000)),
+        ("zweieinhalb Stunden", (True, 9000)), ("anderthalb Stunden", (True, 5400)),
+        ("eineinhalb Minuten", (True, 90)), ("the fourteen-minute one", (True, 840)),
+
+        ("a minute", (True, 60)), ("one hour and five minutes", (True, 3900)), ("den Timer", (False, None)),
+        ("eine Dreiviertelstunde", (True, 2700)), ("the second one", (False, None)),
+        ("fünf Minuten und zehn Minuten", (True, None)),
+    ],
+)  # fmt: skip
+def test_the_length_a_sentence_names(text: str, length: tuple[bool, int | None]) -> None:
+    assert _named_length(text) == length
 
 
 def test_a_timer_is_cancelled_by_its_length_or_all_at_once(home: Home) -> None:

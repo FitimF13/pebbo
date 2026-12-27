@@ -119,7 +119,8 @@ _REFUSAL_OR_NOT_KEPT = re.compile(rf"(?:{_NO}|{_DO_NOT}|{_NOT_KEPT})(?: (?:{_NO}
 
 
 def _plain(text: str) -> str:
-    return _APOSTROPHES.sub("'", text).lower().replace("dont ", "don't ").replace("weiß", "weiss")
+    plain = _APOSTROPHES.sub("'", text).lower().replace("dont ", "don't ").replace("weiß", "weiss")
+    return re.sub(r"\b([ap])\.\s?m\b\.?", r"\1m", plain)
 
 
 def _clauses(text: str) -> list[str]:
@@ -193,6 +194,7 @@ def holds_back(text: str, *, saving: bool = False) -> bool:
 # such as "No, remind me at noon instead" stands on its own.
 _AGREE = re.compile(
     r"^(?:mache?(?: (?:das|es|mal|nur|so|ruhig))*$|tu (?:das|es)$|ich stimme zu|i agree"
+    r"|na klar|selbstverständlich|logisch|korrekt"
     r"|go ahead|do (?:it|that)|sounds good|of course|passt|einverstanden|stimmt|natürlich"
     r"|unbedingt|absolutely|definitely|certainly|exactly|right|in ordnung|richtig|alles klar|das passt"
     r"|so ist es gut|sicher|looks good|that's right|correct|fine|that works|go for it|great|das wäre super"
@@ -209,16 +211,19 @@ _BESIDE_A_YES = _YES | _words(
     "zu mach mache machen macht tu tun do does go for works work sounds klingt looks sieht good great "
     "fine nice nett toll one right correct richtig passt stimmt alles in ordnung einverstanden sure "
     "needed necessary nötig notwendig exactly und and darfst kannst may can will möchte want like los as "
-    "by all means genauso"
+    "by all means genauso of to me finde gefällt mir korrekt selbstverständlich logisch"
 )
 # "Okay, is that right" and "Okay, was ist das" ask something, also without a question mark.
 _ASKS_BACK = re.compile(
     r"\b(?:(?:is|ist|was|are|sind|wäre|would) (?:it|that|this|das|es|sie|er|the|die|der)"
-    r"|(?:do|did|can|may|could|should|kann|könnte|darf|soll|sollte) (?:i|ich|we|wir)|what|was|wie|how)\b"
+    r"|(?:do|did|can|may|could|should|kann|könnte|darf|soll|sollte) (?:i|ich|we|wir)"
+    r"|(?:do|did|will|would|can|could|are|were) (?:you|pebbo)"
+    r"|(?:does|did|will|has|can|could|wird|hat|geht) (?:it|that|this|das|es|sie|die)|what|was|wie|how)\b"
 )
 _MEANS_YES = re.compile(
     r"\b(?:what i want|was ich (?:will|möchte|wollte)|auf (?:jeden fall|alle fälle)|in jedem fall"
-    r"|so ist (?:es|das))\b"
+    r"|so ist (?:es|das)|wie (?:besprochen|gesagt|vorgelesen|vorgeschlagen|du (?:es )?(?:sagst|gesagt hast))"
+    r"|as (?:discussed|you said|planned|suggested))\b"
 )
 _ACTION_WORDS = {
     "save": _words(
@@ -263,12 +268,30 @@ _TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50} | {
 }
 
 
+_MORE_NUMBERS = _TENS | {
+    word: number
+    for number, both in enumerate(
+        [
+            "thirteen dreizehn",
+            "fourteen vierzehn",
+            "fifteen fünfzehn",
+            "sixteen sechzehn",
+            "seventeen siebzehn",
+            "eighteen achtzehn",
+            "nineteen neunzehn",
+        ],
+        13,
+    )
+    for word in both.split()
+}
+
+
 def spoken_number(word: str) -> int | None:
     from pebbo.routines.wording import number_word
 
     word = word.replace("ß", "ss")
-    if word in _TENS:
-        return _TENS[word]
+    if word in _MORE_NUMBERS:
+        return _MORE_NUMBERS[word]
     if compound := re.fullmatch(rf"(\w+)und({'|'.join(_TENS)})", word):
         ones = spoken_number(compound[1])
         return None if ones is None else ones + _TENS[compound[2]]
@@ -315,36 +338,74 @@ def confirms(text: str, action: Literal["save", "delete", "forget", "remind"], a
         return False
     repeated = set(re.findall(r"[^\W\d][\w']*", _plain(asked)))
     known = _BESIDE_A_YES | own | repeated | {"um", "uhr", "at", "am", "pm", "o'clock"}
-    rest = _MEANS_YES.sub(" ", _STILL_A_YES.sub(" ", _FILLER_SOUND.sub(" ", plain)))
+    rest = plain
+    if action != "remind":
+        # Read times first: "um" is a filler sound too, and "one" or "ein" stand beside many a yes.
+        for said, hour, minute, half in _clock_times(plain):
+            if not _read_out(hour, minute, half, asked):
+                return False
+            rest = rest.replace(said, " ", 1)
+    rest = _MEANS_YES.sub(" ", _STILL_A_YES.sub(" ", _FILLER_SOUND.sub(" ", rest)))
     beside = _NOT_A_WORD.sub(" ", rest).split()
-    if _ASKS_BACK.search(" ".join(beside)):
+    # "Ja, und" has more to come.
+    unfinished = any(
+        word in ("und", "and") for word in (*beside[-1:], *[w for w in beside if w not in _YES][:1])
+    )
+    if unfinished or _ASKS_BACK.search(" ".join(beside)):
         return False
     if action == "remind":
         if any(word in _TIMES or spoken_number(word) is not None for word in beside if word != "one"):
             return names_a_time(plain)
         return all(word in known for word in beside)
-    numbers = [
-        number
-        for before, word in zip(["", *beside], beside, strict=False)
-        if (word not in known or before in ("at", "um")) and (number := spoken_number(word)) is not None
-    ]
+    numbers = [n for word in beside if word not in known and (n := spoken_number(word)) is not None]
     # Another time than the one Pebbo read out is a change and no yes.
     return all(word in known or spoken_number(word) is not None for word in beside) and (
-        not numbers or _same_time(numbers, beside, asked)
+        not numbers or _same_numbers(numbers, asked)
     )
 
 
-def _same_time(numbers: list[int], words: list[str], asked: str) -> bool:
-    """Whether the numbers beside a yes are the whole time, or the numbers, that Pebbo read out."""
-    times = {(int(hour), int(minute)) for hour, minute in re.findall(r"\b(\d{1,2}):(\d{2})\b", asked)}
-    if numbers and all(n in {int(d) for d in re.findall(r"(?<![:\d])\d+(?![:\d])", asked)} for n in numbers):
-        return True
-    if len(numbers) > 2:
-        return False
-    hour, minute = numbers[0], numbers[1] if len(numbers) == 2 else 0
-    if "am" in words or "pm" in words:
-        return (hour % 12 + (12 if "pm" in words else 0), minute) in times
+_CLOCK_TIME = re.compile(
+    r"(?:\b(?P<at>um|at)\s+)?\b(?P<hour>\d{1,2}|[^\W\d]+)(?:[:.](?P<minute>\d{2}))?"
+    r"(?:\s*(?P<clock>uhr|o'clock)\b)?(?:\s+(?P<spoken>\d{2}|[^\W\d]+)\b)?(?:\s*(?P<half>[ap])\.?m\b\.?)?"
+)
+
+
+def _clock_times(text: str) -> list[tuple[str, int, int, str]]:
+    """What the sentence says as a time of day: the words, the hour, the minute and am or pm."""
+    found, start = [], 0
+    while match := _CLOCK_TIME.search(text, start):
+        hour, spoken = spoken_number(match["hour"]), match["spoken"]
+        half = match["half"] or ""
+        minute = spoken_number(spoken) if spoken else None
+        if not half and (short := re.fullmatch(r"([ap])m", spoken or "")):
+            half, minute = short[1], None
+        end = match.end()
+        if spoken and minute is None and not (half and match["half"] is None):
+            # The next word belongs to the rest of the sentence.
+            end, half = match.start("spoken"), ""
+        if hour is not None and (match["at"] or match["minute"] or match["clock"] or half):
+            minutes = int(match["minute"]) if match["minute"] else minute or 0
+            found.append((text[match.start() : end], hour, minutes, half))
+            start = end
+        else:
+            start = match.end("hour")
+    return found
+
+
+def _read_out(hour: int, minute: int, half: str, asked: str) -> bool:
+    """Whether Pebbo read out exactly this time. Without am or pm, four may also be sixteen."""
+    times = {(int(h), int(m)) for h, m in re.findall(r"\b(\d{1,2}):(\d{2})\b", asked)}
+    if half:
+        return (hour % 12 + (12 if half == "p" else 0), minute) in times
     return (hour, minute) in times or (0 < hour < 12 and (hour + 12, minute) in times)
+
+
+def _same_numbers(numbers: list[int], asked: str) -> bool:
+    """Whether numbers beside a yes, such as "seven thirty", are the time or the numbers Pebbo read out."""
+    others = {int(digits) for digits in re.findall(r"(?<![:\d])\d+(?![:\d])", asked)}
+    if all(number in others for number in numbers):
+        return True
+    return len(numbers) <= 2 and _read_out(numbers[0], numbers[1] if len(numbers) == 2 else 0, "", asked)
 
 
 def names_a_time(text: str) -> bool:
@@ -393,7 +454,8 @@ _POLITE_REQUEST = re.compile(
 def accepts_reminder(previous: str, text: str) -> bool:
     """An offer of Pebbo's needs a yes, a time or a request. An answer to "When?" stands for itself."""
     # The point of "12. Mai" ends no sentence.
-    asked = [re.split(r"(?<!\d)[.!]\s", part)[-1] for part in previous.split("?")[:-1]]
+    said = re.sub(r"\b([ap])\.\s?m\.", r"\1m", previous)
+    asked = [re.split(r"(?<!\d)[.!]\s+(?=[^\Wa-zäöü])", part)[-1] for part in said.split("?")[:-1]]
     question = next((part for part in asked if _OFFERS.search(part)), None)
     if question is None:
         return True
@@ -401,8 +463,9 @@ def accepts_reminder(previous: str, text: str) -> bool:
     asked_politely = _POLITE_REQUEST.match(plain)
     if asked_politely or _REMINDER_REQUEST.match(plain):
         if re.search(
-            r"\bremind me,? (?:what|how|why|whether|where|who)\b"
-            r"|\b(?:erinnere? mich|erinnern),? (?:was|wie|warum|ob|wo|wer)\b",
+            r"\bremind me(?: again| once more| please)*,? (?:what|how|why|whether|where|when|which|who)\b"
+            r"|\b(?:erinnere? mich|erinnern)(?: daran| noch ?mals?| bitte)*,?"
+            r" (?:was|wie|warum|ob|wo|wann|welche\w*|wer)\b",
             plain,
         ):
             # "Can you remind me how to use the oven?" asks Pebbo something.
@@ -445,12 +508,20 @@ _TIMER_NOT_NEEDED = re.compile(
 _PICKS = re.compile(
     r"alle|all|beide|both|erst\w*|zweit\w*|dritt\w*|letzt\w*|kürzer\w*|länger\w*|kürzest\w*|längst\w*"
     r"|first|second|third|last|shorter|longer|shortest|longest|minutes?|minuten?|seconds?|sekunden?"
-    r"|hours?|stunden?"
+    r"|hours?|\w*stunden?"
 )
 _BESIDE_A_CHOICE = _YES | _words(
     "den die das der dem the one ones timer timers mit über von for with of them and und nur only just dann "
-    "then doch mal also well danke thanks half halbe halben"
+    "then doch mal also well danke thanks half halbe halben quarter a an ein eine einen einer"
 )
+
+
+def picks_all(text: str) -> bool:
+    """Whether an answer to "Which timer?" is nothing but "All of them" or "Beide, bitte"."""
+    words = _NOT_A_WORD.sub(" ", _plain(text)).split()
+    return any(w in ("alle", "all", "beide", "both") for w in words) and all(
+        _PICKS.fullmatch(w) or w in _BESIDE_A_CHOICE or w in ("pebbo", "please", "bitte") for w in words
+    )
 
 
 def asks_to_cancel_timer(text: str, *, choosing: bool, everything: bool) -> bool:
