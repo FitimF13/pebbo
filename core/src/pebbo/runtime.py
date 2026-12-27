@@ -141,8 +141,9 @@ def download(url: str, target: Path, hosts: Sequence[str] = SPEAKER_MODEL_HOSTS)
     _check_source(url, hosts)
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(f"{target.name}.{secrets.token_hex(8)}.part")
+    file = partial.open("xb")  # Outside of the clean-up: what is there already belongs to another attempt.
     try:
-        with partial.open("xb") as file:
+        with file:
             _receive(url, file, hosts)
         files.replace(partial, target)
     except BaseException:

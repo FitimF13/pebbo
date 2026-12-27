@@ -11,8 +11,8 @@ import socket
 import ssl
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass, field
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpcore2
@@ -405,6 +405,30 @@ def test_no_connection_stays_open_that_nobody_uses(monkeypatch: pytest.MonkeyPat
     asyncio.run(connect())
     still_open = [host for host in opened if not streams[host].closed]
     assert "10.0.0.2" in opened and still_open == ([] if cancelled else ["10.0.0.2"])
+
+
+def test_a_session_given_up_during_the_handshake_leaves_no_connection(home: Home) -> None:
+    server = home.store.add_mcp_server("Stumm", "https://127.0.0.1:9/mcp", TOKEN)
+
+    async def give_up(port: int) -> None:
+        async def attempt() -> None:
+            async with mcp.open_session(replace(server, url=f"https://127.0.0.1:{port}/mcp")):
+                pytest.fail("a session with a server that says nothing")
+
+        attempting = asyncio.create_task(attempt())
+        accepted, _ = await asyncio.to_thread(silent.accept)
+        with accepted:
+            accepted.settimeout(5)
+            assert await asyncio.to_thread(accepted.recv, 1 << 16)  # The handshake has begun.
+            attempting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await attempting
+            with suppress(ConnectionResetError):
+                assert await asyncio.to_thread(accepted.recv, 1) == b""
+
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        silent.settimeout(10)
+        asyncio.run(give_up(silent.getsockname()[1]))
 
 
 def test_an_address_keeps_the_network_interface_it_was_found_with(

@@ -929,6 +929,14 @@ class _AtHome(httpcore2.AnyIOBackend):
     def __init__(self, host: str, addresses: list[str]) -> None:
         self._host = host
         self._addresses = addresses
+        self._opened: list[httpcore2.AsyncNetworkStream] = []
+
+    async def close(self) -> None:
+        """Close what is still open: nobody else does for a connection that never got through TLS."""
+        opened, self._opened = self._opened, []
+        for stream in opened:
+            with suppress(Exception):
+                await stream.aclose()
 
     async def connect_tcp(
         self, host: str, port: int, timeout: float | None = None, *arguments: Any, **options: Any
@@ -976,23 +984,26 @@ class _AtHome(httpcore2.AnyIOBackend):
             raise
         if chosen is None:
             raise problem
+        self._opened.append(chosen)
         return chosen
 
 
-def _connecting(
-    server: McpServer, addresses: list[str], anchors: ssl.SSLContext
-) -> httpx2.AsyncHTTPTransport:
+class _Transport(httpx2.AsyncHTTPTransport):
     """The usual transport without a proxy, bound to the checked addresses if there are any."""
-    transport = httpx2.AsyncHTTPTransport(verify=anchors, trust_env=False)
-    if addresses:
-        host = httpx2.URL(server.url).raw_host.decode("ascii")
-        transport._pool = httpcore2.AsyncConnectionPool(
-            ssl_context=anchors,
-            max_connections=100,
-            keepalive_expiry=5,
-            network_backend=_AtHome(host, addresses),
-        )
-    return transport
+
+    def __init__(self, server: McpServer, addresses: list[str], anchors: ssl.SSLContext) -> None:
+        super().__init__(verify=anchors, trust_env=False)
+        self._at_home = _AtHome(httpx2.URL(server.url).raw_host.decode("ascii"), addresses)
+        if addresses:
+            self._pool = httpcore2.AsyncConnectionPool(
+                ssl_context=anchors, max_connections=100, keepalive_expiry=5, network_backend=self._at_home
+            )
+
+    async def __aexit__(self, *ended: Any) -> None:
+        try:
+            await super().__aexit__(*ended)
+        finally:
+            await asyncio.shield(asyncio.ensure_future(self._at_home.close()))
 
 
 def public_host(server: McpServer) -> str | None:
@@ -1171,7 +1182,7 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     )
     # trust_env=False: no proxy from the environment ever sees the token.
     http = httpx2.AsyncClient(
-        transport=_connecting(server, addresses, anchors),
+        transport=_Transport(server, addresses, anchors),
         headers=headers,
         timeout=httpx2.Timeout(LIST_TIMEOUT, read=CALL_TIMEOUT),
         trust_env=False,
