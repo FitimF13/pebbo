@@ -825,7 +825,7 @@ class Store:
         *,
         revision: int | None = None,
         agreed_to: str | None = None,
-        earlier: dict[str, VoiceClaim] | None = None,
+        earlier: list[VoiceClaim] | None = None,
     ) -> VoiceClaim:
         """Keep a voice that introduced itself, until someone confirms whose it is, under the name as
         it was said: whoever confirms has to see it when it is not quite the name of the profile.
@@ -835,7 +835,7 @@ class Store:
         fits several people (``NameUnclear``). With ``revision``
         it only proposes the introduction if the people have not changed since speech began.
 
-        ``earlier`` holds the latest request of the same conversation for each name, also this one from now
+        ``earlier`` holds the latest request of the same conversation for each name, and this one from now
         on. While one for this name is open, it stays the only one. Once it was rejected, saying the name
         again must not ask the same question again. Nobody sees a new one before :meth:`show_voice_claim`.
         All of this, whom the name means included, is decided
@@ -843,12 +843,9 @@ class Store:
         """
         with self._writing(beside=True):
             person = self.person_called(claimed_name, among=self._people())
-            called = person.name if person else claimed_name
             # The same name may have been written differently, or have had no profile yet.
-            for name, claim in (earlier or {}).items():
-                if self._names_the_same(claim, claimed_name, person):
-                    called = name
-            before = earlier.get(called) if earlier is not None else None
+            same = [claim for claim in earlier or () if self._names_the_same(claim, claimed_name, person)]
+            before = same[-1] if same else None
             became = self._claim_state(before.id) if before is not None else "gone"
             if before is not None and became == "open":
                 return before
@@ -883,7 +880,7 @@ class Store:
             if earlier is not None:
                 self._held_claims.add(claim.id)
         if earlier is not None:
-            earlier[called] = claim
+            earlier[:] = [each for each in earlier if each is not before] + [claim]
         return claim
 
     def voice_claims(self) -> list[VoiceClaim]:

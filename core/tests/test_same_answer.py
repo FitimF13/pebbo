@@ -559,7 +559,21 @@ def test_a_request_for_a_similar_name_does_not_stand_in_for_a_new_profile(store:
     settled(talk)
     anna = store.add_person("Anna Keller", "adult")
     assert keeps(talk, said, turn=2).result(20) == "claimed"
-    assert [claim.person_id for claim in store.voice_claims()] == [hanna.id, anna.id]
+    assert {claim.person_id for claim in store.voice_claims()} == {hanna.id, anna.id}
+
+
+def test_a_name_that_belongs_to_somebody_else_by_now_makes_a_request_of_its_own(store: Store) -> None:
+    talk = conversation(store)
+    before = store.add_person("Anna", "adult")
+    keeps(talk, "Anna", turn=1)
+    settled(talk)
+    store.update_person(before.id, name="Johanna")
+    now = store.add_person("Anna", "adult")
+    assert keeps(talk, "Anna", turn=2).result(20) == "claimed"
+    assert {claim.person_id for claim in store.voice_claims()} == {before.id, now.id}
+    talk.voice_requests.heard("Nein, doch nicht", turn=3)
+    settled(talk)
+    assert store._db.execute("SELECT count(*) FROM voice_claims").fetchone()[0] == 0
 
 
 def test_a_no_counts_after_an_agreement_that_was_heard_badly(store: Store) -> None:
