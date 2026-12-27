@@ -11,7 +11,8 @@ Usage:
 SCRIPT.json is the same as for tools/e2e_voice.py: {"at": seconds, "clip": "path.wav"} steps and
 a final {"at": seconds, "end": true}.
 
-It keeps nothing, so it is paired again every time.
+It keeps nothing, so it is paired again every time. Like the other test tools it only talks to a
+core on this computer (see local_client.py).
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from pathlib import Path
 
 import aiohttp
 import numpy as np
+from local_client import conversation_url, core_session, install_guard, local_url
 from scipy.signal import resample_poly
 
 from pebbo.devices.opus import OpusDecoder, OpusEncoder
@@ -90,10 +92,11 @@ async def run(script_path: str, url: str, pair: bool, out: str | None) -> None:
     def log(message: str) -> None:
         print(f"[{time.monotonic() - start:6.2f}s] {message}")
 
-    async with aiohttp.ClientSession() as session:
+    async with core_session() as session:
         websocket_config = await boot(session, url, pair)
         headers = {**HEADERS, "Authorization": f"Bearer {websocket_config['token']}", "Protocol-Version": "1"}
-        async with session.ws_connect(websocket_config["url"], headers=headers) as ws:
+        address = conversation_url(url, websocket_config["url"])
+        async with session.ws_connect(address, headers=headers) as ws:
             await ws.send_str(
                 json.dumps(
                     {
@@ -176,7 +179,9 @@ def main() -> None:
     )
     parser.add_argument("--out", help="write Pebbo's speech to this WAV file")
     arguments = parser.parse_args()
-    asyncio.run(run(arguments.script, arguments.url, arguments.pair, arguments.out))
+    url = local_url(arguments.url)
+    install_guard()
+    asyncio.run(run(arguments.script, url, arguments.pair, arguments.out))
 
 
 if __name__ == "__main__":

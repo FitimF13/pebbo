@@ -193,7 +193,7 @@ def test_no_test_reaches_a_model_server_on_this_computer(offline: asyncio.Runner
     with pytest.raises(ConnectionRefusedError, match="Tests never reach"):
         offline.run(connect())
     with pytest.raises(OSError, match="Tests never reach"):
-        fetch(f"http://127.0.0.1:{LOCAL_MODEL_PORT}/v1/chat/completions", {}, timeout=1)
+        fetch(f"http://127.0.0.1:{LOCAL_MODEL_PORT}/v1/chat/completions", {}, timeout=1, limit=100)
     assert len(refused_model_connections) >= 4
     refused_model_connections.clear()
     with socket.socket() as client, pytest.raises(ConnectionRefusedError, match="Tests never reach"):

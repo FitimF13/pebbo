@@ -591,7 +591,7 @@ class SyntheticCore:
         return errno.EADDRINUSE if running else None
 
     def request(
-        self, url: str, body: Any = None, *, timeout: float, headers: Any = None
+        self, url: str, body: Any = None, *, timeout: float, limit: int, headers: Any = None
     ) -> tuple[int, bytes]:
         self.asked.append(url)
         parts = urlsplit(url)
