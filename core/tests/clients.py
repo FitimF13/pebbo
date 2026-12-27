@@ -42,4 +42,5 @@ def change_entry(store: Store, server_id: int, **change: Any) -> None:
     """Change an integration in the store as it is now."""
     server = store.mcp_server(server_id)
     assert server is not None
-    store.update_mcp_server(server_id, shown=server.url, **change)
+    seen = bool(server.token or server.locked)
+    store.update_mcp_server(server_id, shown=server.url, had_token=seen, **change)

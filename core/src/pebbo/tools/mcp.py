@@ -946,6 +946,14 @@ class _AtHome(httpcore2.AnyIOBackend):
         chosen: httpcore2.AsyncNetworkStream | None = None
         problem: BaseException = httpcore2.ConnectError("There is no address to connect to.")
         started: list[asyncio.Task[httpcore2.AsyncNetworkStream]] = []
+
+        async def end_others(kept: httpcore2.AsyncNetworkStream | None) -> None:
+            for task in started:
+                task.cancel()
+            for ended in await asyncio.gather(*started, return_exceptions=True):
+                if isinstance(ended, httpcore2.AsyncNetworkStream) and ended is not kept:
+                    await ended.aclose()
+
         try:
             while chosen is None and (ahead or attempts):
                 if ahead:
@@ -961,12 +969,11 @@ class _AtHome(httpcore2.AnyIOBackend):
                         problem = error
                     elif chosen is None:
                         chosen = task.result()
-        finally:
-            for task in started:
-                task.cancel()
-            for ended in await asyncio.gather(*started, return_exceptions=True):
-                if isinstance(ended, httpcore2.AsyncNetworkStream) and ended is not chosen:
-                    await ended.aclose()
+            await end_others(chosen)
+        except BaseException:
+            # Nobody takes the chosen one over any more. This goes on if the caller is cancelled again.
+            await asyncio.shield(asyncio.ensure_future(end_others(None)))
+            raise
         if chosen is None:
             raise problem
         return chosen
@@ -1632,7 +1639,7 @@ class McpTools:
                 else:
                     # Else the client lists the tools after the call, to check its result. If the entry
                     # changed by then, that request is stopped and the result is lost.
-                    await self._list(client, needed={name})
+                    self._must_offer(await self._list(client, needed={name}), name)
                 # A slow list must not cut off the action, which may then have arrived all the same.
                 limit.reschedule(asyncio.get_running_loop().time() + CALL_TIMEOUT)
                 if stopped is None and may_send():
@@ -1656,6 +1663,12 @@ class McpTools:
         assert stopped is not None  # noqa: S101 - otherwise the call was made or raised
         return stopped
 
+    @staticmethod
+    def _must_offer(tools: list[McpTool], name: str) -> None:
+        """Refuse a call of a tool that the server does not list any more, as the server would."""
+        if all(tool.name != name for tool in tools):
+            raise MCPError(INVALID_PARAMS, "The server does not offer this tool any more.")
+
     async def _read_devices(self, server_id: int, client: Client, action: str) -> list[dict[str, str]] | None:
         """The devices as the server lists them now, or ``None`` if it does not."""
         live = self._live.get(server_id)
@@ -1666,6 +1679,7 @@ class McpTools:
         # between GetLiveContext and the action. Load both schemas before that last reading.
         needed = {live.tool, action} if live is not None else {action}
         tools = await self._list(client, needed=needed)
+        self._must_offer(tools, action)
         if live is None or not needed.issubset(tool.name for tool in tools):
             return None
         result: CallToolResult = await client.call_tool(live.tool, {})

@@ -176,18 +176,18 @@ def test_a_name_that_moves_after_the_check_does_not_take_the_connection_along(
 
     def moving(host: Any, *args: Any, **named: Any) -> Any:
         name = host.decode() if isinstance(host, bytes) else host
-        if name != "home.test":
+        if name != "localhost":
             return look_up(host, *args, **named)
         asked.append(name)
         at = "127.0.0.1" if len(asked) == 1 else "8.8.8.8"
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (at, args[0] if args else 0))]
 
-    home.authority.certify(home.tls, "home.test")
+    home.authority.certify(home.tls, "localhost")
     with mcp_url(home.stand_in, home.tls if scheme == "https" else None) as url:
         monkeypatch.setattr(socket, "getaddrinfo", moving)
         token = TOKEN if scheme == "https" else ""
-        server = home.connect(url.replace("127.0.0.1", "home.test"), token)
-        assert home.state(server) == ("connected", "") and asked == ["home.test"]
+        server = home.connect(url.replace("127.0.0.1", "localhost"), token)
+        assert home.state(server) == ("connected", "") and asked == ["localhost"]
     assert set(home.stand_in.tokens) == {f"Bearer {token}" if token else ""}
 
 
@@ -198,11 +198,11 @@ def test_a_name_that_leads_to_this_home_still_has_to_be_proven(
     look_up = socket.getaddrinfo
 
     def found(host: Any, *args: Any, **named: Any) -> Any:
-        return look_up("127.0.0.1" if host in ("home.test", b"home.test") else host, *args, **named)
+        return look_up("127.0.0.1" if host in ("localhost", b"localhost") else host, *args, **named)
 
     monkeypatch.setattr(socket, "getaddrinfo", found)
     with running(home) as url:
-        server = home.connect(url.replace("127.0.0.1", "home.test"))
+        server = home.connect(url.replace("127.0.0.1", "localhost"))
         assert home.state(server) == ("error", UNTRUSTED) and home.stand_in.tokens == []
 
 
@@ -322,16 +322,16 @@ def test_a_wrong_certificate_counts_whatever_the_next_address_does(
     with running(home) as url:
         port = int(url.split(":")[2].split("/")[0])
         leads_to(monkeypatch, ("127.0.0.1", port), ("::1", port, 0, 0))  # Nobody listens at the second.
-        server = home.connect(url.replace("127.0.0.1", "home.test"))
+        server = home.connect(url.replace("127.0.0.1", "localhost"))
         assert home.state(server) == ("error", UNTRUSTED) and home.stand_in.tokens == []
 
 
 def leads_to(monkeypatch: pytest.MonkeyPatch, *found: tuple[Any, ...]) -> None:
-    """The name ``home.test`` has these addresses."""
+    """The name ``localhost`` has these addresses."""
     look_up = socket.getaddrinfo
 
     def answer(host: Any, *args: Any, **named: Any) -> Any:
-        if host not in ("home.test", b"home.test"):
+        if host not in ("localhost", b"localhost"):
             return look_up(host, *args, **named)
         families = [socket.AF_INET6 if ":" in address[0] else socket.AF_INET for address in found]
         return [
@@ -356,15 +356,55 @@ def test_another_address_of_the_same_name_is_tried_beside_one_that_does_not_answ
             await asyncio.Event().wait()
         raise httpcore2.ConnectError("refused")
 
-    home.authority.certify(home.tls, "home.test")
+    home.authority.certify(home.tls, "localhost")
     with running(home) as url:
         port = int(url.split(":")[2].split("/")[0])
         leads_to(monkeypatch, ("192.168.1.30", port), ("127.0.0.1", port))
         monkeypatch.setattr(httpcore2.AnyIOBackend, "connect_tcp", slow)
         started = time.monotonic()
-        server = home.connect(url.replace("127.0.0.1", "home.test"))
+        server = home.connect(url.replace("127.0.0.1", "localhost"))
         assert home.state(server) == ("connected", "") and time.monotonic() - started < 10
     assert tried[:2] == ["192.168.1.30", "127.0.0.1"]
+
+
+class Stream(httpcore2.AsyncNetworkStream):
+    closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_no_connection_stays_open_that_nobody_uses(monkeypatch: pytest.MonkeyPatch, cancelled: bool) -> None:
+    """Also if the caller gives up after one was chosen, while the others still end."""
+    streams = {"10.0.0.1": Stream(), "10.0.0.2": Stream()}
+    opened: list[str] = []
+
+    async def connects(_self: Any, host: str, *_args: Any, **_named: Any) -> Any:
+        if host == "10.0.0.1":  # Hangs, and is there after all when it should end.
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.3)
+        opened.append(host)
+        return streams[host]
+
+    async def connect() -> None:
+        backend = mcp._AtHome("localhost", list(streams))
+        connecting = asyncio.create_task(backend.connect_tcp("localhost", 443, 5))
+        await asyncio.sleep(mcp._NEXT_ADDRESS_AFTER + 0.1)
+        if cancelled:
+            connecting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await connecting
+            await asyncio.sleep(0.5)
+        else:
+            assert await connecting is streams["10.0.0.2"]
+
+    monkeypatch.setattr(httpcore2.AnyIOBackend, "connect_tcp", connects)
+    asyncio.run(connect())
+    still_open = [host for host in opened if not streams[host].closed]
+    assert "10.0.0.2" in opened and still_open == ([] if cancelled else ["10.0.0.2"])
 
 
 def test_an_address_keeps_the_network_interface_it_was_found_with(
@@ -378,7 +418,7 @@ def test_an_address_keeps_the_network_interface_it_was_found_with(
 
     leads_to(monkeypatch, ("fe80::1", 443, 0, 7), ("192.168.1.30", 443))
     monkeypatch.setattr(httpcore2.AnyIOBackend, "connect_tcp", refuses)
-    server = home.connect("https://home.test/mcp")
+    server = home.connect("https://localhost/mcp")
     assert home.state(server)[0] == "error"
     assert tried == ["192.168.1.30", "fe80::1%7"]
 
@@ -399,7 +439,7 @@ def test_an_entry_that_changed_before_the_start_is_not_even_looked_up(
 
     monkeypatch.setattr(mcp, "_look_up", look_up)
     with pytest.raises(mcp.EntryChanged):
-        asyncio.run(attempt(home.store.add_mcp_server("Weg", "https://home.test/mcp", TOKEN)))
+        asyncio.run(attempt(home.store.add_mcp_server("Weg", "https://localhost/mcp", TOKEN)))
     assert asked == []
 
 
