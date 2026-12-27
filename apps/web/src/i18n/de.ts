@@ -283,6 +283,8 @@ export const de = {
     currentSteps: 'Diese Schritte würde die Routine jetzt ausführen. Prüfe jedes Gerät und jeden Raum.',
     pause: 'Pausieren',
     resume: 'Fortsetzen',
+    approveAgain: 'Freigeben und fortsetzen',
+    approvalMissing: 'Für diese Routine gilt keine Freigabe, zum Beispiel weil ihr Server jetzt eine andere Adresse hat. Lies die Schritte und gib sie nur frei, wenn sie dort laufen sollen.',
     edit: 'Bearbeiten',
     editTitle: 'Routine bearbeiten',
     time: 'Uhrzeit',
@@ -350,7 +352,7 @@ export const de = {
     } as Record<string, string>,
     /** Shown only where the interface is not German. */
     germanNote: '',
-    hint: 'Routinen bringst du Pebbo im Gespräch bei, zum Beispiel «Wenn ich gehe und niemand mehr da ist, sag mir tschüss». Pebbo liest sie vor und speichert sie erst nach deinem Ja. Betrifft eine Routine andere oder zum Beispiel ein Türschloss, gilt sie erst mit der Freigabe des Besitzers: hier mit «Freigeben» oder im Chat auf seinem gekoppelten Handy, wenn er sie dort beibringt und Pebbo ihn nach der Freigabe fragt. Seine Stimme allein genügt nicht. Gilt die Freigabe nicht mehr, etwa nach einem Wechsel des Besitzers, überspringt Pebbo die ganze Routine, bis du sie hier mit «Pausieren» und dann «Fortsetzen» neu freigibst. Einen geschützten Schritt wie ein Türschloss deckt die Freigabe nur ab, wenn allein Uhrzeit, Sonnenaufgang oder Sonnenuntergang die Routine startet. Spielt Anwesenheit oder ein Gerät mit, braucht dieser Schritt jedes Mal eine eigene Freigabe, auch nach dem Fortsetzen. Die anderen Schritte laufen trotzdem. «Testen» zeigt nur, was die Routine tun würde.',
+    hint: 'Routinen bringst du Pebbo im Gespräch bei, zum Beispiel «Wenn ich gehe und niemand mehr da ist, sag mir tschüss». Pebbo liest sie vor und speichert sie erst nach deinem Ja. Betrifft eine Routine andere oder zum Beispiel ein Türschloss, gilt sie erst mit der Freigabe des Besitzers: hier mit «Freigeben» oder im Chat auf seinem gekoppelten Handy, wenn er sie dort beibringt und Pebbo ihn nach der Freigabe fragt. Seine Stimme allein genügt nicht. Gilt die Freigabe nicht mehr, etwa nach einem Wechsel des Besitzers, überspringt Pebbo die ganze Routine, bis du sie hier mit «Pausieren» und dann «Freigeben und fortsetzen» neu freigibst. Einen geschützten Schritt wie ein Türschloss deckt die Freigabe nur ab, wenn allein Uhrzeit, Sonnenaufgang oder Sonnenuntergang die Routine startet. Spielt Anwesenheit oder ein Gerät mit, braucht dieser Schritt jedes Mal eine eigene Freigabe, auch nach dem Fortsetzen. Die anderen Schritte laufen trotzdem. «Testen» zeigt nur, was die Routine tun würde.',
   },
 
   approvals: {

@@ -19,6 +19,8 @@ export interface Routine {
   status: RoutineStatus;
   waiting_for_owner: boolean;
   needs_owner: boolean;
+  /** A paused one without a valid approval, so letting it run again approves it anew. */
+  approval_missing?: boolean;
   needs_review?: boolean;
   review_unavailable?: boolean;
   /** The integrations it needs that are blocked, by name. */
@@ -92,6 +94,9 @@ export const routinesApi = {
     request<Routine>(`/routines/${id}`, send('PATCH', { version, ...change })),
   setStatus: ({ id, version }: Routine, status: 'active' | 'paused', preview?: string) =>
     request<Routine>(`/routines/${id}/status`, send('POST', { status, version, preview })),
+  /** Lets a paused routine run again whose approval is missing. The core refuses that without `approve`. */
+  approveAgain: ({ id, version }: Routine) =>
+    request<Routine>(`/routines/${id}/status`, send('POST', { status: 'active', version, approve: true })),
   test: (id: number) => request<{ say: string; run: RoutineRun }>(`/routines/${id}/test`, send('POST')),
   remove: ({ id, version }: Routine) =>
     request<void>(`/routines/${id}?version=${encodeURIComponent(version)}`, send('DELETE')),
