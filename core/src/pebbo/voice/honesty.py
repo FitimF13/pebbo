@@ -351,9 +351,11 @@ _ONLY_ONCE_CONFIRMED = re.compile(
     r"(?:confirm(?:s|ed)?|approve[sd]?|allow(?:s|ed)?)\b"
     r"(?:\s+(?:it|you|your voice|your consent))?(?=\s*(?:$|[,.;!]|and it is confirmed\b))"
     r"|\b(?:wenn|sobald|nachdem|falls)\s+(?:du|der Besitzer|die Besitzerin)\s+"
-    r"(?:(?:das|es|dich|deine Stimme|deine Einwilligung)\s+)?(?:bestätig|erlaub|freig[ie]b)\w*\b"
+    r"(?:(?:das|es|dich|deine Stimme|deine Einwilligung)\s+)?(?:bestätig|erlaub|freig[ie]b)\w*"
+    r"(?=\s*(?:$|[.;!]|,(?!\s*(?:dass|ob|was|wann)\b)|erkenn|kann|werd|und\b))"
     r"|\b(?:only with (?:your )?permission|nur mit (?:deiner )?Erlaubnis"
-    r"|after (?:the )?(?:approval|confirmation)|nach (?:der )?(?:Freigabe|Bestätigung))\b",
+    r"|after (?:the )?(?:approval|confirmation)|nach (?:der )?(?:Freigabe|Bestätigung))\b"
+    r"(?!\s+(?:of|for|des|der|von|vom|für)\b)",
     re.IGNORECASE | re.DOTALL,
 )
 

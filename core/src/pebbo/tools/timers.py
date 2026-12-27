@@ -226,19 +226,34 @@ async def timer_status(context: ToolContext, _arguments: dict[str, Any]) -> Tool
     )
 
 
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50} | {
+    "zwanzig": 20,
+    "dreissig": 30,
+    "vierzig": 40,
+    "fünfzig": 50,
+}
+
+
 def _named_length(text: str) -> int | None:
     """One clear length is enough to catch a call that names a different timer."""
     from pebbo.routines.wording import number_word
 
-    parts = re.findall(r"\b(\w+)[\s-]*(hours?|stunden?|minutes?|minuten?|seconds?|sekunden?)\b", text.lower())
+    parts = re.findall(
+        r"\b(?:(twenty|thirty|forty|fifty)[\s-]+)?(\w+)[\s-]*"
+        r"(hours?|stunden?|minutes?|minuten?|seconds?|sekunden?)\b",
+        text.lower(),
+    )
     if len(parts) != 1:
         return None
-    word, unit = parts[0]
+    tens, word, unit = parts[0]
+    if compound := re.fullmatch(r"(\w+)und(zwanzig|drei(?:ss|ß)ig|vierzig|fünfzig)", word):
+        word, tens = compound[1], compound[2].replace("ß", "ss")
     number = str(number_word(word))
     if not number.isdecimal() or len(number) > 6:
         return None
+    count = int(number) + (_TENS[tens] if tens else 0)
     factor = 3600 if unit.startswith(("hour", "stund")) else 60 if unit.startswith("min") else 1
-    return int(number) * factor
+    return count * factor
 
 
 async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
@@ -262,6 +277,8 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         named = _named_length(context.utterance)
         if named is not None and (everything or (seconds is not None and named != seconds)):
             return ToolResult(_say(timers, "unclear"), ok=False, outcome="unclear")
+        # The person named the length, even if the call left it out.
+        seconds = named if seconds is None and not everything else seconds
     # Which timers a stop word is about is the conversation's to say, so it is no argument.
     outcome, about = timers.cancel(seconds, everything=everything, until=context.timers_until)
     if outcome == "ended":

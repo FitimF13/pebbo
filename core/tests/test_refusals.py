@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import pytest
 
-from pebbo.voice.refusals import asks_to_cancel_timer, confirms, declines, declines_outright, holds_back
+from pebbo.voice.refusals import (
+    accepts_reminder,
+    asks_to_cancel_timer,
+    asks_to_discard,
+    confirms,
+    declines,
+    declines_outright,
+    holds_back,
+)
 
 OUTRIGHT = [
     "I don't think so", "I do not think so", "Ich glaube nicht", "That's not needed", "It isn't necessary",
@@ -126,3 +136,83 @@ def test_a_direct_request_can_stop_all_timers(text: str) -> None:
 )
 def test_an_open_timer_question_does_not_make_everything_a_choice(text: str) -> None:
     assert not asks_to_cancel_timer(text, choosing=True, everything=False)
+
+
+ROUTINE = "Morgenlicht Jeden Tag um 07:00 schalte ich das Licht in der Küche ein."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ja, genau so um sieben Uhr", "Ja, um 7", "Ja, schalte das Licht ein", "Ja, das klingt gut",
+        "Ja, das will ich", "Yes, I'm sure", "Ja, so machen wir das", "Ja, gib sie frei", "Ja, danke",
+        "Klar, aber gern", "Yes, thank you", "Ja, warum nicht", "Auf jeden Fall", "Yes, that's what I want",
+    ],
+)  # fmt: skip
+def test_a_yes_may_repeat_what_was_asked(text: str) -> None:
+    assert confirms(text, "save", ROUTINE)
+
+
+@pytest.mark.parametrize("action", ["save", "delete", "forget"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Okay, I want to keep it", "Ja, behalte sie", "Right now I want a joke", "Erzähl mir einen Witz",
+        "Delete the timer", "Ja, sobald ich zu Hause bin", "Yes, once I'm home", "Ja, bis ich zurück bin",
+        "Yes, as long as I'm home", "Ja, um acht", "Okay, mach das Licht aus", "Yes, play music",
+        "Okay, wie spät ist es", "Sure, forget the idea", "Okay, I decline", "Now", "I want",
+    ],
+)  # fmt: skip
+def test_a_yes_with_anything_else_beside_it_confirms_nothing(
+    text: str, action: Literal["save", "delete", "forget"]
+) -> None:
+    assert not confirms(text, action, ROUTINE)
+
+
+@pytest.mark.parametrize(
+    ("asked", "answer", "expected"),
+    [
+        # A word such as "was" elsewhere in the reply makes no question about a detail.
+        ("That was a long day. Shall I remind you at seven?", "Tell me a joke", False),
+        ("Shall I remind you what you should bring?", "Tell me a joke", False),
+        ("Soll ich dich erinnern, was du mitbringst?", "Erzähl mir einen Witz", False),
+        ("Shall I remind you?", "Right now I want a joke", False),
+        ("Shall I remind you?", "Can you tell me a joke?", False),
+        ("Soll ich dich erinnern?", "Morgen ist Montag", False),
+        ("Shall I remind you tomorrow?", "Could you remind me at noon instead?", True),
+        ("Soll ich dich erinnern?", "Kannst du mich stattdessen mittags erinnern?", True),
+        ("Shall I remind you?", "Tomorrow morning", True),
+        ("Soll ich dich erinnern?", "Morgen um sieben", True),
+        ("Soll ich dich erinnern?", "In fünf Minuten", True),
+        ("Soll ich dich erinnern?", "Um halb acht", True),
+        ("Um wie viel Uhr soll ich dich erinnern?", "Um sieben", True),
+        ("What time should I remind you?", "Seven", True),
+    ],
+)
+def test_what_an_offer_of_a_reminder_accepts(asked: str, answer: str, expected: bool) -> None:
+    assert accepts_reminder(asked, answer) is expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Cancel the timer", False), ("Lösch das Licht", False), ("Vielleicht", False),
+        ("Are you sure?", False), ("Cancel it", True), ("Verwirf den Entwurf", True), ("Brich ab", True),
+        ("Discard the draft please", True), ("Nein", True),
+    ],
+)  # fmt: skip
+def test_only_words_about_the_draft_discard_it(text: str, expected: bool) -> None:
+    assert asks_to_discard(text) is expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Did you cancel my timer", False), ("Hast du den Timer gestoppt", False),
+        ("Can you check whether the timer went off?", False),
+        ("Kannst du schauen, ob der Timer aus ist?", False),
+        ("Stopp den Timer, das Essen ist fertig", True), ("Turn off the timer", True),
+    ],
+)  # fmt: skip
+def test_a_question_about_a_timer_stops_none(text: str, expected: bool) -> None:
+    assert asks_to_cancel_timer(text, choosing=False, everything=False) is expected

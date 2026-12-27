@@ -690,7 +690,9 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             return await teach(context, {"text": context.utterance})
         if consent == "failed":
             return ask_again(context, question, ANSWER_NOT_CHECKED)
-        if consent != "given" or not confirms(context.utterance, question.kind):
+        if consent != "given" or not confirms(
+            context.utterance, question.kind, f"{question.name} {question.text}"
+        ):
             return ask_again(context, question, NOT_CLEAR)
         # Look again: the routine or the person's role may have changed while the model thought.
         person, routine = speaker(context), routine_meant()

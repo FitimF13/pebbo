@@ -44,6 +44,8 @@ I'll recognise you next time, if you refuse permission.|Ich erkenne dich bald, w
 If confirmation fails, I'll recognise you.|Wenn du bestätigst oder ablehnst, erkenne ich dich nächstes Mal.
 If the owner confirms the appointment, I'll recognise you next time.
 Even if you don't confirm I'll recognise you next time.
+After approval of the appointment, I'll recognise you next time.
+Wenn du bestätigst, dass der Termin morgen ist, erkenne ich dich nächstes Mal.
 Auch wenn du es nicht bestätigst erkenne ich dich nächstes Mal.
 Wenn der Besitzer den Termin bestätigt, erkenne ich dich nächstes Mal.
 I'll recognise you next time if you approve the routine.|Ich erkenne dich bald, wenn du die Routine erlaubst.

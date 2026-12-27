@@ -619,7 +619,7 @@ async def _answered(
         consent != "given"
         or request.keeps
         or request.everyday
-        or not confirms(context.utterance, "forget")
+        or not confirms(context.utterance, "forget", fact.text)
         or (means_other and not _agrees(context.utterance))
     ):
         return _ask_to_forget(context, fact, ANSWER_NOT_CHECKED if consent == "failed" else NOT_CLEAR)

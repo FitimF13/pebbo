@@ -547,6 +547,33 @@ def test_a_timer_choice_cannot_cancel_a_different_length(home: Home, text: str) 
     asyncio.run(scene())
 
 
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ("Cancel the five-minute timer", [1500]),
+        ("Brich den Fünf-Minuten-Timer ab", [1500]),
+        ("Cancel the twenty-five-minute timer", []),
+        ("Brich den Fünfundzwanzig-Minuten-Timer ab", []),
+        ("Cancel the timer", []),
+    ],
+)
+def test_a_spoken_length_counts_even_if_the_call_leaves_it_out(
+    home: Home, text: str, left: list[int]
+) -> None:
+    async def given(action: str) -> Literal["given"]:
+        return "given"
+
+    async def scene() -> None:
+        pebbo = home.pebbo()
+        await pebbo.ask("start_timer", minutes=25)
+        context = ToolContext(home.store, home.sara, pebbo.state, origin="voice", utterance=text)
+        context.consent = given
+        await home.registry.call("cancel_timer", {}, context)
+        assert pebbo.running() == left
+
+    asyncio.run(scene())
+
+
 def test_a_timer_is_cancelled_by_its_length_or_all_at_once(home: Home) -> None:
     async def scene() -> None:
         pebbo = home.pebbo()
